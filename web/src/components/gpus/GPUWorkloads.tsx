@@ -23,7 +23,8 @@ import {
   namespaceChip,
   type TableColumn,
 } from '../workspace/layout'
-import { coverageLabel } from '../workspace/coverage'
+import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
+import { GPUUndiscoveredState } from './shared'
 
 const PAGE_SIZE = 50
 
@@ -124,6 +125,15 @@ export function GPUWorkloads({
   // allowedNamespaces (cluster-wide partial reads omit deniedNamespaces).
   const podsCoverage = data?.coverage.pods
   const claimsCoverage = data?.coverage.resourceClaims
+
+  if (data && data.discovered === false) {
+    return (
+      <GPUUndiscoveredState
+        coverage={data.coverage}
+        unresolvedDemand={Boolean(data.unresolvedDemand)}
+      />
+    )
+  }
   const claimsReadableForSelection =
     !claimsCoverage ||
     claimsCoverage.state === 'notInstalled' ||
@@ -271,12 +281,25 @@ export function GPUWorkloads({
     },
   ]
 
-  const podsPartialOrDenied =
-    data?.coverage.pods?.state === 'partial' || data?.coverage.pods?.state === 'denied'
-  const claimsIncomplete =
-    Boolean(claimsCoverage) &&
-    claimsCoverage?.state !== 'full' &&
-    claimsCoverage?.state !== 'notInstalled'
+  const podsIncomplete = Boolean(
+    podsCoverage?.state && INCOMPLETE_COVERAGE_STATES.has(podsCoverage.state),
+  )
+  const claimsIncomplete = Boolean(
+    claimsCoverage?.state && INCOMPLETE_COVERAGE_STATES.has(claimsCoverage.state),
+  )
+  const hasFilters = Boolean(search.trim() || classFilter)
+  const emptyWorkloadsMessage =
+    podsCoverage?.state === 'syncing' || claimsCoverage?.state === 'syncing'
+      ? 'GPU workloads are still syncing — Pods or DRA ResourceClaims are still loading.'
+      : podsIncomplete || claimsIncomplete
+        ? hasFilters
+          ? 'No visible GPU workloads match this filter; workload visibility is limited with your current access or cache scope.'
+          : 'GPU workload visibility is unavailable or incomplete with your current access or cache scope.'
+        : data?.unresolvedDemand
+          ? 'No resolved GPU workloads match this filter yet; pending Pods with unresolved DRA claims are present in this scope.'
+          : hasFilters
+            ? 'No active GPU workloads match this filter.'
+            : 'No active GPU workloads.'
 
   return (
     <ScreenBody>
@@ -296,7 +319,7 @@ export function GPUWorkloads({
 
       <RefreshFailedNotice queries={[query]} />
 
-      {podsPartialOrDenied && data && (
+      {podsIncomplete && data && (
         <Notice>
           Pod visibility is limited ({coverageLabel(data.coverage.pods)}); workloads in unread
           namespaces are not shown.
@@ -372,7 +395,7 @@ export function GPUWorkloads({
           })}
           onInspect={onInspect}
           inspected={inspected}
-          empty="No active GPU workloads match this filter."
+          empty={emptyWorkloadsMessage}
           minWidth={780}
         />
       )}

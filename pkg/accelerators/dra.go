@@ -17,16 +17,17 @@ import (
 // scoped slices). PoolName falls back to NodeName or slice Name when
 // spec.pool.name is absent.
 type DRASliceInfo struct {
-	Name         string
-	NodeName     string
-	PoolName     string
-	Driver       string
-	Product      string
-	MIGProfile   string
-	DeviceCount  int64
-	TaintedCount int64
-	DeviceNames  []string
-	Unquantified bool
+	Name           string
+	NodeName       string
+	PoolName       string
+	Driver         string
+	Product        string
+	MIGProfile     string
+	DeviceCount    int64
+	TaintedCount   int64
+	DeviceNames    []string
+	Unquantified   bool
+	PoolIncomplete bool
 }
 
 // DRAInventory is the single-pass, winning-generation inventory parsed from a
@@ -228,10 +229,11 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			poolHasSharedCounters[pk] = true
 		}
 	}
+	incompletePool := map[poolKey]bool{}
 	for pk, expected := range expectedByPool {
 		if expected > 0 && countByPool[pk] < expected {
+			incompletePool[pk] = true
 			inv.Incomplete = true
-			break
 		}
 	}
 
@@ -268,14 +270,15 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		if len(gpuDevices) > 0 {
 			avail, tainted := countDRAAvailableAndTainted(gpuDevices)
 			inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
-				Name:         s.name,
-				NodeName:     s.nodeName,
-				PoolName:     s.poolName,
-				Driver:       s.driver,
-				Product:      extractDRAProduct(gpuDevices, s.driver),
-				DeviceCount:  avail,
-				TaintedCount: tainted,
-				DeviceNames:  extractDRADeviceNames(gpuDevices),
+				Name:           s.name,
+				NodeName:       s.nodeName,
+				PoolName:       s.poolName,
+				Driver:         s.driver,
+				Product:        extractDRAProduct(gpuDevices, s.driver),
+				DeviceCount:    avail,
+				TaintedCount:   tainted,
+				DeviceNames:    extractDRADeviceNames(gpuDevices),
+				PoolIncomplete: incompletePool[pk],
 			})
 			if s.nodeName != "" {
 				nodeSeen[s.nodeName] = struct{}{}
@@ -295,15 +298,16 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 					product = fmt.Sprintf("%s MIG %s", product, profile)
 				}
 				inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
-					Name:         s.name,
-					NodeName:     s.nodeName,
-					PoolName:     s.poolName,
-					Driver:       s.driver,
-					Product:      product,
-					MIGProfile:   profile,
-					DeviceCount:  avail,
-					TaintedCount: tainted,
-					DeviceNames:  extractDRADeviceNames(devs),
+					Name:           s.name,
+					NodeName:       s.nodeName,
+					PoolName:       s.poolName,
+					Driver:         s.driver,
+					Product:        product,
+					MIGProfile:     profile,
+					DeviceCount:    avail,
+					TaintedCount:   tainted,
+					DeviceNames:    extractDRADeviceNames(devs),
+					PoolIncomplete: incompletePool[pk],
 				})
 			}
 			if s.nodeName != "" {
@@ -317,15 +321,16 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				product = product + " (DRA MIG)"
 			}
 			inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
-				Name:         s.name,
-				NodeName:     s.nodeName,
-				PoolName:     s.poolName,
-				Driver:       s.driver,
-				Product:      product,
-				DeviceCount:  0,
-				TaintedCount: tainted,
-				DeviceNames:  extractDRADeviceNames(unquantifiedMIG),
-				Unquantified: true,
+				Name:           s.name,
+				NodeName:       s.nodeName,
+				PoolName:       s.poolName,
+				Driver:         s.driver,
+				Product:        product,
+				DeviceCount:    0,
+				TaintedCount:   tainted,
+				DeviceNames:    extractDRADeviceNames(unquantifiedMIG),
+				Unquantified:   true,
+				PoolIncomplete: incompletePool[pk],
 			})
 			if s.nodeName != "" {
 				nodeSeen[s.nodeName] = struct{}{}

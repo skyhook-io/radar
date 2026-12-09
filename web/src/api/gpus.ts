@@ -74,6 +74,7 @@ export interface AcceleratorClass {
   unavailableUnallocated?: number
   excessRequested?: CountFact
   notAllocatable?: number
+  poolIncomplete?: boolean
   attentionCount: number
 }
 
@@ -118,6 +119,7 @@ export interface GPUDeviceRow {
   unitLabel: string
   allocatable: CountFact
   notAllocatable?: number
+  poolIncomplete?: boolean
   requested: CountFact
   pods: CountFact
   nodeReady?: boolean
@@ -206,6 +208,7 @@ export interface GPUWorkspaceResponse {
 export interface GPUDevicesResponse {
   context: string
   generatedAt: string
+  discovered?: boolean
   items: GPUDeviceRow[]
   total: number
   limit: number
@@ -252,6 +255,7 @@ export interface GPUWorkloadRow {
 export interface GPUWorkloadsResponse {
   context: string
   generatedAt: string
+  discovered?: boolean
   items: GPUWorkloadRow[]
   total: number
   visibleTotal: number

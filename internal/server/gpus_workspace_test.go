@@ -2063,3 +2063,74 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 		t.Errorf("missing-node unsuffixed MIG Holders entry must match Workloads neutral unit, got %+v", orphanHolders)
 	}
 }
+
+func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T) {
+	// 1. TPU-only cluster (no GPU evidence): direct /api/gpus/devices and
+	// /api/gpus/workloads must report Discovered=false with empty items and
+	// consistent total=0, visibleTotal=0.
+	tpuNode := gpuTestNode("tpu-node-1", nil, map[string]string{"google.com/tpu": "4"}, true)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	tpuPod := gpuTestPod("ml", "tpu-job-0", "tpu-node-1", corev1.PodRunning, map[string]string{"google.com/tpu": "4"}, nil)
+	seedGPUsTestCluster(t, []runtime.Object{tpuNode, mlNS, tpuPod}, nil)
+
+	s := newTestServer(t)
+	devRec := httptest.NewRecorder()
+	s.handleGPUsDevices(devRec, httptest.NewRequest(http.MethodGet, "/api/gpus/devices", nil))
+	if devRec.Code != http.StatusOK {
+		t.Fatalf("tpu-only devices status = %d: %s", devRec.Code, devRec.Body.String())
+	}
+	var devResp GPUDevicesResponse
+	if err := json.Unmarshal(devRec.Body.Bytes(), &devResp); err != nil {
+		t.Fatalf("decode devices: %v", err)
+	}
+	if devResp.Discovered || devResp.Total != 0 || len(devResp.Items) != 0 {
+		t.Errorf("TPU-only cluster must report discovered=false and 0 devices, got %+v", devResp)
+	}
+
+	wlRec := httptest.NewRecorder()
+	s.handleGPUsWorkloads(wlRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
+	if wlRec.Code != http.StatusOK {
+		t.Fatalf("tpu-only workloads status = %d: %s", wlRec.Code, wlRec.Body.String())
+	}
+	var wlResp GPUWorkloadsResponse
+	if err := json.Unmarshal(wlRec.Body.Bytes(), &wlResp); err != nil {
+		t.Fatalf("decode workloads: %v", err)
+	}
+	if wlResp.Discovered || wlResp.Total != 0 || wlResp.VisibleTotal != 0 || len(wlResp.Items) != 0 {
+		t.Errorf("TPU-only cluster must report discovered=false and total=0/visibleTotal=0, got %+v", wlResp)
+	}
+
+	// 2. Unbound pending Pod with an unresolved DRA claim must mark
+	// WorkloadsInScope.LowerBound=true WITHOUT making fully readable bound
+	// Holders look partial (Holders.LowerBound must stay false).
+	gpuNode := gpuTestNode("gpu-1", map[string]string{
+		"nvidia.com/gpu.product":  "NVIDIA-H100-80GB",
+		"nvidia.com/gpu.count":    "8",
+		"nvidia.com/gpu.replicas": "1",
+	}, map[string]string{"nvidia.com/gpu": "8"}, true)
+	boundPod := gpuTestPod("ml", "trainer-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "4"}, nil)
+	pendingDRAPod := gpuTestPod("ml", "pending-dra-0", "", corev1.PodPending, nil, nil)
+	pendingDRAPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+		{Name: "gpu", ResourceClaimName: ptrString("unallocated-claim")},
+	}
+	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, boundPod, pendingDRAPod}, nil)
+
+	s2 := newTestServer(t)
+	wsRec := httptest.NewRecorder()
+	s2.handleGPUsWorkspace(wsRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
+	if wsRec.Code != http.StatusOK {
+		t.Fatalf("workspace status = %d: %s", wsRec.Code, wsRec.Body.String())
+	}
+	var wsResp GPUWorkspaceResponse
+	if err := json.Unmarshal(wsRec.Body.Bytes(), &wsResp); err != nil {
+		t.Fatalf("decode workspace: %v", err)
+	}
+	if wsResp.WorkloadsInScope == nil || !wsResp.WorkloadsInScope.LowerBound {
+		t.Errorf("pending unresolved DRA pod must keep WorkloadsInScope.LowerBound=true, got %+v", wsResp.WorkloadsInScope)
+	}
+	if wsResp.Holders == nil || wsResp.Holders.LowerBound {
+		t.Errorf("pending unresolved DRA pod must NOT make fully readable bound Holders lower-bound, got %+v", wsResp.Holders)
+	}
+}
+
+func ptrString(s string) *string { return &s }

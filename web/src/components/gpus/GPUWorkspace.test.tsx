@@ -1808,4 +1808,102 @@ describe('GPUView coverage-aware empty states', () => {
       host.remove()
     }
   })
+
+  it('handles uncached/syncing coverage on Devices and Workloads, keeps tabs on Overview error, and bounds >6 classes', () => {
+    // 1. GPUDevices with nodes: uncached must NOT say "No GPU devices detected".
+    const uncachedDevClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    uncachedDevClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      discovered: true,
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'uncached' }, pods: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const uncachedDevHtml = renderToStaticMarkup(
+      <QueryClientProvider client={uncachedDevClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(uncachedDevHtml).toContain('not cached by Radar')
+    expect(uncachedDevHtml).not.toContain('No GPU devices detected')
+
+    // 2. GPUWorkloads with pods: syncing must show Pod coverage notice and syncing empty text.
+    const syncingWlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    syncingWlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      discovered: true,
+      items: [],
+      total: 0,
+      visibleTotal: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      selectedNamespaces: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'syncing' } },
+    } satisfies GPUWorkloadsResponse)
+    const syncingWlHtml = renderToStaticMarkup(
+      <QueryClientProvider client={syncingWlClient}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads
+            namespaces={[]}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(syncingWlHtml).toContain('still loading')
+    expect(syncingWlHtml).not.toContain('No active GPU workloads match this filter')
+
+    // 3. GPUView keeps the section tab bar available while Overview is loading.
+    const pendingViewClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pendingViewHtml = renderToStaticMarkup(
+      <QueryClientProvider client={pendingViewClient}>
+        <MemoryRouter initialEntries={['/gpus']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(pendingViewHtml).toContain('aria-label="GPUs sections"')
+
+    // 4. GPUOverview bounds >6 classes behind Collapse disclosure and flags incomplete DRA pool.
+    const manyClasses = Array.from({ length: 8 }, (_, idx) => ({
+      ...sampleWorkspace.classes[0],
+      id: `gpu:nvidia:class-${idx}`,
+      product: `NVIDIA Class ${idx + 1}`,
+      poolIncomplete: idx === 0,
+    }))
+    const boundedOverviewHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{ ...sampleWorkspace, classes: manyClasses }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(boundedOverviewHtml).toContain('Pool publishing')
+    expect(boundedOverviewHtml).toContain('Show all 8 accelerator classes (2 more)')
+    expect(boundedOverviewHtml).toContain('aria-controls="gpu-classes-more"')
+  })
 })

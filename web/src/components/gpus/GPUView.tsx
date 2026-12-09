@@ -13,6 +13,7 @@ import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
+import { GPUUndiscoveredState } from './shared'
 
 const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
 
@@ -51,87 +52,24 @@ export function GPUView({
         </div>
       )
     }
-    if (workspaceQuery.isError) {
-      if (workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
-        return (
-          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-            <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
-          </div>
-        )
-      }
-      if (isOverview && !workspaceQuery.data) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Could not load GPUs workspace"
-            detail={
-              workspaceQuery.error instanceof Error
-                ? workspaceQuery.error.message
-                : 'Unexpected error while reading GPU inventory.'
-            }
-            action={
-              <button
-                type="button"
-                onClick={() => workspaceQuery.refetch()}
-                className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
-              >
-                Retry
-              </button>
-            }
-          />
-        )
-      }
-    }
-
-    if (isOverview && workspaceQuery.isPending && !workspaceQuery.data) {
+    if (workspaceQuery.isError && workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
       return (
-        <ScreenBody>
-          <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
-          <div className="space-y-3">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface"
-              />
-            ))}
-          </div>
-        </ScreenBody>
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
+        </div>
       )
     }
 
     const data = workspaceQuery.data
-    if (isOverview && (!data || !data.discovered)) {
-      const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
-      const syncing = coverageStates.some((s) => s === 'syncing')
-      const incomplete =
-        coverageStates.some(
-          (s) => s === 'denied' || s === 'partial' || s === 'uncached' || s === 'error',
-        ) ||
+    const overviewUndiscovered = isOverview && data !== undefined && !data.discovered
+    if (overviewUndiscovered) {
+      const unresolvedWaiting =
         data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
         data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'
-      if (syncing) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Loading GPU inventory"
-            detail="Cluster GPU caches are still syncing. GPU classes will appear automatically once inventory is ready."
-          />
-        )
-      }
-      if (incomplete) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Could not verify GPU inventory"
-            detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
-          />
-        )
-      }
       return (
-        <ScreenEmptyState
-          icon={Cpu}
-          title="No GPUs detected"
-          detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
+        <GPUUndiscoveredState
+          coverage={data?.coverage}
+          unresolvedDemand={unresolvedWaiting}
         />
       )
     }
@@ -200,6 +138,37 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
           />
+        ) : workspaceQuery.isError && !data ? (
+          <ScreenEmptyState
+            icon={Cpu}
+            title="Could not load GPUs workspace"
+            detail={
+              workspaceQuery.error instanceof Error
+                ? workspaceQuery.error.message
+                : 'Unexpected error while reading GPU inventory.'
+            }
+            action={
+              <button
+                type="button"
+                onClick={() => workspaceQuery.refetch()}
+                className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+              >
+                Retry
+              </button>
+            }
+          />
+        ) : workspaceQuery.isPending && !data ? (
+          <ScreenBody>
+            <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
+            <div className="space-y-3">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface"
+                />
+              ))}
+            </div>
+          </ScreenBody>
         ) : data ? (
           <GPUOverview
             data={data}

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu, Search, X } from 'lucide-react'
-import { Badge, RadarUpgradeNote, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
+import { Badge, RadarUpgradeNote, Tooltip, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
+import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
 import {
   BreakText,
   FilterChips,
@@ -16,7 +17,7 @@ import {
   Sub,
   type TableColumn,
 } from '../workspace/layout'
-import { DeviceHealthDot, SharingBadge, UnitQuantityCell } from './shared'
+import { DeviceHealthDot, GPUUndiscoveredState, SharingBadge, UnitQuantityCell } from './shared'
 
 const PAGE_SIZE = 50
 
@@ -65,19 +66,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const podsState = data?.coverage.pods?.state
   const nodesDenied = nodesState === 'denied'
   const slicesReadable = slicesState === 'full' || slicesState === 'partial'
+  const nodesIncomplete = Boolean(nodesState && INCOMPLETE_COVERAGE_STATES.has(nodesState))
+  const slicesIncomplete = Boolean(slicesState && INCOMPLETE_COVERAGE_STATES.has(slicesState))
+  const podsIncomplete = Boolean(podsState && INCOMPLETE_COVERAGE_STATES.has(podsState))
   const inventorySyncing =
     nodesState === 'syncing' ||
     slicesState === 'syncing' ||
     (nodesDenied && podsState === 'syncing')
   const inventoryIncomplete =
-    nodesState === 'denied' ||
-    nodesState === 'error' ||
-    nodesState === 'partial' ||
-    slicesState === 'denied' ||
-    slicesState === 'error' ||
-    slicesState === 'partial' ||
-    (nodesDenied &&
-      (podsState === 'denied' || podsState === 'error' || podsState === 'partial'))
+    nodesIncomplete || slicesIncomplete || (nodesDenied && podsIncomplete)
   const hasFilters = Boolean(classFilter || search)
 
   const activeClass = useMemo(
@@ -148,6 +145,10 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     )
   }
 
+  if (data && data.discovered === false) {
+    return <GPUUndiscoveredState coverage={data.coverage} />
+  }
+
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
@@ -203,6 +204,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
                   : `${row.notAllocatable} tainted`}
               </Badge>
             )}
+            {row.poolIncomplete && (
+              <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    Pool publishing
+                  </Badge>
+                </span>
+              </Tooltip>
+            )}
             {row.issues.length > 0 && (
               <Badge severity="warning" size="sm">
                 {row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}
@@ -236,17 +246,30 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
       <RefreshFailedNotice queries={[query]} />
 
-      {nodesDenied && (
+      {nodesDenied ? (
         <Notice>
           {slicesReadable
             ? "You can't list Nodes, so Node extended-resource supply is unknown. Showing readable DRA ResourceSlices and nodes your readable GPU Pods run on."
             : "You can't list Nodes, so supply is unknown. Showing nodes your readable GPU Pods run on from Pod placement."}
         </Notice>
+      ) : nodesIncomplete && data ? (
+        <Notice>
+          Node visibility is limited ({coverageLabel(data.coverage.nodes)}); some GPU devices may
+          not appear.
+        </Notice>
+      ) : null}
+
+      {slicesIncomplete && data && (
+        <Notice>
+          DRA ResourceSlice visibility is limited ({coverageLabel(data.coverage.resourceSlices)});
+          some DRA devices may not appear.
+        </Notice>
       )}
 
-      {inventorySyncing && grouped.length > 0 && (
+      {nodesDenied && podsIncomplete && data && (
         <Notice>
-          GPU device inventory is still syncing — some Nodes or DRA ResourceSlices may not appear yet.
+          Pod visibility is limited ({coverageLabel(data.coverage.pods)}); nodes inferred from
+          unread GPU Pods may not appear.
         </Notice>
       )}
 

@@ -603,14 +603,11 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 		if gpuClass == nil || migClass == nil {
 			t.Fatalf("expected both DRA whole-GPU and DRA MIG classes, got %+v", model.Classes)
 		}
-		if gpuClass.Allocatable.Value == nil || *gpuClass.Allocatable.Value != 1 {
-			t.Fatalf("expected stale gen1 skipped and non-gpu type excluded leaving 1 whole GPU device, got %+v", gpuClass.Allocatable)
+		if gpuClass.Allocatable.Certainty != CertaintyUnknown || gpuClass.Allocatable.Value != nil || !gpuClass.PoolIncomplete {
+			t.Fatalf("incomplete-only DRA pool (1 of 2 slices observed) must exclude devices from Allocatable (unknown) and flag PoolIncomplete=true, got %+v", gpuClass)
 		}
-		if gpuClass.Allocatable.Certainty != CertaintyLowerBound {
-			t.Errorf("incomplete pool (1 of 2 slices observed) should be lower_bound, got %q", gpuClass.Allocatable.Certainty)
-		}
-		if migClass.Allocatable.Certainty != CertaintyUnknown || migClass.Allocatable.Value != nil {
-			t.Errorf("DRA MIG class must stay unquantified (unknown allocatable), got %+v", migClass.Allocatable)
+		if migClass.Allocatable.Certainty != CertaintyUnknown || migClass.Allocatable.Value != nil || !migClass.PoolIncomplete {
+			t.Errorf("DRA MIG class from incomplete pool must stay unknown allocatable with PoolIncomplete=true, got %+v", migClass)
 		}
 		if model.PhysicalInventory.Total.Certainty != CertaintyUnknown || model.PhysicalInventory.Total.Value != nil {
 			t.Errorf("DRA-only node must report unknown physical inventory (never exact 0), got %+v", model.PhysicalInventory)
@@ -621,6 +618,55 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 		devIDs := map[string]bool{model.Devices[0].ID: true, model.Devices[1].ID: true}
 		if !devIDs["dra/slice-gen2-a"] || !devIDs["dra-mig/slice-gen2-a"] {
 			t.Errorf("expected unique dra/<sliceName> and dra-mig/<sliceName> device rows, got %+v", model.Devices)
+		}
+		for _, dev := range model.Devices {
+			if dev.Allocatable.Certainty != CertaintyUnknown || dev.Allocatable.Value != nil || !dev.PoolIncomplete {
+				t.Errorf("incomplete-pool DRA DeviceRow must keep Allocatable=unknown and PoolIncomplete=true, got %+v", dev)
+			}
+		}
+
+		// Adding a second complete pool for the same class must count ONLY the
+		// complete pool's devices in Allocatable (as lower_bound while the other
+		// pool publishes) and keep each DeviceRow's pool completeness accurate.
+		completePeer := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "slice-node2-complete"},
+				"spec": map[string]any{
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "dra-node-2",
+					"pool":     map[string]any{"name": "dra-node-2", "generation": int64(1), "resourceSliceCount": int64(1)},
+					"devices": []any{
+						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+						map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+					},
+				},
+			},
+		}
+		mixedModel := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{stale, latest, completePeer},
+			ResourceSlicesState: SourceFull,
+		})
+		var mixedGPUClass *AcceleratorClass
+		for i := range mixedModel.Classes {
+			if mixedModel.Classes[i].Unit == UnitDRADevice {
+				mixedGPUClass = &mixedModel.Classes[i]
+			}
+		}
+		if mixedGPUClass == nil ||
+			mixedGPUClass.Allocatable.Certainty != CertaintyLowerBound ||
+			mixedGPUClass.Allocatable.Value == nil || *mixedGPUClass.Allocatable.Value != 2 ||
+			!mixedGPUClass.PoolIncomplete {
+			t.Fatalf("mixed complete+incomplete DRA pools must count only complete pool (lower_bound 2) with PoolIncomplete=true, got %+v", mixedGPUClass)
+		}
+		for _, dev := range mixedModel.Devices {
+			if dev.ID == "dra/slice-node2-complete" && (dev.PoolIncomplete || dev.Allocatable.Certainty != CertaintyExact || dev.Allocatable.Value == nil || *dev.Allocatable.Value != 2) {
+				t.Errorf("complete DRA pool DeviceRow must report exact 2 allocatable, got %+v", dev)
+			}
+			if dev.ID == "dra/slice-gen2-a" && (!dev.PoolIncomplete || dev.Allocatable.Certainty != CertaintyUnknown) {
+				t.Errorf("incomplete DRA pool DeviceRow must remain unknown allocatable, got %+v", dev)
+			}
 		}
 	})
 }
@@ -2132,13 +2178,11 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			},
 		})
 		if clusterOwnerModel.WorkloadAttentionCount != 1 ||
-			clusterOwnerModel.WorkloadAttentionByNS["ml"] != 1 ||
-			clusterOwnerModel.WorkloadAttentionByNS["research"] != 1 ||
 			len(clusterOwnerModel.WorkloadAttentionKeysByNS["ml"]) != 1 ||
 			len(clusterOwnerModel.WorkloadAttentionKeysByNS["research"]) != 1 ||
 			clusterOwnerModel.WorkloadAttentionKeysByNS["ml"][0] != clusterOwnerModel.WorkloadAttentionKeysByNS["research"][0] {
-			t.Errorf("cluster-scoped owner promoted from namespaced Pods must count in both source namespaces with identical dedup key, got count=%d byNS=%+v keysByNS=%+v",
-				clusterOwnerModel.WorkloadAttentionCount, clusterOwnerModel.WorkloadAttentionByNS, clusterOwnerModel.WorkloadAttentionKeysByNS)
+			t.Errorf("cluster-scoped owner promoted from namespaced Pods must count in both source namespaces with identical dedup key, got count=%d keysByNS=%+v",
+				clusterOwnerModel.WorkloadAttentionCount, clusterOwnerModel.WorkloadAttentionKeysByNS)
 		}
 	})
 }

@@ -142,6 +142,7 @@ type GPUWorkspaceResponse struct {
 type GPUDevicesResponse struct {
 	Context      string                              `json:"context"`
 	GeneratedAt  time.Time                           `json:"generatedAt"`
+	Discovered   bool                                `json:"discovered"`
 	Items        []accelerators.DeviceRow            `json:"items"`
 	Total        int                                 `json:"total"`
 	Limit        int                                 `json:"limit"`
@@ -206,6 +207,7 @@ type GPUWorkloadRow struct {
 type GPUWorkloadsResponse struct {
 	Context            string                              `json:"context"`
 	GeneratedAt        time.Time                           `json:"generatedAt"`
+	Discovered         bool                                `json:"discovered"`
 	Items              []GPUWorkloadRow                    `json:"items"`
 	Total              int                                 `json:"total"`
 	VisibleTotal       int                                 `json:"visibleTotal"`
@@ -842,9 +844,12 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		claimsCompleteForScope := scopedSourceComplete(snap.resourceClaimsState, snap.coverage["resourceClaims"], selectedNamespaces, true)
 		unresolvedDRA := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces)
 		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope || unresolvedDRA
+		// Bound holders only count scheduled (bound) Pods, so unbound pending
+		// DRA Pods never make a fully readable bound-holders ranking partial.
+		holdersLowerBound := !podsCompleteForScope || !claimsCompleteForScope
 		scopeAttention := snap.model.WorkloadAttentionCount
 		if len(selectedNamespaces) == 1 {
-			scopeAttention = snap.model.WorkloadAttentionByNS[selectedNamespaces[0]]
+			scopeAttention = len(snap.model.WorkloadAttentionKeysByNS[selectedNamespaces[0]])
 		} else if len(selectedNamespaces) > 1 {
 			seen := make(map[string]struct{})
 			for _, ns := range selectedNamespaces {
@@ -860,7 +865,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 			LowerBound:         scopeLowerBound,
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		}
-		holders = computeGPUOverviewHolders(snap, snap.resolvedRoots, selectedNamespaces, scopeLowerBound)
+		holders = computeGPUOverviewHolders(snap, snap.resolvedRoots, selectedNamespaces, holdersLowerBound)
 	}
 
 	nodesReadable := snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial
@@ -926,6 +931,26 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
+	if !snap.model.Discovered {
+		if !snap.stillCurrent(r.Context()) {
+			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+			return
+		}
+		s.writeJSON(w, GPUDevicesResponse{
+			Context:     snap.clusterContext,
+			GeneratedAt: time.Now().UTC(),
+			Discovered:  false,
+			Items:       []accelerators.DeviceRow{},
+			Total:       0,
+			Limit:       limit,
+			Offset:      offset,
+			HasMore:     false,
+			Classes:     []accelerators.AcceleratorClass{},
+			Coverage:    snap.coverage,
+		})
+		return
+	}
+
 	filtered := make([]accelerators.DeviceRow, 0, len(snap.model.Devices))
 	for _, dev := range snap.model.Devices {
 		if classFilter != "" && dev.ClassID != classFilter {
@@ -953,6 +978,7 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, GPUDevicesResponse{
 		Context:      snap.clusterContext,
 		GeneratedAt:  time.Now().UTC(),
+		Discovered:   true,
 		Items:        page,
 		Total:        total,
 		Limit:        limit,
@@ -992,6 +1018,30 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
+	if !snap.model.Discovered {
+		if !snap.stillCurrent(r.Context()) {
+			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+			return
+		}
+		s.writeJSON(w, GPUWorkloadsResponse{
+			Context:            snap.clusterContext,
+			GeneratedAt:        time.Now().UTC(),
+			Discovered:         false,
+			Items:              []GPUWorkloadRow{},
+			Total:              0,
+			VisibleTotal:       0,
+			Limit:              limit,
+			Offset:             offset,
+			HasMore:            false,
+			Classes:            []accelerators.AcceleratorClass{},
+			SelectedNamespaces: nonNilStrings(selectedNamespaces),
+			ForcedNamespace:    snap.forcedNamespace,
+			UnresolvedDemand:   hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces),
+			Coverage:           snap.coverage,
+		})
+		return
+	}
+
 	classResourceKey := ""
 	if classFilter != "" {
 		for _, c := range snap.model.Classes {
@@ -1027,6 +1077,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, GPUWorkloadsResponse{
 		Context:            snap.clusterContext,
 		GeneratedAt:        time.Now().UTC(),
+		Discovered:         true,
 		Items:              page,
 		Total:              total,
 		VisibleTotal:       visibleTotal,

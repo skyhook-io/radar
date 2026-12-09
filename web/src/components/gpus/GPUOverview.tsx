@@ -286,18 +286,14 @@ function ClassAllocationRow({
       : 0
   const excessLowerBound =
     excessAboveAllocatable > 0 && row.excessRequested?.certainty !== 'exact'
-  const displayUnitLabel =
+  const unitLabelFor = (n: number | null | undefined) =>
     row.unit === 'gpu' && row.sharing !== 'exclusive'
-      ? alloc === 1
+      ? n === 1
         ? 'GPU unit'
         : 'GPU units'
       : row.unitLabel
-  const notAllocUnitLabel =
-    row.unit === 'gpu' && row.sharing !== 'exclusive'
-      ? row.notAllocatable === 1
-        ? 'GPU unit'
-        : 'GPU units'
-      : row.unitLabel
+  const displayUnitLabel = unitLabelFor(alloc)
+  const notAllocUnitLabel = unitLabelFor(row.notAllocatable)
 
   const reqDisplay =
     req === null
@@ -341,6 +337,7 @@ function ClassAllocationRow({
     excessAboveAllocatable > 0 ||
     (row.unavailableUnallocated !== undefined && row.unavailableUnallocated > 0) ||
     (row.notAllocatable !== undefined && row.notAllocatable > 0) ||
+    Boolean(row.poolIncomplete) ||
     row.attentionCount > 0
 
   return (
@@ -525,6 +522,16 @@ function ClassAllocationRow({
             )
           ) : null}
 
+          {row.poolIncomplete ? (
+            <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation from that pool until all ResourceSlices in the pool publish.">
+              <span>
+                <Badge tone="note" size="sm">
+                  Pool publishing
+                </Badge>
+              </span>
+            </Tooltip>
+          ) : null}
+
           {row.attentionCount > 0 ? (
             attentionLowerBound ? (
               <Tooltip content="At least this many GPU issues observed for this class; cluster visibility is partial.">
@@ -630,6 +637,7 @@ export function GPUOverview({
   inspected,
 }: GPUOverviewProps) {
   const [holderView, setHolderView] = useState<HolderView>('workload')
+  const [classesExpanded, setClassesExpanded] = useState(false)
   const [attentionExpanded, setAttentionExpanded] = useState(false)
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
@@ -1228,45 +1236,82 @@ export function GPUOverview({
           </div>
 
           <div className="divide-y divide-theme-border-subtle/50 px-2 py-1.5">
-            {primaryGpuClasses.map((row) => (
-              <ClassAllocationRow
-                key={row.id}
-                row={row}
-                tone="whole"
-                nodesDenied={nodesDenied}
-                podsPartialOrDenied={podsIncomplete}
-                podsCoverageText={podsCoverageText}
-                attentionLowerBound={data.attentionLowerBound}
-                onClick={() => openClassRow(row)}
-              />
-            ))}
-
-            {ownUnitClasses.length > 0 && (
-              <div className={primaryGpuClasses.length > 0 ? 'pt-2 pb-1' : 'py-1'}>
-                {primaryGpuClasses.length > 0 && primarySummary.allocatable !== null && (
-                  <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-                    <span>Separate units · excluded from headline</span>
-                    <Tooltip content="MIG slices, shared virtual GPUs, DRA devices, unconfirmed-sharing classes alongside exclusive GPUs, and non-GPU accelerators (Neuron, TPU, Gaudi) stay in their own units and never feed whole-GPU totals.">
-                      <span className="inline-flex cursor-help items-center">
-                        <Info className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  </div>
-                )}
-                {ownUnitClasses.map((row) => (
-                  <ClassAllocationRow
-                    key={row.id}
-                    row={row}
-                    tone="other"
-                    nodesDenied={nodesDenied}
-                    podsPartialOrDenied={podsIncomplete}
-                    podsCoverageText={podsCoverageText}
-                    attentionLowerBound={data.attentionLowerBound}
-                    onClick={() => openClassRow(row)}
-                  />
-                ))}
-              </div>
-            )}
+            {(() => {
+              const CLASS_PREVIEW_LIMIT = 6
+              const totalClassCount = primaryGpuClasses.length + ownUnitClasses.length
+              const canExpandClasses = totalClassCount > CLASS_PREVIEW_LIMIT
+              const previewPrimary = primaryGpuClasses.slice(0, CLASS_PREVIEW_LIMIT)
+              const extraPrimary = primaryGpuClasses.slice(CLASS_PREVIEW_LIMIT)
+              const remainingSlots = Math.max(0, CLASS_PREVIEW_LIMIT - previewPrimary.length)
+              const previewOwn = ownUnitClasses.slice(0, remainingSlots)
+              const extraOwn = ownUnitClasses.slice(remainingSlots)
+              const showSeparateHeader =
+                primaryGpuClasses.length > 0 && primarySummary.allocatable !== null
+              const separateHeader = (
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+                  <span>Separate units · excluded from headline</span>
+                  <Tooltip content="MIG slices, shared virtual GPUs, DRA devices, unconfirmed-sharing classes alongside exclusive GPUs, and non-GPU accelerators (Neuron, TPU, Gaudi) stay in their own units and never feed whole-GPU totals.">
+                    <span className="inline-flex cursor-help items-center">
+                      <Info className="h-3 w-3" />
+                    </span>
+                  </Tooltip>
+                </div>
+              )
+              const renderClassRow = (row: AcceleratorClass, tone: 'whole' | 'other') => (
+                <ClassAllocationRow
+                  key={row.id}
+                  row={row}
+                  tone={tone}
+                  nodesDenied={nodesDenied}
+                  podsPartialOrDenied={podsIncomplete}
+                  podsCoverageText={podsCoverageText}
+                  attentionLowerBound={data.attentionLowerBound}
+                  onClick={() => openClassRow(row)}
+                />
+              )
+              return (
+                <>
+                  {previewPrimary.map((row) => renderClassRow(row, 'whole'))}
+                  {previewOwn.length > 0 && (
+                    <div className={previewPrimary.length > 0 ? 'pt-2 pb-1' : 'py-1'}>
+                      {showSeparateHeader && separateHeader}
+                      {previewOwn.map((row) => renderClassRow(row, 'other'))}
+                    </div>
+                  )}
+                  {canExpandClasses && (
+                    <div className="pt-1">
+                      <div className="px-2.5 py-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={classesExpanded}
+                          aria-controls="gpu-classes-more"
+                          onClick={() => setClassesExpanded((v) => !v)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+                        >
+                          <CollapseChevron open={classesExpanded} className="h-3.5 w-3.5" />
+                          <span>
+                            {classesExpanded
+                              ? `Show top ${CLASS_PREVIEW_LIMIT}`
+                              : `Show all ${totalClassCount} accelerator classes (${totalClassCount - CLASS_PREVIEW_LIMIT} more)`}
+                          </span>
+                        </button>
+                      </div>
+                      <Collapse open={classesExpanded} id="gpu-classes-more">
+                        <div className="divide-y divide-theme-border-subtle/50">
+                          {extraPrimary.map((row) => renderClassRow(row, 'whole'))}
+                          {extraOwn.length > 0 && (
+                            <div className={previewOwn.length === 0 && primaryGpuClasses.length > 0 ? 'pt-2 pb-1' : ''}>
+                              {previewOwn.length === 0 && showSeparateHeader && separateHeader}
+                              {extraOwn.map((row) => renderClassRow(row, 'other'))}
+                            </div>
+                          )}
+                        </div>
+                      </Collapse>
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary">

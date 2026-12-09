@@ -1,3 +1,4 @@
+import { Cpu } from 'lucide-react'
 import {
   Badge,
   CertaintyGlyph,
@@ -12,6 +13,8 @@ import type {
   CountFact,
   PhysicalGPUInventory,
 } from '../../api/gpus'
+import { INCOMPLETE_COVERAGE_STATES, type WorkspaceKindCoverage } from '../workspace/coverage'
+import { ScreenEmptyState } from '../workspace/layout'
 
 export function issueSeverityToTone(severity: AttentionSeverity): StatusTone {
   return severity === 'critical' ? 'unhealthy' : 'degraded'
@@ -255,5 +258,43 @@ export function DeviceHealthDot({
       <StatusDot tone="unknown" size="sm" />
       <span>Unknown</span>
     </span>
+  )
+}
+
+export function GPUUndiscoveredState({
+  coverage,
+  unresolvedDemand = false,
+}: {
+  coverage?: Record<string, WorkspaceKindCoverage>
+  unresolvedDemand?: boolean
+}) {
+  const coverageStates = Object.values(coverage ?? {}).map((c) => c?.state)
+  const syncing = coverageStates.some((s) => s === 'syncing')
+  const incomplete =
+    unresolvedDemand || coverageStates.some((s) => Boolean(s && INCOMPLETE_COVERAGE_STATES.has(s)))
+  if (syncing) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Loading GPU inventory"
+        detail="Cluster GPU caches are still syncing. GPU classes will appear automatically once inventory is ready."
+      />
+    )
+  }
+  if (incomplete) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not verify GPU inventory"
+        detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
+      />
+    )
+  }
+  return (
+    <ScreenEmptyState
+      icon={Cpu}
+      title="No GPUs detected"
+      detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
+    />
   )
 }

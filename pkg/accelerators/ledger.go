@@ -68,6 +68,7 @@ type AcceleratorClass struct {
 	UnavailableUnallocated int64       `json:"unavailableUnallocated,omitempty"`
 	ExcessRequested        *CountFact  `json:"excessRequested,omitempty"`
 	NotAllocatable         int64       `json:"notAllocatable,omitempty"`
+	PoolIncomplete         bool        `json:"poolIncomplete,omitempty"`
 	AttentionCount         int         `json:"attentionCount"`
 }
 
@@ -147,6 +148,7 @@ type DeviceRow struct {
 	UnitLabel      string          `json:"unitLabel"` // plural display noun for Unit
 	Allocatable    CountFact       `json:"allocatable"`
 	NotAllocatable int64           `json:"notAllocatable,omitempty"`
+	PoolIncomplete bool            `json:"poolIncomplete,omitempty"`
 	Requested      CountFact       `json:"requested"`
 	Pods           CountFact       `json:"pods"`
 	NodeReady      *bool           `json:"nodeReady,omitempty"`
@@ -198,14 +200,10 @@ type WorkspaceModel struct {
 	AttentionLowerBound    bool
 	DeviceAttentionCount   int
 	WorkloadAttentionCount int
-	// WorkloadAttentionByNS counts folded workload attention items per namespace
-	// (including items whose displayed owner is cluster-scoped, attributed via
-	// their source Pod namespaces) so namespace-scoped tab badges match the
-	// filtered Workloads destination.
-	WorkloadAttentionByNS map[string]int
 	// WorkloadAttentionKeysByNS maps each namespace to the distinct folded
-	// workload attention keys touching that namespace so multi-namespace
-	// selections can deduplicate cross-namespace cluster-scoped owners.
+	// workload attention keys touching that namespace (including items whose
+	// displayed owner is cluster-scoped, attributed via their source Pod
+	// namespaces) so both single- and multi-namespace tab badges stay exact.
 	WorkloadAttentionKeysByNS map[string][]string
 	Waiting                   WaitingSummary
 	// NodeClassByKey maps (nodeName + "\x00" + resourceKey) -> classID from
@@ -347,7 +345,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		Classes:                    []AcceleratorClass{},
 		Devices:                    []DeviceRow{},
 		Attention:                  []AttentionItem{},
-		WorkloadAttentionByNS:      map[string]int{},
 		WorkloadAttentionKeysByNS:  map[string][]string{},
 		NodeClassByKey:             map[string]string{},
 		ClaimClassesByKey:          map[string][]string{},
@@ -375,7 +372,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		unavailableUnallocatedTotal int64
 		excessRequestedTotal        int64
 		notAllocTotal               int64
-		draIncomplete               bool
+		hasCompletePool             bool
+		hasIncompletePool           bool
 		unquantified                bool
 		hasObservedNode             bool
 		hasMissingNode              bool
@@ -560,15 +558,23 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			classesByID[cid] = agg
 		}
-		agg.draIncomplete = agg.draIncomplete || draIncomplete
 		agg.unquantified = agg.unquantified || unquantified
 		if info.NodeName != "" {
 			agg.nodeNames[info.NodeName] = struct{}{}
 		} else {
 			agg.hasPoolScopedSlice = true
 		}
-		if !unquantified {
-			agg.allocTotal += info.DeviceCount
+		if info.PoolIncomplete {
+			// Kubernetes DRA withholds allocation from an incomplete pool
+			// generation until every slice in the pool publishes. Retain the
+			// class and DeviceRow as advertised inventory, but exclude its
+			// devices from allocatable supply totals.
+			agg.hasIncompletePool = true
+		} else {
+			agg.hasCompletePool = true
+			if !unquantified {
+				agg.allocTotal += info.DeviceCount
+			}
 		}
 		agg.notAllocTotal += info.TaintedCount
 		if !in.SkipDevices {
@@ -1141,11 +1147,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			model.WorkloadAttentionCount++
 			if meta != nil && len(meta.sourceNamespaces) > 0 {
 				for ns := range meta.sourceNamespaces {
-					model.WorkloadAttentionByNS[ns]++
 					model.WorkloadAttentionKeysByNS[ns] = append(model.WorkloadAttentionKeysByNS[ns], key)
 				}
 			} else if iss.Namespace != "" {
-				model.WorkloadAttentionByNS[iss.Namespace]++
 				model.WorkloadAttentionKeysByNS[iss.Namespace] = append(model.WorkloadAttentionKeysByNS[iss.Namespace], key)
 			}
 		}
@@ -1275,7 +1279,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		c := agg.class
 		nCount := int64(len(agg.nodeNames))
 		if c.Sharing == SharingDRA {
-			dc := draCertainty(agg.draIncomplete)
+			dc := draCertainty(agg.hasIncompletePool)
+			c.PoolIncomplete = agg.hasIncompletePool
 			if dc == CertaintyUnknown {
 				c.Nodes = UnknownCount()
 				c.Allocatable = UnknownCount()
@@ -1292,7 +1297,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				} else {
 					c.Nodes = UnknownCount()
 				}
-				if agg.unquantified {
+				if agg.unquantified || (agg.hasIncompletePool && !agg.hasCompletePool) {
 					c.Allocatable = UnknownCount()
 				} else {
 					alloc := agg.allocTotal
@@ -1510,6 +1515,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				issues = []AttentionItem{}
 			}
 			alloc := ExactCount(rec.entry.Allocatable)
+			if rec.info.PoolIncomplete {
+				// Incomplete DRA pool publication: Kubernetes withholds
+				// allocation until every slice in the pool is published.
+				alloc = UnknownCount()
+			}
 			unitLabel := UnitPlural(rec.entry.Unit)
 			rowID := fmt.Sprintf("dra/%s", rec.info.Name)
 			if rec.entry.Unit == UnitMIGSlice {
@@ -1539,6 +1549,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				UnitLabel:      unitLabel,
 				Allocatable:    alloc,
 				NotAllocatable: rec.info.TaintedCount,
+				PoolIncomplete: rec.info.PoolIncomplete,
 				Requested:      UnknownCount(),
 				Pods:           UnknownCount(),
 				NodeReady:      ready,
@@ -1650,6 +1661,9 @@ func deviceProblemRank(d DeviceRow) int {
 	}
 	if d.Sharing == SharingDRA && d.NotAllocatable > 0 {
 		return 18
+	}
+	if d.PoolIncomplete {
+		return 19
 	}
 	if d.Unschedulable != nil && *d.Unschedulable {
 		return 20

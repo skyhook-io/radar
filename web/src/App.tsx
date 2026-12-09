@@ -751,10 +751,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // for the synchronous reconciliation burst after a Pop, then auto-clear (see
   // the arming effect) so later user-driven writes are never affected.
   const skipUrlWriteAfterPopRef = useRef(false)
-  // Tracks the last searchParams string observed by the URL->state sync effect
-  // so a cross-view navigation carrying new query params (e.g. /gpus -> /issues?namespaces=...)
-  // lets URL->state sync adopt the destination before the state->URL writer runs.
-  const lastSyncedSearchRef = useRef(searchParams.toString())
+  // Tracks the last `?namespaces=` key observed by the URL->state sync effect
+  // (or written by state->URL) so a cross-view navigation carrying a new
+  // `namespaces` param lets URL->state sync adopt it before state->URL runs,
+  // without dropping a user picker change when an unrelated query param changes.
+  const lastSyncedUrlNamespacesRef = useRef(namespacesFromSearch(searchParams).join(','))
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1758,9 +1759,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
+    const urlNamespacesKey = namespacesFromSearch(searchParams).join(',')
     if (
-      searchParams.toString() !== lastSyncedSearchRef.current &&
-      namespacesFromSearch(searchParams).join(',') !== namespacesKey
+      urlNamespacesKey !== lastSyncedUrlNamespacesRef.current &&
+      urlNamespacesKey !== namespacesKey
     ) return
     if (skipUrlWriteAfterPopRef.current) return
     const currentSearch = memoryRouter ? locationRef.current.search : window.location.search
@@ -1775,6 +1777,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         nextSearch: params.toString(),
         mainView,
       })
+      lastSyncedUrlNamespacesRef.current = namespacesKey
       setSearchParams(params, { replace: true })
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reads window.location.search, not searchParams
@@ -1786,8 +1789,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
-    lastSyncedSearchRef.current = searchParams.toString()
     const urlNamespaces = namespacesFromSearch(searchParams)
+    lastSyncedUrlNamespacesRef.current = urlNamespaces.join(',')
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
       urlNamespaces,

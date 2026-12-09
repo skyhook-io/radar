@@ -1,0 +1,238 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient } from '@tanstack/react-query'
+import { describe, expect, it, vi } from 'vitest'
+import { RadarApp } from './RadarApp'
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+function makeNamespaceSyncHarness(contextName: string) {
+  let actives: string[] = []
+  const namespacePosts: string[][] = []
+  const pendingResolvers: Array<{ namespaces: string[]; resolve: () => void }> = []
+  let holdNextPost = false
+
+  const scopeResponse = (overrideActives?: string[]) => {
+    const current = overrideActives ?? actives
+    return {
+      actives: current,
+      accessibleNamespaces: ['default', 'ml', 'payments'],
+      deniedNamespaces: [],
+      authoritative: true,
+      mode: current.length > 0 ? 'namespace' : 'cluster-wide',
+      cacheScoped: false,
+      namespaceRescope: false,
+      canClearNamespace: true,
+      context: contextName,
+      accessChecked: true,
+      kubeconfigNamespace: '',
+    }
+  }
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/capabilities')) {
+      return Response.json({ exec: false, logs: false, portForward: false, features: {} })
+    }
+    if (url.includes('/api/health')) {
+      return Response.json({ status: 'ok', connected: true, context: contextName })
+    }
+    if (url.includes('/api/connection')) {
+      return Response.json({ state: 'connected', context: contextName })
+    }
+    if (url.includes('/api/contexts')) {
+      return Response.json([{ name: contextName, isCurrent: true }])
+    }
+    if (url.includes('/api/api-resources')) {
+      return Response.json([])
+    }
+    if (url.includes('/api/cluster/namespace')) {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { namespaces?: string[] }
+        const requested = body.namespaces ?? []
+        namespacePosts.push(requested)
+        if (holdNextPost) {
+          holdNextPost = false
+          await new Promise<void>((resolve) => {
+            pendingResolvers.push({ namespaces: requested, resolve })
+          })
+          return Response.json(scopeResponse(requested))
+        }
+        actives = requested
+        return Response.json(scopeResponse())
+      }
+      return Response.json(scopeResponse())
+    }
+    if (url.includes('/api/namespaces')) {
+      return Response.json([{ name: 'default' }, { name: 'ml' }, { name: 'payments' }])
+    }
+    if (url.includes('/api/dashboard')) {
+      return Response.json({ cluster: { name: contextName }, resourceCounts: {} })
+    }
+    if (url.includes('/api/issues')) {
+      return Response.json({ issues: [], summary: { total: 0 } })
+    }
+    return Response.json({})
+  })
+
+  return {
+    fetchMock,
+    namespacePosts,
+    holdNextPost: () => {
+      holdNextPost = true
+    },
+    resolvePending: (index = 0) => {
+      pendingResolvers[index]?.resolve()
+    },
+  }
+}
+
+async function flush(ticks = 6) {
+  for (let i = 0; i < ticks; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 12))
+    })
+  }
+}
+
+describe('RadarApp non-GPU namespace URL synchronization', () => {
+  it('syncs Pop navigation across non-GPU views and settles URL + scope without reverting', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const harness = makeNamespaceSyncHarness('ns-sync-pop')
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', harness.fetchMock)
+
+    window.history.replaceState({}, '', '/resources')
+    try {
+      await act(async () => {
+        root.render(<RadarApp router="browser" queryClient={client} />)
+      })
+      await flush()
+
+      // Navigate forward via history pushState + popstate simulating a bookmark/link to ?namespaces=ml,
+      // then navigate Back and verify state and server scope both return cleanly to all namespaces.
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=ml')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush()
+      expect(window.location.search).toContain('namespaces=ml')
+      expect(harness.namespacePosts).toContainEqual(['ml'])
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['ml'])
+
+      await act(async () => {
+        window.history.back()
+      })
+      await flush()
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
+      expect(harness.namespacePosts).toContainEqual([])
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual([])
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the latest selection when two rapid namespace switches resolve out of order', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const harness = makeNamespaceSyncHarness('ns-sync-rapid')
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', harness.fetchMock)
+
+    window.history.replaceState({}, '', '/resources')
+    try {
+      await act(async () => {
+        root.render(<RadarApp router="browser" queryClient={client} />)
+      })
+      await flush()
+
+      // First switch (`ml`) stalls in-flight while a second switch (`payments`) completes immediately.
+      harness.holdNextPost()
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=ml')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(3)
+
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=payments')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(4)
+      expect(harness.namespacePosts).toEqual([['ml'], ['payments']])
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['payments'])
+
+      // Stale first POST resolves late; newer selection (`payments`) must survive untouched.
+      await act(async () => {
+        harness.resolvePending(0)
+      })
+      await flush(4)
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('payments')
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['payments'])
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves host query params under MemoryRouter without reading window.location.search', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const harness = makeNamespaceSyncHarness('ns-sync-memory')
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', harness.fetchMock)
+
+    // Set an unrelated host window URL to verify MemoryRouter never reads window.location.search.
+    window.history.replaceState({}, '', '/host-embed?host-only=1&namespaces=wrong')
+    try {
+      await act(async () => {
+        root.render(
+          <RadarApp
+            router="memory"
+            initialPath="/issues?ai-run=xyz&namespaces=ml"
+            navSlots={{ embedded: true }}
+            queryClient={client}
+          />,
+        )
+      })
+      await flush()
+
+      expect(harness.namespacePosts).toContainEqual(['ml'])
+      expect(harness.namespacePosts).not.toContainEqual(['wrong'])
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['ml'])
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
+})
