@@ -186,8 +186,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       width: '22%',
       cell: (row) => {
         const draTainted = row.sharing === 'dra' && (row.notAllocatable ?? 0) > 0
-        const draDynamicMIG =
-          row.sharing === 'dra' && row.unit === 'mig_slice' && row.allocatable.certainty === 'unknown'
+        const reducedCapacity = row.sharing !== 'dra' && (row.notAllocatable ?? 0) > 0
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <DeviceHealthDot
@@ -199,10 +198,19 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             />
             {draTainted && (
               <Badge severity="warning" size="sm">
-                {draDynamicMIG
+                {row.unquantified
                   ? `${row.notAllocatable} tainted ${row.notAllocatable === 1 ? 'placement' : 'placements'}`
                   : `${row.notAllocatable} tainted`}
               </Badge>
+            )}
+            {reducedCapacity && (
+              <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a Node readiness failure.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    {row.notAllocatable} not allocatable
+                  </Badge>
+                </span>
+              </Tooltip>
             )}
             {row.poolIncomplete && (
               <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.">

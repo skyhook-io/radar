@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -57,11 +58,12 @@ type GPUWorkspaceSidebarResponse struct {
 }
 
 // GPUPrometheusStatus carries the coarse Prometheus backend connectivity check
-// surfaced on /gpus Overview (reusing Radar's shared AvailabilityStatus enum,
-// distinct from curated /api/prometheus/gpu/* DCGM telemetry status).
+// surfaced on /gpus Overview ("connected", "configured_failed", "absent", or
+// "unknown" when discovery is still in progress or timed out). Distinct from
+// curated /api/prometheus/gpu/* DCGM telemetry status.
 type GPUPrometheusStatus struct {
-	State  prometheuspkg.AvailabilityStatus `json:"state"`
-	Detail string                           `json:"detail"`
+	State  string `json:"state"`
+	Detail string `json:"detail"`
 }
 
 // GPUHolderUnit is one non-whole-GPU accelerator holding quantity (MIG slices,
@@ -771,23 +773,65 @@ func (s *Server) loadGPUAttentionIssues(
 }
 
 func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
+	client, err := connectionruntime.Capture(ctx).MetricsClient()
+	if err != nil {
+		if errors.Is(err, prometheuspkg.ErrPrometheusUnavailable) {
+			return GPUPrometheusStatus{
+				State:  string(prometheuspkg.AvailabilityAbsent),
+				Detail: "Prometheus is not connected. Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.",
+			}
+		}
+		return GPUPrometheusStatus{
+			State:  string(prometheuspkg.AvailabilityConfiguredFailed),
+			Detail: "Prometheus is configured but currently unreachable; live GPU activity is unavailable.",
+		}
+	}
+	status := client.GetStatus()
+	// Hub metrics relay: read the established relay health state directly
+	// (same signal Prometheus Settings uses) instead of EnsureConnected, which
+	// succeeds as soon as a relay endpoint is configured.
+	if status.Source != nil {
+		if !status.Connected || status.Source.Unavailable {
+			return GPUPrometheusStatus{
+				State:  string(prometheuspkg.AvailabilityConfiguredFailed),
+				Detail: "Prometheus metrics relay is configured but currently unavailable; live GPU activity is unavailable.",
+			}
+		}
+		return GPUPrometheusStatus{
+			State:  string(prometheuspkg.AvailabilityConnected),
+			Detail: "Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.",
+		}
+	}
+	if status.Discovering {
+		return GPUPrometheusStatus{
+			State:  "unknown",
+			Detail: "Prometheus discovery is still in progress; live GPU utilization status is not yet verified.",
+		}
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	state := connectionruntime.Capture(ctx).MetricsAvailability(probeCtx)
+	state := client.Availability(probeCtx)
 	switch state.State {
 	case prometheuspkg.AvailabilityConnected:
 		return GPUPrometheusStatus{
-			State:  prometheuspkg.AvailabilityConnected,
+			State:  string(prometheuspkg.AvailabilityConnected),
 			Detail: "Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.",
 		}
 	case prometheuspkg.AvailabilityConfiguredFailed:
 		return GPUPrometheusStatus{
-			State:  prometheuspkg.AvailabilityConfiguredFailed,
+			State:  string(prometheuspkg.AvailabilityConfiguredFailed),
 			Detail: "Prometheus is configured but currently unreachable; live GPU activity is unavailable.",
 		}
 	default:
+		if errors.Is(state.Err, context.DeadlineExceeded) || errors.Is(state.Err, context.Canceled) || probeCtx.Err() != nil {
+			return GPUPrometheusStatus{
+				State:  "unknown",
+				Detail: "Prometheus connectivity check did not finish within the overview budget; live GPU utilization status is currently unverified.",
+			}
+		}
 		return GPUPrometheusStatus{
-			State:  prometheuspkg.AvailabilityAbsent,
+			State:  string(prometheuspkg.AvailabilityAbsent),
 			Detail: "Prometheus is not connected. Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.",
 		}
 	}

@@ -494,7 +494,7 @@ function ClassAllocationRow({
 
           {row.notAllocatable && row.notAllocatable > 0 ? (
             row.sharing === 'dra' ? (
-              row.unit === 'mig_slice' && row.allocatable.certainty === 'unknown' ? (
+              row.unquantified ? (
                 <Tooltip content="Advertised dynamic DRA MIG placements carrying NoSchedule or NoExecute slice taints (dynamic placements can overlap on one physical GPU, so total allocatable MIG slices stays unknown). Claims with matching tolerations may still schedule, and external admin taint rules are not reflected here.">
                   <span>
                     <Badge tone="note" size="sm">
@@ -703,9 +703,12 @@ export function GPUOverview({
     routerNavigate(dest)
   }
 
-  const nodesDenied = data.coverage.nodes?.state === 'denied'
+  const nodesState = data.coverage.nodes?.state
+  const nodesDenied = nodesState === 'denied'
+  const nodesUnreadable =
+    nodesState !== undefined && nodesState !== 'full' && nodesState !== 'partial'
   const nodesIncomplete =
-    data.coverage.nodes?.state !== undefined && data.coverage.nodes.state !== 'full'
+    nodesState !== undefined && nodesState !== 'full'
   const canOpenCapacity = !nodesDenied && !capacityDisabled
   const podsIncomplete =
     data.coverage.pods?.state !== undefined && data.coverage.pods.state !== 'full'
@@ -746,20 +749,24 @@ export function GPUOverview({
 
   const openClassRow = (row: AcceleratorClass) => {
     // Route DRA classes directly to Devices — even on a single Node or when
-    // list Nodes is denied — so operators see readable ResourceSlice rows and
+    // list Nodes is unreadable — so operators see readable ResourceSlice rows and
     // blocking-taint status directly instead of an empty Workloads fallback.
     if (row.sharing === 'dra') {
       navigate(gpusDevicesPath(row.id))
       return
     }
-    if (row.nodes.value === 1 && row.singleNodeName && !nodesDenied) {
+    if (row.nodes.value === 1 && row.singleNodeName && !nodesUnreadable) {
       onInspect({ kind: 'Node', group: '', namespace: '', name: row.singleNodeName })
       return
     }
-    // When Nodes are denied and a fallback class comes solely from pending Pods
-    // (zero observed bound Nodes), route to readable Workloads instead of an empty Devices view.
-    if (nodesDenied && (row.nodes.value === null || row.nodes.value === 0)) {
-      navigate(gpusWorkloadsPath(row.id))
+    // When Nodes are unreadable (denied, uncached, syncing, or error) and a
+    // fallback class comes solely from pending Pods (zero observed bound Nodes),
+    // route to cluster-wide Workloads for that class (clearing any narrower
+    // Namespace Picker that would hide the pending Pod that created the row).
+    if (nodesUnreadable && (row.nodes.value === null || row.nodes.value === 0)) {
+      const searchWithoutNamespaces = new URLSearchParams(location.search)
+      searchWithoutNamespaces.delete('namespaces')
+      routerNavigate(withCrossViewParams(gpusWorkloadsPath(row.id), searchWithoutNamespaces.toString()))
       return
     }
     navigate(gpusDevicesPath(row.id))
@@ -928,7 +935,9 @@ export function GPUOverview({
                 ? 'connected'
                 : data.prometheus.state === 'configured_failed'
                   ? 'unreachable'
-                  : 'not connected'}
+                  : data.prometheus.state === 'unknown'
+                    ? 'unverified'
+                    : 'not connected'}
             </span>
           </span>
           <Info className="h-3 w-3" />
@@ -1296,7 +1305,7 @@ export function GPUOverview({
                           </span>
                         </button>
                       </div>
-                      <Collapse open={classesExpanded} id="gpu-classes-more">
+                      <Collapse open={classesExpanded} id="gpu-classes-more" mountLazily>
                         <div className="divide-y divide-theme-border-subtle/50">
                           {extraPrimary.map((row) => renderClassRow(row, 'whole'))}
                           {extraOwn.length > 0 && (
@@ -1433,7 +1442,7 @@ export function GPUOverview({
                         </span>
                       </button>
                     </div>
-                    <Collapse open={attentionExpanded} id="gpu-needs-attention-more">
+                    <Collapse open={attentionExpanded} id="gpu-needs-attention-more" mountLazily>
                       <div className="divide-y divide-theme-border-subtle/60">
                         {extraAttention.map(renderAttentionRow)}
                       </div>

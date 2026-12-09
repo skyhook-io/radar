@@ -43,6 +43,7 @@ export type PrometheusAvailabilityState =
   | 'connected'
   | 'configured_failed'
   | 'absent'
+  | 'unknown'
 
 export interface CountFact {
   value: number | null
@@ -75,6 +76,7 @@ export interface AcceleratorClass {
   excessRequested?: CountFact
   notAllocatable?: number
   poolIncomplete?: boolean
+  unquantified?: boolean
   attentionCount: number
 }
 
@@ -120,6 +122,7 @@ export interface GPUDeviceRow {
   allocatable: CountFact
   notAllocatable?: number
   poolIncomplete?: boolean
+  unquantified?: boolean
   requested: CountFact
   pods: CountFact
   nodeReady?: boolean

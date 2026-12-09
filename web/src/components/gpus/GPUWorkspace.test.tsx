@@ -1700,6 +1700,7 @@ describe('GPUView coverage-aware empty states', () => {
                 requested: { value: null, certainty: 'unknown' },
                 unallocated: { value: null, certainty: 'unknown' },
                 notAllocatable: 2,
+                unquantified: true,
               },
             ],
           }}
@@ -1905,5 +1906,165 @@ describe('GPUView coverage-aware empty states', () => {
     expect(boundedOverviewHtml).toContain('Pool publishing')
     expect(boundedOverviewHtml).toContain('Show all 8 accelerator classes (2 more)')
     expect(boundedOverviewHtml).toContain('aria-controls="gpu-classes-more"')
+    // Lazy Collapse keeps overflow class rows unmounted while closed.
+    expect(boundedOverviewHtml).toContain('NVIDIA Class 6')
+    expect(boundedOverviewHtml).not.toContain('NVIDIA Class 7')
+
+    // 5. Ready extended-resource node with reduced allocatable surfaces "8 not allocatable"
+    // alongside Ready status (without mislabeling Node readiness as unhealthy).
+    const reducedCapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    reducedCapClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      discovered: true,
+      items: [
+        {
+          id: 'gpu-lost/nvidia.com/gpu',
+          nodeName: 'gpu-lost',
+          nodeAccessible: true,
+          classId: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'exclusive',
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          allocatable: { value: 0, certainty: 'exact' },
+          notAllocatable: 8,
+          requested: { value: 0, certainty: 'exact' },
+          pods: { value: 0, certainty: 'exact' },
+          nodeReady: true,
+          unschedulable: false,
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const reducedCapHtml = renderToStaticMarkup(
+      <QueryClientProvider client={reducedCapClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(reducedCapHtml).toContain('Ready')
+    expect(reducedCapHtml).toContain('8 not allocatable')
+
+    // 6. Incomplete static MIG pool must NOT be mislabeled as overlapping dynamic placements,
+    // and unknown Prometheus discovery must render "unverified" rather than "not connected".
+    const staticIncompleteAndUnknownPromHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            prometheus: {
+              state: 'unknown',
+              detail: 'Prometheus discovery is still in progress.',
+            },
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu/nvidia/mig-static/dra/dra-gpu.nvidia.com/static1',
+                product: 'NVIDIA H100 MIG 1g.10gb',
+                sharing: 'dra',
+                migProfile: '1g.10gb',
+                resourceKey: 'dra:gpu.nvidia.com',
+                unit: 'mig_slice',
+                unitLabel: 'DRA MIG slices',
+                allocatable: { value: null, certainty: 'unknown' },
+                requested: { value: null, certainty: 'unknown' },
+                unallocated: { value: null, certainty: 'unknown' },
+                notAllocatable: 1,
+                poolIncomplete: true,
+                unquantified: false,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(staticIncompleteAndUnknownPromHtml).toContain('1 with blocking slice taint')
+    expect(staticIncompleteAndUnknownPromHtml).not.toContain('tainted advertised')
+    expect(staticIncompleteAndUnknownPromHtml).toContain('unverified')
+    expect(staticIncompleteAndUnknownPromHtml).not.toContain('not connected')
+  })
+
+  it('routes pending-only fallback class under unreadable Nodes to cluster-wide Workloads clearing narrower namespace filter', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const visited: string[] = []
+    function RouteProbe() {
+      const loc = useLocation()
+      visited.push(loc.pathname + loc.search)
+      return null
+    }
+    const pendingClassId = 'gpu:nvidia:unknown:nvidia.com/gpu'
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus?namespaces=payments&ai-run=abc']}>
+            <RouteProbe />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                coverage: {
+                  nodes: { state: 'uncached' },
+                  pods: { state: 'full' },
+                },
+                classes: [
+                  {
+                    ...sampleWorkspace.classes[0],
+                    id: pendingClassId,
+                    product: 'Unknown (no Node access)',
+                    sharing: 'unknown',
+                    unit: 'unknown',
+                    unitLabel: 'nvidia.com/gpu',
+                    nodes: { value: null, certainty: 'unknown' },
+                    singleNodeName: undefined,
+                    allocatable: { value: null, certainty: 'unknown' },
+                    requested: { value: null, certainty: 'unknown' },
+                    unallocated: { value: null, certainty: 'unknown' },
+                  },
+                ],
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={['payments']}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const classBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Unknown (no Node access)'),
+      )
+      expect(classBtn).toBeTruthy()
+      await act(async () => {
+        classBtn!.click()
+      })
+      const last = visited[visited.length - 1]
+      expect(last).toContain('/gpus/workloads?')
+      expect(last).toContain(`class=${encodeURIComponent(pendingClassId)}`)
+      expect(last).toContain('ai-run=abc')
+      expect(last).not.toContain('namespaces=payments')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
   })
 })

@@ -2184,5 +2184,87 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("cluster-scoped owner promoted from namespaced Pods must count in both source namespaces with identical dedup key, got count=%d keysByNS=%+v",
 				clusterOwnerModel.WorkloadAttentionCount, clusterOwnerModel.WorkloadAttentionKeysByNS)
 		}
+
+		// Per-device nodeName (spec.perDeviceNodeSelection: true) must preserve
+		// explicit Node associations, match Node issues, and keep selector-only
+		// devices pool-scoped with unique DeviceRow IDs.
+		perDeviceSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "fabric-per-device"},
+			"spec": map[string]any{
+				"driver":                 "gpu.nvidia.com",
+				"perDeviceNodeSelection": true,
+				"pool":                   map[string]any{"name": "fabric-pool", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{
+						"name":     "gpu-0",
+						"nodeName": "dra-n1",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "gpu"},
+							"productName": map[string]any{"string": "NVIDIA H200"},
+						},
+					},
+					map[string]any{
+						"name":     "gpu-1",
+						"nodeName": "dra-n2",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "gpu"},
+							"productName": map[string]any{"string": "NVIDIA H200"},
+						},
+					},
+					map[string]any{
+						"name":         "gpu-pool",
+						"nodeSelector": map[string]any{"nodeSelectorTerms": []any{}},
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "gpu"},
+							"productName": map[string]any{"string": "NVIDIA H200"},
+						},
+					},
+				},
+			},
+		}}
+		perDevModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("dra-n1", nil, nil, nil, false), makeNode("dra-n2", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{perDeviceSlice},
+			ResourceSlicesState: SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "iss-dra-n1", Kind: "Node", Name: "dra-n1", Severity: issuesapi.SeverityCritical, Reason: "NodeNotReady", Title: "Node NotReady"}},
+			},
+		})
+		if len(perDevModel.Classes) != 1 || perDevModel.Classes[0].Nodes.Value == nil || *perDevModel.Classes[0].Nodes.Value != 2 ||
+			perDevModel.Classes[0].Allocatable.Value == nil || *perDevModel.Classes[0].Allocatable.Value != 3 ||
+			perDevModel.DeviceAttentionCount != 1 {
+			t.Errorf("perDeviceNodeSelection slice must preserve 2 explicit nodes, 3 allocatable devices, and match Node issue on dra-n1, got classes=%+v devAttn=%d",
+				perDevModel.Classes, perDevModel.DeviceAttentionCount)
+		}
+		if len(perDevModel.Devices) != 3 {
+			t.Fatalf("expected 3 distinct DeviceRows (dra-n1, dra-n2, pool), got %+v", perDevModel.Devices)
+		}
+		seenDevIDs := map[string]bool{}
+		for _, d := range perDevModel.Devices {
+			if seenDevIDs[d.ID] {
+				t.Errorf("duplicate per-device DRA DeviceRow ID %q", d.ID)
+			}
+			seenDevIDs[d.ID] = true
+		}
+
+		// Extended-resource Ready node that lost allocatable capacity (capacity=8,
+		// allocatable=0 -> NotAllocatable=8) must rank ahead of a healthy Ready node.
+		healthyNode := makeNode("gpu-a-healthy", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"},
+			nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+		healthyNode.Status.Capacity = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
+		lostCapNode := makeNode("gpu-z-lost", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"},
+			nil, map[string]string{"nvidia.com/gpu": "0"}, true)
+		lostCapNode.Status.Capacity = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
+		lostCapModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{healthyNode, lostCapNode},
+			NodesState: SourceFull,
+			PodsState:  SourceFull,
+		})
+		if len(lostCapModel.Devices) != 2 || lostCapModel.Devices[0].NodeName != "gpu-z-lost" || lostCapModel.Devices[0].NotAllocatable != 8 {
+			t.Errorf("Ready node with reduced allocatable capacity must sort first in Devices with NotAllocatable=8, got %+v", lostCapModel.Devices)
+		}
 	})
 }

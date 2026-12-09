@@ -116,6 +116,25 @@ func anyInt64(v any) int64 {
 	}
 }
 
+func draDeviceNodeName(dev map[string]any, sliceNodeName string) string {
+	if sliceNodeName != "" {
+		return sliceNodeName
+	}
+	if n, ok := dev["nodeName"].(string); ok {
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			return trimmed
+		}
+	}
+	if basic, ok := dev["basic"].(map[string]any); ok {
+		if n, ok := basic["nodeName"].(string); ok {
+			if trimmed := strings.TrimSpace(n); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
 func draDeviceAttrs(dev map[string]any) map[string]any {
 	if basic, ok := dev["basic"].(map[string]any); ok {
 		if attrs, ok := basic["attributes"].(map[string]any); ok {
@@ -244,96 +263,129 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		}
 		pk := poolKey{driver: s.driver, pool: s.poolName}
 		hasShared := poolHasSharedCounters[pk]
-		var gpuDevices []any
-		staticMIGByProfile := map[string][]any{}
-		var unquantifiedMIG []any
+		// Group devices by effective Node (spec.nodeName or per-device
+		// spec.devices[].nodeName under perDeviceNodeSelection: true; empty
+		// string preserves pool-level handling for selector-placed devices).
+		gpuDevicesByNode := map[string][]any{}
+		staticMIGByNodeProfile := map[string]map[string][]any{}
+		unquantifiedMIGByNode := map[string][]any{}
 		for _, rawDev := range s.devices {
 			dev, ok := rawDev.(map[string]any)
 			if !ok {
 				continue
 			}
+			effNode := draDeviceNodeName(dev, s.nodeName)
 			attrs := draDeviceAttrs(dev)
 			devType := strings.ToLower(firstAttributeString(attrs, "type"))
 			if devType == "" || devType == "gpu" {
-				gpuDevices = append(gpuDevices, rawDev)
+				gpuDevicesByNode[effNode] = append(gpuDevicesByNode[effNode], rawDev)
 				continue
 			}
 			if devType == "mig" {
 				profile := firstAttributeString(attrs, "profile", "migProfile")
 				if !hasShared && !draDeviceConsumesCounters(dev) && profile != "" {
-					staticMIGByProfile[profile] = append(staticMIGByProfile[profile], rawDev)
+					byProf := staticMIGByNodeProfile[effNode]
+					if byProf == nil {
+						byProf = map[string][]any{}
+						staticMIGByNodeProfile[effNode] = byProf
+					}
+					byProf[profile] = append(byProf[profile], rawDev)
 				} else {
-					unquantifiedMIG = append(unquantifiedMIG, rawDev)
+					unquantifiedMIGByNode[effNode] = append(unquantifiedMIGByNode[effNode], rawDev)
 				}
 			}
 		}
-		if len(gpuDevices) > 0 {
-			avail, tainted := countDRAAvailableAndTainted(gpuDevices)
-			inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
-				Name:           s.name,
-				NodeName:       s.nodeName,
-				PoolName:       s.poolName,
-				Driver:         s.driver,
-				Product:        extractDRAProduct(gpuDevices, s.driver),
-				DeviceCount:    avail,
-				TaintedCount:   tainted,
-				DeviceNames:    extractDRADeviceNames(gpuDevices),
-				PoolIncomplete: incompletePool[pk],
-			})
-			if s.nodeName != "" {
-				nodeSeen[s.nodeName] = struct{}{}
+		if len(gpuDevicesByNode) > 0 {
+			nodes := make([]string, 0, len(gpuDevicesByNode))
+			for n := range gpuDevicesByNode {
+				nodes = append(nodes, n)
+			}
+			sort.Strings(nodes)
+			for _, effNode := range nodes {
+				gpuDevices := gpuDevicesByNode[effNode]
+				avail, tainted := countDRAAvailableAndTainted(gpuDevices)
+				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
+					Name:           s.name,
+					NodeName:       effNode,
+					PoolName:       s.poolName,
+					Driver:         s.driver,
+					Product:        extractDRAProduct(gpuDevices, s.driver),
+					DeviceCount:    avail,
+					TaintedCount:   tainted,
+					DeviceNames:    extractDRADeviceNames(gpuDevices),
+					PoolIncomplete: incompletePool[pk],
+				})
+				if effNode != "" {
+					nodeSeen[effNode] = struct{}{}
+				}
 			}
 		}
-		if len(staticMIGByProfile) > 0 {
-			profiles := make([]string, 0, len(staticMIGByProfile))
-			for p := range staticMIGByProfile {
-				profiles = append(profiles, p)
+		if len(staticMIGByNodeProfile) > 0 {
+			nodes := make([]string, 0, len(staticMIGByNodeProfile))
+			for n := range staticMIGByNodeProfile {
+				nodes = append(nodes, n)
 			}
-			sort.Strings(profiles)
-			for _, profile := range profiles {
-				devs := staticMIGByProfile[profile]
-				avail, tainted := countDRAAvailableAndTainted(devs)
-				product := extractDRAProduct(devs, s.driver)
+			sort.Strings(nodes)
+			for _, effNode := range nodes {
+				byProf := staticMIGByNodeProfile[effNode]
+				profiles := make([]string, 0, len(byProf))
+				for p := range byProf {
+					profiles = append(profiles, p)
+				}
+				sort.Strings(profiles)
+				for _, profile := range profiles {
+					devs := byProf[profile]
+					avail, tainted := countDRAAvailableAndTainted(devs)
+					product := extractDRAProduct(devs, s.driver)
+					if !strings.Contains(strings.ToLower(product), "mig") {
+						product = fmt.Sprintf("%s MIG %s", product, profile)
+					}
+					inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+						Name:           s.name,
+						NodeName:       effNode,
+						PoolName:       s.poolName,
+						Driver:         s.driver,
+						Product:        product,
+						MIGProfile:     profile,
+						DeviceCount:    avail,
+						TaintedCount:   tainted,
+						DeviceNames:    extractDRADeviceNames(devs),
+						PoolIncomplete: incompletePool[pk],
+					})
+				}
+				if effNode != "" {
+					nodeSeen[effNode] = struct{}{}
+				}
+			}
+		}
+		if len(unquantifiedMIGByNode) > 0 {
+			nodes := make([]string, 0, len(unquantifiedMIGByNode))
+			for n := range unquantifiedMIGByNode {
+				nodes = append(nodes, n)
+			}
+			sort.Strings(nodes)
+			for _, effNode := range nodes {
+				unquantifiedMIG := unquantifiedMIGByNode[effNode]
+				_, tainted := countDRAAvailableAndTainted(unquantifiedMIG)
+				product := extractDRAProduct(unquantifiedMIG, s.driver)
 				if !strings.Contains(strings.ToLower(product), "mig") {
-					product = fmt.Sprintf("%s MIG %s", product, profile)
+					product = product + " (DRA MIG)"
 				}
 				inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
 					Name:           s.name,
-					NodeName:       s.nodeName,
+					NodeName:       effNode,
 					PoolName:       s.poolName,
 					Driver:         s.driver,
 					Product:        product,
-					MIGProfile:     profile,
-					DeviceCount:    avail,
+					DeviceCount:    0,
 					TaintedCount:   tainted,
-					DeviceNames:    extractDRADeviceNames(devs),
+					DeviceNames:    extractDRADeviceNames(unquantifiedMIG),
+					Unquantified:   true,
 					PoolIncomplete: incompletePool[pk],
 				})
-			}
-			if s.nodeName != "" {
-				nodeSeen[s.nodeName] = struct{}{}
-			}
-		}
-		if len(unquantifiedMIG) > 0 {
-			_, tainted := countDRAAvailableAndTainted(unquantifiedMIG)
-			product := extractDRAProduct(unquantifiedMIG, s.driver)
-			if !strings.Contains(strings.ToLower(product), "mig") {
-				product = product + " (DRA MIG)"
-			}
-			inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
-				Name:           s.name,
-				NodeName:       s.nodeName,
-				PoolName:       s.poolName,
-				Driver:         s.driver,
-				Product:        product,
-				DeviceCount:    0,
-				TaintedCount:   tainted,
-				DeviceNames:    extractDRADeviceNames(unquantifiedMIG),
-				Unquantified:   true,
-				PoolIncomplete: incompletePool[pk],
-			})
-			if s.nodeName != "" {
-				nodeSeen[s.nodeName] = struct{}{}
+				if effNode != "" {
+					nodeSeen[effNode] = struct{}{}
+				}
 			}
 		}
 	}

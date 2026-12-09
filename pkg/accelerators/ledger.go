@@ -69,6 +69,7 @@ type AcceleratorClass struct {
 	ExcessRequested        *CountFact  `json:"excessRequested,omitempty"`
 	NotAllocatable         int64       `json:"notAllocatable,omitempty"`
 	PoolIncomplete         bool        `json:"poolIncomplete,omitempty"`
+	Unquantified           bool        `json:"unquantified,omitempty"`
 	AttentionCount         int         `json:"attentionCount"`
 }
 
@@ -149,6 +150,7 @@ type DeviceRow struct {
 	Allocatable    CountFact       `json:"allocatable"`
 	NotAllocatable int64           `json:"notAllocatable,omitempty"`
 	PoolIncomplete bool            `json:"poolIncomplete,omitempty"`
+	Unquantified   bool            `json:"unquantified,omitempty"`
 	Requested      CountFact       `json:"requested"`
 	Pods           CountFact       `json:"pods"`
 	NodeReady      *bool           `json:"nodeReady,omitempty"`
@@ -1281,6 +1283,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if c.Sharing == SharingDRA {
 			dc := draCertainty(agg.hasIncompletePool)
 			c.PoolIncomplete = agg.hasIncompletePool
+			c.Unquantified = agg.unquantified
 			if dc == CertaintyUnknown {
 				c.Nodes = UnknownCount()
 				c.Allocatable = UnknownCount()
@@ -1492,10 +1495,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 		}
 
-		// Add DRA slice rows (including non-node-local pool slices) keyed uniquely
-		// by slice name so multiple slices on one node never collide. Non-node-local
-		// slices leave NodeName empty and populate PoolName instead of synthesizing
-		// a fake Node name.
+		// Add DRA slice rows (including non-node-local pool slices and per-device
+		// node splits) keyed uniquely so multiple slices or per-device node groups
+		// never collide. Non-node-local slices leave NodeName empty and populate
+		// PoolName instead of synthesizing a fake Node name.
+		draSliceNodeCounts := map[string]int{}
+		for _, rec := range draRecords {
+			k := fmt.Sprintf("%s\x00%s\x00%s", rec.info.Name, rec.entry.Unit, rec.entry.MIGProfile)
+			draSliceNodeCounts[k]++
+		}
 		for _, rec := range draRecords {
 			nodeName := rec.info.NodeName
 			node := nodeByName[nodeName]
@@ -1533,6 +1541,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					alloc = UnknownCount()
 				}
 			}
+			sliceGroupKey := fmt.Sprintf("%s\x00%s\x00%s", rec.info.Name, rec.entry.Unit, rec.entry.MIGProfile)
+			if draSliceNodeCounts[sliceGroupKey] > 1 {
+				suffix := nodeName
+				if suffix == "" {
+					suffix = "pool"
+				}
+				rowID = fmt.Sprintf("%s/%s", rowID, suffix)
+			}
 			model.Devices = append(model.Devices, DeviceRow{
 				ID:             rowID,
 				NodeName:       nodeName,
@@ -1550,6 +1566,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				Allocatable:    alloc,
 				NotAllocatable: rec.info.TaintedCount,
 				PoolIncomplete: rec.info.PoolIncomplete,
+				Unquantified:   rec.unquantified,
 				Requested:      UnknownCount(),
 				Pods:           UnknownCount(),
 				NodeReady:      ready,
@@ -1659,7 +1676,7 @@ func deviceProblemRank(d DeviceRow) int {
 	if d.NodeReady != nil && !*d.NodeReady {
 		return 15
 	}
-	if d.Sharing == SharingDRA && d.NotAllocatable > 0 {
+	if d.NotAllocatable > 0 {
 		return 18
 	}
 	if d.PoolIncomplete {
