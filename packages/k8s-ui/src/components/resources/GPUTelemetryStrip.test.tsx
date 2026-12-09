@@ -358,7 +358,8 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
   it('badges the firing device, names its Pod and links to its workload', () => {
     const html = withNodeAdvisory({ data: nodeAdvisory([quiet, busy]), onOpenTarget: () => {} })
     expect(row(html, '0')).toContain('compute-quiet 24h')
-    expect(row(html, '0')).toContain('has had GPU compute under 5% for 24h')
+    expect(row(html, '0')).toContain('Compute-quiet: GPU compute under 5% for 24h')
+    expect(row(html, '0')).toContain('ml/trainer-0')
     expect(row(html, '0')).toContain('Open Deployment trainer')
     expect(row(html, '1')).not.toContain('compute-quiet')
     expect(html).not.toContain('No advisory:')

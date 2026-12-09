@@ -252,7 +252,7 @@ function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDe
     : { kind: 'Pod', namespace: pod.namespace, name: pod.name })
   return (
     <p className="mt-1 text-xs text-theme-text-secondary">
-      {pod ? <span className="font-mono text-theme-text-primary">{podLabel(pod)}</span> : 'This GPU'} has had GPU compute under {advisory.thresholdPercent}% for {window}.
+      Compute-quiet: GPU compute under {advisory.thresholdPercent}% for {window}.
       {target && input.onOpenTarget && (
         <>
           {' '}
