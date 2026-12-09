@@ -84,6 +84,8 @@ a call, goes to our CRM so we can reach you. Blocking `usage.radarhq.io` blocks 
 A shared Radar (in a cluster, behind sign-in, or on an address others can
 reach) reports how the team uses it, so its configuration decides for
 everyone and nobody is asked: `usageReporting.enabled: true` in the Helm
-chart. Settings > Privacy shows the current state read-only. In a cluster,
-Radar also sends what it has when its pod stops, since the pending report
-doesn't outlive the pod.
+chart. Left unset, it stays off. The chart passes the value to Radar as the
+`RADAR_USAGE_REPORTING` environment variable on its Deployment, not through
+the operator settings ConfigMap. Settings > Privacy shows the current state
+read-only. In a cluster, Radar also sends what it has when its pod stops,
+since the pending report doesn't outlive the pod.
