@@ -198,6 +198,10 @@ type WorkspaceModel struct {
 	// readable Node classification (or Pod-inferred fallback when Nodes are
 	// unreadable) so workload aggregation can tag pod requests with their class.
 	NodeClassByKey map[string]string
+	// ClaimClassByKey maps ("namespace/claimName") -> classID for allocated GPU
+	// DRA ResourceClaims whose every allocated (driver, pool, device) entry
+	// unambiguously matches a current winning ResourceSlice.
+	ClaimClassByKey map[string]string
 }
 
 // SubjectKey returns a group-qualified key for matching Radar Issues against
@@ -375,6 +379,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		Devices:          []DeviceRow{},
 		Attention:        []AttentionItem{},
 		NodeClassByKey:   map[string]string{},
+		ClaimClassByKey:  map[string]string{},
 	}
 
 	hasGPU := false
@@ -496,6 +501,13 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	draSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
 	draRecords := make([]draSliceRecord, 0, len(draSlices))
 	ambiguousNodeDRA := map[string]bool{}
+	type draDeviceKey struct {
+		driver string
+		pool   string
+		device string
+	}
+	draDeviceClass := map[draDeviceKey]string{}
+	ambiguousDRADevice := map[draDeviceKey]bool{}
 	for _, info := range draSlices {
 		hasGPU = true
 		addSource(DiscoveryResourceSlices)
@@ -510,6 +522,17 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			Allocatable: info.DeviceCount,
 		}
 		cid := entry.ClassID()
+		for _, devName := range info.DeviceNames {
+			dk := draDeviceKey{driver: info.Driver, pool: info.PoolName, device: devName}
+			if !ambiguousDRADevice[dk] {
+				if prev, exists := draDeviceClass[dk]; exists && prev != cid {
+					ambiguousDRADevice[dk] = true
+					delete(draDeviceClass, dk)
+				} else {
+					draDeviceClass[dk] = cid
+				}
+			}
+		}
 		if info.NodeName != "" {
 			draKey := info.NodeName + "\x00" + entry.ResourceKey
 			if !ambiguousNodeDRA[draKey] {
@@ -565,11 +588,50 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		draRecords = append(draRecords, draSliceRecord{info: info, entry: entry})
 	}
 
-	// 3. Allocated GPU DRA ResourceClaims (demand evidence).
+	// 3. GPU DRA ResourceClaims (demand evidence + exact (driver, pool, device)
+	// slice attribution).
 	gpuClaimDrivers := GPUClaimDrivers(in.ResourceClaims)
 	if len(gpuClaimDrivers) > 0 {
 		hasGPU = true
 		addSource(DiscoveryResourceClaims)
+	}
+	allocatedNonGPUClaims := map[string]bool{}
+	for _, claim := range in.ResourceClaims {
+		if claim == nil {
+			continue
+		}
+		claimKey := claim.GetNamespace() + "/" + claim.GetName()
+		if draClaimAllocatedNonGPU(claim) {
+			allocatedNonGPUClaims[claimKey] = true
+			continue
+		}
+		refs := draClaimDeviceRefs(claim)
+		if len(refs) == 0 {
+			continue
+		}
+		resolved := ""
+		valid := true
+		for _, ref := range refs {
+			if ref.pool == "" || ref.device == "" {
+				valid = false
+				break
+			}
+			dk := draDeviceKey{driver: ref.driver, pool: ref.pool, device: ref.device}
+			cid := draDeviceClass[dk]
+			if cid == "" {
+				valid = false
+				break
+			}
+			if resolved == "" {
+				resolved = cid
+			} else if resolved != cid {
+				valid = false
+				break
+			}
+		}
+		if valid && resolved != "" {
+			model.ClaimClassByKey[claimKey] = resolved
+		}
 	}
 
 	// 4. Active Kueue Workloads requesting GPU keys (pre-Pod demand evidence
@@ -615,6 +677,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	gpuPodPending := map[string]podPendingMeta{}
 	var pendingGPUPodCount int64
 	var pendingWholeGPUCount int64
+	hasUnresolvedPendingDRAClaims := false
 
 	type deniedNodeKeyAgg struct {
 		nodeName string
@@ -683,8 +746,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			continue
 		}
 		reqs := EffectivePodAcceleratorRequests(pod)
-		draClaims := PodGPUClaimDrivers(pod, gpuClaimDrivers)
-		if len(reqs) == 0 && len(draClaims) == 0 {
+		draClaimKeys := PodGPUClaimKeys(pod, gpuClaimDrivers)
+		if len(reqs) == 0 && len(draClaimKeys) == 0 {
+			if pod.Spec.NodeName == "" && (len(draSlices) > 0 || len(gpuClaimDrivers) > 0) &&
+				podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) {
+				hasUnresolvedPendingDRAClaims = true
+			}
 			continue
 		}
 		podHasGPU := false
@@ -695,7 +762,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				addSource(DiscoveryPods)
 			}
 		}
-		if len(draClaims) > 0 {
+		if len(draClaimKeys) > 0 {
 			hasGPU = true
 			podHasGPU = true
 		}
@@ -704,12 +771,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			gpuPodKeys[podSubject] = true
 			if pod.Spec.NodeName != "" {
 				attentionGPUNodeNames[pod.Spec.NodeName] = true
-				for driver := range draClaims {
-					if cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00dra:"+driver]; cid != "" {
-						addPodClass(podSubject, cid)
-					}
+			}
+			for claimKey := range draClaimKeys {
+				if cid := model.ClaimClassByKey[claimKey]; cid != "" {
+					addPodClass(podSubject, cid)
 				}
 			}
+		} else if pod.Spec.NodeName == "" && (len(draSlices) > 0 || len(gpuClaimDrivers) > 0) &&
+			podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) {
+			hasUnresolvedPendingDRAClaims = true
 		}
 
 		if podHasGPU && pod.Spec.NodeName == "" {
@@ -1074,7 +1144,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	slicesComplete := in.ResourceSlicesState == "" ||
 		in.ResourceSlicesState == SourceFull ||
 		in.ResourceSlicesState == SourceNotInstalled
-	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete
+	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete || hasUnresolvedPendingDRAClaims
 
 	// Compute node-level unallocated and excess-requested counts per class so an
 	// over-requested faulted node (allocatable=0, requested>0) never cancels
@@ -1398,7 +1468,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	var pendingReqFact CountFact
 	switch in.PodsState {
 	case SourceFull:
-		if claimsComplete {
+		if claimsComplete && !hasUnresolvedPendingDRAClaims {
 			pendingFact = ExactCount(pendingGPUPodCount)
 		} else {
 			pendingFact = LowerBoundCount(pendingGPUPodCount)

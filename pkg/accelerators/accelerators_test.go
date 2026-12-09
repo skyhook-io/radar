@@ -1438,5 +1438,156 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(poolModel.Attention) != 1 || poolModel.Attention[0].ID != "pool-node-notready" {
 			t.Errorf("Node NotReady on node hosting bound pool-scoped DRA Pod must appear in Attention, got %+v", poolModel.Attention)
 		}
+
+		// Unallocated DRA ResourceClaim targeting a known GPU driver DeviceClass
+		// must count as pending GPU demand and include its Pod issue in Attention.
+		pendingGPUClaimName := "pending-gpu-claim"
+		pendingGPUClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": pendingGPUClaimName, "namespace": "ml"},
+			"spec": map[string]any{
+				"devices": map[string]any{
+					"requests": []any{map[string]any{
+						"name":    "gpu",
+						"exactly": map[string]any{"deviceClassName": "gpu.nvidia.com"},
+					}},
+				},
+			},
+		}}
+		pendingDRAPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pending-dra-pod", Namespace: "ml"},
+			Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &pendingGPUClaimName}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		}
+		if !HasGPUEvidence(WorkspaceInput{ResourceClaims: []*unstructured.Unstructured{pendingGPUClaim}}) {
+			t.Errorf("unallocated ResourceClaim naming gpu.nvidia.com DeviceClass must trigger HasGPUEvidence")
+		}
+		pendingDRAModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{pendingDRAPod},
+			PodsState:           SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{pendingGPUClaim},
+			ResourceClaimsState: SourceFull,
+			ResourceSlicesState: SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "dra-pending-iss", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Failed scheduling", Kind: "Pod", Namespace: "ml", Name: "pending-dra-pod"}},
+			},
+		})
+		if pendingDRAModel.Waiting.UnscheduledGPUPods.Certainty != CertaintyExact || *pendingDRAModel.Waiting.UnscheduledGPUPods.Value != 1 {
+			t.Errorf("explicit GPU DRA pending claim must count as exact 1 pending GPU pod, got %+v", pendingDRAModel.Waiting.UnscheduledGPUPods)
+		}
+		if len(pendingDRAModel.Attention) != 1 || pendingDRAModel.Attention[0].ID != "dra-pending-iss" {
+			t.Errorf("explicit GPU DRA pending pod issue must appear in Attention, got %+v", pendingDRAModel.Attention)
+		}
+
+		// Unallocated DRA ResourceClaim with an unresolved custom DeviceClass on a
+		// cluster with GPU DRA slices must NOT give an unqualified exact 0 pending
+		// count or unqualified empty attention all-clear.
+		customClaimName := "custom-class-claim"
+		customClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": customClaimName, "namespace": "ml"},
+			"spec": map[string]any{
+				"devices": map[string]any{
+					"requests": []any{map[string]any{
+						"name":    "acc",
+						"exactly": map[string]any{"deviceClassName": "my-custom-h100"},
+					}},
+				},
+			},
+		}}
+		customPendingPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "custom-dra-pending", Namespace: "ml"},
+			Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "acc", ResourceClaimName: &customClaimName}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		}
+		h100Slice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-h100"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-node-1",
+				"pool":     map[string]any{"name": "gpu-node-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "h100-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
+			},
+		}}
+		customModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{customPendingPod},
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{h100Slice},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{customClaim},
+			ResourceClaimsState: SourceFull,
+		})
+		if customModel.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || *customModel.Waiting.UnscheduledGPUPods.Value != 0 {
+			t.Errorf("unresolved pending DRA claim must downgrade pending GPU pods to lower_bound 0, got %+v", customModel.Waiting.UnscheduledGPUPods)
+		}
+		if !customModel.AttentionLowerBound {
+			t.Errorf("unresolved pending DRA claim must set AttentionLowerBound=true")
+		}
+
+		// Exact (driver, pool, device) join: an L4 claim allocated from a pool-scoped
+		// slice on a node that also has a node-local H100 slice must attribute
+		// ClaimClassByKey and Pod AttentionCount to the L4 class, NEVER H100.
+		l4Slice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-l4-pool"},
+			"spec": map[string]any{
+				"driver":  "gpu.nvidia.com",
+				"pool":    map[string]any{"name": "l4-pool", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{map[string]any{"name": "l4-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA L4"}}}}},
+			},
+		}}
+		l4ClaimName := "l4-pool-claim"
+		l4Claim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": l4ClaimName, "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "l4-pool", "device": "l4-0"}},
+					},
+				},
+			},
+		}}
+		l4PodOnH100Node := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "l4-on-h100-node", Namespace: "ml"},
+			Spec: corev1.PodSpec{
+				NodeName:       "gpu-node-1",
+				ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &l4ClaimName}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		l4Model := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{l4PodOnH100Node},
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{h100Slice, l4Slice},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{l4Claim},
+			ResourceClaimsState: SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "l4-pod-crash", Severity: issuesapi.SeverityWarning, Reason: "CrashLoopBackOff", Title: "Crash loop", Kind: "Pod", Namespace: "ml", Name: "l4-on-h100-node"}},
+			},
+		})
+		l4CID := l4Model.ClaimClassByKey["ml/"+l4ClaimName]
+		if l4CID == "" {
+			t.Fatalf("expected ClaimClassByKey to resolve L4 pool claim, got empty")
+		}
+		for _, c := range l4Model.Classes {
+			if strings.Contains(c.Product, "H100") && c.AttentionCount != 0 {
+				t.Errorf("H100 class must not receive AttentionCount from L4 pool claim pod, got %+v", c)
+			}
+			if strings.Contains(c.Product, "L4") {
+				if c.ID != l4CID || c.AttentionCount != 1 {
+					t.Errorf("L4 class must match ClaimClassByKey and have AttentionCount=1, got %+v (claimCID=%q)", c, l4CID)
+				}
+			}
+		}
 	})
 }

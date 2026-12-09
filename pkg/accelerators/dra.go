@@ -22,6 +22,7 @@ type DRASliceInfo struct {
 	Driver      string
 	Product     string
 	DeviceCount int64
+	DeviceNames []string
 }
 
 // ClassifyResourceSlice returns (info, true) only when slice is a populated
@@ -55,6 +56,7 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 		}
 	}
 	product := extractDRAProduct(gpuDevices, driver)
+	deviceNames := extractDRADeviceNames(gpuDevices)
 	return DRASliceInfo{
 		Name:        slice.GetName(),
 		NodeName:    strings.TrimSpace(nodeName),
@@ -62,7 +64,24 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 		Driver:      driver,
 		Product:     product,
 		DeviceCount: int64(len(gpuDevices)),
+		DeviceNames: deviceNames,
 	}, true
+}
+
+func extractDRADeviceNames(devices []any) []string {
+	out := make([]string, 0, len(devices))
+	for _, raw := range devices {
+		dev, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, ok := dev["name"].(string); ok {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }
 
 // filterDRAGPUDevices filters a ResourceSlice's device list to exclude
@@ -168,17 +187,103 @@ func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
 	return len(slices) > 0
 }
 
-// IsGPUResourceClaim reports whether claim has an allocated device from a known
-// GPU DRA driver in status.allocation.devices.results[].driver.
+// IsGPUResourceClaim reports whether claim targets a known GPU DRA driver —
+// either via allocated status.allocation.devices.results[].driver or, when not
+// yet allocated, via an explicit known GPU driver deviceClassName in spec.
 func IsGPUResourceClaim(claim *unstructured.Unstructured) bool {
 	return gpuResourceClaimDriver(claim) != ""
+}
+
+type draClaimDeviceRef struct {
+	driver string
+	pool   string
+	device string
+}
+
+// draClaimDeviceRefs returns all allocated GPU device references from
+// status.allocation.devices.results[].
+func draClaimDeviceRefs(claim *unstructured.Unstructured) []draClaimDeviceRef {
+	if claim == nil {
+		return nil
+	}
+	results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results")
+	if !found || len(results) == 0 {
+		return nil
+	}
+	var out []draClaimDeviceRef
+	for _, item := range results {
+		res, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		driver, _, _ := unstructured.NestedString(res, "driver")
+		driver = strings.TrimSpace(driver)
+		if !isGPUDRADriver(driver) {
+			continue
+		}
+		pool, _, _ := unstructured.NestedString(res, "pool")
+		device, _, _ := unstructured.NestedString(res, "device")
+		out = append(out, draClaimDeviceRef{
+			driver: driver,
+			pool:   strings.TrimSpace(pool),
+			device: strings.TrimSpace(device),
+		})
+	}
+	return out
+}
+
+// draClaimAllocatedNonGPU reports whether claim has a non-empty device
+// allocation whose drivers are all non-GPU drivers.
+func draClaimAllocatedNonGPU(claim *unstructured.Unstructured) bool {
+	if claim == nil {
+		return false
+	}
+	results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results")
+	if !found || len(results) == 0 {
+		return false
+	}
+	return len(draClaimDeviceRefs(claim)) == 0
+}
+
+func gpuResourceClaimSpecDriver(claim *unstructured.Unstructured) string {
+	requests, found, _ := unstructured.NestedSlice(claim.Object, "spec", "devices", "requests")
+	if !found || len(requests) == 0 {
+		return ""
+	}
+	for _, item := range requests {
+		req, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		// v1beta1: spec.devices.requests[].deviceClassName
+		if dc, _, _ := unstructured.NestedString(req, "deviceClassName"); isGPUDRADriver(dc) {
+			return strings.TrimSpace(dc)
+		}
+		// v1beta2/v1: spec.devices.requests[].exactly.deviceClassName
+		if dc, _, _ := unstructured.NestedString(req, "exactly", "deviceClassName"); isGPUDRADriver(dc) {
+			return strings.TrimSpace(dc)
+		}
+		// v1beta2/v1: spec.devices.requests[].firstAvailable[].deviceClassName
+		if alts, ok, _ := unstructured.NestedSlice(req, "firstAvailable"); ok {
+			for _, rawAlt := range alts {
+				alt, ok := rawAlt.(map[string]any)
+				if !ok {
+					continue
+				}
+				if dc, _, _ := unstructured.NestedString(alt, "deviceClassName"); isGPUDRADriver(dc) {
+					return strings.TrimSpace(dc)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 	if claim == nil {
 		return ""
 	}
-	if results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results"); found {
+	if results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results"); found && len(results) > 0 {
 		for _, item := range results {
 			res, ok := item.(map[string]any)
 			if !ok {
@@ -190,8 +295,43 @@ func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 				return driver
 			}
 		}
+		return ""
 	}
-	return ""
+	return gpuResourceClaimSpecDriver(claim)
+}
+
+// podHasUnresolvedPendingDRAClaim reports whether an unbound Pod references at
+// least one ResourceClaim that is neither already classified as a GPU claim nor
+// proven allocated to a non-GPU driver. Without DeviceClass resolution, such
+// unallocated claims may target GPUs, so callers must not emit an unqualified
+// exact 0 pending count or unqualified empty attention state.
+func podHasUnresolvedPendingDRAClaim(pod *corev1.Pod, allocatedNonGPU map[string]bool, gpuClaimDrivers map[string]string) bool {
+	if pod == nil || pod.Spec.NodeName != "" || len(pod.Spec.ResourceClaims) == 0 {
+		return false
+	}
+	statusByRef := make(map[string]string, len(pod.Status.ResourceClaimStatuses))
+	for _, st := range pod.Status.ResourceClaimStatuses {
+		if st.Name != "" && st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
+			statusByRef[st.Name] = *st.ResourceClaimName
+		}
+	}
+	for _, ref := range pod.Spec.ResourceClaims {
+		claimName := ""
+		if ref.ResourceClaimName != nil && *ref.ResourceClaimName != "" {
+			claimName = *ref.ResourceClaimName
+		} else if gen := statusByRef[ref.Name]; gen != "" {
+			claimName = gen
+		}
+		if claimName == "" {
+			return true
+		}
+		key := pod.Namespace + "/" + claimName
+		if gpuClaimDrivers[key] != "" || allocatedNonGPU[key] {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // GPUClaimDrivers returns a map of "namespace/name" -> GPU DRA driver for all

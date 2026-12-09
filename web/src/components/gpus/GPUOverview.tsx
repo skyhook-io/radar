@@ -295,6 +295,8 @@ function ClassAllocationRow({
     req === null
       ? '—'
       : `${row.requested.certainty !== 'exact' ? '≥' : ''}${req.toLocaleString()}`
+  const verifiedOccupancy =
+    (hasBar && clampedOccupied !== null) || (knownZeroAllocatable && req !== null)
   const numeratorDisplay =
     excessAboveAllocatable > 0 && clampedOccupied !== null
       ? clampedOccupied.toLocaleString()
@@ -340,7 +342,7 @@ function ClassAllocationRow({
     >
       {/* Fixed 3-column grid keeps every class bar track at the exact same pixel
           width so equal occupancy percentages render as equal bar lengths. */}
-      <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-[minmax(180px,1fr)_minmax(180px,1.5fr)_190px] sm:items-center sm:gap-4">
+      <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] sm:items-center sm:gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <Tooltip content={`Resource key: ${row.resourceKey}`}>
@@ -384,8 +386,8 @@ function ClassAllocationRow({
                   <div
                     className={
                       tone === 'whole'
-                        ? 'h-full rounded-full bg-accent transition-[width]'
-                        : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width]'
+                        ? 'h-full rounded-full bg-accent transition-[width] motion-reduce:transition-none'
+                        : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width] motion-reduce:transition-none'
                     }
                     style={{ width: `${pct}%` }}
                   />
@@ -407,12 +409,41 @@ function ClassAllocationRow({
 
         <div className="flex items-center justify-between gap-2 sm:justify-end">
           <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
-            <span className="font-semibold">{numeratorDisplay}</span>
-            <span className="text-theme-text-tertiary">/</span>
-            <span>{allocDisplay}</span>
-            <span className="font-sans text-[11px] text-theme-text-tertiary">
-              {displayUnitLabel}
-            </span>
+            {verifiedOccupancy ? (
+              <>
+                <span className="font-semibold">{numeratorDisplay}</span>
+                <span className="text-theme-text-tertiary">/</span>
+                <span>{allocDisplay}</span>
+                <span className="font-sans text-[11px] text-theme-text-tertiary">
+                  {displayUnitLabel}
+                </span>
+              </>
+            ) : req !== null && alloc !== null ? (
+              <>
+                <span className="font-semibold">{reqDisplay}</span>
+                <span className="font-sans text-[11px] text-theme-text-tertiary">req ·</span>
+                <span>{allocDisplay}</span>
+                <span className="font-sans text-[11px] text-theme-text-tertiary">
+                  {`alloc ${displayUnitLabel}`}
+                </span>
+              </>
+            ) : req !== null ? (
+              <>
+                <span className="font-semibold">{reqDisplay}</span>
+                <span className="font-sans text-[11px] text-theme-text-tertiary">
+                  {`req ${displayUnitLabel}`}
+                </span>
+              </>
+            ) : alloc !== null ? (
+              <>
+                <span>{allocDisplay}</span>
+                <span className="font-sans text-[11px] text-theme-text-tertiary">
+                  {`alloc ${displayUnitLabel}`}
+                </span>
+              </>
+            ) : (
+              <span>—</span>
+            )}
             {(row.allocatable.certainty !== 'exact' || row.requested.certainty !== 'exact') && (
               <CertaintyGlyph
                 certainty={
@@ -507,7 +538,7 @@ function HolderBarRow({
   onClick: () => void
 }) {
   const showBar = maxGpus > 0
-  const pct = showBar && gpus > 0 ? Math.max(4, (gpus / maxGpus) * 100) : 0
+  const pct = showBar && gpus > 0 ? Math.min(100, (gpus / maxGpus) * 100) : 0
   const countText = formatHolderCount(gpus, confirmedExclusive, product, otherUnits)
   const countNode =
     gpus > 0 && !confirmedExclusive ? (
@@ -542,7 +573,10 @@ function HolderBarRow({
       {showBar &&
         (gpus > 0 ? (
           <div className="h-2 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle">
-            <div className="h-full rounded-full bg-accent/85" style={{ width: `${pct}%` }} />
+            <div
+              className="h-full rounded-full bg-accent/85 motion-reduce:transition-none"
+              style={{ width: `${pct}%`, minWidth: '2px' }}
+            />
           </div>
         ) : (
           <Tooltip content="Measured in non-GPU units; not plotted on the GPU bar scale.">
@@ -684,15 +718,9 @@ export function GPUOverview({
 
   const hasCriticalAttention = data.attention.some((a) => a.severity === 'critical')
 
-  const holders: GPUOverviewHolders = data.holders ?? {
-    byWorkload: [],
-    totalWorkloads: 0,
-    byNamespace: [],
-    totalNamespaces: 0,
-    lowerBound: podsIncomplete || claimsIncomplete,
-  }
-  const activeWorkloadHolders: GPUHolderRow[] = holders.byWorkload
-  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders.byNamespace
+  const holders: GPUOverviewHolders | undefined = data.holders
+  const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
+  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders?.byNamespace ?? []
   const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
   const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
 
@@ -775,7 +803,7 @@ export function GPUOverview({
       <span>≥0 GPU pods pending</span>
       <CertaintyGlyph
         certainty="lower_bound"
-        title="No pending GPU Pods observed in readable scope; Pod or DRA ResourceClaim coverage is incomplete."
+        title="No pending GPU Pods confirmed; Pod, DRA ResourceClaim, or unallocated DRA claim visibility is incomplete."
       />
     </span>
   ) : pendingUnknown ? (
@@ -1291,7 +1319,7 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
-              {holders.lowerBound && (
+              {holders?.lowerBound && (
                 <CertaintyGlyph
                   certainty="lower_bound"
                   title={
@@ -1336,7 +1364,11 @@ export function GPUOverview({
           </div>
 
           <div className="flex-1 divide-y divide-theme-border-subtle/50 px-2 py-1.5">
-            {holderView === 'workload' ? (
+            {!holders ? (
+              <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
+                Bound Pod holder summary unavailable.
+              </div>
+            ) : holderView === 'workload' ? (
               activeWorkloadHolders.length === 0 ? (
                 <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
                   {holders.lowerBound
@@ -1392,6 +1424,7 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
             <span className="text-theme-text-tertiary">
               {(() => {
+                if (!holders) return 'Bound Pod requests'
                 const totalPrefix = holders.lowerBound ? '≥' : ''
                 if (holderView === 'workload') {
                   if (holders.totalWorkloads === 0) {

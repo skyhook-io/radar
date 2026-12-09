@@ -1034,6 +1034,20 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		"team-dra/dra-p": {Kind: "Deployment", Group: "apps", Namespace: "team-dra", Name: "dra-app"},
 		"team-dra/dra-b": {Kind: "Deployment", Group: "apps", Namespace: "team-dra", Name: "dra-app"},
 	}
+	draClaim := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": claimName, "namespace": "team-dra"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-h100-1", "device": "gpu-0"}},
+					},
+				},
+			},
+		},
+	}
 	draModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
 		Nodes:               []*corev1.Node{node},
 		NodesState:          accelerators.SourceFull,
@@ -1041,6 +1055,8 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		PodsState:           accelerators.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{draSlice},
 		ResourceSlicesState: accelerators.SourceFull,
+		ResourceClaims:      []*unstructured.Unstructured{draClaim},
+		ResourceClaimsState: accelerators.SourceFull,
 	})
 	rowsOrder1 := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:           []*corev1.Node{node},
@@ -1664,6 +1680,75 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		rowsA[0].Requests[0].Sharing != rowsB[0].Requests[0].Sharing ||
 		rowsA[0].Requests[1].Sharing != rowsB[0].Requests[1].Sharing {
 		t.Errorf("DRA-backed vs unbound extended requests must stay separate and order-independent: A=%+v B=%+v", rowsA, rowsB)
+	}
+	unitLabels := map[string]bool{}
+	for _, r := range rowsA[0].Requests {
+		unitLabels[r.UnitLabel] = true
+	}
+	if !unitLabels["nvidia.com/gpu (DRA)"] || !unitLabels["nvidia.com/gpu"] {
+		t.Errorf("mixed rollout must render distinct labels for DRA-backed vs ordinary extended requests, got %+v", rowsA[0].Requests)
+	}
+
+	// Regression: an L4 DRA claim from a pool-scoped slice on a node that also
+	// advertises a node-local H100 slice must resolve to L4 (never H100).
+	h100NodeSlice := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "slice-h100-node"},
+		"spec": map[string]any{
+			"driver":   "gpu.nvidia.com",
+			"nodeName": "gpu-h100-1",
+			"pool":     map[string]any{"name": "gpu-h100-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+			"devices":  []any{map[string]any{"name": "h100-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
+		},
+	}}
+	l4PoolSlice := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "slice-l4-pool"},
+		"spec": map[string]any{
+			"driver":  "gpu.nvidia.com",
+			"pool":    map[string]any{"name": "l4-pool", "generation": int64(1), "resourceSliceCount": int64(1)},
+			"devices": []any{map[string]any{"name": "l4-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA L4"}}}}},
+		},
+	}}
+	l4PoolClaimName := "l4-pool-claim"
+	l4PoolClaim := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceClaim",
+		"metadata":   map[string]any{"name": l4PoolClaimName, "namespace": "ml"},
+		"status": map[string]any{
+			"allocation": map[string]any{
+				"devices": map[string]any{
+					"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "l4-pool", "device": "l4-0"}},
+				},
+			},
+		},
+	}}
+	l4PoolPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "l4-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName:       "gpu-h100-1",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &l4PoolClaimName}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	l4WorkloadModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:               []*corev1.Node{draExtNode},
+		NodesState:          accelerators.SourceFull,
+		Pods:                []*corev1.Pod{l4PoolPod},
+		PodsState:           accelerators.SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{h100NodeSlice, l4PoolSlice},
+		ResourceSlicesState: accelerators.SourceFull,
+		ResourceClaims:      []*unstructured.Unstructured{l4PoolClaim},
+		ResourceClaimsState: accelerators.SourceFull,
+	})
+	l4Rows := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodes:           []*corev1.Node{draExtNode},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{l4PoolPod},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: accelerators.GPUClaimDrivers([]*unstructured.Unstructured{l4PoolClaim}),
+		model:           l4WorkloadModel,
+	}, map[string]GPUWorkloadRef{"ml/l4-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "l4-app"}}, nil)
+	if len(l4Rows) != 1 || len(l4Rows[0].Requests) != 1 || l4Rows[0].Requests[0].Product != "NVIDIA L4" {
+		t.Errorf("pool-scoped L4 claim on H100 node must attribute to NVIDIA L4 (never H100), got %+v", l4Rows)
 	}
 
 	// Regression: with Nodes and claims denied, Holders must keep unresolved

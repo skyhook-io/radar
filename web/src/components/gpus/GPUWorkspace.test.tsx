@@ -341,7 +341,13 @@ describe('GPUOverview', () => {
         unscheduledGpuPods: { value: 1, certainty: 'lower_bound' },
         unscheduledGpuRequests: { value: 1, certainty: 'lower_bound' },
       },
-      holders: undefined,
+      holders: {
+        byWorkload: [],
+        totalWorkloads: 0,
+        byNamespace: [],
+        totalNamespaces: 0,
+        lowerBound: true,
+      },
     }
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
@@ -1078,6 +1084,9 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('GPU units')
     expect(faultedHtml).toContain('Kubernetes allocation')
     expect(faultedHtml).toContain('≥1 issue')
+    expect(faultedHtml).toContain('req ·')
+    expect(faultedHtml).toContain('alloc GPUs')
+    expect(faultedHtml).not.toContain('>≥2</span><span class="text-theme-text-tertiary">/</span><span>4</span>')
     expect(faultedHtml).toContain('+2 above node allocatable')
     expect(faultedHtml).toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('(≥4 above node allocatable)')
@@ -1127,6 +1136,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(deniedHtml).toContain('requests unavailable')
     expect(deniedHtml).toContain('Pending demand unavailable')
     expect(deniedHtml).toContain('≥0 GPU workloads awaiting Kueue')
+    expect(deniedHtml).toContain('alloc GPUs')
     expect(deniedHtml).not.toContain('>0</span><span class="text-theme-text-tertiary">/</span><span>0</span>')
 
     const noKueueNoPending: GPUWorkspaceResponse = {
@@ -1277,5 +1287,71 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(neuronHtml).toContain('allocatable GPU supply cannot be verified with current cluster coverage')
     expect(neuronHtml).toContain('Accelerator inventory')
+
+    // Mixed DRA-backed extended request + ordinary unbound extended request in GPUWorkloads
+    // must render distinct labels so the operator can tell them apart.
+    const mixedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const mixedWorkloads: GPUWorkloadsResponse = {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [
+        {
+          id: 'apps/Deployment/ml/rollout',
+          ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'rollout' },
+          requests: [
+            {
+              sharing: 'dra',
+              resourceKey: 'nvidia.com/gpu',
+              quantity: 1,
+              unit: 'unknown',
+              unitLabel: 'nvidia.com/gpu (DRA)',
+            },
+            {
+              sharing: 'unknown',
+              resourceKey: 'nvidia.com/gpu',
+              quantity: 1,
+              unit: 'unknown',
+              unitLabel: 'nvidia.com/gpu',
+            },
+          ],
+          podCount: 2,
+          runningPods: 1,
+          pendingPods: 1,
+          unknownPods: 0,
+          status: 'pending',
+          nodes: ['gpu-1'],
+          nodeCount: 1,
+          issues: [],
+        },
+      ],
+      total: 1,
+      visibleTotal: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      selectedNamespaces: [],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+      },
+    }
+    mixedClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], mixedWorkloads)
+    const mixedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={mixedClient}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads
+            namespaces={[]}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(mixedHtml).toContain('nvidia.com/gpu (DRA)')
+    expect(mixedHtml).toContain('>nvidia.com/gpu<')
   })
 })

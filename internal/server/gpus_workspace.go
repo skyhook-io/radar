@@ -1071,9 +1071,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		sharing     accelerators.SharingMode
 	}
 	type draClaimInfo struct {
-		driver   string
-		classID  string
-		conflict bool
+		driver  string
+		classID string
 	}
 	type agg struct {
 		ref       GPUWorkloadRef
@@ -1164,7 +1163,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 						Sharing:     accelerators.SharingDRA,
 						ResourceKey: k,
 						Unit:        accelerators.UnitUnknown,
-						UnitLabel:   k,
+						UnitLabel:   k + " (DRA)",
 					}
 					a.reqs[rk] = entry
 				}
@@ -1208,27 +1207,13 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			entry.Quantity += qty
 		}
 
-		// Collect distinct DRA GPU ResourceClaims per workload root before emitting
-		// request entries so Pod iteration order (unbound vs bound replica first)
-		// never changes the resolved classID for a shared claim. Conflicting classes
-		// across bound consumers leave classID unset rather than guessing.
+		// Collect distinct DRA GPU ResourceClaims per workload root, resolving
+		// classID strictly via the model's exact (driver, pool, device) join so
+		// pool-scoped claims never inherit a different node-local slice's product.
 		for claimKey, driver := range draClaimKeys {
-			resKey := "dra:" + driver
-			cid := ""
-			if pod.Spec.NodeName != "" {
-				cid = snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+resKey]
-			}
-			prev, seen := a.draClaims[claimKey]
-			if !seen {
-				a.draClaims[claimKey] = draClaimInfo{driver: driver, classID: cid}
-			} else if cid != "" && !prev.conflict {
-				if prev.classID == "" {
-					prev.classID = cid
-				} else if prev.classID != cid {
-					prev.classID = ""
-					prev.conflict = true
-				}
-				a.draClaims[claimKey] = prev
+			a.draClaims[claimKey] = draClaimInfo{
+				driver:  driver,
+				classID: snap.model.ClaimClassByKey[claimKey],
 			}
 		}
 	}

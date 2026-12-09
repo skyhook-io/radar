@@ -8567,6 +8567,7 @@ export async function refreshAfterNamespaceSwitch(
 // while the newer one is in flight, in case that one is refused.
 const startedNamespaceSwitch = new Map<string, number>();
 const appliedNamespaceSwitch = new Map<string, number>();
+const inFlightNamespaceSwitches = new Map<string, number>();
 
 export interface NamespaceSwitchStart {
   seq: number;
@@ -8577,6 +8578,20 @@ export interface NamespaceSwitchStart {
 /** True while `start` is the newest namespace switch this tab has applied. */
 export function isAppliedNamespaceSwitch(start: NamespaceSwitchStart | undefined): boolean {
   return !start || appliedNamespaceSwitch.get(start.apiBase) === start.seq;
+}
+
+/** True while any namespace-switch POST for the active apiBase is still in flight. */
+export function hasPendingNamespaceSwitch(): boolean {
+  return (inFlightNamespaceSwitches.get(getApiBase()) ?? 0) > 0;
+}
+
+function finishNamespaceSwitch(apiBase: string) {
+  const next = Math.max(0, (inFlightNamespaceSwitches.get(apiBase) ?? 0) - 1);
+  if (next === 0) {
+    inFlightNamespaceSwitches.delete(apiBase);
+  } else {
+    inFlightNamespaceSwitches.set(apiBase, next);
+  }
 }
 
 /** Records `start` as applied unless a newer switch already landed. */
@@ -8674,10 +8689,12 @@ export function useSetActiveNamespace() {
       const apiBase = getApiBase();
       const seq = (startedNamespaceSwitch.get(apiBase) ?? 0) + 1;
       startedNamespaceSwitch.set(apiBase, seq);
+      inFlightNamespaceSwitches.set(apiBase, (inFlightNamespaceSwitches.get(apiBase) ?? 0) + 1);
       const context = queryClient.getQueryData<NamespaceScope>(["namespace-scope"])?.context;
       return { seq, apiBase, context };
     },
     onSuccess: (response, { namespaces }, start) => {
+      finishNamespaceSwitch(start.apiBase);
       let scope = response;
       if (ownsTabPick(response)) {
         // The response renders the server's stored pick after the write, which
@@ -8710,7 +8727,8 @@ export function useSetActiveNamespace() {
       void refreshAfterNamespaceSwitch(queryClient, scope);
       debugNamespaceLog("mutation:success-after-scope-cache-write");
     },
-    onError: () => {
+    onError: (_error, _vars, start) => {
+      if (start) finishNamespaceSwitch(start.apiBase);
       // A failed switch can leave the server's stored pick out of sync
       // with the cached scope (network timeout after the server wrote;
       // partial mutation). Refetch so the displayed picker matches what

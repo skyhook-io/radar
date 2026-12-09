@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { BrowserRouter, NavigationType, useNavigationType, useNavigate, useSearchParams } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { useNamespaceScope, useSetActiveNamespace } from "./client";
+import { hasPendingNamespaceSwitch, useNamespaceScope, useSetActiveNamespace } from "./client";
+import { namespacesFromSearch, writeViewParams } from "../utils/navigation";
 import { readTabPick, writeTabPick } from "../utils/namespacePick";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -220,4 +222,135 @@ it("keeps a switch the server applied when its answer's body is lost", async () 
   expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual(["team-b"]);
   expect(readTabPick("/api", "ctx-a")).toEqual(["team-b"]);
   unmount();
+});
+
+it("keeps restored URL after Back when an earlier namespace switch POST resolves late", async () => {
+  sessionStorage.clear();
+  window.history.replaceState(null, "", "/gpus");
+
+  const deferred: Array<{ namespaces: string[]; resolve: () => void }> = [];
+  let serverActives: string[] = [];
+  vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      return Promise.resolve(json({ ...tabScope, actives: serverActives }));
+    }
+    const { namespaces } = JSON.parse(String(init.body)) as { namespaces: string[] };
+    return new Promise<Response>((resolve) => {
+      deferred.push({
+        namespaces,
+        resolve: () => {
+          serverActives = namespaces;
+          resolve(json({ ...tabScope, actives: serverActives }));
+        },
+      });
+    });
+  }));
+
+  let triggerNav!: (path: string, nextNs: string[]) => void;
+
+  // Mirrors App.tsx's scope-mirror, URL-write, and URL-sync effects using the real
+  // useNamespaceScope / useSetActiveNamespace / hasPendingNamespaceSwitch hooks.
+  function ReconciliationProbe() {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const navigate = useNavigate();
+    const navigationType = useNavigationType();
+    const [namespaces, setNamespaces] = useState<string[]>(() => namespacesFromSearch(searchParams));
+    const namespacesKey = namespaces.join(",");
+    const { data: namespaceScope } = useNamespaceScope();
+    const setActiveNamespace = useSetActiveNamespace();
+
+    triggerNav = (path, nextNamespaces) => {
+      setNamespaces(nextNamespaces);
+      setActiveNamespace.mutate({ namespaces: nextNamespaces });
+      navigate(path);
+    };
+
+    const scopeKey = namespaceScope ? [...namespaceScope.actives].sort().join(",") : null;
+    useEffect(() => {
+      if (!namespaceScope) return;
+      const sortedScope = [...namespaceScope.actives].sort();
+      const sortedState = [...namespaces].sort();
+      const sameAsState = sortedScope.length === sortedState.length && sortedScope.every((ns, i) => ns === sortedState[i]);
+      if (!sameAsState && !hasPendingNamespaceSwitch()) {
+        setNamespaces(namespaceScope.actives);
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [namespaceScope, scopeKey]);
+
+    useEffect(() => {
+      if (navigationType === NavigationType.Pop) return;
+      const params = new URLSearchParams(window.location.search);
+      writeViewParams(params, namespaces, null);
+      if (params.toString() !== new URLSearchParams(window.location.search).toString()) {
+        setSearchParams(params, { replace: true });
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [namespacesKey, setSearchParams]);
+
+    useEffect(() => {
+      const urlNamespaces = namespacesFromSearch(searchParams);
+      if (urlNamespaces.join(",") !== namespacesKey) {
+        setNamespaces(urlNamespaces);
+        if (namespaceScope) {
+          const sortedURL = [...urlNamespaces].sort();
+          const sortedScope = [...namespaceScope.actives].sort();
+          const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i]);
+          if (!same || hasPendingNamespaceSwitch()) {
+            setActiveNamespace.mutate({ namespaces: urlNamespaces });
+          }
+        }
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [searchParams]);
+
+    return null;
+  }
+
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const root = createRoot(document.createElement("div"));
+  act(() => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <BrowserRouter>
+          <ReconciliationProbe />
+        </BrowserRouter>
+      </QueryClientProvider>,
+    );
+  });
+
+  await vi.waitFor(() => expect(client.getQueryData(["namespace-scope"])).toBeDefined());
+
+  // 1. Navigate from /gpus (all namespaces) to /gpus/workloads?namespaces=ml — POST #1 stays in flight.
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=ml", ["ml"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(1));
+  expect(deferred[0].namespaces).toEqual(["ml"]);
+  expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=ml");
+
+  // 2. Press Back before POST #1 resolves -> Pop restores /gpus and must fire superseding POST #2 ([]).
+  act(() => {
+    window.history.back();
+  });
+  await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus"));
+  await vi.waitFor(() => expect(deferred).toHaveLength(2));
+  expect(deferred[1].namespaces).toEqual([]);
+
+  // 3. Even when POST #1 (["ml"]) resolves BEFORE POST #2 ([]), /gpus must NOT rewrite to ?namespaces=ml.
+  act(() => {
+    deferred[0].resolve();
+  });
+  await vi.waitFor(() => expect(hasPendingNamespaceSwitch()).toBe(true));
+  expect(window.location.pathname + window.location.search).toBe("/gpus");
+
+  // 4. Resolve POST #2 ([]) -> settles cleanly at /gpus with empty scope.
+  act(() => {
+    deferred[1].resolve();
+  });
+  await vi.waitFor(() => expect(hasPendingNamespaceSwitch()).toBe(false));
+  expect(window.location.pathname + window.location.search).toBe("/gpus");
+  expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual([]);
+
+  act(() => root.unmount());
+  client.clear();
 });
