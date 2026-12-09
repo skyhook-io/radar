@@ -57,26 +57,8 @@ func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
 }
 
 func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
-	if classified, ok := schedulinginsight.ClassifyKueueWorkload(workload); ok {
-		return classified.Phase == resourcecontext.KueuePhaseFinished
-	}
-	// Fallback for test/partial unstructured fixtures missing apiVersion/kind.
-	conds, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
-	if !found {
-		return false
-	}
-	for _, raw := range conds {
-		c, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		typ, _, _ := unstructured.NestedString(c, "type")
-		status, _, _ := unstructured.NestedString(c, "status")
-		if typ == "Finished" && status == "True" {
-			return true
-		}
-	}
-	return false
+	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
+	return ok && classified.Phase == resourcecontext.KueuePhaseFinished
 }
 
 func containerListRequestsGPU(root map[string]any, path []string) bool {

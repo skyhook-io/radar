@@ -848,7 +848,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 					prev.WaitingSince = iss.WaitingSince
 				}
-				if inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
+				// Only promote to an owner if the representative hasn't already
+				// been promoted, so a folded Job-series issue keeps its first
+				// representative's message and target aligned.
+				if prev.Group == "" && prev.Kind == "Pod" && inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
 					prev.Kind = inp.OwnerKind
 					prev.Group = inp.OwnerGroup
 					prev.Namespace = inp.OwnerNamespace
@@ -947,7 +950,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	slicesComplete := in.ResourceSlicesState == "" ||
 		in.ResourceSlicesState == SourceFull ||
 		in.ResourceSlicesState == SourceNotInstalled
-	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete
+	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete
 
 	// Compute node-level unallocated counts per class so an over-requested
 	// faulted node (allocatable=0, requested>0) never cancels genuinely

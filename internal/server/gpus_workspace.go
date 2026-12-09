@@ -659,6 +659,18 @@ func (s *Server) loadGPUAttentionIssues(
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" {
 			category = accelerators.AttentionDevice
 		}
+		var ownerKind, ownerGroup, ownerNamespace, ownerName string
+		if iss.Group == "" && iss.Kind == "Pod" {
+			// Use the per-hop get-authorized controller root from resolvedRoots
+			// rather than iss.Owner so Overview never exposes a controller name
+			// that /gpus/workloads withholds from the same caller.
+			if root, ok := snap.resolvedRoots[iss.Namespace+"/"+iss.Name]; ok && !(root.Group == "" && root.Kind == "Pod") {
+				ownerKind = root.Kind
+				ownerGroup = root.Group
+				ownerNamespace = root.Namespace
+				ownerName = root.Name
+			}
+		}
 		out = append(out, accelerators.AttentionInput{
 			Item: accelerators.AttentionItem{
 				ID:        iss.ID,
@@ -672,10 +684,10 @@ func (s *Server) loadGPUAttentionIssues(
 				Name:      iss.Name,
 				Category:  category,
 			},
-			OwnerKind:      iss.Owner.Kind,
-			OwnerGroup:     iss.Owner.Group,
-			OwnerNamespace: iss.Owner.Namespace,
-			OwnerName:      iss.Owner.Name,
+			OwnerKind:      ownerKind,
+			OwnerGroup:     ownerGroup,
+			OwnerNamespace: ownerNamespace,
+			OwnerName:      ownerName,
 		})
 	}
 	return out, true
@@ -1553,7 +1565,13 @@ func computeGPUOverviewHolders(
 		if a.ref.Namespace != b.ref.Namespace {
 			return a.ref.Namespace < b.ref.Namespace
 		}
-		return a.ref.Name < b.ref.Name
+		if a.ref.Name != b.ref.Name {
+			return a.ref.Name < b.ref.Name
+		}
+		if a.ref.Kind != b.ref.Kind {
+			return a.ref.Kind < b.ref.Kind
+		}
+		return a.ref.Group < b.ref.Group
 	})
 	topWorkloads := make([]GPUHolderRow, 0, len(rankedWL))
 	for _, b := range rankedWL {

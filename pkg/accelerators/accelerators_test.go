@@ -613,7 +613,9 @@ func TestDiscoveryBoundariesAndDeniedMultiPod(t *testing.T) {
 		failedPod := makePod("ml", "fail-job", "gpu-1", corev1.PodFailed, map[string]string{"nvidia.com/gpu": "1"})
 		finishedKueue := &unstructured.Unstructured{
 			Object: map[string]any{
-				"metadata": map[string]any{"namespace": "ml", "name": "done-wl"},
+				"apiVersion": "kueue.x-k8s.io/v1beta2",
+				"kind":       "Workload",
+				"metadata":   map[string]any{"namespace": "ml", "name": "done-wl"},
 				"spec": map[string]any{
 					"podSets": []any{
 						map[string]any{

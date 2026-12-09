@@ -176,13 +176,23 @@ function ClassAllocationRow({
     row.unallocated && row.unallocated.certainty !== 'unknown' ? row.unallocated.value : null
   // Prefer node-level occupancy (alloc - unalloc) so an over-requested faulted
   // sibling node never draws a 100% full bar while healthy nodes still have free GPUs.
+  // When unallocated is explicitly unknown on a class with faulted (notAllocatable)
+  // supply, avoid drawing a raw req/alloc bar that could overstate occupancy.
+  const canFallbackToRawReq =
+    row.unallocated === undefined || !row.notAllocatable || row.notAllocatable <= 0
   const occupied =
-    alloc !== null && unalloc !== null ? Math.max(0, alloc - unalloc) : req
+    alloc !== null && unalloc !== null
+      ? Math.max(0, alloc - unalloc)
+      : canFallbackToRawReq
+        ? req
+        : null
+  const clampedOccupied =
+    alloc !== null && occupied !== null ? Math.min(alloc, Math.max(0, occupied)) : null
   const pct =
-    alloc !== null && alloc > 0 && occupied !== null
-      ? Math.min(100, Math.max(0, (occupied / alloc) * 100))
+    alloc !== null && alloc > 0 && clampedOccupied !== null
+      ? (clampedOccupied / alloc) * 100
       : 0
-  const hasBar = alloc !== null && alloc > 0 && occupied !== null
+  const hasBar = alloc !== null && alloc > 0 && clampedOccupied !== null
 
   const reqDisplay =
     req === null
@@ -249,9 +259,9 @@ function ClassAllocationRow({
             aria-label={`${row.product} allocation`}
             aria-valuemin={0}
             aria-valuemax={alloc ?? 0}
-            aria-valuenow={req ?? 0}
+            aria-valuenow={clampedOccupied ?? 0}
           >
-            {hasBar && req !== null && req > 0 && (
+            {hasBar && clampedOccupied !== null && clampedOccupied > 0 && (
               <div
                 className={
                   tone === 'whole'
@@ -469,7 +479,7 @@ export function GPUOverview({
     inspected.name === name
 
   const pendingDemandBadge = hasPendingReqs ? (
-    <Tooltip content="Scheduling-effective */gpu requests from unscheduled, ungated Pods. Final physical vs shared unit depends on the node they schedule onto; Kueue pre-Pod queues live in Capacity.">
+    <Tooltip content="Scheduling-effective neutral GPU requests (*/gpu, gpu.intel.com/i915, gpu.intel.com/xe) from unscheduled, ungated Pods. Final physical vs shared unit depends on the node they schedule onto; Kueue pre-Pod queues live in Capacity.">
       <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
         <span className="h-2 w-2 rounded-full bg-accent" />
         <span>
