@@ -442,6 +442,22 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 			t.Fatalf("disagreeing MIG profiles without profile label = %+v, want SharingUnknown + Shared=true + MIG=true", res)
 		}
 	})
+
+	t.Run("single-mode MIG with renamed nvidia.com/gpu.shared preserves MIG profile", func(t *testing.T) {
+		node := makeNode("mig-single-shared", map[string]string{
+			"nvidia.com/mig.strategy": "single",
+			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-3g.40gb",
+			"nvidia.com/gpu.replicas": "2",
+		}, nil, map[string]string{"nvidia.com/gpu.shared": "16"}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].MIGProfile != "3g.40gb" || entries[0].Unit != UnitShare || entries[0].SharingFactor != 2 {
+			t.Fatalf("ClassifyNode single-mode MIG gpu.shared = %+v, want SharingTimeSliced 3g.40gb UnitShare 2x", entries)
+		}
+		gpuRes := ClassifyNodeGPUSharing(node, "", false)
+		if gpuRes.Mode != SharingTimeSliced || !gpuRes.Shared || !gpuRes.MIG || gpuRes.MIGProfile != "3g.40gb" {
+			t.Fatalf("ClassifyNodeGPUSharing single-mode MIG gpu.shared = %+v, want SharingTimeSliced 3g.40gb", gpuRes)
+		}
+	})
 }
 
 func TestDRADiscoveryAndKueue(t *testing.T) {

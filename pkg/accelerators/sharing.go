@@ -70,6 +70,9 @@ func ClassifyNodeResourceSharing(node *corev1.Node, key string, refCount int64) 
 		return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
 	}
 	if key == "nvidia.com/gpu.shared" {
+		if IsSingleModeMIG(node) {
+			return classifySingleModeMIG(node, "", refCount, true)
+		}
 		if NodeHasHAMi(node) {
 			return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
 		}
@@ -92,7 +95,7 @@ func ClassifyNodeResourceSharing(node *corev1.Node, key string, refCount int64) 
 	}
 	if key == "nvidia.com/gpu" {
 		if IsSingleModeMIG(node) {
-			return classifySingleModeMIG(node, "", refCount)
+			return classifySingleModeMIG(node, "", refCount, false)
 		}
 		if NodeHasHAMi(node) {
 			return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
@@ -168,19 +171,19 @@ func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabe
 	}
 	if profile != "" {
 		if IsSingleModeMIG(node) {
-			return classifySingleModeMIG(node, profile, 0)
+			return classifySingleModeMIG(node, profile, 0, false)
 		}
 		keyIsShared := nodeHasPositiveResource(node, corev1.ResourceName("nvidia.com/mig-"+profile+".shared"))
 		return classifyMIGProfileSharing(node, profile, keyIsShared)
 	}
 	if hasDCGMMIGLabel {
 		if IsSingleModeMIG(node) {
-			return classifySingleModeMIG(node, "", 0)
+			return classifySingleModeMIG(node, "", 0, false)
 		}
 		return classifyAllMIGNodeSharing(node)
 	}
 	if IsSingleModeMIG(node) {
-		return classifySingleModeMIG(node, "", 0)
+		return classifySingleModeMIG(node, "", 0, false)
 	}
 	if NodeHasHAMi(node) {
 		return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
@@ -269,7 +272,7 @@ func classifyMIGProfileSharing(node *corev1.Node, profile string, keyIsShared bo
 	return NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
 }
 
-func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount int64) NodeSharingResult {
+func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount int64, keyIsShared bool) NodeSharingResult {
 	var labels map[string]string
 	if node != nil {
 		labels = node.Labels
@@ -313,7 +316,7 @@ func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount i
 		return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
 	}
 
-	if nodeHasSharedProductSuffix(node) || migProductShared || nodeHasPositiveResource(node, "nvidia.com/gpu.shared") {
+	if keyIsShared || nodeHasSharedProductSuffix(node) || migProductShared || nodeHasPositiveResource(node, "nvidia.com/gpu.shared") {
 		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
 	}
 	if !hasMigReplicas && hasNodeReplicas && !nodeReplicasValid {
