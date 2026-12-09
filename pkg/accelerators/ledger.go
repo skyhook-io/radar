@@ -98,15 +98,18 @@ type AttentionItem struct {
 	AffectedCount int                `json:"affectedCount,omitempty"`
 	RequestedGPUs int64              `json:"requestedGpus,omitempty"`
 	WaitingSince  *time.Time         `json:"waitingSince,omitempty"`
+	MixedCauses   bool               `json:"mixedCauses,omitempty"`
 	IssueTarget   *AttentionTarget   `json:"issueTarget,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
 // controller owner metadata so BuildWorkspace can promote and fold grouped Pod
 // issues within the caller's authorized ownership boundary without leaking
-// internal owner fields onto the wire.
+// internal owner fields onto the wire. DedupKey distinguishes redacted issues
+// whose wire ID was cleared to prevent cross-boundary correlation.
 type AttentionInput struct {
 	Item           AttentionItem
+	DedupKey       string
 	GroupKey       string
 	OwnerKind      string
 	OwnerGroup     string
@@ -846,26 +849,28 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		seenClassIssue[k] = struct{}{}
 		classIssueCounts[cid]++
 	}
-	// Group matched issues by canonical Radar Issue ID scoped by the caller's
-	// authorized grouping key when provided, aggregating distinct Pod count,
-	// requested GPU demand, and earliest PodScheduled=False wait time inside
-	// recordMatched before capping at 5.
+	// Group matched issues by canonical Radar Issue ID (or authorized DedupKey
+	// when the wire ID was redacted) scoped by GroupKey, aggregating distinct
+	// Pod count, requested GPU demand, and earliest PodScheduled=False wait
+	// time inside recordMatched before capping at 5.
 	matchedByID := map[string]AttentionItem{}
 	matchedPodsByID := map[string]map[string]struct{}{}
-	mixedCausesByID := map[string]bool{}
 	matchedOrder := make([]string, 0)
+	inputDedupKey := func(inp AttentionInput) string {
+		if inp.DedupKey != "" {
+			return inp.DedupKey
+		}
+		if inp.Item.ID != "" {
+			return inp.Item.ID
+		}
+		return SubjectKey(inp.Item.Group, inp.Item.Kind, inp.Item.Namespace, inp.Item.Name) + "/" + inp.Item.Reason
+	}
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
 		isPod := iss.Group == "" && iss.Kind == "Pod"
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		key := iss.ID
-		if key == "" {
-			if inp.GroupKey != "" {
-				key = inp.GroupKey + "\x00" + iss.Reason
-			} else {
-				key = sub + "/" + iss.Reason
-			}
-		} else if inp.GroupKey != "" {
+		key := inputDedupKey(inp)
+		if inp.GroupKey != "" {
 			key = key + "\x00" + inp.GroupKey
 		}
 		if prev, exists := matchedByID[key]; exists {
@@ -878,13 +883,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
 					}
-					if !mixedCausesByID[key] && (iss.Reason != prev.Reason || iss.Title != prev.Title ||
+					if !prev.MixedCauses && (iss.Reason != prev.Reason || iss.Title != prev.Title ||
 						(iss.Message != "" && prev.Message != "" && iss.Message != prev.Message)) {
-						mixedCausesByID[key] = true
-					}
-					if mixedCausesByID[key] && prev.AffectedCount > 1 {
-						prev.Title = fmt.Sprintf("%d pods have mixed issues — inspect individual pods in Issues", prev.AffectedCount)
-						prev.Message = ""
+						prev.MixedCauses = true
 					}
 				}
 			}
@@ -918,25 +919,26 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	for _, inp := range in.Issues {
 		iss := inp.Item
+		dedupKey := inputDedupKey(inp)
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
 			iss.Category = AttentionDevice
 			inp.Item = iss
 			for cid := range nodeClassSets[iss.Name] {
-				countClassIssue(cid, iss.ID)
+				countClassIssue(cid, dedupKey)
 			}
 			if nodeIssueSeen[iss.Name] == nil {
 				nodeIssueSeen[iss.Name] = map[string]struct{}{}
 			}
-			if _, dup := nodeIssueSeen[iss.Name][iss.ID]; !dup {
-				nodeIssueSeen[iss.Name][iss.ID] = struct{}{}
+			if _, dup := nodeIssueSeen[iss.Name][dedupKey]; !dup {
+				nodeIssueSeen[iss.Name][dedupKey] = struct{}{}
 				nodeIssues[iss.Name] = append(nodeIssues[iss.Name], iss)
 			}
 			recordMatched(inp)
 		} else if iss.Group == "" && iss.Kind == "Pod" && gpuPodKeys[subKey] {
 			iss.Category = AttentionWorkload
 			if cid := gpuPodClass[subKey]; cid != "" {
-				countClassIssue(cid, iss.ID)
+				countClassIssue(cid, dedupKey)
 			}
 			if meta, ok := gpuPodPending[subKey]; ok {
 				iss.WaitingSince = meta.waitingSince
@@ -974,7 +976,22 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if matchedAttention[i].Namespace != matchedAttention[j].Namespace {
 			return matchedAttention[i].Namespace < matchedAttention[j].Namespace
 		}
-		return matchedAttention[i].Name < matchedAttention[j].Name
+		if matchedAttention[i].Name != matchedAttention[j].Name {
+			return matchedAttention[i].Name < matchedAttention[j].Name
+		}
+		if matchedAttention[i].Kind != matchedAttention[j].Kind {
+			return matchedAttention[i].Kind < matchedAttention[j].Kind
+		}
+		if matchedAttention[i].Group != matchedAttention[j].Group {
+			return matchedAttention[i].Group < matchedAttention[j].Group
+		}
+		if matchedAttention[i].Reason != matchedAttention[j].Reason {
+			return matchedAttention[i].Reason < matchedAttention[j].Reason
+		}
+		if matchedAttention[i].ID != matchedAttention[j].ID {
+			return matchedAttention[i].ID < matchedAttention[j].ID
+		}
+		return matchedAttention[i].Title < matchedAttention[j].Title
 	})
 	model.AttentionTotal = len(matchedAttention)
 	if len(matchedAttention) > 5 {

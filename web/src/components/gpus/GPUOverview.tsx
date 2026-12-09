@@ -63,7 +63,8 @@ function compactProductName(product: string): string {
     .replace(/^NVIDIA\s+/i, '')
     .replace(/^AMD\s+/i, '')
     .replace(/^Intel\s+/i, '')
-    .replace(/\s+(SXM\d|PCIe|NVL)\b.*$/i, '')
+    .replace(/\s+(SXM\d|PCIe|NVL)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
     .trim()
 }
 
@@ -80,10 +81,14 @@ function formatHolderCount(
 ): string {
   const otherText = formatHolderUnits(otherUnits)
   if (gpus > 0) {
-    const shortProd = confirmedExclusive && product ? compactProductName(product) : ''
-    const base = shortProd
-      ? `${gpus.toLocaleString()} × ${shortProd}`
-      : `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU' : 'GPUs'}`
+    if (confirmedExclusive) {
+      const shortProd = product ? compactProductName(product) : ''
+      const base = shortProd
+        ? `${gpus.toLocaleString()} × ${shortProd}`
+        : `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU' : 'GPUs'}`
+      return otherText ? `${base} + ${otherText}` : base
+    }
+    const base = `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU unit' : 'GPU units'}`
     return otherText ? `${base} + ${otherText}` : base
   }
   return otherText || '0 GPUs'
@@ -183,19 +188,24 @@ function ClassAllocationRow({
       ? (clampedOccupied / alloc) * 100
       : 0
   const hasBar = alloc !== null && alloc > 0 && clampedOccupied !== null
-  const excessOnUnavailable =
-    hasBar && clampedOccupied !== null && req !== null && req > clampedOccupied
+  const knownZeroAllocatable = alloc === 0 && row.allocatable.certainty === 'exact'
+  const excessAboveAllocatable =
+    clampedOccupied !== null && req !== null && req > clampedOccupied
       ? req - clampedOccupied
-      : 0
+      : knownZeroAllocatable && req !== null && req > 0
+        ? req
+        : 0
 
   const reqDisplay =
     req === null
       ? '—'
       : `${row.requested.certainty !== 'exact' ? '≥' : ''}${req.toLocaleString()}`
   const numeratorDisplay =
-    excessOnUnavailable > 0 && clampedOccupied !== null
+    excessAboveAllocatable > 0 && clampedOccupied !== null
       ? clampedOccupied.toLocaleString()
-      : reqDisplay
+      : knownZeroAllocatable
+        ? '0'
+        : reqDisplay
   const allocDisplay =
     alloc === null
       ? '—'
@@ -214,11 +224,15 @@ function ClassAllocationRow({
         ? 'Node supply is unknown because list nodes is denied.'
         : podsPartialOrDenied
           ? `Occupancy unavailable: Pod requests coverage is ${podsCoverageText}.`
-          : !hasBar
-            ? 'Per-node occupancy unavailable with current cluster coverage.'
-            : excessOnUnavailable > 0
-              ? `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel}; ${excessOnUnavailable.toLocaleString()} more requested on nodes with 0 allocatable ${row.unitLabel} (${reqDisplay} requested total).`
-              : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel} (${reqDisplay} requested across bound Pods)`
+          : knownZeroAllocatable
+            ? excessAboveAllocatable > 0
+              ? `0 allocatable ${row.unitLabel}; ${excessAboveAllocatable.toLocaleString()} requested by bound Pods above current node allocatable.`
+              : `0 allocatable ${row.unitLabel}.`
+            : !hasBar
+              ? 'Per-node occupancy unavailable with current cluster coverage.'
+              : excessAboveAllocatable > 0
+                ? `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel}; ${excessAboveAllocatable.toLocaleString()} more requested beyond what their nodes currently advertise (${reqDisplay} requested total).`
+                : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel} (${reqDisplay} requested across bound Pods)`
 
   return (
     <button
@@ -276,6 +290,11 @@ function ClassAllocationRow({
                 />
               )}
             </div>
+          ) : knownZeroAllocatable ? (
+            <div
+              aria-label={`${row.product}: 0 allocatable`}
+              className="h-2.5 w-full rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
+            />
           ) : (
             <div
               aria-label={`${row.product} allocation unavailable`}
@@ -303,11 +322,11 @@ function ClassAllocationRow({
           )}
         </span>
 
-        {excessOnUnavailable > 0 && (
-          <Tooltip content={`${excessOnUnavailable.toLocaleString()} bound ${row.unitLabel} requested on nodes currently advertising 0 allocatable supply (${reqDisplay} requested total).`}>
+        {excessAboveAllocatable > 0 && (
+          <Tooltip content={`${excessAboveAllocatable.toLocaleString()} bound ${row.unitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
             <span>
               <Badge tone="note" size="sm">
-                +{excessOnUnavailable.toLocaleString()} on unavailable nodes
+                +{excessAboveAllocatable.toLocaleString()} above node allocatable
               </Badge>
             </span>
           </Tooltip>
@@ -575,8 +594,29 @@ export function GPUOverview({
     (inspected.namespace ?? '') === (ns ?? '') &&
     inspected.name === name
 
-  const pendingDemandBadge = hasPendingReqs && pendingReqs ? (
-    <Tooltip content="Scheduling-effective neutral GPU requests (*/gpu, gpu.intel.com/i915, gpu.intel.com/xe) from unscheduled, ungated Pods. Final physical vs shared unit depends on the node they schedule onto; Kueue pre-Pod queues live in Capacity.">
+  const pendingPartialZero =
+    pendingPods.certainty === 'lower_bound' && pendingPods.value === 0
+
+  const pendingDemandBadge = hasPendingPods ? (
+    <Tooltip content="Unscheduled, ungated, non-DaemonSet GPU Pods. When shown, GPU requests count neutral */gpu, gpu.intel.com/i915, and gpu.intel.com/xe requests (excluding MIG/DRA); Kueue pre-Pod queues live in Capacity.">
+      <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
+        <span className="h-2 w-2 rounded-full bg-accent" />
+        <span>
+          {pendingPods.certainty !== 'exact' ? '≥' : ''}
+          {pendingPods.value?.toLocaleString()}{' '}
+          {pendingPods.value === 1 ? 'GPU pod' : 'GPU pods'} pending
+        </span>
+        {hasPendingReqs && pendingReqs && (
+          <span className="text-xs font-normal text-theme-text-tertiary">
+            ({pendingReqs.certainty !== 'exact' ? '≥' : ''}
+            {pendingReqs.value?.toLocaleString()}{' '}
+            {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'})
+          </span>
+        )}
+      </span>
+    </Tooltip>
+  ) : hasPendingReqs && pendingReqs ? (
+    <Tooltip content="Scheduling-effective neutral GPU requests (*/gpu, gpu.intel.com/i915, gpu.intel.com/xe) from unscheduled, ungated Pods.">
       <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
         <span className="h-2 w-2 rounded-full bg-accent" />
         <span>
@@ -584,21 +624,15 @@ export function GPUOverview({
           {pendingReqs.value?.toLocaleString()}{' '}
           {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'} pending
         </span>
-        {hasPendingPods && (
-          <span className="text-xs font-normal text-theme-text-tertiary">
-            ({pendingPods.certainty !== 'exact' ? '≥' : ''}
-            {pendingPods.value} {pendingPods.value === 1 ? 'pod' : 'pods'})
-          </span>
-        )}
       </span>
     </Tooltip>
-  ) : hasPendingPods ? (
-    <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
-      <span className="h-2 w-2 rounded-full bg-accent" />
-      <span>
-        {pendingPods.certainty !== 'exact' ? '≥' : ''}
-        {pendingPods.value} {pendingPods.value === 1 ? 'GPU pod' : 'GPU pods'} pending
-      </span>
+  ) : pendingPartialZero ? (
+    <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
+      <span>≥0 GPU pods pending</span>
+      <CertaintyGlyph
+        certainty="lower_bound"
+        title="No pending GPU Pods observed in readable scope; Pod or DRA ResourceClaim coverage is incomplete."
+      />
     </span>
   ) : pendingUnknown ? (
     <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
@@ -610,7 +644,7 @@ export function GPUOverview({
     </span>
   ) : null
 
-  const primaryExcessOnUnavailable =
+  const primaryExcessAboveAllocatable =
     primarySummary.allocatable !== null &&
     primarySummary.requested !== null &&
     primarySummary.unallocated !== null &&
@@ -686,8 +720,8 @@ export function GPUOverview({
                       <span className="text-theme-text-tertiary">·</span>
                       <Tooltip
                         content={
-                          primaryExcessOnUnavailable > 0
-                            ? `Requested counts come from bound Pod requests, not measured GPU utilization. Includes ${primaryExcessOnUnavailable.toLocaleString()} requested on nodes currently advertising 0 allocatable GPUs.`
+                          primaryExcessAboveAllocatable > 0
+                            ? `Requested counts come from bound Pod requests, not measured GPU utilization. Includes ${primaryExcessAboveAllocatable.toLocaleString()} requested beyond what their nodes currently advertise.`
                             : 'Requested counts come from bound Pod resource requests, not measured GPU utilization.'
                         }
                       >
@@ -696,9 +730,9 @@ export function GPUOverview({
                           <span>
                             {primarySummary.reqLowerBound ? '≥' : ''}
                             {primarySummary.requested.toLocaleString()} requested
-                            {primaryExcessOnUnavailable > 0 && (
+                            {primaryExcessAboveAllocatable > 0 && (
                               <span className="ml-1 text-xs font-normal text-theme-text-tertiary">
-                                ({primaryExcessOnUnavailable.toLocaleString()} on unavailable nodes)
+                                ({primaryExcessAboveAllocatable.toLocaleString()} above node allocatable)
                               </span>
                             )}
                           </span>
@@ -709,7 +743,7 @@ export function GPUOverview({
                   {primarySummary.unallocated !== null && (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
-                      <Tooltip content="Unused allocatable GPUs summed per node (not currently requested by any bound Pod).">
+                      <Tooltip content="Advertised allocatable GPUs minus bound requests per node. Placement still depends on node health, cordons, taints, and selectors.">
                         <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
                           <span className="h-2 w-2 rounded-full bg-theme-border" />
                           <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
@@ -891,9 +925,12 @@ export function GPUOverview({
             ) : (
               data.attention.map((row) => {
                 const selected = isInspected(row.kind, row.group, row.namespace, row.name)
-                const primaryText = row.title || row.message || row.reason
+                const primaryText =
+                  row.mixedCauses && row.affectedCount && row.affectedCount > 1
+                    ? `Mixed issues across ${row.affectedCount} pods — see Issues for per-pod causes`
+                    : row.title || row.message || row.reason
                 const secondaryMessage =
-                  row.message && row.message !== primaryText ? row.message : ''
+                  !row.mixedCauses && row.message && row.message !== primaryText ? row.message : ''
                 const tooltipText = secondaryMessage
                   ? `${primaryText} — ${secondaryMessage}`
                   : primaryText

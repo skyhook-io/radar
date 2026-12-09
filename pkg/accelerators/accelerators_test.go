@@ -1,7 +1,6 @@
 package accelerators
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -1209,8 +1208,64 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(mixedBlockers.Attention) != 1 || mixedBlockers.Attention[0].AffectedCount != 2 {
 			t.Fatalf("expected 1 folded row with AffectedCount=2, got %+v", mixedBlockers.Attention)
 		}
-		if !strings.Contains(mixedBlockers.Attention[0].Title, "mixed issues") || mixedBlockers.Attention[0].Message != "" {
-			t.Errorf("folded mixed blockers must use neutral summary and clear single-pod message, got %+v", mixedBlockers.Attention[0])
+		if !mixedBlockers.Attention[0].MixedCauses || mixedBlockers.Attention[0].Title == "" {
+			t.Errorf("folded mixed blockers must set MixedCauses=true while preserving representative title, got %+v", mixedBlockers.Attention[0])
+		}
+
+		// Zero-sized GPU PodSet (count: 0) in a Kueue Workload must not trigger
+		// GPU discovery or awaiting count.
+		zeroSizedGPUWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-zero-gpu", "namespace": "ml"},
+			"spec": map[string]any{
+				"queueName": "gpu-queue",
+				"podSets": []any{
+					map[string]any{
+						"name":  "driver",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{map[string]any{
+									"name":      "driver",
+									"resources": map[string]any{"requests": map[string]any{"cpu": "2"}},
+								}},
+							},
+						},
+					},
+					map[string]any{
+						"name":  "gpu-worker",
+						"count": int64(0),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{map[string]any{
+									"name":      "worker",
+									"resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "4"}},
+								}},
+							},
+						},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"}},
+			},
+		}}
+		if KueueWorkloadRequestsGPU(zeroSizedGPUWL) {
+			t.Errorf("Kueue Workload with count=0 GPU PodSet must not count as requesting GPUs")
+		}
+
+		// Deterministic tie-breaking for two issues on the same subject (differing Reason).
+		tieInputA := []AttentionInput{
+			{Item: AttentionItem{ID: "n-2", Severity: issuesapi.SeverityWarning, Reason: "MemoryPressure", Title: "MemoryPressure", Kind: "Node", Name: "gpu-ok"}},
+			{Item: AttentionItem{ID: "n-1", Severity: issuesapi.SeverityWarning, Reason: "DiskPressure", Title: "DiskPressure", Kind: "Node", Name: "gpu-ok"}},
+		}
+		tieInputB := []AttentionInput{tieInputA[1], tieInputA[0]}
+		tieA := BuildWorkspace(WorkspaceInput{Nodes: []*corev1.Node{healthy}, NodesState: SourceFull, Issues: tieInputA})
+		tieB := BuildWorkspace(WorkspaceInput{Nodes: []*corev1.Node{healthy}, NodesState: SourceFull, Issues: tieInputB})
+		if len(tieA.Attention) != 2 || len(tieB.Attention) != 2 ||
+			tieA.Attention[0].Reason != "DiskPressure" || tieB.Attention[0].Reason != "DiskPressure" {
+			t.Errorf("same-subject attention items must sort deterministically by Reason/ID regardless of input order: A=%+v B=%+v", tieA.Attention, tieB.Attention)
 		}
 	})
 }

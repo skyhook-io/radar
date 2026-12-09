@@ -96,6 +96,7 @@ export interface GPUAttentionItem {
   affectedCount?: number
   requestedGpus?: number
   waitingSince?: string
+  mixedCauses?: boolean
   issueTarget?: GPUAttentionTarget
 }
 

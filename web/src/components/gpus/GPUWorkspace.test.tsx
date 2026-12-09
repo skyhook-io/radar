@@ -117,7 +117,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         pods: 2,
         gpus: 4,
         confirmedExclusive: true,
-        product: 'NVIDIA A100 80GB',
+        product: 'NVIDIA A100 SXM4 80GB',
       },
       {
         ref: { kind: 'StatefulSet', group: 'apps', namespace: 'inference', name: 'vllm-chat' },
@@ -169,7 +169,8 @@ describe('GPUOverview', () => {
     expect(html).toContain('8 whole GPUs')
     expect(html).toContain('6 requested')
     expect(html).toContain('2 unallocated')
-    expect(html).toContain('4 GPU requests pending')
+    expect(html).toContain('2 GPU pods pending')
+    expect(html).toContain('4 GPU requests')
     expect(html).toContain('NVIDIA A100 80GB')
     expect(html).toContain('width:75%')
     expect(html).toContain('1 issue')
@@ -302,7 +303,8 @@ describe('GPUOverview', () => {
         />
       </MemoryRouter>,
     )
-    expect(html).toContain('4 GPU requests pending')
+    expect(html).toContain('2 GPU pods pending')
+    expect(html).toContain('4 GPU requests')
     expect(html).toContain('No active GPU issues observed in readable scope.')
     expect(html).toContain('No bound GPU workloads observed in readable scope')
   })
@@ -810,7 +812,7 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(unconfirmedHtml).toContain('4 GPUs')
+    expect(unconfirmedHtml).toContain('4 GPU units')
     expect(unconfirmedHtml).not.toContain('4 × A100 80GB')
 
     const migOnly: GPUWorkspaceResponse = {
@@ -844,7 +846,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(migHtml).toContain('3 1g.10gb slices')
-    expect(migHtml).toContain('grid-cols-[minmax(140px,1fr)_auto]')
+    expect(migHtml).not.toContain('bg-accent/85')
   })
 
   it('navigates namespace drill-down via URL and routes Issues via issueTarget while preserving namespace filter', () => {
@@ -952,23 +954,51 @@ describe('GPUView coverage-aware empty states', () => {
     }
   })
 
-  it('reconciles over-requested faulted sibling nodes, renders unknown pending/Kueue coverage, and survives pre-redesign payloads', () => {
-    const faultedSibling: GPUWorkspaceResponse = {
+  it('reconciles over-requested faulted or zero-allocatable classes, renders mixedCauses and lower-bound-zero pending, and survives pre-redesign payloads', () => {
+    const faultedAndZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       classes: [
         {
           ...sampleWorkspace.classes[0],
           allocatable: { value: 4, certainty: 'exact' },
-          requested: { value: 4, certainty: 'exact' },
-          unallocated: { value: 2, certainty: 'exact' },
+          requested: { value: 6, certainty: 'exact' },
+          unallocated: { value: 0, certainty: 'exact' },
+          notAllocatable: 2,
+        },
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'zero-alloc-class',
+          product: 'NVIDIA H100 80GB',
+          allocatable: { value: 0, certainty: 'exact' },
+          requested: { value: 2, certainty: 'exact' },
+          unallocated: { value: 0, certainty: 'exact' },
           notAllocatable: 4,
         },
       ],
+      attention: [
+        {
+          id: 'mixed-1',
+          severity: 'warning',
+          reason: 'Unschedulable',
+          title: 'Insufficient nvidia.com/gpu',
+          kind: 'Deployment',
+          group: 'apps',
+          namespace: 'ml',
+          name: 'train',
+          category: 'workload',
+          affectedCount: 2,
+          mixedCauses: true,
+        },
+      ],
+      waiting: {
+        unscheduledGpuPods: { value: 0, certainty: 'lower_bound' },
+        unscheduledGpuRequests: { value: 0, certainty: 'lower_bound' },
+      },
     }
     const faultedHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
-          data={faultedSibling}
+          data={faultedAndZero}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
           refetchError={null}
@@ -978,9 +1008,11 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(faultedHtml).toContain('width:50%')
-    expect(faultedHtml).toContain('+2 on unavailable nodes')
-    expect(faultedHtml).toContain('(2 on unavailable nodes)')
+    expect(faultedHtml).toContain('+2 above node allocatable')
+    expect(faultedHtml).toContain('(4 above node allocatable)')
+    expect(faultedHtml).toContain('NVIDIA H100 80GB: 0 allocatable')
+    expect(faultedHtml).toContain('Mixed issues across 2 pods — see Issues for per-pod causes')
+    expect(faultedHtml).toContain('≥0 GPU pods pending')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,

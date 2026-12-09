@@ -44,6 +44,9 @@ func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) boo
 			if !ok {
 				continue
 			}
+			if podSetCountZero(ps) {
+				continue
+			}
 			if containerListRequestsGPU(ps, []string{"template", "spec", "containers"}) ||
 				containerListRequestsGPU(ps, []string{"template", "spec", "initContainers"}) {
 				return true
@@ -57,12 +60,32 @@ func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) boo
 			if !ok {
 				continue
 			}
+			if podSetCountZero(a) {
+				continue
+			}
 			if usage, ok, _ := unstructured.NestedMap(a, "resourceUsage"); ok && resourceMapRequestsGPU(usage) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func podSetCountZero(ps map[string]any) bool {
+	rawCount, exists := ps["count"]
+	if !exists || rawCount == nil {
+		return false
+	}
+	switch v := rawCount.(type) {
+	case int64:
+		return v <= 0
+	case float64:
+		return v <= 0
+	case int:
+		return v <= 0
+	default:
+		return false
+	}
 }
 
 func containerListRequestsGPU(root map[string]any, path []string) bool {

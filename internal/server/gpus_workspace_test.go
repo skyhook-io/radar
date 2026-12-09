@@ -1265,4 +1265,49 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 			t.Errorf("skip-rs reader must receive Pod subject with empty ID (no hidden Deployment-derived correlation ID), got %+v", item)
 		}
 	}
+
+	// Regression: two distinct redacted issues (wire ID == "") on one readable
+	// ReplicaSet must NOT collapse into one entry in Workloads or class AttentionCount.
+	snapDistinct := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{node},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{p1},
+		podsState:  accelerators.SourceFull,
+		issues: []accelerators.AttentionInput{
+			{
+				Item:           accelerators.AttentionItem{ID: "", Severity: "warning", Reason: "CrashLoopBackOff", Title: "CrashLoop", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				DedupKey:       "apps/ReplicaSet/ml/llm-rs-1\x00crash\x00CrashLoopBackOff\x00fp1",
+				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
+				OwnerKind:      "ReplicaSet",
+				OwnerGroup:     "apps",
+				OwnerNamespace: "ml",
+				OwnerName:      "llm-rs-1",
+			},
+			{
+				Item:           accelerators.AttentionItem{ID: "", Severity: "warning", Reason: "ImagePullBackOff", Title: "ImagePull", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				DedupKey:       "apps/ReplicaSet/ml/llm-rs-1\x00image\x00ImagePullBackOff\x00fp2",
+				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
+				OwnerKind:      "ReplicaSet",
+				OwnerGroup:     "apps",
+				OwnerNamespace: "ml",
+				OwnerName:      "llm-rs-1",
+			},
+		},
+	}
+	snapDistinct.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      snapDistinct.nodes,
+		NodesState: accelerators.SourceFull,
+		Pods:       snapDistinct.pods,
+		PodsState:  accelerators.SourceFull,
+		Issues:     snapDistinct.issues,
+	})
+	if len(snapDistinct.model.Attention) != 2 {
+		t.Fatalf("distinct redacted issues (wire ID==\"\") must both survive in Attention, got %+v", snapDistinct.model.Attention)
+	}
+	wlDistinct := aggregateGPUWorkloads(snapDistinct, map[string]GPUWorkloadRef{
+		"ml/" + p1.Name: {Kind: "ReplicaSet", Group: "apps", Namespace: "ml", Name: "llm-rs-1"},
+	}, nil)
+	if len(wlDistinct) != 1 || len(wlDistinct[0].Issues) != 2 {
+		t.Fatalf("distinct redacted issues (wire ID==\"\") must both survive in Workloads, got %+v", wlDistinct)
+	}
 }

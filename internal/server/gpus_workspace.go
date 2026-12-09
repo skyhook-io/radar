@@ -662,6 +662,7 @@ func (s *Server) loadGPUAttentionIssues(
 			category = accelerators.AttentionDevice
 		}
 		itemID := iss.ID
+		dedupKey := iss.ID
 		var groupKey, ownerKind, ownerGroup, ownerNamespace, ownerName string
 		var issueTarget *accelerators.AttentionTarget
 		if iss.Group == "" && iss.Kind == "Pod" {
@@ -677,9 +678,12 @@ func (s *Server) loadGPUAttentionIssues(
 				if iss.Owner.Kind != root.Kind || iss.Owner.Group != root.Group || iss.Owner.Namespace != root.Namespace || iss.Owner.Name != root.Name {
 					// When the authorized root diverges from the Issue's own owner
 					// (e.g. Deployment denied → ReplicaSet, or deeper CRD root),
-					// drop any owner-derived ID so split rows cannot correlate across
-					// the hidden parent and route /issues through the readable Pod.
+					// keep the owner-derived ID off the wire so split rows cannot
+					// correlate across the hidden parent, retain an authorized
+					// internal dedup key so distinct failures do not collide, and
+					// route /issues through the readable Pod.
 					itemID = ""
+					dedupKey = groupKey + "\x00" + string(iss.Category) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
 					issueTarget = &accelerators.AttentionTarget{
 						Kind:      "Pod",
 						Namespace: iss.Namespace,
@@ -692,10 +696,14 @@ func (s *Server) loadGPUAttentionIssues(
 					// Authorized chain stopped at Pod while the Issue carried an
 					// unwalked owner: keep the owner-derived ID off the wire.
 					itemID = ""
+					dedupKey = groupKey + "\x00" + string(iss.Category) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
 				}
 			}
 		} else {
 			groupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
+		}
+		if dedupKey == "" {
+			dedupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
 		}
 		out = append(out, accelerators.AttentionInput{
 			Item: accelerators.AttentionItem{
@@ -710,6 +718,7 @@ func (s *Server) loadGPUAttentionIssues(
 				Name:      iss.Name,
 				Category:  category,
 			},
+			DedupKey:       dedupKey,
 			GroupKey:       groupKey,
 			OwnerKind:      ownerKind,
 			OwnerGroup:     ownerGroup,
@@ -1021,11 +1030,20 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		classByID[c.ID] = c
 	}
 
-	issuesBySubject := map[string][]accelerators.AttentionItem{}
+	issuesBySubject := map[string][]accelerators.AttentionInput{}
 	for _, inp := range snap.issues {
 		iss := inp.Item
 		key := accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		issuesBySubject[key] = append(issuesBySubject[key], iss)
+		issuesBySubject[key] = append(issuesBySubject[key], inp)
+	}
+	attentionDedupKey := func(inp accelerators.AttentionInput) string {
+		if inp.DedupKey != "" {
+			return inp.DedupKey
+		}
+		if inp.Item.ID != "" {
+			return inp.Item.ID
+		}
+		return accelerators.SubjectKey(inp.Item.Group, inp.Item.Kind, inp.Item.Namespace, inp.Item.Name) + "\x00" + inp.Item.Reason
 	}
 
 	type reqKey struct {
@@ -1078,9 +1096,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				issues:    []accelerators.AttentionItem{},
 			}
 			byRoot[rootKey] = a
-			for _, iss := range issuesBySubject[rootKey] {
-				if _, dup := a.issueSeen[iss.ID]; !dup {
-					a.issueSeen[iss.ID] = struct{}{}
+			for _, inp := range issuesBySubject[rootKey] {
+				dk := attentionDedupKey(inp)
+				if _, dup := a.issueSeen[dk]; !dup {
+					a.issueSeen[dk] = struct{}{}
+					iss := inp.Item
 					iss.Category = accelerators.AttentionWorkload
 					a.issues = append(a.issues, iss)
 				}
@@ -1099,9 +1119,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		if pod.Spec.NodeName != "" {
 			a.nodes[pod.Spec.NodeName] = struct{}{}
 		}
-		for _, iss := range issuesBySubject[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] {
-			if _, dup := a.issueSeen[iss.ID]; !dup {
-				a.issueSeen[iss.ID] = struct{}{}
+		for _, inp := range issuesBySubject[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] {
+			dk := attentionDedupKey(inp)
+			if _, dup := a.issueSeen[dk]; !dup {
+				a.issueSeen[dk] = struct{}{}
+				iss := inp.Item
 				iss.Category = accelerators.AttentionWorkload
 				a.issues = append(a.issues, iss)
 			}
@@ -1452,10 +1474,8 @@ func computeGPUOverviewHolders(
 		productMixed           bool
 		otherByUnit            map[holderUnitKey]int64
 		draClaims              map[string]struct{}
-		// Finalized once before ranking and serialization.
-		finalOther     []GPUHolderUnit
-		singleOtherKey *holderUnitKey
-		singleOtherQty int64
+		singleOtherKey         *holderUnitKey
+		singleOtherQty         int64
 	}
 	newBucket := func(ref GPUWorkloadRef, ns string, trackWorkloads bool) *holderBucket {
 		var wls map[string]struct{}
@@ -1634,22 +1654,45 @@ func computeGPUOverviewHolders(
 		resourceKey: "dra:claim",
 		unitLabel:   accelerators.UnitPlural(accelerators.UnitDRAClaim),
 	}
-	finalizeBucket := func(b *holderBucket) {
+	prepareRankKey := func(b *holderBucket) {
 		if b.productMixed {
 			b.product = ""
 		}
 		totalKinds := len(b.otherByUnit)
-		if len(b.draClaims) > 0 {
+		hasDRA := len(b.draClaims) > 0
+		if hasDRA {
+			totalKinds++
+		}
+		if totalKinds != 1 {
+			return
+		}
+		if hasDRA {
+			k := draUnitKey
+			b.singleOtherKey = &k
+			b.singleOtherQty = int64(len(b.draClaims))
+			return
+		}
+		for uk, q := range b.otherByUnit {
+			k := uk
+			b.singleOtherKey = &k
+			b.singleOtherQty = q
+			return
+		}
+	}
+	buildOtherUnits := func(b *holderBucket) []GPUHolderUnit {
+		totalKinds := len(b.otherByUnit)
+		hasDRA := len(b.draClaims) > 0
+		if hasDRA {
 			totalKinds++
 		}
 		if totalKinds == 0 {
-			return
+			return nil
 		}
 		keys := make([]holderUnitKey, 0, totalKinds)
 		for uk := range b.otherByUnit {
 			keys = append(keys, uk)
 		}
-		if len(b.draClaims) > 0 {
+		if hasDRA {
 			keys = append(keys, draUnitKey)
 		}
 		sort.Slice(keys, func(i, j int) bool {
@@ -1682,17 +1725,12 @@ func computeGPUOverviewHolders(
 				Quantity:  qty,
 			})
 		}
-		b.finalOther = out
-		if len(keys) == 1 {
-			k := keys[0]
-			b.singleOtherKey = &k
-			b.singleOtherQty = out[0].Quantity
-		}
+		return out
 	}
 	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) []*holderBucket {
 		list := make([]*holderBucket, 0, len(m))
 		for _, b := range m {
-			finalizeBucket(b)
+			prepareRankKey(b)
 			list = append(list, b)
 		}
 		// Only compare non-GPU quantities when every zero-GPU bucket in the list
@@ -1754,7 +1792,7 @@ func computeGPUOverviewHolders(
 			GPUs:               b.gpus,
 			ConfirmedExclusive: b.gpus > 0 && !b.hasUnconfirmedGPUShare,
 			Product:            b.product,
-			OtherUnits:         b.finalOther,
+			OtherUnits:         buildOtherUnits(b),
 		})
 	}
 
@@ -1773,7 +1811,7 @@ func computeGPUOverviewHolders(
 			GPUs:               b.gpus,
 			ConfirmedExclusive: b.gpus > 0 && !b.hasUnconfirmedGPUShare,
 			Product:            b.product,
-			OtherUnits:         b.finalOther,
+			OtherUnits:         buildOtherUnits(b),
 		})
 	}
 
