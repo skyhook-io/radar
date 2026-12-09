@@ -312,7 +312,7 @@ An Issue can carry `reviewed_actions`: pointers to catalog actions its evidence 
 | Issue | Actions | Evidence |
 | --- | --- | --- |
 | `node_fault`, critical | `core/Node/cordon`, unless the node is already unschedulable | `node_condition:<Type>=<Status>` |
-| `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due | same |
+| `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due. Omitted once NVSentinel has cordoned the node (unschedulable and labelled `k8saas.nvidia.com/cordon-by`), since its own drainer is moving the Pods | same |
 
 A warning `node_fault` (AKS NVLink inactive) carries none.
 

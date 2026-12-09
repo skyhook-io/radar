@@ -29,7 +29,7 @@ Radar reads a closed list of node conditions written by GPU and node health moni
 
 NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
 
-Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain`; see [Issue pointers](resource-actions.md#issue-pointers).
+Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted once NVSentinel has cordoned the node, since its drainer is already running); see [Issue pointers](resource-actions.md#issue-pointers).
 
 Every Pod on a faulted node shows the fault in a banner on its page, read from the Node's own Issues (`/api/issues/resource/nodes/_/{node}`), so only a caller who can read the Node sees it; for anyone else that read is refused and the page shows nothing. The Pod's own Issues and every Issues list stay as they are.
 

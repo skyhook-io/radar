@@ -12,11 +12,27 @@ import (
 )
 
 func TestNodeFaultReviewedActions(t *testing.T) {
+	states := []struct {
+		name         string
+		cordoned     bool
+		nvsentinel   bool
+		wantCordon   bool
+		drainAllowed bool
+	}{
+		{name: "schedulable", wantCordon: true, drainAllowed: true},
+		{name: "cordoned by someone else", cordoned: true, drainAllowed: true},
+		{name: "cordoned by NVSentinel", cordoned: true, nvsentinel: true},
+		{name: "schedulable with a leftover NVSentinel label", nvsentinel: true, wantCordon: true, drainAllowed: true},
+	}
 	for _, row := range health.NodeFaultConditions {
-		for _, cordoned := range []bool{false, true} {
+		for _, state := range states {
+			var labels map[string]string
+			if state.nvsentinel {
+				labels = map[string]string{"k8saas.nvidia.com/cordon-by": "NVSentinel"}
+			}
 			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"},
-				Spec:       corev1.NodeSpec{Unschedulable: cordoned},
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", Labels: labels},
+				Spec:       corev1.NodeSpec{Unschedulable: state.cordoned},
 				Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
 					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
 					{Type: row.Type, Status: row.FaultStatus},
@@ -24,10 +40,10 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 			}
 			var want []resourceactions.ActionID
 			if row.Level == health.LevelUnhealthy {
-				if !cordoned {
+				if state.wantCordon {
 					want = append(want, resourceactions.ActionNodeCordon)
 				}
-				if row.Source == health.NodeFaultSourceNVSentinel || row.Source == health.NodeFaultSourceEKS {
+				if state.drainAllowed && (row.Source == health.NodeFaultSourceNVSentinel || row.Source == health.NodeFaultSourceEKS) {
 					want = append(want, resourceactions.ActionNodeDrain)
 				}
 			}
@@ -47,7 +63,7 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 				}
 			}
 			if fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Errorf("%s cordoned=%v: actions %v, want %v", row.Type, cordoned, got, want)
+				t.Errorf("%s, %s: actions %v, want %v", row.Type, state.name, got, want)
 			}
 		}
 	}
