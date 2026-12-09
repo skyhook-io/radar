@@ -80,7 +80,7 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, hasNewerPendingNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, hasNewerPendingNamespaceSwitch, useNamespaceSwitchSettledGen, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -1695,6 +1695,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, setActiveNamespace])
   const initialBookmarkReconciledRef = useRef(false)
+  const namespaceSwitchSettledGen = useNamespaceSwitchSettledGen()
   const scopeActives = useMemo(() => namespaceScope?.actives ?? [], [namespaceScope?.actives])
   const namespaceScopeKey = useMemo(() => namespaceScope ? [...scopeActives].sort().join(',') : null, [namespaceScope, scopeActives])
   useEffect(() => {
@@ -1741,8 +1742,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes.
-  }, [namespaceScope, namespaceScopeKey])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes or a settled switch.
+  }, [namespaceScope, namespaceScopeKey, namespaceSwitchSettledGen])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous

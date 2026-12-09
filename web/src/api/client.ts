@@ -9,7 +9,7 @@ import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
-import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
+import { useEffect, useRef, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
@@ -8568,6 +8568,31 @@ export async function refreshAfterNamespaceSwitch(
 const startedNamespaceSwitch = new Map<string, number>();
 const appliedNamespaceSwitch = new Map<string, number>();
 const inFlightNamespaceSwitches = new Map<string, number>();
+let namespaceSwitchSettledGen = 0;
+const namespaceSwitchListeners = new Set<() => void>();
+
+function notifyNamespaceSwitchSettled() {
+  namespaceSwitchSettledGen += 1;
+  for (const listener of namespaceSwitchListeners) {
+    listener();
+  }
+}
+
+/** Reactive counter that increments whenever the last in-flight namespace switch
+ *  settles (success or error), so App's scope-mirror effect still reconciles even
+ *  when React Query structural sharing keeps the cached scope reference unchanged. */
+export function useNamespaceSwitchSettledGen(): number {
+  return useSyncExternalStore(
+    (cb) => {
+      namespaceSwitchListeners.add(cb);
+      return () => {
+        namespaceSwitchListeners.delete(cb);
+      };
+    },
+    () => namespaceSwitchSettledGen,
+    () => namespaceSwitchSettledGen,
+  );
+}
 
 export interface NamespaceSwitchStart {
   seq: number;
@@ -8595,6 +8620,7 @@ function finishNamespaceSwitch(apiBase: string) {
   const next = Math.max(0, (inFlightNamespaceSwitches.get(apiBase) ?? 0) - 1);
   if (next === 0) {
     inFlightNamespaceSwitches.delete(apiBase);
+    notifyNamespaceSwitchSettled();
   } else {
     inFlightNamespaceSwitches.set(apiBase, next);
   }

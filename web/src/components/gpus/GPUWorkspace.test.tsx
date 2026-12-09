@@ -1385,7 +1385,7 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(nodeReadOnlyHtml).toContain('Devices')
+    expect(nodeReadOnlyHtml).toContain('All issues')
     expect(nodeReadOnlyHtml).not.toContain('>Issues<')
   })
 })

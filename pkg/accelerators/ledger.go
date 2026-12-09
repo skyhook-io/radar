@@ -792,12 +792,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if pod.Spec.NodeName == "" {
 			if !nodesReadable {
 				// Pending-only caller with denied nodes still gets a fallback
-				// resource-key class row for extended-resource demand (never
-				// synthesizing a Node class for DRA DeviceClass keys).
+				// resource-key class row so the Overview ledger reflects demand.
 				for k := range reqs {
-					if IsDRADeviceClassGPUKey(k) {
-						continue
-					}
 					_, cid := ensureDeniedClass(k)
 					addPodClass(podSubject, cid)
 				}
@@ -806,12 +802,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 
 		// Extended resource requests satisfied via DRA (status.extendedResourceClaimStatus)
-		// and native DRA DeviceClass extended keys (deviceclass.resource.kubernetes.io/*)
 		// do not consume Node extended-resource allocatable counters and must not
 		// trigger synthetic 0-allocatable classes or overflow warnings.
 		draBacked := DRABackedExtendedKeys(pod)
 		for k, qty := range reqs {
-			if draBacked[k] || IsDRADeviceClassGPUKey(k) {
+			if draBacked[k] {
 				if IsGPUCountKey(k) && nodesReadable && !gpuNodeNames[pod.Spec.NodeName] {
 					gpuNodeNames[pod.Spec.NodeName] = true
 					observedGPUNodes++

@@ -895,7 +895,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 
 	// Mixing a known-product Pod and an unknown-product Pod in one holder must omit Product,
 	// and two Pods sharing one DRA ResourceClaim must count as 1 distinct claim in both Holders and Workloads.
-	unknownNode := gpuTestNode("gpu-unlabeled", map[string]string{}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	unknownNode := gpuTestNode("gpu-unlabeled", map[string]string{"nvidia.com/gpu.replicas": "1"}, map[string]string{"nvidia.com/gpu": "4"}, true)
 	claimName := "shared-dra-claim"
 	draPodA := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "mix-a", Namespace: "team-mix"},
@@ -961,10 +961,11 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 
 	// Unlabeled GPU node ("Unidentified NVIDIA GPU") must omit Product on its own (without DRA masking),
 	// and a Pod bound to a missing/deleted Node must stay in neutral OtherUnits rather than resolved GPUs.
+	trulyUnlabeledNode := gpuTestNode("gpu-truly-unlabeled", map[string]string{}, map[string]string{"nvidia.com/gpu": "4"}, true)
 	unlabeledOnlyPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "unlabeled-run", Namespace: "team-u"},
 		Spec: corev1.PodSpec{
-			NodeName: "gpu-unlabeled",
+			NodeName: "gpu-truly-unlabeled",
 			Containers: []corev1.Container{{
 				Name:      "c",
 				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}},
@@ -985,11 +986,11 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	}
 	uPods := []*corev1.Pod{unlabeledOnlyPod, deletedNodePod}
 	uSnap := &gpuClusterSnapshot{
-		nodes:      []*corev1.Node{unknownNode},
+		nodes:      []*corev1.Node{trulyUnlabeledNode},
 		nodesState: accelerators.SourceFull,
 		pods:       uPods,
 		podsState:  accelerators.SourceFull,
-		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{unknownNode}, NodesState: accelerators.SourceFull, Pods: uPods, PodsState: accelerators.SourceFull}),
+		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{trulyUnlabeledNode}, NodesState: accelerators.SourceFull, Pods: uPods, PodsState: accelerators.SourceFull}),
 	}
 	uHolders := computeGPUOverviewHolders(uSnap, map[string]GPUWorkloadRef{}, nil, false)
 	if len(uHolders.ByWorkload) != 2 {
@@ -998,8 +999,9 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	for _, r := range uHolders.ByWorkload {
 		switch r.Ref.Name {
 		case "unlabeled-run":
-			if r.GPUs != 2 || r.ConfirmedExclusive || r.Product != "" {
-				t.Errorf("unlabeled GPU node holder must report gpus=2, confirmedExclusive=false, and omit synthetic Unidentified product, got %+v", r)
+			if r.GPUs != 0 || r.ConfirmedExclusive || r.Product != "" ||
+				len(r.OtherUnits) != 1 || r.OtherUnits[0].UnitLabel != "GPU units" || r.OtherUnits[0].Quantity != 2 {
+				t.Errorf("unlabeled SharingUnknown GPU node holder must stay in OtherUnits ('GPU units') so it never shares bar scale with exclusive GPUs, got %+v", r)
 			}
 		case "ghost-run":
 			if r.GPUs != 0 || len(r.OtherUnits) != 1 || r.OtherUnits[0].Unit != accelerators.UnitUnknown {
@@ -1847,5 +1849,44 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if len(deniedMixedHolders.ByWorkload) != 1 || len(deniedMixedHolders.ByWorkload[0].OtherUnits) != 2 ||
 		len(deniedMixedHolders.ByNamespace) != 1 || len(deniedMixedHolders.ByNamespace[0].OtherUnits) != 2 {
 		t.Fatalf("denied-node DRA-backed and device-plugin requests must stay separate in workload and namespace holders, got %+v", deniedMixedHolders)
+	}
+
+	// Regression: on a mixed cluster (confirmed exclusive GPUs + unconfirmed
+	// SharingUnknown GPU units), 64 unconfirmed GPU units must stay in OtherUnits
+	// and never outrank or plot on the same bar scale as 8 confirmed exclusive GPUs.
+	exclNode := gpuTestNode("excl-gpu-node", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"}, map[string]string{"nvidia.com/gpu": "8"}, true)
+	unconfirmedNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "unconfirmed-gpu-node"},
+		Status: corev1.NodeStatus{
+			Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("64")},
+			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("64")},
+		},
+	}
+	exclPod := gpuTestPod("team-excl", "excl-0", "excl-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "8"}, nil)
+	unconfPod := gpuTestPod("team-unconf", "unconf-0", "unconfirmed-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "64"}, nil)
+	mixedExclSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{exclNode, unconfirmedNode},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{unconfPod, exclPod},
+		podsState:  accelerators.SourceFull,
+		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+			Nodes:      []*corev1.Node{exclNode, unconfirmedNode},
+			NodesState: accelerators.SourceFull,
+			Pods:       []*corev1.Pod{unconfPod, exclPod},
+			PodsState:  accelerators.SourceFull,
+		}),
+	}
+	mixedExclHolders := computeGPUOverviewHolders(mixedExclSnap, map[string]GPUWorkloadRef{
+		"team-excl/excl-0":     {Kind: "Deployment", Group: "apps", Namespace: "team-excl", Name: "excl-app"},
+		"team-unconf/unconf-0": {Kind: "Deployment", Group: "apps", Namespace: "team-unconf", Name: "unconf-app"},
+	}, nil, false)
+	if len(mixedExclHolders.ByWorkload) != 2 ||
+		mixedExclHolders.ByWorkload[0].Ref.Name != "excl-app" ||
+		mixedExclHolders.ByWorkload[0].GPUs != 8 || !mixedExclHolders.ByWorkload[0].ConfirmedExclusive ||
+		mixedExclHolders.ByWorkload[1].Ref.Name != "unconf-app" ||
+		mixedExclHolders.ByWorkload[1].GPUs != 0 ||
+		len(mixedExclHolders.ByWorkload[1].OtherUnits) != 1 ||
+		mixedExclHolders.ByWorkload[1].OtherUnits[0].Quantity != 64 {
+		t.Errorf("confirmed exclusive 8-GPU holder must rank on GPU bar scale ahead of 64 unconfirmed GPU units in OtherUnits, got %+v", mixedExclHolders.ByWorkload)
 	}
 }

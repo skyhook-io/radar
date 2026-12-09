@@ -51,7 +51,7 @@ export function GPUView({
           </div>
         )
       }
-      if (!workspaceQuery.data) {
+      if (isOverview && !workspaceQuery.data) {
         return (
           <ScreenEmptyState
             icon={Cpu}
@@ -75,7 +75,7 @@ export function GPUView({
       }
     }
 
-    if (workspaceQuery.isPending && !workspaceQuery.data) {
+    if (isOverview && workspaceQuery.isPending && !workspaceQuery.data) {
       return (
         <ScreenBody>
           <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
@@ -92,7 +92,7 @@ export function GPUView({
     }
 
     const data = workspaceQuery.data
-    if (!data || !data.discovered) {
+    if (data ? !data.discovered : isOverview) {
       const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
       const syncing = coverageStates.some((s) => s === 'syncing')
       const incomplete = coverageStates.some(
@@ -126,6 +126,7 @@ export function GPUView({
     }
 
     const tabCount = (screen: GPUsScreen): number | undefined => {
+      if (!data) return undefined
       if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
       if (screen === 'workloads' && data.workloadAttentionCount > 0) return data.workloadAttentionCount
       return undefined
@@ -156,7 +157,7 @@ export function GPUView({
                 <span>{GPUS_SCREENS[screen].label}</span>
                 {count !== undefined && (
                   <Badge severity="warning" size="sm">
-                    {data.attentionLowerBound ? '≥' : ''}
+                    {data?.attentionLowerBound ? '≥' : ''}
                     {count}
                   </Badge>
                 )}
@@ -180,7 +181,7 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
           />
-        ) : (
+        ) : data ? (
           <GPUOverview
             data={data}
             dataUpdatedAt={workspaceQuery.dataUpdatedAt}
@@ -191,7 +192,7 @@ export function GPUView({
             inspected={drawerTarget}
             onNavigateWithNamespaces={onNavigateWithNamespaces}
           />
-        )}
+        ) : null}
       </>
     )
   }

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, NavigationType, useNavigationType, useNavigate, useSearchParams } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { hasNewerPendingNamespaceSwitch, useNamespaceScope, useSetActiveNamespace } from "./client";
+import { hasNewerPendingNamespaceSwitch, useNamespaceScope, useNamespaceSwitchSettledGen, useSetActiveNamespace } from "./client";
 import { namespacesFromSearch, writeViewParams } from "../utils/navigation";
 import { readTabPick, writeTabPick } from "../utils/namespacePick";
 
@@ -228,7 +228,7 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
   sessionStorage.clear();
   window.history.replaceState(null, "", "/gpus");
 
-  const deferred: Array<{ namespaces: string[]; resolve: () => void }> = [];
+  const deferred: Array<{ namespaces: string[]; resolve: () => void; rejectStatus: (status: number) => void }> = [];
   let serverActives: string[] = [];
   vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
     if (init?.method !== "POST") {
@@ -241,6 +241,9 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
         resolve: () => {
           serverActives = namespaces;
           resolve(json({ ...tabScope, actives: serverActives }));
+        },
+        rejectStatus: (status: number) => {
+          resolve(json({ error: "forbidden" }, status));
         },
       });
     });
@@ -270,6 +273,7 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
       pickerSetActive.mutate({ namespaces: nextNamespaces });
     };
 
+    const namespaceSwitchSettledGen = useNamespaceSwitchSettledGen();
     const scopeKey = namespaceScope ? [...namespaceScope.actives].sort().join(",") : null;
     useEffect(() => {
       if (!namespaceScope) return;
@@ -280,7 +284,7 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
         setNamespaces(namespaceScope.actives);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [namespaceScope, scopeKey]);
+    }, [namespaceScope, scopeKey, namespaceSwitchSettledGen]);
 
     useEffect(() => {
       if (navigationType === NavigationType.Pop) return;
@@ -383,6 +387,31 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
   });
   await vi.waitFor(() => expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual(["team-b"]));
   expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-b");
+
+  // 6. Rejected newer switch after an older success with identical refetched scope:
+  //    POST #5 (["team-a"]) starts, then optimistic POST #6 (["secret-ns"]) starts.
+  //    POST #5 succeeds FIRST (cache becomes ["team-a"], skipped while POST #6 is pending).
+  //    POST #6 fails 403 -> refetch returns the exact same ["team-a"] (structural sharing
+  //    keeps reference unchanged), yet namespaceSwitchSettledGen must reconcile state & URL
+  //    back to ["team-a"] so the rejected scope never sticks.
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=team-a", ["team-a"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(5));
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=secret-ns", ["secret-ns"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(6));
+  act(() => {
+    deferred[4].resolve();
+  });
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(true));
+  expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=secret-ns");
+  act(() => {
+    deferred[5].rejectStatus(403);
+  });
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(false));
+  await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-a"));
 
   act(() => root.unmount());
   client.clear();

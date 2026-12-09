@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu, Search, X } from 'lucide-react'
 import { Badge, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
@@ -27,8 +27,22 @@ export interface GPUDevicesProps {
 export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
-  const [search, setSearch] = useState(() => params.get('q') ?? '')
+  const search = params.get('q') ?? ''
   const [offset, setOffset] = useState(0)
+
+  useEffect(() => {
+    setOffset(0)
+  }, [classFilter, search])
+
+  const setSearch = (nextSearch: string) => {
+    const next = new URLSearchParams(params)
+    if (nextSearch) {
+      next.set('q', nextSearch)
+    } else {
+      next.delete('q')
+    }
+    setParams(next, { replace: true })
+  }
 
   const query = useGPUDevices({
     classId: classFilter || undefined,
@@ -263,7 +277,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               rows={group.rows}
               rowKey={(r) => r.id}
               rowResource={(r) =>
-                r.nodeAccessible && r.nodeName
+                !data?.nodeReadOnly && r.nodeAccessible && r.nodeName
                   ? { kind: 'Node', group: '', namespace: '', name: r.nodeName }
                   : null
               }

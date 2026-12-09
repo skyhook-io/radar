@@ -212,6 +212,8 @@ export interface GPUDevicesResponse {
   hasMore: boolean
   classes: AcceleratorClass[]
   coverage: Record<string, WorkspaceKindCoverage>
+  /** True when the caller can list Nodes but lacks get Nodes (disable Node drawer click). */
+  nodeReadOnly?: boolean
 }
 
 export interface GPUWorkloadRequestEntry {

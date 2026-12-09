@@ -187,9 +187,10 @@ func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
 	return len(slices) > 0
 }
 
-// IsGPUResourceClaim reports whether claim targets a known GPU DRA driver —
-// either via allocated status.allocation.devices.results[].driver or, when not
-// yet allocated, via an explicit known GPU driver deviceClassName in spec.
+// IsGPUResourceClaim reports whether claim has an allocated device from a known
+// GPU DRA driver in status.allocation.devices.results[].driver. Unallocated
+// claims are not classified from DeviceClass names because Kubernetes defines
+// DeviceClass names independently of device selectors.
 func IsGPUResourceClaim(claim *unstructured.Unstructured) bool {
 	return gpuResourceClaimDriver(claim) != ""
 }
@@ -245,40 +246,6 @@ func draClaimAllocatedNonGPU(claim *unstructured.Unstructured) bool {
 	return len(draClaimDeviceRefs(claim)) == 0
 }
 
-func gpuResourceClaimSpecDriver(claim *unstructured.Unstructured) string {
-	requests, found, _ := unstructured.NestedSlice(claim.Object, "spec", "devices", "requests")
-	if !found || len(requests) == 0 {
-		return ""
-	}
-	for _, item := range requests {
-		req, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		// v1beta1: spec.devices.requests[].deviceClassName
-		if dc, _, _ := unstructured.NestedString(req, "deviceClassName"); isGPUDRADriver(dc) {
-			return strings.TrimSpace(dc)
-		}
-		// v1beta2/v1: spec.devices.requests[].exactly.deviceClassName
-		if dc, _, _ := unstructured.NestedString(req, "exactly", "deviceClassName"); isGPUDRADriver(dc) {
-			return strings.TrimSpace(dc)
-		}
-		// v1beta2/v1: spec.devices.requests[].firstAvailable[].deviceClassName
-		if alts, ok, _ := unstructured.NestedSlice(req, "firstAvailable"); ok {
-			for _, rawAlt := range alts {
-				alt, ok := rawAlt.(map[string]any)
-				if !ok {
-					continue
-				}
-				if dc, _, _ := unstructured.NestedString(alt, "deviceClassName"); isGPUDRADriver(dc) {
-					return strings.TrimSpace(dc)
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 	if claim == nil {
 		return ""
@@ -295,14 +262,15 @@ func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 				return driver
 			}
 		}
-		return ""
 	}
-	return gpuResourceClaimSpecDriver(claim)
+	return ""
 }
 
-// podHasUnresolvedDeviceClassKey reports whether pod requests an unrecognized
-// deviceclass.resource.kubernetes.io/* extended resource key whose backing
-// DeviceClass driver cannot be proven GPU vs non-GPU without DeviceClass reads.
+// podHasUnresolvedDeviceClassKey reports whether pod requests any
+// deviceclass.resource.kubernetes.io/* extended resource key. Without reading
+// DeviceClass objects, an unallocated DeviceClass key cannot be proven GPU vs
+// non-GPU, so callers must not emit an unqualified exact 0 pending count or
+// unqualified empty attention state.
 func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
@@ -312,8 +280,7 @@ func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
 			if q.Value() <= 0 {
 				continue
 			}
-			ks := string(k)
-			if strings.HasPrefix(ks, DRADeviceClassResourcePrefix) && !IsDRADeviceClassGPUKey(ks) {
+			if strings.HasPrefix(string(k), DRADeviceClassResourcePrefix) {
 				return true
 			}
 		}

@@ -1198,7 +1198,7 @@ export function GPUOverview({
                       type="button"
                       onClick={() => {
                         if (nodeReadOnlyRow) {
-                          navigate(gpusDevicesPath(undefined, row.name))
+                          openIssues()
                           return
                         }
                         onInspect({
@@ -1258,14 +1258,14 @@ export function GPUOverview({
                     </button>
 
                     {nodeReadOnlyRow ? (
-                      <Tooltip content="Node details require get Nodes permission; filter in Devices instead.">
+                      <Tooltip content="Opens Issues queue (Node details require get Nodes permission).">
                         <button
                           type="button"
-                          onClick={() => navigate(gpusDevicesPath(undefined, row.name))}
+                          onClick={() => openIssues()}
                           className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
                         >
-                          <span>Devices</span>
-                          <ArrowRight className="h-3 w-3" />
+                          <span>All issues</span>
+                          <ExternalLink className="h-3 w-3" />
                         </button>
                       </Tooltip>
                     ) : (

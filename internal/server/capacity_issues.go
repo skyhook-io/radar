@@ -180,6 +180,70 @@ func (s *Server) memoizedVisibleIssuesForSubjects(
 	), true
 }
 
+// hasMemoizedVisibleNonNodeIssuesInNamespaces reports whether the caller can
+// see any non-Node issue inside targetNamespaces. Lives alongside
+// memoizedVisibleIssuesForSubjects so unfiltered memo composition remains
+// confined to capacity_issues.go and every check runs through caller
+// authorization.
+func (s *Server) hasMemoizedVisibleNonNodeIssuesInNamespaces(
+	r *http.Request,
+	conn *k8s.Connection,
+	contextName string,
+	expectedResource *k8s.ResourceCache,
+	expectedDynamic *k8s.DynamicResourceCache,
+	expectedDiscovery *k8s.ResourceDiscovery,
+	targetNamespaces map[string]bool,
+	allowedNamespaces []string,
+	stillCurrent func() bool,
+) (bool, bool) {
+	if len(targetNamespaces) == 0 {
+		return false, true
+	}
+	provider := issues.NewCacheProviderFor(conn)
+	if provider == nil {
+		return false, true
+	}
+	resource, dynamic, discovery := provider.CacheIdentity()
+	if resource != expectedResource || dynamic != expectedDynamic || discovery != expectedDiscovery {
+		return false, false
+	}
+	flat, available := s.gpuIssueMemo.load(
+		contextName,
+		resource,
+		dynamic,
+		discovery,
+		func() []issues.Issue {
+			return issues.Compose(provider, issues.Filters{
+				SkipPodTemplateContext:  true,
+				Limit:                   issues.NoLimit,
+				AllowUnfilteredEvidence: true,
+			})
+		},
+		stillCurrent,
+	)
+	if !available {
+		return false, false
+	}
+	candidates := make([]issues.Issue, 0)
+	for _, iss := range flat {
+		if iss.Namespace != "" && targetNamespaces[iss.Namespace] {
+			candidates = append(candidates, iss)
+		}
+	}
+	if len(candidates) == 0 {
+		return false, true
+	}
+	visible := capacityVisibleIssues(
+		candidates,
+		allowedNamespaces,
+		s.issueClusterScopedAccess(r),
+		s.issueSubjectAccess(r),
+		s.issueRelatedResourceAccess(r),
+		s.issueEvidenceAccess(r),
+	)
+	return len(visible) > 0, true
+}
+
 func capacityVisibleIssues(
 	in []issues.Issue,
 	namespaces []string,
