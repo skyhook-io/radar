@@ -13,6 +13,11 @@ import (
 // populated Kubernetes DRA ResourceSlice (resource.k8s.io). Empty slices and
 // slices containing only non-GPU typed devices are excluded.
 //
+// DeviceCount is the total number of advertised GPU/MIG devices in the slice
+// (0 when Unquantified is true, e.g. dynamic/overlapping DRA MIG). TaintedCount
+// counts the subset of those advertised devices carrying blocking NoSchedule or
+// NoExecute taints without subtracting them from DeviceCount.
+//
 // NodeName is empty when spec.nodeName is not set (e.g. pool- or selector-
 // scoped slices). PoolName falls back to NodeName or slice Name when
 // spec.pool.name is absent.
@@ -188,16 +193,14 @@ func draDeviceHasBlockingTaint(dev map[string]any) bool {
 	return checkList(dev["taints"])
 }
 
-func countDRAAvailableAndTainted(devices []any) (available int64, tainted int64) {
+func countDRATaintedDevices(devices []any) (tainted int64) {
 	for _, raw := range devices {
 		dev, ok := raw.(map[string]any)
 		if ok && draDeviceHasBlockingTaint(dev) {
 			tainted++
-		} else {
-			available++
 		}
 	}
-	return available, tainted
+	return tainted
 }
 
 // ParseDRASlices parses rawSlices in a single pass, retaining only the highest
@@ -303,7 +306,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			sort.Strings(nodes)
 			for _, effNode := range nodes {
 				gpuDevices := gpuDevicesByNode[effNode]
-				_, tainted := countDRAAvailableAndTainted(gpuDevices)
+				tainted := countDRATaintedDevices(gpuDevices)
 				// Report total advertised devices in the slice without subtracting
 				// tolerable NoSchedule/NoExecute taints (claims with matching
 				// tolerations can still schedule onto tainted DRA devices).
@@ -338,7 +341,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				sort.Strings(profiles)
 				for _, profile := range profiles {
 					devs := byProf[profile]
-					_, tainted := countDRAAvailableAndTainted(devs)
+					tainted := countDRATaintedDevices(devs)
 					product := extractDRAProduct(devs, s.driver)
 					if !strings.Contains(strings.ToLower(product), "mig") {
 						product = fmt.Sprintf("%s MIG %s", product, profile)
@@ -369,7 +372,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			sort.Strings(nodes)
 			for _, effNode := range nodes {
 				unquantifiedMIG := unquantifiedMIGByNode[effNode]
-				_, tainted := countDRAAvailableAndTainted(unquantifiedMIG)
+				tainted := countDRATaintedDevices(unquantifiedMIG)
 				product := extractDRAProduct(unquantifiedMIG, s.driver)
 				if !strings.Contains(strings.ToLower(product), "mig") {
 					product = product + " (DRA MIG)"
@@ -415,14 +418,14 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 	if len(gpuDevices) == 0 {
 		return DRASliceInfo{}, false
 	}
-	avail, tainted := countDRAAvailableAndTainted(gpuDevices)
+	tainted := countDRATaintedDevices(gpuDevices)
 	return DRASliceInfo{
 		Name:         s.name,
 		NodeName:     s.nodeName,
 		PoolName:     s.poolName,
 		Driver:       s.driver,
 		Product:      extractDRAProduct(gpuDevices, s.driver),
-		DeviceCount:  avail,
+		DeviceCount:  int64(len(gpuDevices)),
 		TaintedCount: tainted,
 		DeviceNames:  extractDRADeviceNames(gpuDevices),
 	}, true

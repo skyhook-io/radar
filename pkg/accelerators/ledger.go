@@ -1058,6 +1058,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 							prev.Group = inp.OwnerGroup
 							prev.Namespace = inp.OwnerNamespace
 							prev.Name = inp.OwnerName
+						} else if isPod {
+							prev.Name = iss.Name
 						}
 						if inp.IssueTarget != nil {
 							target := *inp.IssueTarget
@@ -1727,4 +1729,116 @@ func factSortValue(f CountFact) int64 {
 		return -1
 	}
 	return *f.Value
+}
+
+// PodGPURequestUnit is the unit-honest classification of one non-DRA GPU
+// extended-resource request on a Pod, shared across /gpus/workloads and
+// Overview holders so both surfaces agree on whole-GPU vs neutral attribution.
+type PodGPURequestUnit struct {
+	Unit               Unit
+	UnitLabel          string
+	Product            string
+	Sharing            SharingMode
+	SharingFactor      int
+	MIGProfile         string
+	ConfirmedExclusive bool
+}
+
+// FormatShareUnitLabel formats a disambiguated plural label for virtual GPU or
+// MIG share units (e.g. "1g.5gb MPS 4× shares", "time-sliced 4× shares").
+func FormatShareUnitLabel(migProfile string, sharing SharingMode, factor int) string {
+	switch {
+	case migProfile != "" && sharing == SharingMPS && factor > 1:
+		return fmt.Sprintf("%s MPS %d× shares", migProfile, factor)
+	case migProfile != "" && sharing == SharingMPS:
+		return migProfile + " MPS shares"
+	case migProfile != "" && factor > 1:
+		return fmt.Sprintf("%s %d× shares", migProfile, factor)
+	case migProfile != "":
+		return migProfile + " shares"
+	case sharing == SharingMPS && factor > 1:
+		return fmt.Sprintf("MPS %d× shares", factor)
+	case sharing == SharingMPS:
+		return "MPS shares"
+	case factor > 1:
+		return fmt.Sprintf("time-sliced %d× shares", factor)
+	default:
+		return "shares"
+	}
+}
+
+// ClassifyPodGPURequest classifies a single non-DRA extended-resource request
+// key on a Pod using the resolved Node AcceleratorClass when available.
+// Without a resolved class (unbound Pod or unreadable/missing Node), */gpu and
+// unsuffixed MIG keys remain neutral (UnitUnknown with the resource key as
+// UnitLabel) because they may map to time-sliced, MPS, or single-mode MIG
+// units on the scheduling target.
+func ClassifyPodGPURequest(resourceKey string, cls *AcceleratorClass) PodGPURequestUnit {
+	if cls != nil {
+		res := PodGPURequestUnit{
+			Unit:          cls.Unit,
+			Product:       cls.Product,
+			Sharing:       cls.Sharing,
+			SharingFactor: cls.SharingFactor,
+			MIGProfile:    cls.MIGProfile,
+		}
+		switch {
+		case cls.Unit == UnitGPU && cls.Sharing == SharingExclusive:
+			res.ConfirmedExclusive = true
+			if cls.UnitLabel != "" {
+				res.UnitLabel = cls.UnitLabel
+			} else {
+				res.UnitLabel = UnitPlural(UnitGPU)
+			}
+		case cls.Unit == UnitGPU:
+			// Unconfirmed sharing on an observed GPU node (e.g. SharingUnknown)
+			// may represent time-sliced or MPS shares rather than exclusive
+			// physical cards; keep Unit neutral so it never plots or sums with
+			// confirmed exclusive GPUs.
+			res.Unit = UnitUnknown
+			res.UnitLabel = "GPU units"
+		case cls.Unit == UnitMIGSlice:
+			if res.MIGProfile == "" {
+				res.MIGProfile, _ = ParseMIGProfile(resourceKey)
+			}
+			if res.MIGProfile != "" {
+				res.UnitLabel = res.MIGProfile + " slices"
+			} else if cls.UnitLabel != "" {
+				res.UnitLabel = cls.UnitLabel
+			} else {
+				res.UnitLabel = UnitPlural(UnitMIGSlice)
+			}
+		case cls.Unit == UnitShare:
+			if res.MIGProfile == "" {
+				res.MIGProfile, _ = ParseMIGProfile(resourceKey)
+			}
+			res.UnitLabel = FormatShareUnitLabel(res.MIGProfile, res.Sharing, res.SharingFactor)
+		default:
+			if cls.UnitLabel != "" {
+				res.UnitLabel = cls.UnitLabel
+			} else {
+				res.UnitLabel = UnitPlural(cls.Unit)
+			}
+		}
+		return res
+	}
+
+	unit := DefaultUnitForKey(resourceKey)
+	if unit == UnitGPU || unit == UnitMIGSlice {
+		return PodGPURequestUnit{
+			Unit:      UnitUnknown,
+			UnitLabel: resourceKey,
+			Sharing:   SharingUnknown,
+		}
+	}
+	res := PodGPURequestUnit{
+		Unit:      unit,
+		UnitLabel: UnitPlural(unit),
+		Sharing:   SharingUnknown,
+	}
+	if unit == UnitShare {
+		res.MIGProfile, _ = ParseMIGProfile(resourceKey)
+		res.UnitLabel = FormatShareUnitLabel(res.MIGProfile, SharingUnknown, 0)
+	}
+	return res
 }

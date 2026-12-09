@@ -120,10 +120,13 @@ export function GPUWorkloads({
 
   if (data && data.discovered === false) {
     return (
-      <GPUUndiscoveredState
-        coverage={data.coverage}
-        unresolvedDemand={Boolean(data.unresolvedDemand)}
-      />
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <GPUUndiscoveredState
+          coverage={data.coverage}
+          unresolvedDemand={Boolean(data.unresolvedDemand)}
+        />
+      </ScreenBody>
     )
   }
   const claimsReadableForSelection =

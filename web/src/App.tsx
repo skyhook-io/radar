@@ -80,6 +80,12 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
+import {
+  enqueueNamespaceWrite,
+  getInFlightNamespaceKey,
+  isNamespaceWriteActive,
+  useIsNamespaceWriteActive,
+} from './utils/namespaceWriteCoordinator'
 import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
@@ -159,7 +165,7 @@ type ExtendedMainView = AppMainView
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'gpus', 'investigations'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -756,17 +762,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // `namespaces` param lets URL->state sync adopt it before state->URL runs,
   // without dropping a user picker change when an unrelated query param changes.
   const lastSyncedUrlNamespacesRef = useRef(namespacesFromSearch(searchParams).join(','))
-  // Coalesces a newer URL-driven namespace write while an earlier POST is in
-  // flight so the server always receives the final preference in order (never
-  // letting an older in-flight POST overwrite a newer Back/navigation pick),
-  // while discarding the queued write if an independent entry point (such as
-  // the header NamespaceSwitcher) already committed a newer preference.
-  const pendingNamespaceWriteRef = useRef<{
-    context: string
-    namespaces: string[]
-    seenScopeKey: string | null
-  } | null>(null)
-  const inFlightNamespaceKeyRef = useRef<string | null>(null)
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1629,6 +1624,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // lists) stay in lockstep with the picker. The dedicated URL-write effect
   // below propagates the mirrored state to `?namespaces=`.
   const setActiveNamespace = useSetActiveNamespace()
+  const namespaceWriteActive = useIsNamespaceWriteActive()
+  const namespaceScopeContextRef = useRef(namespaceScope?.context)
+  namespaceScopeContextRef.current = namespaceScope?.context
   // Defer the state flip to onSuccess. Setting namespaces to [] before the
   // server-side pref has actually been cleared makes React Query refetch
   // under the new empty key while a Radar that applies the stored pick to
@@ -1698,6 +1696,33 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const initialBookmarkReconciledRef = useRef(false)
   const scopeActives = useMemo(() => namespaceScope?.actives ?? [], [namespaceScope?.actives])
   const namespaceScopeKey = useMemo(() => namespaceScope ? [...scopeActives].sort().join(',') : null, [namespaceScope, scopeActives])
+  const namespaceScopeKeyRef = useRef(namespaceScopeKey)
+  namespaceScopeKeyRef.current = namespaceScopeKey
+  const submitNamespaceWrite = useCallback(
+    (
+      nextNamespaces: string[],
+      options?: { expectedContext?: string; seenScopeKey?: string | null; checkExternalSupersede?: boolean },
+    ) => {
+      const expectedContext = options?.expectedContext ?? namespaceScopeContextRef.current
+      enqueueNamespaceWrite({
+        namespaces: nextNamespaces,
+        shouldRun: () => {
+          if (expectedContext && namespaceScopeContextRef.current && namespaceScopeContextRef.current !== expectedContext) {
+            return false
+          }
+          if (options?.checkExternalSupersede) {
+            const currentScopeKey = namespaceScopeKeyRef.current
+            if (currentScopeKey !== options.seenScopeKey && currentScopeKey !== getInFlightNamespaceKey()) {
+              return false
+            }
+          }
+          return true
+        },
+        run: () => setActiveNamespace.mutateAsync({ namespaces: nextNamespaces }),
+      })
+    },
+    [setActiveNamespace],
+  )
   useEffect(() => {
     if (!namespaceScope) return
     const sortedScope = [...scopeActives].sort()
@@ -1730,52 +1755,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           stateNamespaces: sortedState,
           scopeActives: sortedScope,
         })
-        setActiveNamespace.mutate({ namespaces: sortedState })
+        submitNamespaceWrite(sortedState, { expectedContext: namespaceScope.context })
         return
       }
     }
 
-    if (!sameAsState && !setActiveNamespace.isPending && pendingNamespaceWriteRef.current === null) {
+    if (!sameAsState && !setActiveNamespace.isPending && !namespaceWriteActive) {
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes or a settled switch.
-  }, [namespaceScope, namespaceScopeKey, setActiveNamespace.isPending])
-
-  // Flush any coalesced URL-driven namespace preference write once the in-flight
-  // mutation settles, dropping it if the cluster context changed or an
-  // independent entry point (e.g. header NamespaceSwitcher) already superseded it.
-  useEffect(() => {
-    const queued = pendingNamespaceWriteRef.current
-    if (!queued) {
-      if (!setActiveNamespace.isPending) {
-        inFlightNamespaceKeyRef.current = null
-      }
-      return
-    }
-    if (namespaceScope?.context && queued.context !== namespaceScope.context) {
-      pendingNamespaceWriteRef.current = null
-      inFlightNamespaceKeyRef.current = null
-      return
-    }
-    if (
-      namespaceScopeKey !== queued.seenScopeKey &&
-      namespaceScopeKey !== inFlightNamespaceKeyRef.current
-    ) {
-      // Another entry point (such as header NamespaceSwitcher) updated
-      // ['namespace-scope'] after this URL write was queued; let the newer
-      // preference win instead of overwriting it.
-      pendingNamespaceWriteRef.current = null
-      if (!setActiveNamespace.isPending) {
-        inFlightNamespaceKeyRef.current = null
-      }
-      return
-    }
-    if (setActiveNamespace.isPending) return
-    pendingNamespaceWriteRef.current = null
-    inFlightNamespaceKeyRef.current = [...queued.namespaces].sort().join(',')
-    setActiveNamespace.mutate({ namespaces: queued.namespaces })
-  }, [setActiveNamespace.isPending, namespaceScope?.context, namespaceScopeKey, setActiveNamespace])
+  }, [namespaceScope, namespaceScopeKey, setActiveNamespace.isPending, namespaceWriteActive])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous
@@ -1857,22 +1847,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const sortedURL = [...urlNamespaces].sort()
         const sortedScope = [...(namespaceScope.actives ?? [])].sort()
         const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i])
-        if (!same || setActiveNamespace.isPending) {
+        if (!same || setActiveNamespace.isPending || isNamespaceWriteActive()) {
           debugNamespaceLog('app:url-sync-mutate-server', {
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],
           })
-          if (setActiveNamespace.isPending) {
-            pendingNamespaceWriteRef.current = {
-              context: namespaceScope.context ?? '',
-              namespaces: urlNamespaces,
-              seenScopeKey: namespaceScopeKey,
-            }
-          } else {
-            pendingNamespaceWriteRef.current = null
-            inFlightNamespaceKeyRef.current = sortedURL.join(',')
-            setActiveNamespace.mutate({ namespaces: urlNamespaces })
-          }
+          submitNamespaceWrite(urlNamespaces, {
+            expectedContext: namespaceScope.context,
+            seenScopeKey: namespaceScopeKey,
+            checkExternalSupersede: true,
+          })
         }
       }
     }
@@ -2118,8 +2102,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
     <div
       className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (navCustomization.embedded && mainView === 'gpus') || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations and GPUs fill narrow hosts; mobile issue rows adapt beside the rail.
+      style={{ minWidth: investigationFillsHost || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
+        ? 0 // Embedded investigations and GPUs fill narrow hosts; mobile issue and GPU views adapt beside the rail.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (

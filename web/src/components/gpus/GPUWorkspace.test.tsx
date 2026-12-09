@@ -10,6 +10,7 @@ import { GPUDevices } from './GPUDevices'
 import { GPUOverview } from './GPUOverview'
 import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
+import { DeviceHealthDot } from './shared'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -145,6 +146,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
     totalNamespaces: 2,
     lowerBound: false,
   },
+  capacityDemandAccessible: true,
 }
 
 describe('GPUOverview', () => {
@@ -1076,7 +1078,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
     expect(faultedHtml).toContain('unallocated unavailable')
-    expect(faultedHtml).toContain('≥0 GPU pods pending')
+    expect(faultedHtml).toContain('No pending GPU pods seen')
     expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · non-exclusive rows ranked by pod count')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
@@ -1118,7 +1120,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(deniedHtml).toContain('DRA ResourceSlices visibility is limited')
     expect(deniedHtml).toContain('requests unavailable')
     expect(deniedHtml).toContain('Pending demand unavailable')
-    expect(deniedHtml).toContain('≥0 GPU workloads awaiting Kueue')
+    expect(deniedHtml).toContain('No Kueue GPU workloads seen')
     expect(deniedHtml).toContain('alloc GPUs')
     expect(deniedHtml).not.toContain('>0</span><span class="text-theme-text-tertiary">/</span><span>0</span>')
 
@@ -2112,6 +2114,143 @@ describe('GPUView coverage-aware empty states', () => {
     } finally {
       act(() => root.unmount())
       host.remove()
+    }
+  })
+
+  it('falls back from /capacity/demand to /capacity Overview when Karpenter NodePools are denied', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const visited: string[] = []
+    function RouteProbe() {
+      const loc = useLocation()
+      visited.push(loc.pathname + loc.search)
+      return null
+    }
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus']}>
+            <RouteProbe />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                capacityDemandAccessible: false,
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const kueueBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('3 GPU workloads awaiting Kueue'),
+      )
+      expect(kueueBtn).toBeTruthy()
+      await act(async () => {
+        kueueBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe('/capacity')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('renders a neutral dot (not green healthy) for a complete pool-scoped DRA row without health evidence', () => {
+    const html = renderToStaticMarkup(
+      <DeviceHealthDot
+        isPool
+        poolIncomplete={false}
+        hasIssues={false}
+        nodeAccessible={false}
+      />,
+    )
+    expect(html).toContain('DRA pool')
+    expect(html).toContain('bg-sky-500')
+    expect(html).not.toContain('bg-emerald-500')
+  })
+
+  it('keeps RefreshFailedNotice and Overview tabs visible when refresh fails after discovered=false', async () => {
+    let failRefresh = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.includes('/api/capabilities')) {
+          return new Response(
+            JSON.stringify({ deployment: { mode: 'local' }, features: { gpuWorkspace: true } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (url.includes('/api/gpus/workspace')) {
+          if (!failRefresh) {
+            return new Response(
+              JSON.stringify({
+                ...sampleWorkspace,
+                discovered: false,
+                discoverySources: [],
+                classes: [],
+                attention: [],
+                attentionTotal: 0,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+          }
+          return new Response(JSON.stringify({ error: 'cluster cache unavailable' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }),
+    )
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/gpus']}>
+              <GPUView
+                namespaces={[]}
+                selectedResource={null}
+                onOpenResource={() => {}}
+                onCloseResource={() => {}}
+                onClearNamespaces={() => {}}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10))
+        })
+      }
+      expect(host.textContent).toContain('No GPUs detected')
+      expect(host.querySelector('nav[aria-label="GPUs sections"]')).toBeTruthy()
+
+      failRefresh = true
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ['gpus', 'workspace'] })
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      expect(host.textContent).toContain('No GPUs detected')
+      expect(host.textContent).toContain('Last refresh failed')
+      expect(host.textContent).toContain('cluster cache unavailable')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      vi.unstubAllGlobals()
     }
   })
 })

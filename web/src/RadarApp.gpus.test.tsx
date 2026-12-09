@@ -65,6 +65,7 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
       totalNamespaces: 1,
       lowerBound: false,
     },
+    capacityDemandAccessible: true,
   }
 
   const workloadsPayload = {
@@ -269,6 +270,106 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
     } else {
       expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['ml'])
     }
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.clear()
+    sessionStorage.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('uses phone-ready responsive container on mobile GPUs without forcing min-w-[800px]', async () => {
+  sessionStorage.clear()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width: 639px') || query.includes('pointer: coarse'),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  }))
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if (url.includes('/api/capabilities')) {
+      return json({
+        exec: false,
+        logs: false,
+        portForward: false,
+        deployment: { mode: 'local', clusterScoped: true },
+        features: { gpuWorkspace: true },
+        karpenter: { state: 'not_detected' },
+      })
+    }
+    if (url.includes('/api/auth/me')) return json({ authEnabled: false })
+    if (url.includes('/api/health')) return json({ status: 'ok', connected: true, context: 'mobile-gpus' })
+    if (url.includes('/api/connection')) return json({ state: 'connected', context: 'mobile-gpus' })
+    if (url.includes('/api/contexts')) return json([{ name: 'mobile-gpus', isCurrent: true }])
+    if (url.includes('/api/api-resources')) return json([])
+    if (url.includes('/api/portforwards')) return json([])
+    if (url.includes('/api/cluster/info')) return json({ context: 'mobile-gpus', platform: 'gke' })
+    if (url.includes('/api/cluster/namespace-scope')) {
+      return json({
+        actives: [],
+        accessibleNamespaces: ['ml'],
+        deniedNamespaces: [],
+        authoritative: true,
+        mode: 'cluster-wide',
+        cacheScoped: false,
+        namespaceRescope: false,
+        canClearNamespace: true,
+        context: 'mobile-gpus',
+        accessChecked: true,
+        kubeconfigNamespace: '',
+      })
+    }
+    if (url.includes('/api/namespaces')) return json([{ name: 'ml' }])
+    if (url.includes('/api/gpus/workspace')) {
+      return json({
+        context: 'mobile-gpus',
+        generatedAt: '2026-12-09T00:00:00Z',
+        discovered: true,
+        discoverySources: ['nodes'],
+        coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+        physicalInventory: { total: { value: 4, certainty: 'exact' }, provableNodes: 1, observedGpuNodes: 1 },
+        classes: [],
+        attention: [],
+        attentionTotal: 0,
+        attentionLowerBound: false,
+        deviceAttentionCount: 0,
+        workloadAttentionCount: 0,
+        waiting: {
+          unscheduledGpuPods: { value: 0, certainty: 'exact' },
+          unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+        },
+        capacityDemandAccessible: true,
+      })
+    }
+    return json({})
+  }))
+
+  window.history.replaceState({}, '', '/gpus')
+  try {
+    await act(async () => {
+      root.render(<RadarApp router="browser" queryClient={client} />)
+    })
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    expect(host.innerHTML).not.toContain('min-w-[800px]')
+    const rootShell = host.firstElementChild as HTMLElement | null
+    expect(rootShell?.style.minWidth).toBe('0px')
   } finally {
     act(() => root.unmount())
     host.remove()

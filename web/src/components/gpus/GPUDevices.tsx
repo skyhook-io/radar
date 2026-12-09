@@ -139,7 +139,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   }
 
   if (data && data.discovered === false) {
-    return <GPUUndiscoveredState coverage={data.coverage} />
+    return (
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <GPUUndiscoveredState coverage={data.coverage} />
+      </ScreenBody>
+    )
   }
 
   const columns: TableColumn<GPUDeviceRow>[] = [

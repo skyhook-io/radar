@@ -24,6 +24,7 @@ import (
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -120,24 +121,25 @@ type GPUOverviewHolders struct {
 // independent of the Namespace Picker (?namespaces=).
 // Prometheus, WorkloadsInScope, and Holders are omitted when Discovered is false.
 type GPUWorkspaceResponse struct {
-	Context                string                              `json:"context"`
-	GeneratedAt            time.Time                           `json:"generatedAt"`
-	Discovered             bool                                `json:"discovered"`
-	DiscoverySources       []accelerators.DiscoverySource      `json:"discoverySources"`
-	ForcedNamespace        string                              `json:"forcedNamespace,omitempty"`
-	Coverage               map[string]integration.KindCoverage `json:"coverage"`
-	PhysicalInventory      accelerators.PhysicalGPUInventory   `json:"physicalInventory"`
-	Classes                []accelerators.AcceleratorClass     `json:"classes"`
-	Attention              []accelerators.AttentionItem        `json:"attention"`
-	AttentionTotal         int                                 `json:"attentionTotal"`
-	AttentionLowerBound    bool                                `json:"attentionLowerBound"`
-	DeviceAttentionCount   int                                 `json:"deviceAttentionCount"`
-	WorkloadAttentionCount int                                 `json:"workloadAttentionCount"`
-	Waiting                accelerators.WaitingSummary         `json:"waiting"`
-	Prometheus             *GPUPrometheusStatus                `json:"prometheus,omitempty"`
-	WorkloadsInScope       *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
-	Holders                *GPUOverviewHolders                 `json:"holders,omitempty"`
-	NodeReadOnly           bool                                `json:"nodeReadOnly,omitempty"`
+	Context                  string                              `json:"context"`
+	GeneratedAt              time.Time                           `json:"generatedAt"`
+	Discovered               bool                                `json:"discovered"`
+	DiscoverySources         []accelerators.DiscoverySource      `json:"discoverySources"`
+	ForcedNamespace          string                              `json:"forcedNamespace,omitempty"`
+	Coverage                 map[string]integration.KindCoverage `json:"coverage"`
+	PhysicalInventory        accelerators.PhysicalGPUInventory   `json:"physicalInventory"`
+	Classes                  []accelerators.AcceleratorClass     `json:"classes"`
+	Attention                []accelerators.AttentionItem        `json:"attention"`
+	AttentionTotal           int                                 `json:"attentionTotal"`
+	AttentionLowerBound      bool                                `json:"attentionLowerBound"`
+	DeviceAttentionCount     int                                 `json:"deviceAttentionCount"`
+	WorkloadAttentionCount   int                                 `json:"workloadAttentionCount"`
+	Waiting                  accelerators.WaitingSummary         `json:"waiting"`
+	Prometheus               *GPUPrometheusStatus                `json:"prometheus,omitempty"`
+	WorkloadsInScope         *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
+	Holders                  *GPUOverviewHolders                 `json:"holders,omitempty"`
+	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
+	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
 }
 
 // GPUDevicesResponse is GET /api/gpus/devices.
@@ -800,7 +802,10 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 			Detail: "Prometheus is configured but currently unreachable; live GPU activity is unavailable.",
 		}
 	}
+	return gpuPrometheusStatusForClient(ctx, client)
+}
 
+func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Client) GPUPrometheusStatus {
 	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 
@@ -809,16 +814,16 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 	// CheckStatus health check so an idle relay doesn't stay green on stale state.
 	if client.HasRelay() {
 		status := client.CheckStatus(probeCtx)
-		if !status.Connected || (status.Source != nil && status.Source.Unavailable) {
-			return GPUPrometheusStatus{
-				State:  string(prometheuspkg.AvailabilityConfiguredFailed),
-				Detail: "Prometheus metrics relay is configured but currently unavailable; live GPU activity is unavailable.",
-			}
-		}
 		if probeCtx.Err() != nil {
 			return GPUPrometheusStatus{
 				State:  "unknown",
 				Detail: "Prometheus metrics relay health check did not finish within the overview budget; status is currently unverified.",
+			}
+		}
+		if !status.Connected || (status.Source != nil && status.Source.Unavailable) {
+			return GPUPrometheusStatus{
+				State:  string(prometheuspkg.AvailabilityConfiguredFailed),
+				Detail: "Prometheus metrics relay is configured but currently unavailable; live GPU activity is unavailable.",
 			}
 		}
 		return GPUPrometheusStatus{
@@ -943,6 +948,11 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	nodesReadable := snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial
 	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
+	// /capacity/demand fails closed with 403 when list nodes is denied OR when
+	// Karpenter is installed and its NodePools gate is denied (while /capacity
+	// Overview stays accessible on soft Karpenter denial).
+	capacityDemandAccessible := s.canRead(r, "", "nodes", "", "list") &&
+		s.karpenterCapability(r, k8s.BoundOrCurrent(r.Context())).State != capacityapi.IntegrationDenied
 	classes := snap.model.Classes
 	if nodeReadOnly && len(classes) > 0 {
 		trimmed := make([]accelerators.AcceleratorClass, len(classes))
@@ -954,24 +964,25 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := GPUWorkspaceResponse{
-		Context:                snap.clusterContext,
-		GeneratedAt:            time.Now().UTC(),
-		Discovered:             snap.model.Discovered,
-		DiscoverySources:       snap.model.DiscoverySources,
-		ForcedNamespace:        snap.forcedNamespace,
-		Coverage:               snap.coverage,
-		PhysicalInventory:      snap.model.PhysicalInventory,
-		Classes:                classes,
-		Attention:              snap.model.Attention,
-		AttentionTotal:         snap.model.AttentionTotal,
-		AttentionLowerBound:    snap.model.AttentionLowerBound,
-		DeviceAttentionCount:   snap.model.DeviceAttentionCount,
-		WorkloadAttentionCount: snap.model.WorkloadAttentionCount,
-		Waiting:                snap.model.Waiting,
-		Prometheus:             snap.prometheus,
-		WorkloadsInScope:       scopeSummary,
-		Holders:                holders,
-		NodeReadOnly:           nodeReadOnly,
+		Context:                  snap.clusterContext,
+		GeneratedAt:              time.Now().UTC(),
+		Discovered:               snap.model.Discovered,
+		DiscoverySources:         snap.model.DiscoverySources,
+		ForcedNamespace:          snap.forcedNamespace,
+		Coverage:                 snap.coverage,
+		PhysicalInventory:        snap.model.PhysicalInventory,
+		Classes:                  classes,
+		Attention:                snap.model.Attention,
+		AttentionTotal:           snap.model.AttentionTotal,
+		AttentionLowerBound:      snap.model.AttentionLowerBound,
+		DeviceAttentionCount:     snap.model.DeviceAttentionCount,
+		WorkloadAttentionCount:   snap.model.WorkloadAttentionCount,
+		Waiting:                  snap.model.Waiting,
+		Prometheus:               snap.prometheus,
+		WorkloadsInScope:         scopeSummary,
+		Holders:                  holders,
+		NodeReadOnly:             nodeReadOnly,
+		CapacityDemandAccessible: capacityDemandAccessible,
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1368,50 +1379,25 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				continue
 			}
 			cid := ""
+			var resolvedClass *accelerators.AcceleratorClass
 			if pod.Spec.NodeName != "" {
 				cid = snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
-			}
-			unit := accelerators.DefaultUnitForKey(k)
-			unitLabel := accelerators.UnitPlural(unit)
-			product := ""
-			sharing := accelerators.SharingUnknown
-			if cls, ok := classByID[cid]; ok {
-				unit = cls.Unit
-				if cls.UnitLabel != "" {
-					unitLabel = cls.UnitLabel
-				} else {
-					unitLabel = accelerators.UnitPlural(unit)
-				}
-				product = cls.Product
-				sharing = cls.Sharing
-			}
-			// Unbound or unreadable-node nvidia.com/gpu requests may map to
-			// time-sliced shares or single-mode MIG slices once scheduled;
-			// keep the unit neutral instead of asserting whole physical GPUs.
-			if k == "nvidia.com/gpu" && (cid == "" || (sharing == accelerators.SharingUnknown && snap.nodesState == accelerators.SourceDenied)) {
-				unit = accelerators.UnitUnknown
-				unitLabel = k
-			} else if cid == "" && !strings.HasSuffix(k, ".shared") {
-				if _, isMIG := accelerators.ParseMIGProfile(k); isMIG {
-					// Unbound unsuffixed MIG request: sharing mode is unknown until scheduled.
-					unit = accelerators.UnitUnknown
-					unitLabel = k
+				if c, ok := classByID[cid]; ok {
+					resolvedClass = &c
 				}
 			}
-			if unit == accelerators.UnitGPU && sharing != accelerators.SharingExclusive {
-				unitLabel = "GPU units"
-			}
-			rk := reqKey{classID: cid, resourceKey: k, sharing: sharing}
+			classified := accelerators.ClassifyPodGPURequest(k, resolvedClass)
+			rk := reqKey{classID: cid, resourceKey: k, sharing: classified.Sharing}
 			entry, found := a.reqs[rk]
 			if !found {
 				entry = &GPUWorkloadRequestEntry{
 					ID:          workloadRequestEntryID(rk.sharing, rk.resourceKey, rk.classID),
 					ClassID:     cid,
-					Product:     product,
-					Sharing:     sharing,
+					Product:     classified.Product,
+					Sharing:     classified.Sharing,
 					ResourceKey: k,
-					Unit:        unit,
-					UnitLabel:   unitLabel,
+					Unit:        classified.Unit,
+					UnitLabel:   classified.UnitLabel,
 				}
 				a.reqs[rk] = entry
 			}
@@ -1702,27 +1688,6 @@ func draExtendedClaimVisible(pod *corev1.Pod, draClaimKeys map[string]string) bo
 	return ok
 }
 
-func formatShareHolderLabel(migProfile string, sharing accelerators.SharingMode, factor int) string {
-	switch {
-	case migProfile != "" && sharing == accelerators.SharingMPS && factor > 1:
-		return fmt.Sprintf("%s MPS %d× shares", migProfile, factor)
-	case migProfile != "" && sharing == accelerators.SharingMPS:
-		return migProfile + " MPS shares"
-	case migProfile != "" && factor > 1:
-		return fmt.Sprintf("%s %d× shares", migProfile, factor)
-	case migProfile != "":
-		return migProfile + " shares"
-	case sharing == accelerators.SharingMPS && factor > 1:
-		return fmt.Sprintf("MPS %d× shares", factor)
-	case sharing == accelerators.SharingMPS:
-		return "MPS shares"
-	case factor > 1:
-		return fmt.Sprintf("time-sliced %d× shares", factor)
-	default:
-		return "shares"
-	}
-}
-
 // computeGPUOverviewHolders rolls up bound, non-terminal GPU Pods by readable
 // controller root and by namespace for the Overview "Who holds GPUs" panel.
 // Unscheduled pending Pods are never counted as current holders, and
@@ -1849,79 +1814,34 @@ func computeGPUOverviewHolders(
 				podProduct, podProductMixed = "", true
 				continue
 			}
-			unit := accelerators.DefaultUnitForKey(k)
-			product := ""
-			migProfile := ""
-			sharing := accelerators.SharingUnknown
-			sharingFactor := 0
-			resolvedNodeClass := false
+			var resolvedClass *accelerators.AcceleratorClass
 			if nodesReadable && observedNodes[pod.Spec.NodeName] {
 				if cid := snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]; cid != "" {
 					if c, ok := classByID[cid]; ok {
-						unit = c.Unit
-						product = c.Product
-						migProfile = c.MIGProfile
-						sharing = c.Sharing
-						sharingFactor = c.SharingFactor
-						resolvedNodeClass = true
+						resolvedClass = &c
 					}
 				}
 			}
-			if unit == accelerators.UnitGPU && resolvedNodeClass && sharing == accelerators.SharingExclusive {
+			classified := accelerators.ClassifyPodGPURequest(k, resolvedClass)
+			if classified.ConfirmedExclusive {
 				gpus += qty
-				if accelerators.IsIdentifiedProduct(product) {
-					podProduct, podProductMixed = mergeProduct(podProduct, podProductMixed, product, false)
+				if accelerators.IsIdentifiedProduct(classified.Product) {
+					podProduct, podProductMixed = mergeProduct(podProduct, podProductMixed, classified.Product, false)
 				} else {
 					podProduct, podProductMixed = "", true
 				}
-			} else if unit == accelerators.UnitGPU && resolvedNodeClass {
-				// Unconfirmed sharing on a GPU node (SharingUnknown) may represent
-				// time-sliced or MPS shares rather than exclusive cards; keep it in
-				// OtherUnits so it never ranks or plots on the same bar scale as
-				// confirmed exclusive physical GPUs.
-				uk := holderUnitKey{
-					unit:        accelerators.UnitUnknown,
-					resourceKey: k,
-					sharing:     sharing,
-					unitLabel:   "GPU units",
-				}
-				podOther[uk] += qty
-				podProduct, podProductMixed = "", true
-			} else if !resolvedNodeClass && (unit == accelerators.UnitGPU || unit == accelerators.UnitMIGSlice) {
-				// Without an observed Node, */gpu and unsuffixed MIG keys may
-				// still be time-sliced/MPS shares; preserve the resource key
-				// rather than collapsing distinct keys into generic "units".
-				uk := holderUnitKey{
-					unit:        accelerators.UnitUnknown,
-					resourceKey: k,
-					unitLabel:   k,
-				}
-				podOther[uk] += qty
-				podProduct, podProductMixed = "", true
 			} else {
-				if migProfile == "" && (unit == accelerators.UnitMIGSlice || unit == accelerators.UnitShare) {
-					migProfile, _ = accelerators.ParseMIGProfile(k)
-				}
-				unitLabel := accelerators.UnitPlural(unit)
-				switch unit {
-				case accelerators.UnitMIGSlice:
-					if migProfile != "" {
-						unitLabel = migProfile + " slices"
-					}
-				case accelerators.UnitShare:
-					unitLabel = formatShareHolderLabel(migProfile, sharing, sharingFactor)
-				}
 				uk := holderUnitKey{
-					unit:          unit,
+					unit:          classified.Unit,
 					resourceKey:   k,
-					migProfile:    migProfile,
-					sharing:       sharing,
-					sharingFactor: sharingFactor,
-					unitLabel:     unitLabel,
+					migProfile:    classified.MIGProfile,
+					sharing:       classified.Sharing,
+					sharingFactor: classified.SharingFactor,
+					unitLabel:     classified.UnitLabel,
 				}
 				podOther[uk] += qty
-				if resolvedNodeClass && accelerators.IsIdentifiedProduct(product) {
-					podProduct, podProductMixed = mergeProduct(podProduct, podProductMixed, product, false)
+				if resolvedClass != nil && classified.Unit != accelerators.UnitUnknown && accelerators.IsIdentifiedProduct(classified.Product) {
+					podProduct, podProductMixed = mergeProduct(podProduct, podProductMixed, classified.Product, false)
 				} else {
 					podProduct, podProductMixed = "", true
 				}

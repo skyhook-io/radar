@@ -2267,5 +2267,69 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(lostCapModel.Devices) != 2 || lostCapModel.Devices[0].NodeName != "gpu-z-lost" || lostCapModel.Devices[0].NotAllocatable != 8 {
 			t.Errorf("Ready node with reduced allocatable capacity must sort first in Devices with NotAllocatable=8, got %+v", lostCapModel.Devices)
 		}
+
+		// ClassifyResourceSlice must match ParseDRASlices advertised DeviceCount
+		// semantics: blocking taints are reported in TaintedCount without
+		// subtracting them from DeviceCount.
+		taintedSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-tainted"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dra-tainted",
+				"pool":     map[string]any{"name": "gpu-dra-tainted", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{
+						"name": "gpu-0",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "gpu"},
+							"productName": map[string]any{"string": "NVIDIA H100"},
+						},
+					},
+					map[string]any{
+						"name": "gpu-1",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "gpu"},
+							"productName": map[string]any{"string": "NVIDIA H100"},
+						},
+						"taints": []any{
+							map[string]any{"key": "gpu.nvidia.com/fault", "effect": "NoSchedule"},
+						},
+					},
+				},
+			},
+		}}
+		classifiedSlice, ok := ClassifyResourceSlice(taintedSlice)
+		parsedInv := ParseDRASlices([]*unstructured.Unstructured{taintedSlice})
+		if !ok || len(parsedInv.WholeGPUSlices) != 1 ||
+			classifiedSlice.DeviceCount != 2 || classifiedSlice.TaintedCount != 1 ||
+			classifiedSlice.DeviceCount != parsedInv.WholeGPUSlices[0].DeviceCount ||
+			classifiedSlice.TaintedCount != parsedInv.WholeGPUSlices[0].TaintedCount {
+			t.Errorf("ClassifyResourceSlice must match ParseDRASlices advertised count + taint count, got classified=%+v parsed=%+v",
+				classifiedSlice, parsedInv.WholeGPUSlices)
+		}
+
+		// ClassifyPodGPURequest must keep all unresolved */gpu and unsuffixed MIG
+		// keys neutral (UnitUnknown + resource key) while distinguishing confirmed
+		// exclusive GPUs from unconfirmed-sharing "GPU units".
+		amdDenied := ClassifyPodGPURequest("amd.com/gpu", nil)
+		intelDenied := ClassifyPodGPURequest("gpu.intel.com/xe", nil)
+		if amdDenied.Unit != UnitUnknown || amdDenied.UnitLabel != "amd.com/gpu" || amdDenied.ConfirmedExclusive {
+			t.Errorf("unresolved amd.com/gpu must stay neutral, got %+v", amdDenied)
+		}
+		if intelDenied.Unit != UnitUnknown || intelDenied.UnitLabel != "gpu.intel.com/xe" || intelDenied.ConfirmedExclusive {
+			t.Errorf("unresolved gpu.intel.com/xe must stay neutral, got %+v", intelDenied)
+		}
+		exclAMD := ClassifyPodGPURequest("amd.com/gpu", &AcceleratorClass{
+			Unit: UnitGPU, UnitLabel: "GPUs", Product: "AMD Instinct MI300X", Sharing: SharingExclusive,
+		})
+		if !exclAMD.ConfirmedExclusive || exclAMD.Unit != UnitGPU || exclAMD.UnitLabel != "GPUs" {
+			t.Errorf("confirmed exclusive amd.com/gpu must count as whole GPUs, got %+v", exclAMD)
+		}
+		unknownAMD := ClassifyPodGPURequest("amd.com/gpu", &AcceleratorClass{
+			Unit: UnitGPU, UnitLabel: "GPUs", Product: "AMD GPU", Sharing: SharingUnknown,
+		})
+		if unknownAMD.ConfirmedExclusive || unknownAMD.Unit != UnitUnknown || unknownAMD.UnitLabel != "GPU units" {
+			t.Errorf("unconfirmed sharing amd.com/gpu on observed node must use UnitUnknown/'GPU units', got %+v", unknownAMD)
+		}
 	})
 }

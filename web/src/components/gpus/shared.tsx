@@ -220,7 +220,7 @@ export function DeviceHealthDot({
     }
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
-        <StatusDot tone="healthy" size="sm" />
+        <StatusDot tone="neutral" size="sm" />
         <span>DRA pool</span>
       </span>
     )

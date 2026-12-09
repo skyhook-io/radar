@@ -206,6 +206,8 @@ export interface GPUWorkspaceResponse {
   holders?: GPUOverviewHolders
   /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */
   nodeReadOnly?: boolean
+  /** True when /capacity/demand is accessible without a Karpenter NodePools 403. */
+  capacityDemandAccessible: boolean
 }
 
 export interface GPUDevicesResponse {

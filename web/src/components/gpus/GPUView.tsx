@@ -5,7 +5,7 @@ import { useRadarFeature } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { ScreenBody } from '../workspace/layout'
+import { RefreshFailedNotice, ScreenBody } from '../workspace/layout'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
 import { NavTab, NavTabs } from '../ui/NavTabs'
 import { withCrossViewParams } from '../../utils/navigation'
@@ -65,20 +65,12 @@ export function GPUView({
 
     const data = workspaceQuery.data
     const overviewUndiscovered = isOverview && data !== undefined && !data.discovered
-    if (overviewUndiscovered) {
-      const unresolvedWaiting =
-        data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
-        data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'
-      return (
-        <GPUUndiscoveredState
-          coverage={data?.coverage}
-          unresolvedDemand={unresolvedWaiting}
-        />
-      )
-    }
+    const unresolvedWaiting =
+      data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
+      data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'
 
     const tabCount = (screen: GPUsScreen): number | undefined => {
-      if (!isOverview || !data) return undefined
+      if (!isOverview || !data || !data.discovered) return undefined
       if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
       if (screen === 'workloads') {
         // Scope the Workloads tab badge to the active Namespace Picker filter so
@@ -137,6 +129,14 @@ export function GPUView({
           <ScreenBody>
             <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
             <ListSkeleton label="Loading GPUs workspace" />
+          </ScreenBody>
+        ) : overviewUndiscovered ? (
+          <ScreenBody>
+            <RefreshFailedNotice queries={[workspaceQuery]} />
+            <GPUUndiscoveredState
+              coverage={data?.coverage}
+              unresolvedDemand={unresolvedWaiting}
+            />
           </ScreenBody>
         ) : data ? (
           <GPUOverview

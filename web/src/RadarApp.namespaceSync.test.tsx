@@ -309,4 +309,93 @@ describe('RadarApp non-GPU namespace URL synchronization', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('replaces a queued history write with a real header NamespaceSwitcher pick made while the first POST is still pending', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const harness = makeNamespaceSyncHarness('ns-sync-real-picker-race')
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', harness.fetchMock)
+
+    window.history.replaceState({}, '', '/resources')
+    try {
+      await act(async () => {
+        root.render(<RadarApp router="browser" queryClient={client} />)
+      })
+      await flush()
+
+      // 1. URL write A (`ml`) stalls in flight.
+      harness.holdNextPost()
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=ml')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(3)
+      expect(harness.namespacePosts).toEqual([['ml']])
+
+      // 2. History navigation queues write B (`payments`) behind A.
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=payments')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(2)
+      expect(harness.namespacePosts).toEqual([['ml']])
+
+      // 3. Before A resolves, select C (`default`) in the real header NamespaceSwitcher.
+      const trigger = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('All namespaces'),
+      )
+      expect(trigger).toBeTruthy()
+      await act(async () => {
+        trigger!.click()
+      })
+      await flush(2)
+
+      const defaultLabel = [...document.body.querySelectorAll('label')].find(
+        (l) => l.textContent?.trim() === 'default',
+      )
+      const defaultCheckbox = defaultLabel?.querySelector('input[type="checkbox"]') as HTMLInputElement | null
+      expect(defaultCheckbox).toBeTruthy()
+      await act(async () => {
+        defaultCheckbox!.click()
+      })
+      const doneBtn = [...document.body.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Done',
+      )
+      expect(doneBtn).toBeTruthy()
+      harness.holdNextPost()
+      await act(async () => {
+        doneBtn!.click()
+      })
+      await flush(2)
+
+      // 4. Resolve A (`ml`): the coordinator must dispatch C (`default`), never stale B (`payments`).
+      await act(async () => {
+        harness.resolvePending(0)
+      })
+      await flush(4)
+      expect(harness.namespacePosts).toEqual([['ml'], ['default']])
+
+      // 5. Resolve C (`default`): server cache, state, and URL all settle on `default`.
+      await act(async () => {
+        harness.resolvePending(1)
+      })
+      await flush(6)
+      expect(harness.namespacePosts).toEqual([['ml'], ['default']])
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['default'])
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('default')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
 })

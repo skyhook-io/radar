@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,15 +21,18 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
+	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 func seedGPUsTestCluster(t *testing.T, typedObjs []runtime.Object, dynKinds []k8s.APIResource, dynObjs ...runtime.Object) {
@@ -2161,6 +2166,161 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	if seriesResp.AttentionTotal != 1 || len(seriesResp.Attention) != 1 || seriesResp.Attention[0].AffectedCount != 2 {
 		t.Errorf("two generated GPU Jobs in the same JobSeries must fold into 1 Overview attention row with affectedCount=2, got total=%d attention=%+v",
 			seriesResp.AttentionTotal, seriesResp.Attention)
+	}
+
+	// 4. Workloads and Overview holders must classify bound non-NVIDIA GPU keys
+	// (amd.com/gpu, gpu.intel.com/xe) identically when Nodes are denied.
+	amdPod := gpuTestPod("ml", "amd-train-0", "amd-node-1", corev1.PodRunning, map[string]string{"amd.com/gpu": "2"}, nil)
+	intelPod := gpuTestPod("ml", "intel-train-0", "intel-node-1", corev1.PodRunning, map[string]string{"gpu.intel.com/xe": "1"}, nil)
+	seedGPUsTestCluster(t, []runtime.Object{mlNS, amdPod, intelPod}, nil)
+
+	s4 := newAuthServer(auth.Config{Mode: "proxy"})
+	permsNoNodes := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsNoNodes.SetCanI("list", "", "nodes", "", false)
+	permsNoNodes.SetCanI("list", "", "pods", "", false)
+	permsNoNodes.SetCanI("list", "", "pods", "ml", true)
+	permsNoNodes.SetCanI("get", "", "pods", "ml", true)
+	s4.seedUserPerms("ml-dev", nil, permsNoNodes)
+
+	wsDeniedRec := httptest.NewRecorder()
+	s4.handleGPUsWorkspace(wsDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "ml-dev"}))
+	if wsDeniedRec.Code != http.StatusOK {
+		t.Fatalf("denied-nodes workspace status = %d: %s", wsDeniedRec.Code, wsDeniedRec.Body.String())
+	}
+	var wsDeniedResp GPUWorkspaceResponse
+	if err := json.Unmarshal(wsDeniedRec.Body.Bytes(), &wsDeniedResp); err != nil {
+		t.Fatalf("decode denied-nodes workspace: %v", err)
+	}
+	wlDeniedRec := httptest.NewRecorder()
+	s4.handleGPUsWorkloads(wlDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workloads", &auth.User{Username: "ml-dev"}))
+	if wlDeniedRec.Code != http.StatusOK {
+		t.Fatalf("denied-nodes workloads status = %d: %s", wlDeniedRec.Code, wlDeniedRec.Body.String())
+	}
+	var wlDeniedResp GPUWorkloadsResponse
+	if err := json.Unmarshal(wlDeniedRec.Body.Bytes(), &wlDeniedResp); err != nil {
+		t.Fatalf("decode denied-nodes workloads: %v", err)
+	}
+	wlLabels := map[string]accelerators.Unit{}
+	for _, item := range wlDeniedResp.Items {
+		for _, req := range item.Requests {
+			wlLabels[req.UnitLabel] = req.Unit
+		}
+	}
+	holderLabels := map[string]accelerators.Unit{}
+	if wsDeniedResp.Holders != nil {
+		for _, row := range wsDeniedResp.Holders.ByWorkload {
+			for _, u := range row.OtherUnits {
+				holderLabels[u.UnitLabel] = u.Unit
+			}
+		}
+	}
+	for _, key := range []string{"amd.com/gpu", "gpu.intel.com/xe"} {
+		if wlLabels[key] != accelerators.UnitUnknown || holderLabels[key] != accelerators.UnitUnknown {
+			t.Errorf("Workloads and Overview holders must both classify node-denied %q as UnitUnknown with key label, got workloads=%v holders=%v",
+				key, wlLabels, holderLabels)
+		}
+	}
+
+	// 5. CapacityDemandAccessible must be false when Karpenter NodePools are
+	// installed and denied to the caller, and true when NodePools are allowed.
+	karpenterKind := k8s.APIResource{Group: "karpenter.sh", Version: "v1", Kind: "NodePool", Name: "nodepools", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}}
+	nodePoolObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "karpenter.sh/v1",
+		"kind":       "NodePool",
+		"metadata":   map[string]any{"name": "gpu-pool"},
+	}}
+	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, boundPod}, []k8s.APIResource{karpenterKind}, nodePoolObj)
+	prevConnStatus := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConnStatus) })
+	prevClient := k8s.SetTestClient(&kubernetes.Clientset{})
+	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+
+	s5 := newAuthServer(auth.Config{Mode: "proxy"})
+	permsKarpDenied := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsKarpDenied.SetCanI("list", "", "nodes", "", true)
+	permsKarpDenied.SetCanI("get", "", "nodes", "", true)
+	permsKarpDenied.SetCanI("list", "", "pods", "", false)
+	permsKarpDenied.SetCanI("list", "", "pods", "ml", true)
+	permsKarpDenied.SetCanI("get", "", "pods", "ml", true)
+	permsKarpDenied.SetCanI("list", "karpenter.sh", "nodepools", "", false)
+	s5.seedUserPerms("karp-denied", nil, permsKarpDenied)
+
+	karpDeniedRec := httptest.NewRecorder()
+	s5.handleGPUsWorkspace(karpDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-denied"}))
+	if karpDeniedRec.Code != http.StatusOK {
+		t.Fatalf("karpenter-denied workspace status = %d: %s", karpDeniedRec.Code, karpDeniedRec.Body.String())
+	}
+	var karpDeniedResp GPUWorkspaceResponse
+	if err := json.Unmarshal(karpDeniedRec.Body.Bytes(), &karpDeniedResp); err != nil {
+		t.Fatalf("decode karpenter-denied workspace: %v", err)
+	}
+	if karpDeniedResp.CapacityDemandAccessible {
+		t.Errorf("CapacityDemandAccessible must be false when Karpenter NodePools list is denied, got true")
+	}
+
+	permsKarpAllowed := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsKarpAllowed.SetCanI("list", "", "nodes", "", true)
+	permsKarpAllowed.SetCanI("get", "", "nodes", "", true)
+	permsKarpAllowed.SetCanI("list", "", "pods", "", false)
+	permsKarpAllowed.SetCanI("list", "", "pods", "ml", true)
+	permsKarpAllowed.SetCanI("get", "", "pods", "ml", true)
+	permsKarpAllowed.SetCanI("list", "karpenter.sh", "nodepools", "", true)
+	s5.seedUserPerms("karp-allowed", nil, permsKarpAllowed)
+
+	karpAllowedRec := httptest.NewRecorder()
+	s5.handleGPUsWorkspace(karpAllowedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
+	var karpAllowedResp GPUWorkspaceResponse
+	if err := json.Unmarshal(karpAllowedRec.Body.Bytes(), &karpAllowedResp); err != nil {
+		t.Fatalf("decode karpenter-allowed workspace: %v", err)
+	}
+	if !karpAllowedResp.CapacityDemandAccessible {
+		t.Errorf("CapacityDemandAccessible must be true when Nodes and Karpenter NodePools are readable, got false")
+	}
+}
+
+type blockingRelayTransport struct {
+	blockCh chan struct{}
+}
+
+func (b *blockingRelayTransport) Do(ctx context.Context, _, _ string, _ url.Values) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-b.blockCh:
+		return []byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`), nil
+	}
+}
+
+func (b *blockingRelayTransport) Address() string { return "https://hub.example/relay" }
+
+func TestGPUPrometheusStatusRelayTimeoutWithStaleOutageReportsUnknown(t *testing.T) {
+	client := prometheuspkg.NewClient(nil, nil, "relay-timeout-test", nil, false, nil)
+	t.Cleanup(func() { client.Close() })
+
+	blockCh := make(chan struct{})
+	t.Cleanup(func() { close(blockCh) })
+	tr := &blockingRelayTransport{blockCh: blockCh}
+	err := client.EnableRelay(prometheuspkg.RelayConfig{
+		Key:      "relay-timeout-key",
+		Endpoint: "https://hub.example/api/agent/metrics/openobserve",
+		Address:  "Radar Hub relay",
+		Source: prom.MetricsSource{
+			Kind:        "openobserve",
+			Via:         "hub",
+			Unavailable: true,
+		},
+		NewTransport: func(_ time.Duration, _ int64) prom.Transport { return tr },
+	})
+	if err != nil {
+		t.Fatalf("EnableRelay: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	got := gpuPrometheusStatusForClient(ctx, client)
+	if got.State != "unknown" {
+		t.Errorf("timed-out relay health check with stale unavailable state must report 'unknown', got %+v", got)
 	}
 }
 

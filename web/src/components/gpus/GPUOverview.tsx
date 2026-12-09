@@ -573,6 +573,7 @@ function HolderBarRow({
   product,
   otherUnits,
   selected,
+  tooltip,
   onClick,
 }: {
   title: string
@@ -582,6 +583,7 @@ function HolderBarRow({
   product?: string
   otherUnits?: GPUHolderUnit[]
   selected?: boolean
+  tooltip?: string
   onClick: () => void
 }) {
   const showBar = maxGpus > 0
@@ -593,7 +595,7 @@ function HolderBarRow({
     </span>
   )
 
-  return (
+  const rowButton = (
     <button
       type="button"
       onClick={onClick}
@@ -627,6 +629,8 @@ function HolderBarRow({
       {countNode}
     </button>
   )
+
+  return tooltip ? <Tooltip content={tooltip}>{rowButton}</Tooltip> : rowButton
 }
 
 export function GPUOverview({
@@ -712,6 +716,7 @@ export function GPUOverview({
   const nodesIncomplete =
     nodesState !== undefined && nodesState !== 'full'
   const canOpenCapacity = !nodesDenied && !capacityDisabled
+  const capacityDemandPath = data.capacityDemandAccessible ? '/capacity/demand' : '/capacity'
   const podsIncomplete =
     data.coverage.pods?.state !== undefined && data.coverage.pods.state !== 'full'
   const claimsIncomplete =
@@ -992,7 +997,7 @@ export function GPUOverview({
     </Tooltip>
   ) : pendingPartialZero ? (
     <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
-      <span>≥0 GPU pods pending</span>
+      <span>No pending GPU pods seen</span>
       <CertaintyGlyph
         certainty="lower_bound"
         title="No pending GPU Pods confirmed; Pod, DRA ResourceClaim, or unallocated DRA claim visibility is incomplete."
@@ -1357,17 +1362,23 @@ export function GPUOverview({
                 />
               )}
               {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods || hasPendingReqs) ? (
-                <Tooltip content="Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity Demand.">
+                <Tooltip
+                  content={
+                    data.capacityDemandAccessible
+                      ? 'Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity Demand.'
+                      : 'Cluster scheduling and Kueue pre-Pod admission queues live in Capacity.'
+                  }
+                >
                   <button
                     type="button"
-                    onClick={() => navigate('/capacity/demand')}
+                    onClick={() => navigate(capacityDemandPath)}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
                     <span>
                       {hasKueueAwaiting
                         ? `${kueueAwaiting.certainty !== 'exact' ? '≥' : ''}${kueueAwaiting.value} GPU ${kueueAwaiting.value === 1 ? 'workload' : 'workloads'} awaiting Kueue`
                         : kueuePartialZero
-                          ? '≥0 GPU workloads awaiting Kueue'
+                          ? 'No Kueue GPU workloads seen'
                           : kueueInstalled
                             ? 'Queues in Capacity'
                             : 'Capacity'}
@@ -1382,7 +1393,13 @@ export function GPUOverview({
                   awaiting Kueue
                 </span>
               ) : kueuePartialZero ? (
-                <span className="text-theme-text-tertiary">≥0 GPU workloads awaiting Kueue</span>
+                <span className="inline-flex items-center gap-1 text-theme-text-tertiary">
+                  <span>No Kueue GPU workloads seen</span>
+                  <CertaintyGlyph
+                    certainty="lower_bound"
+                    title={`No awaiting GPU Kueue Workloads seen (${kueueCoverageText || 'limited access'}).`}
+                  />
+                </span>
               ) : null}
             </div>
           </div>
@@ -1401,7 +1418,7 @@ export function GPUOverview({
                     {canOpenCapacity ? (
                       <button
                         type="button"
-                        onClick={() => navigate('/capacity/demand')}
+                        onClick={() => navigate(capacityDemandPath)}
                         className="font-medium text-accent hover:underline"
                       >
                         Capacity
@@ -1616,6 +1633,7 @@ export function GPUOverview({
                   maxGpus={maxNamespaceGPUs}
                   product={row.product}
                   otherUnits={row.otherUnits}
+                  tooltip={`Filter Radar to namespace ${row.namespace} and open GPU Workloads`}
                   onClick={() => openNamespaceWorkloads(row.namespace)}
                 />
               ))
