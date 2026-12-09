@@ -2320,6 +2320,22 @@ An unlisted Workload is not proven absent from the queue; a capped result leaves
 position unknown. Other namespaces contribute only to the ahead count, never
 names. Radar never derives position from timestamps or resource list order.
 
+#### Stop and Resume a Workload
+
+A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
+the only write is `spec.active` (`false` to stop, `true` to resume) on the
+Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
+it out of the queue until it is resumed. Radar never suspends the Job itself.
+An omitted `spec.active` reads as active, Kueue's default.
+
+Both are reviewed actions (`kueue.x-k8s.io/Workload/stop` and `/resume`, see
+[Resource Actions](resource-actions.md)): the preview shows the change and the
+write is bound to the Workload the user reviewed. The button appears only when
+the caller may `get` and `patch` that Workload, and not on a finished or
+deleting Workload; Radar refuses both actions on one, including when it
+finishes after the preview.
+
 ### KubeRay
 
 | Resource | Group | Status source |
