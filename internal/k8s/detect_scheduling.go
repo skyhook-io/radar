@@ -893,8 +893,9 @@ func actionForSchedClass(r SchedulingReason) string {
 // "untolerated taint(s)", so the taints come from the nodes the Pod targets
 // (its nodeSelector and required node affinity). The effect comes from those
 // nodes, and is left out when they disagree or none is known. A taint the Pod
-// already tolerates on every target node carrying it, or that no target node
-// carries (the scheduler checks taints before node affinity), gets no sentence.
+// already tolerates on every target node carrying it, that target nodes carry
+// only as PreferNoSchedule, or that no target node carries (the scheduler
+// checks taints before node affinity), gets no sentence.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
 	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
 		return ""
@@ -910,10 +911,10 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 				effects = map[corev1.TaintEffect]bool{}
 				untolerated[id] = effects
 			}
-			if tolerates(pod.Spec.Tolerations, t) {
+			if (t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectNoExecute) || tolerates(pod.Spec.Tolerations, t) {
 				continue
 			}
-			if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) && !isNodeLifecycleTaint(t.Key) && !blocksScheduling(effects) {
+			if !isNodeLifecycleTaint(t.Key) && len(effects) == 0 {
 				derived = append(derived, id)
 			}
 			effects[t.Effect] = true
@@ -977,8 +978,8 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		}
 		lead := "Blocking taint " + name + "."
 		switch {
-		case taint.Effect == "" && (wildcard || len(sameKey) > 0):
-			// Without the effect, whether these tolerations match can't be told.
+		case len(effects) == 0 && (wildcard || len(sameKey) > 0):
+			// Without a node's taint, whether these tolerations match can't be told.
 			continue
 		case len(sameKey) == 0:
 			sentences = append(sentences, lead+" This Pod has no toleration for it.")
@@ -997,10 +998,6 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 }
 
 const maxBlockingTaintSentences = 3
-
-func blocksScheduling(effects map[corev1.TaintEffect]bool) bool {
-	return effects[corev1.TaintEffectNoSchedule] || effects[corev1.TaintEffectNoExecute]
-}
 
 // placementNodes keeps the nodes matching the Pod's nodeSelector and required
 // node affinity: taints on nodes the Pod doesn't target don't block it.

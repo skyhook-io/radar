@@ -57,6 +57,23 @@ func TestTaintToleranceCause(t *testing.T) {
 			want:        "",
 		},
 		{
+			name:        "nodes disagree on the effect, same key, wrong value",
+			tolerations: []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule}},
+			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute),
+			want:        `Blocking taint nvidia.com/gpu=present. This Pod's toleration for nvidia.com/gpu doesn't match it (operator Equal, value "true", effect NoSchedule).`,
+		},
+		{
+			name:        "soft effect beside the hard one",
+			tolerations: []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule}},
+			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule),
+			want:        `Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod's toleration for nvidia.com/gpu doesn't match it (operator Equal, value "true", effect NoSchedule).`,
+		},
+		{
+			name:  "only a soft effect on the target nodes",
+			nodes: gpuTaintedNodes(corev1.TaintEffectPreferNoSchedule),
+			want:  "",
+		},
+		{
 			name:        "kubelet defaults only",
 			tolerations: []corev1.Toleration{{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute}},
 			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule),
