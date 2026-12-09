@@ -345,6 +345,9 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 			})
 			continue
 		}
+		if dev.Pod != nil {
+			dev.attributed = currentPodSamples(dev.attributed, *dev.Pod, cachedPod(deps.cache, dev.Pod.Namespace, dev.Pod.Name))
+		}
 		d := evaluateGPUDevice(dev, deps.cache, nil, now)
 		if d.Fire && d.Pod != nil {
 			d.Workload = gpuPodWorkload(deps.cache, d.Pod, access.CanGet)
@@ -352,6 +355,28 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 		resp.Devices = append(resp.Devices, d)
 	}
 	return resp, nil
+}
+
+// currentPodSamples keeps the samples of the GPU's current Pod, dropping other
+// Pods and earlier incarnations the way the workload read does, so a GPU gets
+// the same decision on the Node page as on its workload's Metrics tab.
+func currentPodSamples(samples []gpuAttributedSample, ref GPUPodRef, live *corev1.Pod) []gpuAttributedSample {
+	uid := ref.UID
+	var created int64
+	if live != nil {
+		uid, created = string(live.UID), live.CreationTimestamp.Unix()
+	}
+	var kept []gpuAttributedSample
+	for _, s := range samples {
+		a := s.attr
+		if a.namespace != ref.Namespace || a.pod != ref.Name ||
+			(a.podUID != "" && uid != "" && a.podUID != uid) ||
+			(a.podUID == "" && live != nil && s.timestamp < created) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept
 }
 
 // readGPUAdvisoryWindow reads the advisory window with per-sample attribution

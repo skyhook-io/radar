@@ -516,3 +516,26 @@ func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
 		t.Fatalf("allowed resp = %s", rec.Body.String())
 	}
 }
+
+func TestGPUAdvisory_NodeReadJudgesTheCurrentPodLikeItsWorkload(t *testing.T) {
+	pod := gpuPod("ml", "train-0", "uid-new", "n1", nil, nil)
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), pod)
+	q := advisoryQuerier(
+		advisorySeries("n1", "0", map[string]string{"pod_uid": "uid-old"}, advisoryPoints(gpuadvisory.Window, 61*time.Minute, 0, nil)),
+		advisorySeries("n1", "0", map[string]string{"pod_uid": "uid-new"}, advisoryPoints(time.Hour, 0, 0, nil)),
+	)
+	deps := gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}
+	nodeResp, err := collectNodeGPUAdvisory(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"},
+		GPUAdvisoryNodeAccess{CanReadPod: func(string) bool { return true }, CanGet: func(string, string, string) bool { return true }}, advisoryNow)
+	if err != nil || len(nodeResp.Devices) != 1 {
+		t.Fatalf("node resp = %+v err = %v", nodeResp, err)
+	}
+	scope := PodScopeFromPods("Pod", "ml", "train-0", []*corev1.Pod{pod}, 1)
+	podResp, err := collectGPUAdvisory(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "train-0"}, &scope, advisoryNow)
+	if err != nil || len(podResp.Devices) != 1 {
+		t.Fatalf("pod resp = %+v err = %v", podResp, err)
+	}
+	if n, p := nodeResp.Devices[0].Reason, podResp.Devices[0].Reason; n != gpuadvisory.ReasonWindowIncomplete || n != p {
+		t.Fatalf("recreated Pod: node reason %q, workload reason %q, want both %q", n, p, gpuadvisory.ReasonWindowIncomplete)
+	}
+}
