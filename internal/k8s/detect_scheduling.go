@@ -913,10 +913,10 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 			if tolerates(pod.Spec.Tolerations, t) {
 				continue
 			}
-			effects[t.Effect] = true
-			if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) && !isNodeLifecycleTaint(t.Key) {
+			if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) && !isNodeLifecycleTaint(t.Key) && !blocksScheduling(effects) {
 				derived = append(derived, id)
 			}
+			effects[t.Effect] = true
 		}
 	}
 	sort.Slice(derived, func(i, j int) bool {
@@ -997,6 +997,10 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 }
 
 const maxBlockingTaintSentences = 3
+
+func blocksScheduling(effects map[corev1.TaintEffect]bool) bool {
+	return effects[corev1.TaintEffectNoSchedule] || effects[corev1.TaintEffectNoExecute]
+}
 
 // placementNodes keeps the nodes matching the Pod's nodeSelector and required
 // node affinity: taints on nodes the Pod doesn't target don't block it.
