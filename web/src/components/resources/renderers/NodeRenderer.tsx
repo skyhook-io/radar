@@ -3,7 +3,7 @@ import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/
 import { useNavigate } from 'react-router-dom'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
-import { getExtendedCapacityRows, hasAcceleratorCapacity, isDcgmGpuKey } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { getExtendedCapacityRows, isDcgmGpuKey } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useNodeGPUTelemetry } from '../../../api/gpus'
 import { RefreshFailedNotice } from '../../workspace/layout'
 import { serializeColumnFilters } from '../resource-utils'
@@ -20,8 +20,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
   const nodeUid = data.metadata?.uid
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
-  const shouldFetchAllocated = hasAcceleratorCapacity(data.status?.capacity, data.status?.allocatable)
-  const allocatedQuery = useNodeAllocated(nodeName, nodeUid, shouldFetchAllocated)
+  const allocatedQuery = useNodeAllocated(nodeName, nodeUid)
   const hasDcgmGpus = getExtendedCapacityRows(data.status?.capacity, data.status?.allocatable).some((row) => row.isGpu && isDcgmGpuKey(row.key))
   const gpuQuery = useNodeGPUTelemetry(nodeName, hasDcgmGpus)
 
@@ -63,8 +62,9 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       metricsUnavailable={metricsUnavailable}
       hideMetricsServer={hideMetricsServer}
       allocated={allocatedQuery.data}
-      allocatedUnavailable={allocatedQuery.isError && !allocatedQuery.unsupported}
-      allocatedError={allocatedQuery.isError && !allocatedQuery.unsupported ? allocatedQuery.error?.message : undefined}
+      allocatedLoading={allocatedQuery.checking}
+      allocatedUnavailable={allocatedQuery.unavailable}
+      allocatedError={allocatedQuery.errorMessage}
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
       gpuTelemetry={hasDcgmGpus && gpuQuery.supported

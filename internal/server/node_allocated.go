@@ -223,25 +223,14 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 
 	podCoverage := target.coverage(plan.read, plan.gaps)
 
-	var pods []*corev1.Pod
-	if plan.wholeKindReady {
-		pods = readscope.ListPodsScoped(cache.Pods(), plan.read)
-	} else {
-		objs, ok := cache.ReadableObjects(k8score.Pods, plan.read)
-		if !ok {
-			return unknownGap(target.scope(), target.narrowedBy, readreason.KindSyncPending)
-		}
-		pods = make([]*corev1.Pod, 0, len(objs))
-		for _, obj := range objs {
-			if pod, ok := obj.(*corev1.Pod); ok {
-				pods = append(pods, pod)
-			}
-		}
-	}
-
 	certainty := nodeAllocatedCertainty(podCoverage)
 	if certainty == capacityapi.CertaintyUnknown {
 		return unknownResponse(podCoverage)
+	}
+
+	pods, ok := cache.ReadablePodsByNode(nodeName, plan.read)
+	if !ok {
+		return unknownGap(target.scope(), target.narrowedBy, readreason.KindSyncPending)
 	}
 
 	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)

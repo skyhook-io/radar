@@ -90,6 +90,7 @@ type Detection struct {
 	ConditionalCleanup                    *issuesapi.ConditionalCleanup         `json:"-"`
 	NodeStartupCorroboration              *NodeStartupCorroboration             `json:"-"`
 	KarpenterPoolProvisioning             *KarpenterPoolProvisioning            `json:"-"`
+	KarpenterPinnedPool                   *KarpenterPinnedPoolDiagnosis         `json:"-"`
 	SchedulingBlocker                     *issuesapi.SchedulingBlocker          `json:"-"`
 	SchedulingPodUID                      string                                `json:"-"`
 	SuppressSchedulingBlockerWhenVerified bool                                  `json:"-"`

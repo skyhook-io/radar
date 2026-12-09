@@ -251,8 +251,8 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
 }
 
 // Whether a Node advertises any accelerator resource (GPU, MIG, vGPU, Neuron,
-// TPU, Gaudi). Used to gate /api/nodes/{name}/allocated so CPU-only nodes
-// (including EKS nodes with attachable-volumes-* or hugepages-*) never poll it.
+// TPU, Gaudi), excluding non-accelerator extended keys like attachable-volumes-*
+// or hugepages-*.
 export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean {
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
