@@ -27,6 +27,7 @@ func TestUnhealthyPodDevices(t *testing.T) {
 	}
 	completed := func(name string, rs ...corev1.ResourceStatus) corev1.ContainerStatus { return exited(name, 0, rs...) }
 	always := corev1.ContainerRestartPolicyAlways
+	never := corev1.ContainerRestartPolicyNever
 	unhealthyGPU := res("nvidia.com/gpu", dev("GPU-0", corev1.ResourceHealthStatusUnhealthy))
 
 	tests := []struct {
@@ -128,6 +129,21 @@ func TestUnhealthyPodDevices(t *testing.T) {
 				Action: corev1.ContainerRestartRuleActionRestart, ExitCodes: &corev1.ContainerRestartRuleOnExitCodes{Operator: corev1.ContainerRestartRuleOnExitCodesOpIn, Values: []int32{0}},
 			}}}}},
 			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("trainer", unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
+			name: "container restart rule not matching its exit code",
+			spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "trainer", RestartPolicy: &never, RestartPolicyRules: []corev1.ContainerRestartRule{{
+				Action: corev1.ContainerRestartRuleActionRestart, ExitCodes: &corev1.ContainerRestartRuleOnExitCodes{Operator: corev1.ContainerRestartRuleOnExitCodesOpIn, Values: []int32{42}},
+			}}}}},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{exited("trainer", 1, unhealthyGPU)}},
+		},
+		{
+			name: "container restart rule matching by NotIn",
+			spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "trainer", RestartPolicy: &never, RestartPolicyRules: []corev1.ContainerRestartRule{{
+				Action: corev1.ContainerRestartRuleActionRestart, ExitCodes: &corev1.ContainerRestartRuleOnExitCodes{Operator: corev1.ContainerRestartRuleOnExitCodesOpNotIn, Values: []int32{0}},
+			}}}}},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{exited("trainer", 1, unhealthyGPU)}},
 			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
 		},
 		{

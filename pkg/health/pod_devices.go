@@ -1,6 +1,8 @@
 package health
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -49,8 +51,8 @@ func UnhealthyPodDevices(pod *corev1.Pod) []UnhealthyPodDevice {
 
 // containerDone reports a container that has exited and will not be started
 // again. A non-sidecar init container is never rerun after it succeeds; a
-// container's own restart policy overrides the Pod's. A container with restart
-// rules counts as one that may restart, whatever its exit code.
+// container's own restart policy overrides the Pod's, and a restart rule
+// matching its exit code overrides both.
 func containerDone(pod *corev1.Pod, cs corev1.ContainerStatus, init bool) bool {
 	t := cs.State.Terminated
 	if t == nil {
@@ -69,8 +71,10 @@ func containerDone(pod *corev1.Pod, cs corev1.ContainerStatus, init bool) bool {
 	}
 	for i := range containers {
 		if c := &containers[i]; c.Name == cs.Name {
-			if len(c.RestartPolicyRules) > 0 {
-				return false
+			for _, r := range c.RestartPolicyRules {
+				if r.ExitCodes == nil || slices.Contains(r.ExitCodes.Values, t.ExitCode) == (r.ExitCodes.Operator == corev1.ContainerRestartRuleOnExitCodesOpIn) {
+					return false
+				}
 			}
 			if c.RestartPolicy != nil {
 				policy = corev1.RestartPolicy(*c.RestartPolicy)
