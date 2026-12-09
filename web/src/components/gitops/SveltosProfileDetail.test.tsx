@@ -237,7 +237,7 @@ it.each([
             urgency: 'info',
             badgeLabel: 'Paused',
             badgeSeverity: 'info',
-            breakdown: 'Paused · targets not evaluated',
+            breakdown: 'Targets not evaluated',
             certainty: 'exact',
             coverageStatus: 'complete',
             counts: { total: 0 },
@@ -260,7 +260,7 @@ it.each([
   const page = new DOMParser().parseFromString(markup, 'text/html')
   expect(page.querySelector('header')?.textContent).toContain(reconciliationLabel)
   expect(page.body.textContent).toContain(reason)
-  expect(page.body.textContent).toContain('Paused · targets not evaluated')
+  expect(page.body.textContent).toContain('Targets not evaluated')
   expect(page.body.textContent).not.toContain('No cluster matches this profile')
   expect(page.body.textContent).not.toContain('No matching clusters')
   client.clear()
@@ -649,10 +649,12 @@ it('fetches target evidence on expand, links only Local applied resources, and l
   const spokeAWithPlan = {
     ...dryDetail.targets.items[0],
     plan: {
+      state: 'reported' as const,
       detail: 'full' as const,
-      hash: 'h-1',
+      previewState: 'changes' as const,
+      hash: 'sha256:h-1',
       summary: '1 update',
-      entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas', diff: '--- a\n+++ b\n' }],
+      entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }],
       entriesTotal: 1,
     },
   }
@@ -2331,7 +2333,7 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       urgency: 'info',
       badgeLabel: 'Unknown',
       badgeSeverity: 'neutral',
-      breakdown: 'Delivery count unknown · 2 unread',
+      breakdown: 'Delivery unknown · 2 unread',
       certainty: 'unknown',
       coverageStatus: 'partial',
       counts: { total: 2, unread: 2 },
@@ -2359,7 +2361,7 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       urgency: 'critical',
       badgeLabel: 'Failed',
       badgeSeverity: 'error',
-      breakdown: '≥0/2 delivered · ≥1 failed · 1 unread',
+      breakdown: 'Delivery unknown · ≥1 failed · 1 unread',
       certainty: 'lowerBound',
       coverageStatus: 'partial',
       counts: { total: 2, failed: 1, unread: 1 },

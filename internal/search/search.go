@@ -630,7 +630,10 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, accessNarrowed || len(allowed) > 0)
 			}
 		}
-		res.Searched += len(items)
+		isSveltosReport := gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports"
+		if !isSveltosReport {
+			res.Searched += len(items)
+		}
 		var inScope map[string]bool
 		if !clusterScoped {
 			inScope = namespaceSet(opts.Selection.Namespaces)
@@ -639,9 +642,23 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
+			matchObject := u
+			if k8score.IsSveltosClusterReport(u) {
+				if opts.ProjectSveltosReport != nil {
+					matchObject = opts.ProjectSveltosReport(u)
+					if matchObject == nil {
+						continue
+					}
+				} else {
+					matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				}
+			}
+			if isSveltosReport {
+				res.Searched++
+			}
 			if opts.visit != nil {
 				if inScope == nil || inScope[u.GetNamespace()] {
-					opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: u})
+					opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: matchObject})
 				}
 				continue
 			}
@@ -656,21 +673,11 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if !matchesModifiers(query, c) {
 				continue
 			}
-			matchObject := u
-			hitObject := u
+			hitObject := matchObject
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)
 				c.Annotations = matchObject.GetAnnotations()
-			} else if k8score.IsSveltosClusterReport(u) {
-				if opts.ProjectSveltosReport != nil {
-					matchObject = opts.ProjectSveltosReport(u)
-					if matchObject == nil {
-						continue
-					}
-				} else {
-					matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
-				}
 				hitObject = matchObject
 			}
 			if len(q.Tokens) > 0 {

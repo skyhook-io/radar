@@ -31,6 +31,16 @@ export interface CrossClusterManager {
   href: string;
 }
 
+export interface GitOpsDetailRouteTarget {
+  kind: string;
+  group?: string;
+  namespace?: string;
+  name: string;
+  target?: string;
+  tab?: string;
+  hash?: string;
+}
+
 export interface NavCustomization {
   /** Radar Hub owns all chrome; Radar renders only the active view. */
   embedded?: boolean;
@@ -85,6 +95,13 @@ export interface NavCustomization {
    * falls back to `window.location` (a hard reload).
    */
   fleetTakeoverHref?: (target: FleetTakeoverTarget, search?: string) => string | undefined;
+  /**
+   * Resolves a structured GitOps detail target (e.g. a Sveltos profile or
+   * cluster opened from an embedded resource drawer) to a host-owned URL
+   * (such as Hub's controller-scoped `/gitops/detail/<clusterId>/...`).
+   * Handed to `onHostNavigate` when provided, or `window.location.assign`.
+   */
+  resolveGitOpsDetailRoute?: (target: GitOpsDetailRouteTarget) => string;
   /**
    * Optional smooth navigator for host-owned URLs. When the host takes a
    * destination over (`fleetTakeoverHref`, `crossClusterCompareHref`), Radar

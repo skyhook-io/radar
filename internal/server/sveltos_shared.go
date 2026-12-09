@@ -160,6 +160,7 @@ type sveltosDeliveryEvidenceOptions struct {
 	SkipSummaries                 bool
 	SkipSveltosClusters           bool
 	SkipCAPIClusters              bool
+	SkipReports                   bool
 	ReadAllSveltosClusters        bool
 	ExtraSveltosClusterNamespaces []string
 	ReadAllCAPIClusters           bool
@@ -218,30 +219,34 @@ func loadSveltosDeliveryEvidence(
 	}
 
 	reportNS := mergeSortedStrings(plan.DryRunReportNamespaces, opts.ExtraReportNamespaces)
-	out.ReadReports = len(reportNS) > 0
+	out.ReadReports = !opts.SkipReports && len(reportNS) > 0
 
-	var wg sync.WaitGroup
+	// Phase 1: ClusterSummaries before registrations and report text so
+	// delivery counts and status get priority in the shared SAR budget.
 	if readSum {
-		wg.Go(func() {
-			out.Summaries = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, sumRequested)
-		})
+		out.Summaries = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, sumRequested)
 	}
-	if out.ReadSveltos {
-		wg.Go(func() {
-			out.SveltosClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
-		})
+	// Phase 2: Cluster registrations (SveltosCluster + CAPI Cluster) before
+	// exact ClusterReport checks.
+	if out.ReadSveltos || out.ReadCAPI {
+		var regWG sync.WaitGroup
+		if out.ReadSveltos {
+			regWG.Go(func() {
+				out.SveltosClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+			})
+		}
+		if out.ReadCAPI {
+			regWG.Go(func() {
+				out.CAPIClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+			})
+		}
+		regWG.Wait()
 	}
-	if out.ReadCAPI {
-		wg.Go(func() {
-			out.CAPIClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
-		})
-	}
+	// Phase 3: Exact ClusterReport checks run only after summaries and
+	// registrations have had their allowance.
 	if out.ReadReports {
-		wg.Go(func() {
-			out.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
-		})
+		out.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
 	}
-	wg.Wait()
 
 	if out.Summaries.Changed || out.SveltosClusters.Changed || out.CAPIClusters.Changed || out.Reports.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		out.Changed = true
@@ -434,18 +439,17 @@ func ReadSveltosProfileDetailWithOptions(
 	var ev sveltosDeliveryEvidence
 	var cfgRead, setsRead, siblingRead sveltosKindRead
 	var wg sync.WaitGroup
+	// Run summaries, registrations, configurations, sets, and sibling profiles
+	// before ClusterReports so dry-run report SARs cannot starve higher-priority reads.
 	wg.Go(func() {
-		evOpts := sveltosDeliveryEvidenceOptions{
+		ev = loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{
 			SkipSummaries:                 explainCandidatesOnly,
+			SkipReports:                   true,
 			ReadAllSveltosClusters:        readSCAll,
 			ExtraSveltosClusterNamespaces: extraSCNS,
 			ReadAllCAPIClusters:           readCAPIAll,
 			ExtraCAPIClusterNamespaces:    extraCAPINS,
-		}
-		if readReports {
-			evOpts.ExtraReportNamespaces = evidenceNS
-		}
-		ev = loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, evOpts)
+		})
 	})
 	if readConfigs {
 		wg.Go(func() {
@@ -476,26 +480,54 @@ func ReadSveltosProfileDetailWithOptions(
 		return sveltos.ProfileDetail{}, true, nil
 	}
 
-	// In DryRun mode, a selector narrowing can leave unmatched non-deleting
-	// ClusterSummaries in namespaces absent from status.matchingClusters; load
-	// their ClusterReports so Delete previews appear in Plan and PlanOverview.
-	repRead := ev.Reports
-	if !explainCandidatesOnly && dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && profile.GetDeletionTimestamp() == nil {
-		loadedReportNS := mergeSortedStrings(plan.DryRunReportNamespaces, evidenceNS)
-		extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, loadedReportNS, sumRequested, selectedTarget, opts.IncludePlanOverview)
-		if len(extraRemovalNS) > 0 {
-			extraRep := readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraRemovalNS)
-			if extraRep.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
-				return sveltos.ProfileDetail{}, true, nil
-			}
-			repRead = mergeSveltosKindReads(repRead, extraRep)
-			readReports = true
-			ev.ReadReports = true
+	// Load DryRun ClusterReports after higher-priority reads, merging any
+	// unmatched removal-preview namespaces discovered in summaries into one batch.
+	var reportNS []string
+	if !explainCandidatesOnly {
+		if readReports {
+			reportNS = mergeSortedStrings(plan.DryRunReportNamespaces, evidenceNS)
+		} else {
+			reportNS = plan.DryRunReportNamespaces
 		}
+		if dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && profile.GetDeletionTimestamp() == nil {
+			extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, reportNS, sumRequested, selectedTarget, opts.IncludePlanOverview)
+			if len(extraRemovalNS) > 0 {
+				reportNS = mergeSortedStrings(reportNS, extraRemovalNS)
+				readReports = true
+			}
+		}
+	}
+	var repRead sveltosKindRead
+	if len(reportNS) > 0 {
+		repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
+		if repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			return sveltos.ProfileDetail{}, true, nil
+		}
+		ev.Reports = repRead
+		ev.ReadReports = true
 	}
 
 	var reportsFullRead sveltos.ScopeRead
 	var reportsExactChecked func(string) bool
+	var planOptionsForReport func(*unstructured.Unstructured) sveltos.ReadPlanOptions
+	if ev.ReadReports && len(repRead.Items) > 0 {
+		// Reuse SveltosReportProjector so derived ProfileDetail plans and raw
+		// REST/MCP report projections always apply the same D1 owner decision.
+		reportProjector := k8s.NewSveltosReportProjectorWithPolicy(conn, "list", readAuth.reportAccessChecker(ctx))
+		if repRead.ReportAccess != nil {
+			reportProjector.SeedAccess(*repRead.ReportAccess)
+		}
+		planOptionsForReport = func(report *unstructured.Unstructured) sveltos.ReadPlanOptions {
+			_, planOpts, decision := reportProjector.ProjectWithPlanOptions(ctx, report)
+			if !decision.Allowed() {
+				return sveltos.ReadPlanOptions{
+					Detail:          sveltos.PlanDetailStructure,
+					StructureReason: sveltos.PlanStructureAccessCheckIncomplete,
+				}
+			}
+			return planOpts
+		}
+	}
 	if repRead.ReportAccess != nil {
 		access := *repRead.ReportAccess
 		if access.ClusterWideFull {
@@ -593,6 +625,7 @@ func ReadSveltosProfileDetailWithOptions(
 		ReportsRead:              repRead.ScopeRead,
 		ReportsFullRead:          reportsFullRead,
 		ReportsExactChecked:      reportsExactChecked,
+		PlanOptionsForReport:     planOptionsForReport,
 		ExplainTargets:           explainTargets,
 		IncludeExplainCandidates: opts.IncludeExplainCandidates,
 		ExplainCandidatesOnly:    explainCandidatesOnly,
@@ -826,6 +859,7 @@ func ReadSveltosClusterDetailWithOptions(
 		ev = loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{
 			SkipSveltosClusters: true,
 			SkipCAPIClusters:    true,
+			SkipReports:         true,
 		})
 	})
 	if needClusterSets {
@@ -841,6 +875,13 @@ func ReadSveltosClusterDetailWithOptions(
 	phase2.Wait()
 	if ev.Changed || clusterSetsRead.Changed || setsRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ClusterDetail{}, true, nil
+	}
+	if len(plan.DryRunReportNamespaces) > 0 {
+		ev.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, plan.DryRunReportNamespaces)
+		ev.ReadReports = true
+		if ev.Reports.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			return sveltos.ClusterDetail{}, true, nil
+		}
 	}
 	sumRead := ev.Summaries
 	repRead := ev.Reports

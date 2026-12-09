@@ -12,8 +12,7 @@ import (
 // can see hundreds of namespaces.
 const MaxAccessChecks = 64
 
-// AccessStage orders exact-kind SAR priority within a single request so
-// lower-priority enrichment cannot starve higher-priority inventory or delivery.
+// AccessStage identifies the stage drawing from a shared per-request SAR budget.
 type AccessStage int
 
 const (
@@ -109,27 +108,6 @@ func (b *StagedBudget) StageConsumer(stage AccessStage) func() bool {
 	return func() bool {
 		return b.Consume(stage)
 	}
-}
-
-// Spent reports the total checks consumed across all stages.
-func (b *StagedBudget) Spent() int32 {
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.spent
-}
-
-// Remaining reports how many checks stage could currently acquire.
-func (b *StagedBudget) Remaining(stage AccessStage) int32 {
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	unreserved := max(b.total-b.spent-b.totalReservedLocked(), 0)
-	return b.reserved[stage] + unreserved
 }
 
 // BudgetedNamespaceAccess partitions a finite namespace set using cached
@@ -260,57 +238,5 @@ func ClusterFirstNamespaceAccessWith(ctx context.Context, namespaces []string, c
 		}
 	}
 	sort.Strings(denied)
-	return allowed, denied, unchecked
-}
-
-// UnionClusterFirstNamespaceAccess runs primary and, for any scope primary did
-// not allow, runs fallback. A scope is allowed when either check passes, denied
-// only when both deny it, and unchecked otherwise.
-func UnionClusterFirstNamespaceAccess(
-	namespaces []string,
-	primary func([]string) (allowed, denied, unchecked []string),
-	fallback func([]string) (allowed, denied, unchecked []string),
-) (allowed, denied, unchecked []string) {
-	a1, d1, u1 := primary(namespaces)
-	if len(d1) == 0 && len(u1) == 0 {
-		return a1, nil, nil
-	}
-	if namespaces == nil {
-		_, d2, u2 := fallback(nil)
-		if len(d2) == 0 && len(u2) == 0 {
-			return nil, nil, nil
-		}
-		if len(u1) > 0 || len(u2) > 0 {
-			return []string{}, nil, []string{""}
-		}
-		return []string{}, []string{""}, nil
-	}
-	remaining := make([]string, 0, len(d1)+len(u1))
-	remaining = append(remaining, d1...)
-	remaining = append(remaining, u1...)
-	a2, d2, u2 := fallback(remaining)
-
-	allowed = make([]string, 0, len(a1)+len(a2))
-	allowed = append(allowed, a1...)
-	allowed = append(allowed, a2...)
-	sort.Strings(allowed)
-
-	if len(d2) == 0 && len(u2) == 0 {
-		return allowed, nil, nil
-	}
-	deniedPrimary := make(map[string]bool, len(d1))
-	for _, ns := range d1 {
-		deniedPrimary[ns] = true
-	}
-	for _, ns := range d2 {
-		if deniedPrimary[ns] {
-			denied = append(denied, ns)
-		} else {
-			unchecked = append(unchecked, ns)
-		}
-	}
-	unchecked = append(unchecked, u2...)
-	sort.Strings(denied)
-	sort.Strings(unchecked)
 	return allowed, denied, unchecked
 }

@@ -444,7 +444,7 @@ export type SveltosPlanWithheldReason =
 
 export type SveltosPlanState = 'reported' | 'pending' | 'unavailable'
 
-export type SveltosPlanPreviewState = 'error' | 'wouldConflict' | 'changes' | 'clean'
+export type SveltosPlanPreviewState = 'error' | 'wouldConflict' | 'changes' | 'other' | 'clean'
 
 export interface SveltosPlanActionCounts {
   create?: number
@@ -456,24 +456,34 @@ export interface SveltosPlanActionCounts {
   other?: number
 }
 
-export type SveltosPlanFreshnessStatus = 'unknown' | 'previousSpec' | 'mayPredateChange'
+export type SveltosPlanFreshnessStatus = 'unknown' | 'previousSpec'
 
-export type SveltosPlanFreshnessBasis = 'spec_copy_diff' | 'summary_reconcile_heuristic'
+export type SveltosPlanFreshnessBasis = 'spec_copy_diff'
 
 export interface SveltosPlanFreshness {
   status: SveltosPlanFreshnessStatus
   basis?: SveltosPlanFreshnessBasis
 }
 
+export type SveltosPlanEntryCategory = 'resource' | 'helmRelease'
+
+export type SveltosPlanWithheldContent = 'diff' | 'message'
+
+export type SveltosPlanStructureReason = 'owner_unresolved' | 'access_check_incomplete'
+
 export interface SveltosPlanEntryRef {
   group?: string
   kind: string
   namespace?: string
   name: string
+  chartName?: string
+  releaseName?: string
+  releaseNamespace?: string
 }
 
 export interface SveltosPlanEntry {
   source: 'helm' | 'resources' | 'kustomize' | string
+  category?: SveltosPlanEntryCategory
   action: string
   ref: SveltosPlanEntryRef
   version?: string
@@ -481,6 +491,7 @@ export interface SveltosPlanEntry {
   diffTruncated?: boolean
   note?: string
   withheldReason?: SveltosPlanWithheldReason
+  withheldContent?: SveltosPlanWithheldContent
 }
 
 export type SveltosPlanDetailLevel = 'structure' | 'full'
@@ -488,6 +499,7 @@ export type SveltosPlanDetailLevel = 'structure' | 'full'
 export interface SveltosPlan {
   state?: SveltosPlanState
   detail?: SveltosPlanDetailLevel
+  structureReason?: SveltosPlanStructureReason
   previewState?: SveltosPlanPreviewState
   hash?: string
   summary: string
@@ -731,6 +743,14 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   coverage: Record<string, ResourceCoverage>
 }
 
+export interface SveltosDrawerDetailTarget {
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  target?: SveltosClusterRef
+}
+
 export interface SveltosProfileDrawerFacts {
   matchingCount: number
   targetsNotEvaluated?: boolean
@@ -745,7 +765,7 @@ export interface SveltosProfileDrawerFacts {
   maxUpdate?: string
   tier?: number
   dependsOn?: string[]
-  detailHref?: string
+  detailTarget?: SveltosDrawerDetailTarget
   detailLabel?: string
 }
 
@@ -765,7 +785,7 @@ export interface SveltosSummaryDrawerFacts {
   features: SveltosFeatureDetail[]
   pendingFeatures?: SveltosPendingFeature[]
   helmReleases?: SveltosHelmReleaseDetail[]
-  detailHref?: string
+  detailTarget?: SveltosDrawerDetailTarget
   detailLabel?: string
 }
 
@@ -780,16 +800,15 @@ export interface SveltosClusterDrawerFacts {
   hasWorkloadIdentity?: boolean
   agentLastReportTime?: string
   kubeconfigSecret?: string
-  detailHref?: string
+  detailTarget?: SveltosDrawerDetailTarget
   detailLabel?: string
 }
 
 export interface SveltosReportDrawerFacts {
   ownerProfile?: SveltosObjectRef
   target?: SveltosClusterRef
-  detail?: SveltosPlanDetailLevel
   plan?: SveltosPlan
-  detailHref?: string
+  detailTarget?: SveltosDrawerDetailTarget
   detailLabel?: string
 }
 
@@ -801,7 +820,7 @@ export interface SveltosConfigurationDrawerFacts {
   resourcesTotal?: number
   chartsTotal?: number
   truncated?: boolean
-  detailHref?: string
+  detailTarget?: SveltosDrawerDetailTarget
   detailLabel?: string
 }
 
@@ -1247,55 +1266,6 @@ export function sveltosClusterGitOpsPath(
   return `/gitops/detail/${plural}/${encodeURIComponent(ref.namespace || '_')}/${encodeURIComponent(ref.name)}?${params}`
 }
 
-export function formatSveltosSourceLabel(source: SveltosProfileSource | undefined): string {
-  if (!source) return ''
-  const raw = (source.label || source.repositoryURL || '').trim()
-  if (raw) return raw
-  if (source.referencedCount && source.referencedCount > 0) {
-    return source.referencedCount === 1
-      ? '1 ConfigMap/Secret'
-      : `${source.referencedCount} ConfigMaps/Secrets`
-  }
-  return ''
-}
-
-export interface SveltosProfileSyncDisplay {
-  badgeLabel: string
-  badgeSeverity: BadgeSeverity
-  breakdown?: string
-}
-
-export function sveltosProfileSyncDisplay(options: {
-  state?: SveltosTargetState
-  deliveryLabel: string
-  paused?: boolean
-  noTargets?: boolean
-  cleaning?: boolean
-}): SveltosProfileSyncDisplay {
-  const raw = options.deliveryLabel.trim()
-  let badgeLabel: string
-  let badgeSeverity: BadgeSeverity
-  if (options.state) {
-    badgeLabel = SVELTOS_STATE_LABEL[options.state]
-    badgeSeverity = SVELTOS_STATE_TONE[options.state].badge
-  } else if (options.paused) {
-    badgeLabel = SVELTOS_STATE_LABEL.paused
-    badgeSeverity = SVELTOS_STATE_TONE.paused.badge
-  } else if (options.noTargets) {
-    badgeLabel = 'No targets'
-    badgeSeverity = 'neutral'
-  } else if (options.cleaning) {
-    badgeLabel = SVELTOS_STATE_LABEL.cleanup
-    badgeSeverity = SVELTOS_STATE_TONE.cleanup.badge
-  } else {
-    badgeLabel = SVELTOS_STATE_LABEL.unknown
-    badgeSeverity = SVELTOS_STATE_TONE.unknown.badge
-  }
-
-  const breakdown = raw && raw.toLowerCase() !== badgeLabel.toLowerCase() ? raw : undefined
-  return { badgeLabel, badgeSeverity, breakdown }
-}
-
 export interface SveltosDeliverySegment {
   state: SveltosRowTargetState
   count: number
@@ -1351,13 +1321,31 @@ export function sveltosClusterProfilesTooltip(
 }
 
 
+export function resolveSveltosDetailPath(detailTarget: SveltosDrawerDetailTarget): string {
+  if (detailTarget.kind === 'ClusterProfile' || detailTarget.kind === 'Profile') {
+    return sveltosProfileGitOpsPath(
+      detailTarget.kind,
+      detailTarget.namespace,
+      detailTarget.name,
+      detailTarget.target,
+    )
+  }
+  return sveltosClusterGitOpsPath({
+    group: detailTarget.group || (detailTarget.kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP),
+    kind: detailTarget.kind,
+    namespace: detailTarget.namespace ?? '',
+    name: detailTarget.name,
+  })
+}
+
 export interface SveltosHeaderLink {
+  target: SveltosDrawerDetailTarget
   path: string
   label: string
 }
 
 /**
- * Reads the Go-derived GitOps detail link from SveltosResourceFacts.
+ * Resolves the Go-derived structured GitOps detail target from SveltosResourceFacts.
  */
 export function sveltosHeaderLink(facts: SveltosResourceFacts | undefined): SveltosHeaderLink | null {
   const source =
@@ -1366,9 +1354,10 @@ export function sveltosHeaderLink(facts: SveltosResourceFacts | undefined): Svel
     facts?.summary ??
     facts?.report ??
     facts?.configuration
-  if (!source?.detailHref) return null
+  if (!source?.detailTarget) return null
   return {
-    path: source.detailHref,
+    target: source.detailTarget,
+    path: resolveSveltosDetailPath(source.detailTarget),
     label: source.detailLabel || 'Open in GitOps',
   }
 }

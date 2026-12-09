@@ -115,7 +115,7 @@ func setupSveltosClusterReport(t *testing.T) {
 	}
 }
 
-func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
+func TestProxyAuth_SveltosClusterReportAccessTiersInVisibleNamespace(t *testing.T) {
 	setupSveltosClusterReport(t)
 	for _, tt := range []struct {
 		name               string
@@ -157,7 +157,7 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 						t.Errorf("%s: status %d body %s, want full secret-redacted report for plain profile", path, w.Code, body)
 					}
 					if strings.Contains(path, "/fleet/") && !strings.Contains(body, `"detail":"full"`) {
-						t.Errorf("%s: single-object read body %s, want sveltos.report.detail=full", path, body)
+						t.Errorf("%s: single-object read body %s, want sveltos.report.plan.detail=full", path, body)
 					}
 				default:
 					if w.Code != http.StatusForbidden || strings.Contains(body, sveltosConfigMapValueA) {
@@ -774,7 +774,7 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 	})
 }
 
-func TestSveltosResourceIssuesReportsUncheckedClusterReport(t *testing.T) {
+func TestSveltosResourceIssuesSkipsClusterReportWhileProfileDetailReportsGap(t *testing.T) {
 	addPackageNamespaces(t, "fleet")
 	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
 	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}

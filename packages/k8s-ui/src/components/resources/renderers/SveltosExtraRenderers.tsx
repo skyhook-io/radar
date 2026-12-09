@@ -8,12 +8,19 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
+  resolveSveltosDetailPath,
   sveltosClusterKey,
   type SveltosClusterRef,
   type SveltosConfigurationDrawerFacts,
+  type SveltosDrawerDetailTarget,
   type SveltosReportDrawerFacts,
 } from '../../gitops/sveltos-display'
-import { SveltosAppliedList, SveltosEmptyAppliedProfilesLine, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
+import {
+  SveltosAppliedList,
+  SveltosEmptyAppliedProfilesLine,
+  SveltosPlanEntryRow,
+  planStructureReasonCopy,
+} from '../../gitops/SveltosTargetEvidence'
 import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
@@ -115,6 +122,7 @@ export function SveltosClusterConfigurationRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
 }: {
   data?: any
@@ -124,6 +132,7 @@ export function SveltosClusterConfigurationRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
@@ -152,9 +161,17 @@ export function SveltosClusterConfigurationRenderer({
     name: data?.metadata?.name ?? '',
   }
 
-  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+  const openDetail = facts.detailTarget && !headerHasGitOpsLink
+    ? onOpenSveltosDetail
+      ? () => onOpenSveltosDetail(facts.detailTarget!)
+      : onNavigateGitOpsPath
+        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
+        : undefined
+    : undefined
+
+  const actions = openDetail ? (
     <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+      <SveltosActionButton variant="primary" onClick={openDetail}>
         <ExternalLink className="h-3.5 w-3.5" />
         {facts.detailLabel || 'Open in GitOps'}
       </SveltosActionButton>
@@ -285,6 +302,7 @@ export function SveltosClusterReportRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
 }: {
   data?: any
@@ -294,6 +312,7 @@ export function SveltosClusterReportRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
@@ -311,12 +330,20 @@ export function SveltosClusterReportRenderer({
   const plan = facts.plan
   const entries = plan?.entries ?? []
   const excludedNoAction = plan?.entriesExcludedNoAction ?? 0
-  const structureOnly = facts.detail === 'structure' || plan?.detail === 'structure'
+  const structureOnly = plan?.detail === 'structure'
   const actionSummary = plan?.summary || (entries.length === 0 ? 'Not reported yet' : undefined)
 
-  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+  const openDetail = facts.detailTarget && !headerHasGitOpsLink
+    ? onOpenSveltosDetail
+      ? () => onOpenSveltosDetail(facts.detailTarget!)
+      : onNavigateGitOpsPath
+        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
+        : undefined
+    : undefined
+
+  const actions = openDetail ? (
     <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+      <SveltosActionButton variant="primary" onClick={openDetail}>
         <FileDiff className="h-3.5 w-3.5" />
         {facts.detailLabel || 'Open in GitOps'}
       </SveltosActionButton>
@@ -384,7 +411,12 @@ export function SveltosClusterReportRenderer({
       >
         {structureOnly && (
           <p className="mb-2 text-xs text-theme-text-secondary">
-            Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
+            {planStructureReasonCopy(plan?.structureReason)}
+          </p>
+        )}
+        {(plan?.actionCounts?.other ?? 0) > 0 && (
+          <p className="mb-2 text-xs text-theme-text-secondary">
+            Plan may be partial: Sveltos reported an unrecognized action.
           </p>
         )}
         {entries.length === 0 ? (

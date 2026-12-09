@@ -1,7 +1,6 @@
 package sveltos
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -61,9 +60,10 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 	plan := ReadPlanWithOptions(nil, u, target, nil, opts)
 	plan, _, _ = boundPlan(plan, MaxPlanTotalDiffBytes, opts.Redact)
 
-	var detailHref, detailLabel string
-	if ownerProfile != nil {
-		detailHref = profileGitOpsHref(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
+	var detailTarget *DrawerDetailTarget
+	var detailLabel string
+	if ownerProfile != nil && ownerProfile.Name != "" {
+		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
 		if target != nil {
 			detailLabel = "Open plan on this cluster"
 		} else {
@@ -74,37 +74,10 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 	return &ReportDrawerFacts{
 		OwnerProfile: ownerProfile,
 		Target:       target,
-		Detail:       plan.Detail,
 		Plan:         &plan,
-		DetailHref:   detailHref,
+		DetailTarget: detailTarget,
 		DetailLabel:  detailLabel,
 	}
-}
-
-func extractSourceSummary(u *unstructured.Unstructured) SourceSummary {
-	spec := nestedMap(u.Object, "spec")
-	if spec == nil {
-		return SourceSummary{}
-	}
-	var kinds []string
-	var count int
-	if n := len(nestedSlice(spec, "helmCharts")); n > 0 {
-		kinds = append(kinds, "helm")
-		count += n
-	}
-	if n := len(nestedSlice(spec, "kustomizationRefs")); n > 0 {
-		kinds = append(kinds, "kustomize")
-		count += n
-	}
-	if n := len(nestedSlice(spec, "policyRefs")); n > 0 {
-		kinds = append(kinds, "policy")
-		count += n
-	}
-	if n := len(nestedSlice(spec, "templateResourceRefs")); n > 0 {
-		kinds = append(kinds, "template")
-		count += n
-	}
-	return SourceSummary{Kinds: kinds, Count: count}
 }
 
 func isOptimisticLockConflict(message string) bool {
@@ -115,51 +88,43 @@ func isOptimisticLockConflict(message string) bool {
 	return strings.Contains(lower, "clustersummaries") && strings.Contains(lower, "the object has been modified")
 }
 
-func profileGitOpsHref(kind, namespace, name string, target *ClusterRef) string {
+func profileDetailTarget(kind, namespace, name string, target *ClusterRef) *DrawerDetailTarget {
 	if name == "" {
-		return ""
+		return nil
 	}
-	plural := "clusterprofiles"
-	ns := "_"
+	dt := &DrawerDetailTarget{
+		Group: ConfigGroup,
+		Kind:  kind,
+		Name:  name,
+	}
 	if kind == "Profile" {
-		plural = "profiles"
-		if namespace != "" {
-			ns = namespace
-		}
+		dt.Namespace = namespace
 	}
-	params := url.Values{}
-	params.Set("apiGroup", ConfigGroup)
 	if target != nil && target.Namespace != "" && target.Name != "" {
-		if target.Kind == "Cluster" {
-			params.Set("target", "capi:"+target.Namespace+"/"+target.Name)
-		} else {
-			params.Set("target", target.Namespace+"/"+target.Name)
-		}
+		cp := *target
+		dt.Target = &cp
 	}
-	return "/gitops/detail/" + plural + "/" + url.PathEscape(ns) + "/" + url.PathEscape(name) + "?" + params.Encode()
+	return dt
 }
 
-func clusterGitOpsHref(ref ClusterRef) string {
+func clusterDetailTarget(ref ClusterRef) *DrawerDetailTarget {
 	if ref.Name == "" {
-		return ""
+		return nil
 	}
-	plural := "sveltosclusters"
 	group := ref.Group
 	if ref.Kind == "Cluster" {
-		plural = "clusters"
 		if group == "" {
 			group = CAPIGroup
 		}
 	} else if group == "" {
 		group = ClusterGroup
 	}
-	ns := ref.Namespace
-	if ns == "" {
-		ns = "_"
+	return &DrawerDetailTarget{
+		Group:     group,
+		Kind:      ref.Kind,
+		Namespace: ref.Namespace,
+		Name:      ref.Name,
 	}
-	params := url.Values{}
-	params.Set("apiGroup", group)
-	return "/gitops/detail/" + plural + "/" + url.PathEscape(ns) + "/" + url.PathEscape(ref.Name) + "?" + params.Encode()
 }
 
 func describeProfile(u *unstructured.Unstructured, redact func(string) string) *ProfileDrawerFacts {
@@ -186,7 +151,7 @@ func describeProfile(u *unstructured.Unstructured, redact func(string) string) *
 		TargetsNotEvaluated:    targetsNotEvaluated,
 		SyncMode:               syncMode,
 		ModeNote:               ModeNote(syncMode),
-		SourceSummary:          extractSourceSummary(u),
+		SourceSummary:          ExtractSourceSummary(u),
 		Paused:                 paused,
 		PauseAnnotationPresent: pauseAnn,
 		PauseState:             pauseState,
@@ -195,7 +160,7 @@ func describeProfile(u *unstructured.Unstructured, redact func(string) string) *
 		MaxUpdate:              nestedMaxUpdate(u.Object),
 		Tier:                   tier,
 		DependsOn:              nestedStringSlice(u.Object, "spec", "dependsOn"),
-		DetailHref:             profileGitOpsHref(u.GetKind(), u.GetNamespace(), u.GetName(), nil),
+		DetailTarget:           profileDetailTarget(u.GetKind(), u.GetNamespace(), u.GetName(), nil),
 		DetailLabel:            detailLabel,
 	}
 }
@@ -229,9 +194,10 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	failed := isTargetFailed("", summaryFailure, effective, helmReleases, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, pausedPending, "", "", cleaning, effective)
 
-	var detailHref, detailLabel string
-	if ownerProfile != nil {
-		detailHref = profileGitOpsHref(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
+	var detailTarget *DrawerDetailTarget
+	var detailLabel string
+	if ownerProfile != nil && ownerProfile.Name != "" {
+		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
 		if target != nil {
 			detailLabel = "Open profile on this cluster"
 		} else {
@@ -255,7 +221,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 		Dependencies:             clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
 		Features:                 features,
 		HelmReleases:             helmReleases,
-		DetailHref:               detailHref,
+		DetailTarget:             detailTarget,
 		DetailLabel:              detailLabel,
 	}
 }
@@ -275,9 +241,10 @@ func describeConfiguration(u *unstructured.Unstructured, redact func(string) str
 	}
 	bounded, truncated := boundClusterAppliedGroups(rawGroups, MaxClusterAppliedResources, MaxClusterAppliedCharts, redact)
 
-	var detailHref, detailLabel string
+	var detailTarget *DrawerDetailTarget
+	var detailLabel string
 	if target != nil {
-		detailHref = clusterGitOpsHref(*target)
+		detailTarget = clusterDetailTarget(*target)
 		detailLabel = "Open managed cluster"
 	}
 
@@ -289,7 +256,7 @@ func describeConfiguration(u *unstructured.Unstructured, redact func(string) str
 		ResourcesTotal: resourcesTotal,
 		ChartsTotal:    chartsTotal,
 		Truncated:      truncated,
-		DetailHref:     detailHref,
+		DetailTarget:   detailTarget,
 		DetailLabel:    detailLabel,
 	}
 }
@@ -328,7 +295,7 @@ func describeCluster(u *unstructured.Unstructured, redact func(string) string) *
 		HasWorkloadIdentity: hasWorkloadIdentity,
 		AgentLastReportTime: nestedString(u.Object, "status", "agentLastReportTime"),
 		KubeconfigSecret:    kubeconfigSecret,
-		DetailHref:          clusterGitOpsHref(ref),
+		DetailTarget:        clusterDetailTarget(ref),
 		DetailLabel:         "Open managed cluster",
 	}
 }

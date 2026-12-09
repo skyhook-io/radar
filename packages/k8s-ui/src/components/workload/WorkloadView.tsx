@@ -66,7 +66,7 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
-import { sveltosHeaderLink, type SveltosResourceFacts } from '../gitops/sveltos-display'
+import { sveltosHeaderLink, type SveltosDrawerDetailTarget, type SveltosResourceFacts } from '../gitops/sveltos-display'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -378,6 +378,7 @@ type WorkloadViewBaseProps = {
    * resource rather than from owner labels on a managed object.
    */
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   /** Opens the live traffic view focused on this workload. */
   onOpenLiveTraffic?: () => void
 
@@ -658,6 +659,7 @@ export function WorkloadView({
   helmOwnerSource,
   onOpenHelmRelease,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   onOpenLiveTraffic,
 }: WorkloadViewProps) {
   // The live object preserves exact CRD capitalization (RayJob, TFJob); the URL
@@ -904,8 +906,19 @@ export function WorkloadView({
     const sveltosLink = sveltosHeaderLink(sveltos)
     if (sveltosLink) return sveltosLink
     const path = gitOpsRouteForResource(resource)
-    return path ? { path, label: 'Open in GitOps' } : null
+    return path ? { path, label: 'Open in GitOps', target: undefined } : null
   }, [resource, sveltos])
+  const openHeaderGitOpsLink = useCallback(() => {
+    if (!headerGitOpsLink) return
+    if (headerGitOpsLink.target && onOpenSveltosDetail) {
+      onOpenSveltosDetail(headerGitOpsLink.target)
+      return
+    }
+    onNavigateGitOpsPath?.(headerGitOpsLink.path)
+  }, [headerGitOpsLink, onOpenSveltosDetail, onNavigateGitOpsPath])
+  const canOpenHeaderGitOps = Boolean(
+    headerGitOpsLink && ((headerGitOpsLink.target && onOpenSveltosDetail) || onNavigateGitOpsPath),
+  )
 
   // Copy to clipboard
   const copyToClipboard = useCallback((text: string, key: string) => {
@@ -1280,10 +1293,10 @@ export function WorkloadView({
             onToggleYaml={drawerSummary ? undefined : () => switchView(!showYaml)}
             {...actionsBarPropsForState}
             leadingActions={
-              (headerGitOpsLink && onNavigateGitOpsPath) || headerActions ? (
+              canOpenHeaderGitOps || headerActions ? (
                 <>
-                  {headerGitOpsLink && onNavigateGitOpsPath && (
-                    <OpenInGitOpsChip label={headerGitOpsLink.label} onClick={() => onNavigateGitOpsPath(headerGitOpsLink.path)} />
+                  {canOpenHeaderGitOps && headerGitOpsLink && (
+                    <OpenInGitOpsChip label={headerGitOpsLink.label} onClick={openHeaderGitOpsLink} />
                   )}
                   {headerActions}
                 </>
@@ -1388,7 +1401,8 @@ export function WorkloadView({
                 copied={copied}
                 onNavigate={onNavigateToResource ? (ref) => onNavigateToResource(refToSelectedResource(ref)) : undefined}
                 onNavigateGitOpsPath={onNavigateGitOpsPath}
-                headerHasGitOpsLink={Boolean(headerGitOpsLink && onNavigateGitOpsPath)}
+                onOpenSveltosDetail={onOpenSveltosDetail}
+                headerHasGitOpsLink={canOpenHeaderGitOps}
                 onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
                 isSavingSecret={isUpdatingResource}
                 rendererOverrides={rendererOverridesForState}
@@ -1535,8 +1549,8 @@ export function WorkloadView({
           helmOwner && (
             <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
           ),
-          headerGitOpsLink && onNavigateGitOpsPath && (
-            <OpenInGitOpsChip key="open-gitops" label={headerGitOpsLink.label} onClick={() => onNavigateGitOpsPath(headerGitOpsLink.path)} />
+          canOpenHeaderGitOps && headerGitOpsLink && (
+            <OpenInGitOpsChip key="open-gitops" label={headerGitOpsLink.label} onClick={openHeaderGitOpsLink} />
           ),
           headerManagerLinks && <span key="cross-cluster-managers" className="inline-flex flex-wrap gap-1.5">{headerManagerLinks}</span>,
           onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
@@ -1662,7 +1676,8 @@ export function WorkloadView({
               error={resourceError}
               onNavigate={onNavigateToResource}
               onNavigateGitOpsPath={onNavigateGitOpsPath}
-              headerHasGitOpsLink={Boolean(headerGitOpsLink && onNavigateGitOpsPath)}
+              onOpenSveltosDetail={onOpenSveltosDetail}
+              headerHasGitOpsLink={canOpenHeaderGitOps}
               onCopy={copyToClipboard}
               copied={copied}
               onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
@@ -2374,6 +2389,7 @@ function InfoTab({
   error,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
   onCopy,
   copied,
@@ -2422,6 +2438,7 @@ function InfoTab({
   error?: unknown
   onNavigate?: NavigateToResource
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
   onCopy: (text: string, key: string) => void
   copied: string | null
@@ -2488,6 +2505,7 @@ function InfoTab({
           copied={copied}
           onNavigate={onNavigate ? (ref) => onNavigate(refToSelectedResource(ref)) : undefined}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
           onSaveSecretValue={onSaveSecretValue}
           isSavingSecret={isSavingSecret}

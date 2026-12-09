@@ -752,7 +752,7 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 			if e.Source == "kustomize" {
 				list = "kustomizeResourceReports"
 			} else if e.Source == "helm" {
-				if e.Ref.Kind == "Helm release" {
+				if e.Category == sveltos.PlanEntryCategoryHelmRelease {
 					list = "releaseReports"
 				} else {
 					list = "helmResourceReports"

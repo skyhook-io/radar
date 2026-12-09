@@ -93,7 +93,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
             pauseAnnotationPresent: false,
             pauseState: 'active',
             specSummary: {},
-            detailHref: '/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=config.projectsveltos.io',
+            detailTarget: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'guardrails-next' },
             detailLabel: 'Open dry-run plan',
           },
         }}
@@ -121,7 +121,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
           pauseAnnotationPresent: false,
           pauseState: 'active' as const,
           specSummary: {},
-          detailHref: '/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=config.projectsveltos.io',
+          detailTarget: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'guardrails-next' },
           detailLabel: 'Open dry-run plan',
         },
       },

@@ -41,6 +41,8 @@ var (
 		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
+		"POST /api/sveltos/join-inventory",
+		"POST /api/sveltos/overview",
 		"PUT /api/substrate/connection",
 	}
 )

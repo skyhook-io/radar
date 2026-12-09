@@ -13,6 +13,8 @@ import {
   type SveltosPlanEntry,
   type SveltosPlanEvidence,
   type SveltosPlanGroup,
+  type SveltosPlanStructureReason,
+  type SveltosPlanWithheldContent,
   type SveltosPlanWithheldReason,
   type SveltosRolloutPosition,
 } from './sveltos-display'
@@ -23,19 +25,26 @@ const PLAN_SOURCE_LABEL: Record<string, string> = {
   kustomize: 'Kustomize',
 }
 
-function planWithheldCopy(reason: SveltosPlanWithheldReason, action: string): string {
+function planWithheldCopy(reason: SveltosPlanWithheldReason, content?: SveltosPlanWithheldContent): string {
   switch (reason) {
     case 'secret_object':
       return 'Radar withholds this diff: it holds the contents of a Secret.'
     case 'helm_values':
       return 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'
     case 'secret_source_profile':
-      return action === 'Error' || action === 'Conflict'
+      return content === 'message'
         ? "Radar withholds this message: this profile deploys content read from a Secret, and you can't read its ClusterReports."
         : "Radar withholds this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
     case 'owner_unresolved':
       return "Radar withholds this diff: it couldn't verify whether this profile reads from a Secret, so diffs need access to ClusterReports."
   }
+}
+
+export function planStructureReasonCopy(reason?: SveltosPlanStructureReason): string {
+  if (reason === 'access_check_incomplete') {
+    return "Radar couldn't complete the ClusterReports permission check, so diffs were withheld."
+  }
+  return "Radar couldn't verify whether this profile reads from a Secret, so diffs need access to ClusterReports."
 }
 
 const ACTION_TONE: Record<string, BadgeSeverity> = {
@@ -90,8 +99,17 @@ export function SveltosPlanEntryRow({
         <Badge tone="structural" size="sm">{PLAN_SOURCE_LABEL[entry.source] ?? entry.source}</Badge>
       )}
       <span className="min-w-0 truncate text-theme-text-primary">
-        <span className="text-theme-text-secondary">{entry.ref.kind}</span>{' '}
-        <span className="font-mono">{objectName(entry.ref.namespace, entry.ref.name)}</span>
+        <span className="text-theme-text-secondary">
+          {entry.category === 'helmRelease' ? 'Helm release' : entry.ref.kind}
+        </span>{' '}
+        <span className="font-mono">
+          {entry.category === 'helmRelease'
+            ? objectName(entry.ref.releaseNamespace ?? entry.ref.namespace, entry.ref.releaseName || entry.ref.chartName || entry.ref.name)
+            : objectName(entry.ref.namespace, entry.ref.name)}
+        </span>
+        {entry.category === 'helmRelease' && entry.ref.chartName && entry.ref.releaseName && entry.ref.chartName !== entry.ref.releaseName
+          ? <span className="text-theme-text-tertiary"> ({entry.ref.chartName})</span>
+          : null}
         {entry.version ? <span className="text-theme-text-tertiary"> · {entry.version}</span> : null}
       </span>
     </span>
@@ -102,7 +120,7 @@ export function SveltosPlanEntryRow({
         <div className="space-y-0.5 pl-5">
           {head}
           <p className="italic text-theme-text-secondary">
-            {planWithheldCopy(entry.withheldReason, entry.action)}
+            {planWithheldCopy(entry.withheldReason, entry.withheldContent)}
           </p>
         </div>
       </li>
@@ -325,7 +343,7 @@ export function SveltosTargetEvidence({
   const pending = plan?.pending ?? []
   const failed = plan?.failed ?? []
   const showPrevious = plan?.freshness?.status === 'previousSpec'
-  const showMayPredate = plan?.freshness?.status === 'mayPredateChange'
+  const hasUnknownActions = (plan?.actionCounts?.other ?? 0) > 0
 
   return (
     <div className="space-y-2 text-xs">
@@ -351,17 +369,17 @@ export function SveltosTargetEvidence({
               </p>
               {plan.detail === 'structure' && (
                 <p className="text-theme-text-secondary">
-                  Structure only: Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
+                  Structure only: {planStructureReasonCopy(plan.structureReason)}
                 </p>
               )}
               {showPrevious && (
                 <p className="text-theme-text-secondary">
-                  Plan was computed for a previous profile spec.
+                  ClusterSummary still has the previous profile spec; this report may reflect it.
                 </p>
               )}
-              {showMayPredate && (
+              {hasUnknownActions && (
                 <p className="text-theme-text-secondary">
-                  Plan may predate the latest profile change.
+                  Plan may be partial: Sveltos reported an unrecognized action.
                 </p>
               )}
               {failed.length > 0 && (
@@ -527,7 +545,6 @@ export function SveltosPlanOverview({
               const failed = group.failed ?? []
               const groupHasWithheld = Boolean((group.withheldReasons?.length ?? 0) > 0 || entries.some(entry => entry.withheldReason))
               const showPrevious = group.freshness?.status === 'previousSpec'
-              const showMayPredate = group.freshness?.status === 'mayPredateChange'
               const extraTargets = Math.max(0, targetCount - group.targets.length)
               const visibleTargets = group.targets.slice(0, 6)
               const hiddenTargets = Math.max(0, group.targets.length - visibleTargets.length) + extraTargets
@@ -586,12 +603,12 @@ export function SveltosPlanOverview({
                   )}
                   {showPrevious && (
                     <p className="text-theme-text-secondary">
-                      Plan was computed for a previous profile spec.
+                      ClusterSummary still has the previous profile spec; this report may reflect it.
                     </p>
                   )}
-                  {showMayPredate && (
-                    <p className="text-warning-text">
-                      Plan may predate the latest profile change.
+                  {(group.actionCounts?.other ?? 0) > 0 && (
+                    <p className="text-theme-text-secondary">
+                      Plan may be partial: Sveltos reported an unrecognized action.
                     </p>
                   )}
                   {failed.length > 0 && (
@@ -601,7 +618,7 @@ export function SveltosPlanOverview({
                   )}
                   {group.detail === 'structure' && (
                     <p className="text-theme-text-secondary">
-                      Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
+                      {planStructureReasonCopy(group.structureReason)}
                       {targetCount > 1 && ' Plans may differ across these clusters.'}
                     </p>
                   )}

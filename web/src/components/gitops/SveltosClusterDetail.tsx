@@ -115,78 +115,13 @@ function ClusterGlanceStrip({
     disconnected: Boolean(reg.disconnected),
     connectionStatus: reg.connectionStatus,
   })
-  const deliverySummary = (() => {
-    const counts = reg.counts
-    const incomplete = deliveryIncomplete
-    const profilesPartial = Boolean(reg.profilesPartial)
-    if (!counts || counts.total === 0) {
-      return {
-        worstState: undefined as SveltosTargetState | undefined,
-        value: incomplete ? 'Unknown' : '—',
-        subtitle: incomplete ? 'Partial coverage' : undefined,
-      }
-    }
-    const worst = sveltosWorstDeliveryState(counts)
-    const dryRunTotal = (counts.dryRun ?? 0) + (counts.wouldConflict ?? 0)
-    const wouldConflictCount = counts.wouldConflict ?? 0
-    const cleanupCount = counts.cleanup ?? 0
-    const deliverableTotal = Math.max(0, counts.total - dryRunTotal - cleanupCount)
-    const delivered = counts.delivered ?? 0
-    const unknownCount = counts.unknown ?? 0
-    const prefix = incomplete ? '≥' : ''
-    const notCountedParts: string[] = []
-    if (dryRunTotal > 0) {
-      notCountedParts.push(
-        wouldConflictCount > 0
-          ? `${prefix}${dryRunTotal} dry run (${prefix}${wouldConflictCount} would conflict)`
-          : `${prefix}${dryRunTotal} dry run`,
-      )
-    }
-    if (cleanupCount > 0) notCountedParts.push(`${prefix}${cleanupCount} cleaning up`)
-    const subtitleParts: string[] = []
-    if (notCountedParts.length > 0) subtitleParts.push(`Not counted: ${notCountedParts.join(' · ')}`)
-    if (deliverableTotal === 0) {
-      if (dryRunTotal > 0) {
-        const onlyNotes = [
-          wouldConflictCount > 0 && `${prefix}${wouldConflictCount} would conflict`,
-          cleanupCount > 0 && `${prefix}${cleanupCount} cleaning up`,
-          incomplete && 'Partial coverage',
-        ].filter(Boolean) as string[]
-        return {
-          worstState: worst?.state,
-          value: `${prefix}${dryRunTotal} dry run`,
-          subtitle: onlyNotes.length > 0 ? onlyNotes.join(' · ') : 'Nothing applied',
-        }
-      }
-      return {
-        worstState: worst?.state,
-        value: `${prefix}${cleanupCount} cleaning up`,
-        subtitle: incomplete ? 'Partial coverage' : undefined,
-      }
-    }
-    const hasUnread = unknownCount > 0 || incomplete
-    const deliveryUnknown = (hasUnread && delivered === 0) || unknownCount === deliverableTotal
-    if (unknownCount > 0) {
-      subtitleParts.push(`${unknownCount} ${unknownCount === 1 ? 'profile' : 'profiles'} unreadable`)
-    } else if (incomplete) {
-      subtitleParts.push('Partial coverage')
-    }
-    let value: string
-    if (deliveryUnknown) {
-      value = 'Delivery unknown'
-    } else if (profilesPartial) {
-      value = `≥${delivered} of ≥${deliverableTotal} delivered`
-    } else if (hasUnread) {
-      value = `${delivered < deliverableTotal ? '≥' : ''}${delivered} of ${deliverableTotal} delivered`
-    } else {
-      value = `${delivered} of ${deliverableTotal} delivered`
-    }
-    return {
-      worstState: worst?.state,
-      value,
-      subtitle: subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined,
-    }
-  })()
+  const delivery = reg.delivery
+  const deliveryValue = delivery
+    ? (delivery.breakdown || delivery.badgeLabel)
+    : (deliveryIncomplete ? 'Unknown' : '—')
+  const deliverySubtitle = delivery
+    ? (delivery.coverageStatus === 'partial' ? 'Partial coverage' : undefined)
+    : (deliveryIncomplete ? 'Partial coverage' : undefined)
 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -227,21 +162,24 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
+          {delivery?.badgeLabel && delivery.badgeLabel !== deliveryValue && (
+            <Badge severity={delivery.badgeSeverity} size="sm">{delivery.badgeLabel}</Badge>
+          )}
         </div>
         <div
           className={clsx(
             'mt-1.5 truncate text-sm font-semibold',
-            deliverySummary.value === '—' || deliverySummary.value === 'Unknown'
+            deliveryValue === '—' || deliveryValue === 'Unknown'
               ? 'text-theme-text-secondary'
               : 'text-theme-text-primary',
           )}
-          title={deliverySummary.value}
+          title={deliveryValue}
         >
-          {deliverySummary.value}
+          {deliveryValue}
         </div>
-        {deliverySummary.subtitle && (
-          <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={deliverySummary.subtitle}>
-            {deliverySummary.subtitle}
+        {deliverySubtitle && (
+          <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={deliverySubtitle}>
+            {deliverySubtitle}
           </div>
         )}
       </div>

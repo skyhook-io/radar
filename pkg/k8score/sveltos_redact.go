@@ -25,21 +25,6 @@ const (
 	SveltosSecretSourceWithheld = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
 )
 
-// SveltosWithheldReasonForMessage maps Radar's redacted placeholder messages
-// back to their typed withholding reason.
-func SveltosWithheldReasonForMessage(message string) SveltosWithheldReason {
-	switch message {
-	case SveltosSecretDiffWithheld:
-		return SveltosWithheldSecretObject
-	case SveltosValuesDiffWithheld:
-		return SveltosWithheldHelmValues
-	case SveltosSecretSourceWithheld:
-		return SveltosWithheldSecretSourceProfile
-	default:
-		return ""
-	}
-}
-
 // sveltosReportEntryLists are the ClusterReport status arrays whose entries
 // name a Kubernetes resource and carry Sveltos' verdict in message.
 var sveltosReportEntryLists = []string{"resourceReports", "kustomizeResourceReports", "helmResourceReports"}

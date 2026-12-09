@@ -16,6 +16,7 @@ import {
   SVELTOS_STATE_TONE,
   sveltosClusterConnectionStatus,
   sveltosPauseLabel,
+  type SveltosDrawerDetailTarget,
   type SveltosResourceFacts,
 } from '../gitops/sveltos-display'
 import { getCRDStatus } from '../resources/resource-utils-crd'
@@ -724,6 +725,7 @@ interface ResourceRendererDispatchProps {
   copied: string | null
   onNavigate?: (ref: ResourceRef) => void
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   /** True when the host header already renders an "Open in GitOps" affordance for this resource. */
   headerHasGitOpsLink?: boolean
   onSaveSecretValue?: (yaml: string) => Promise<void>
@@ -788,6 +790,7 @@ export function ResourceRendererDispatch({
   copied,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
   onSaveSecretValue,
   isSavingSecret,
@@ -1158,6 +1161,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
@@ -1172,6 +1176,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
@@ -1186,6 +1191,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
@@ -1200,6 +1206,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
@@ -1214,6 +1221,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          onOpenSveltosDetail={onOpenSveltosDetail}
           headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
@@ -1329,6 +1337,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            onOpenSveltosDetail={onOpenSveltosDetail}
             headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
@@ -1339,6 +1348,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            onOpenSveltosDetail={onOpenSveltosDetail}
             headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
@@ -1349,6 +1359,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            onOpenSveltosDetail={onOpenSveltosDetail}
             headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
@@ -1359,6 +1370,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            onOpenSveltosDetail={onOpenSveltosDetail}
             headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
@@ -1369,6 +1381,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            onOpenSveltosDetail={onOpenSveltosDetail}
             headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
@@ -1687,6 +1700,8 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
           level: 'neutral',
         }
       }
+      case 'other':
+        return { text: 'Unrecognized action', color: SEVERITY_BADGE.warning, level: 'unknown' }
       case 'clean':
         return { text: 'No changes', color: SEVERITY_BADGE.neutral, level: 'unknown' }
     }

@@ -31,6 +31,9 @@ import {
   dedupeResourceRefs,
   gitOpsRouteForOwner,
   gitOpsOwnerFromRelationships,
+  resolveSveltosDetailPath,
+  sveltosTargetParam,
+  type SveltosDrawerDetailTarget,
   isDiagnoseKind,
   isRolloutKind,
   canSetWorkloadImages,
@@ -1104,6 +1107,7 @@ export function WorkloadView({
   )
 
   const navigateRouter = useNavigate()
+  const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const handleOpenGitOpsResource = useCallback(
     (ref: GitOpsOwnerRef) => {
       const params = new URLSearchParams()
@@ -1119,6 +1123,28 @@ export function WorkloadView({
   const handleNavigateGitOpsPath = useCallback(
     (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
     [navigateRouter, searchParams],
+  )
+  const handleOpenSveltosDetail = useCallback(
+    (detailTarget: SveltosDrawerDetailTarget) => {
+      if (resolveGitOpsDetailRoute) {
+        const url = resolveGitOpsDetailRoute({
+          kind: detailTarget.kind,
+          group: detailTarget.group,
+          namespace: detailTarget.namespace,
+          name: detailTarget.name,
+          target: detailTarget.target ? sveltosTargetParam(detailTarget.target) : undefined,
+        })
+        if (onHostNavigate) {
+          onHostNavigate(url)
+        } else {
+          window.location.assign(url)
+        }
+        return
+      }
+      const path = resolveSveltosDetailPath(detailTarget)
+      navigateRouter(withCrossViewParams(path, searchParams.toString()))
+    },
+    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
   )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something
@@ -1747,6 +1773,7 @@ export function WorkloadView({
         helmOwnerSource={helmOwnerSource}
         onOpenHelmRelease={handleOpenHelmRelease}
         onNavigateGitOpsPath={handleNavigateGitOpsPath}
+        onOpenSveltosDetail={handleOpenSveltosDetail}
         onOpenLiveTraffic={offerLiveTraffic ? openLiveTraffic : undefined}
       />
       <CreateResourceDialog

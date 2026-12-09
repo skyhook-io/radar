@@ -51,7 +51,6 @@ import {
 } from './workload-health'
 import {
   SVELTOS_CONFIG_GROUP,
-  formatSveltosSourceLabel,
   sveltosRollupSyncBucket,
   type SveltosDeliveryRollup,
   type SveltosProfileOverview,
@@ -2464,7 +2463,7 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): Git
     },
     health: '',
     suspended: profile.paused,
-    repository: formatSveltosSourceLabel(profile.source),
+    repository: (profile.source?.label || profile.source?.repositoryURL || '').trim(),
     targetRevision: profile.source.chartVersion ?? '',
     path: '',
     chart: profile.source.chartName ?? '',

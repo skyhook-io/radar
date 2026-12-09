@@ -319,7 +319,8 @@ describe('sveltosOverviewToGitOpsRow', () => {
 
     // Paused gets its own Sync facet button (count 1) and does not inflate Unknown; No targets gets count 1.
     expect(html).toContain('No targets')
-    expect(html).toContain('Paused · targets not evaluated')
+    expect(html).toContain('Targets not evaluated')
+    expect(html).not.toContain('Paused · Paused')
     expect(html).toContain('No matching clusters')
     expect(html).toContain('Delivered')
     expect(html).toContain('2/2 delivered')

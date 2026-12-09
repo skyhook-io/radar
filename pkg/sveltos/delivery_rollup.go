@@ -659,7 +659,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		badgeLabel = targetStateLabel(StateUnknown)
 	}
 
-	breakdown := buildRollupBreakdown(p, counts, certainty)
+	breakdown := buildRollupBreakdown(p, counts, certainty, bucket, badgeLabel)
 
 	var reason string
 	if len(p.targets) == 1 {
@@ -695,7 +695,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 	}
 }
 
-func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty DeliveryCertainty) string {
+func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty DeliveryCertainty, bucket DeliveryBucket, badgeLabel string) string {
 	bound := func(n int) string {
 		if certainty == DeliveryCertaintyLowerBound && n < c.Total {
 			return fmt.Sprintf("≥%d", n)
@@ -706,19 +706,29 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty Deli
 	var parts []string
 	switch {
 	case p.targetsNotEvaluated:
-		parts = append(parts, "Paused · targets not evaluated")
+		parts = append(parts, "Targets not evaluated")
 	case p.dryRun:
-		parts = append(parts, "Dry run")
+		if bucket == DeliveryBucketDryRun {
+			if c.Total > 0 {
+				parts = append(parts, fmt.Sprintf("%s · nothing applied", pluralize(c.Total, "target", "targets")))
+			} else {
+				parts = append(parts, "Nothing applied")
+			}
+		} else {
+			parts = append(parts, "Dry run")
+		}
 	case c.Total == 0 && c.Cleanup > 0:
 		parts = append(parts, pluralize(c.Cleanup, "cleanup record", "cleanup records"))
 		return strings.Join(parts, " · ")
 	case c.Total == 0:
 		if certainty == DeliveryCertaintyUnknown {
-			return "Delivery count unknown"
+			return "Delivery unknown"
 		}
 		return "No matching clusters"
 	case certainty == DeliveryCertaintyUnknown:
-		parts = append(parts, "Delivery count unknown")
+		parts = append(parts, "Delivery unknown")
+	case certainty == DeliveryCertaintyLowerBound && c.Delivered == 0:
+		parts = append(parts, "Delivery unknown")
 	default:
 		parts = append(parts, fmt.Sprintf("%s/%d delivered", bound(c.Delivered), c.Total))
 	}
@@ -735,7 +745,7 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty Deli
 	if c.Waiting > 0 {
 		parts = append(parts, fmt.Sprintf("%d waiting for rollout", c.Waiting))
 	}
-	if c.Paused > 0 && !p.targetsNotEvaluated {
+	if c.Paused > 0 && !p.targetsNotEvaluated && bucket != DeliveryBucketPaused {
 		parts = append(parts, fmt.Sprintf("%d paused", c.Paused))
 	}
 	if !p.dryRun && c.DryRun > 0 {
@@ -753,8 +763,12 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty Deli
 	if c.Cleanup > 0 {
 		parts = append(parts, pluralize(c.Cleanup, "cleanup record", "cleanup records"))
 	}
-	if p.profilePaused && !p.targetsNotEvaluated && c.Paused == 0 {
+	if p.profilePaused && !p.targetsNotEvaluated && c.Paused == 0 && bucket != DeliveryBucketPaused {
 		parts = append(parts, "Paused")
 	}
-	return strings.Join(parts, " · ")
+	res := strings.Join(parts, " · ")
+	if strings.EqualFold(res, badgeLabel) {
+		return ""
+	}
+	return res
 }

@@ -458,7 +458,7 @@ describe('SveltosRenderers', () => {
     })).toMatchObject({ text: 'Paused', level: 'unknown' })
   })
 
-  it('renders ClusterProfile thin single-object inspector with payload sources, humanized sync mode, and Go detailHref CTA', () => {
+  it('renders ClusterProfile thin single-object inspector with payload sources, humanized sync mode, and structured detailTarget CTA', () => {
     const facts: SveltosProfileDrawerFacts = {
       matchingCount: 6,
       syncMode: 'ContinuousWithDriftDetection',
@@ -468,7 +468,7 @@ describe('SveltosRenderers', () => {
       maxUpdate: '1',
       tier: 50,
       dependsOn: ['baseline'],
-      detailHref: '/gitops/detail/clusterprofiles/_/canary-config?apiGroup=config.projectsveltos.io',
+      detailTarget: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'canary-config' },
       detailLabel: 'Open in GitOps',
       specSummary: {
         clusterSelector: { matchLabels: { env: 'prod' } },
@@ -514,7 +514,7 @@ describe('SveltosRenderers', () => {
       ...facts,
       syncMode: 'DryRun',
       modeNote: 'Dry run · nothing applied',
-      detailHref: '/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=config.projectsveltos.io',
+      detailTarget: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
       detailLabel: 'Open dry-run plan',
     }
     const dryRunHtml = renderToStaticMarkup(
@@ -582,7 +582,12 @@ describe('SveltosRenderers', () => {
           stateLabel: 'Failed',
           paused: false,
           features: [{ featureID: 'Helm', status: 'Failed', failing: true, lastAppliedTime: '2026-12-05T21:04:21Z' }],
-          detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-a',
+          detailTarget: {
+            group: SVELTOS_CONFIG_GROUP,
+            kind: 'ClusterProfile',
+            name: 'podinfo',
+            target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          },
           detailLabel: 'Open profile on this cluster',
         }}
         onNavigate={() => {}}
@@ -708,7 +713,7 @@ describe('SveltosRenderers', () => {
           resourcesTotal: 1,
         },
       ],
-      detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-a?apiGroup=lib.projectsveltos.io',
+      detailTarget: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       detailLabel: 'Open managed cluster',
     }
     const populatedHtml = renderToStaticMarkup(
@@ -744,7 +749,6 @@ describe('SveltosRenderers', () => {
     const reportFacts: SveltosReportDrawerFacts = {
       ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
       target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-      detail: 'full',
       plan: {
         state: 'reported',
         detail: 'full',
@@ -757,26 +761,34 @@ describe('SveltosRenderers', () => {
         entries: [
           {
             source: 'helm',
+            category: 'helmRelease',
             action: 'Upgrade',
-            ref: { kind: 'Helm release', namespace: 'podinfo', name: 'podinfo' },
+            ref: { kind: 'Helm release', namespace: 'podinfo', name: 'podinfo', chartName: 'podinfo/podinfo', releaseName: 'podinfo', releaseNamespace: 'podinfo' },
             version: '6.18.0',
             withheldReason: 'helm_values',
           },
           {
             source: 'resources',
+            category: 'resource',
             action: 'Update',
             ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
             diff: '--- deployed\n+++ proposed\n-cpu: 40\n+cpu: 60',
           },
           {
             source: 'resources',
+            category: 'resource',
             action: 'Update',
             ref: { group: '', kind: 'Secret', namespace: 'platform', name: 'quota-api-key' },
             withheldReason: 'secret_object',
           },
         ],
       },
-      detailHref: '/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-a',
+      detailTarget: {
+        group: SVELTOS_CONFIG_GROUP,
+        kind: 'ClusterProfile',
+        name: 'team-quotas',
+        target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      },
       detailLabel: 'Open plan on this cluster',
     }
 
@@ -805,17 +817,20 @@ describe('SveltosRenderers', () => {
     expect(getResourceStatus('clusterreports', sveltosReport, {
       report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'error' } },
     })).toMatchObject({ text: 'Error', level: 'unhealthy' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other' } },
+    })).toMatchObject({ text: 'Unrecognized action', level: 'unknown' })
 
-    // Structure-only ClusterReport shows the same withheld-access note as the Plan tab
+    // Structure-only ClusterReport shows the exact structureReason copy
     const structureOnlyHtml = renderToStaticMarkup(
       <SveltosClusterReportRenderer
         facts={{
           ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
           target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-          detail: 'structure',
           plan: {
             state: 'reported',
             detail: 'structure',
+            structureReason: 'owner_unresolved',
             previewState: 'changes',
             summary: '1 update',
             entriesTotal: 1,
@@ -828,12 +843,31 @@ describe('SveltosRenderers', () => {
     expect(structureOnlyHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(structureOnlyHtml).toContain('platform/team-quotas')
 
+    const accessIncompleteHtml = renderToStaticMarkup(
+      <SveltosClusterReportRenderer
+        facts={{
+          ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          plan: {
+            state: 'reported',
+            detail: 'structure',
+            structureReason: 'access_check_incomplete',
+            previewState: 'changes',
+            summary: '1 update',
+            entriesTotal: 1,
+            entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } }],
+          },
+        }}
+      />,
+    )
+    expect(accessIncompleteHtml).toContain("Radar couldn&#x27;t complete the ClusterReports permission check, so diffs were withheld.")
+    expect(accessIncompleteHtml).not.toContain('reads from a Secret')
+
     const secretSourceHtml = renderToStaticMarkup(
       <SveltosClusterReportRenderer
         facts={{
           ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
           target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-          detail: 'full',
           plan: {
             state: 'reported',
             detail: 'full',

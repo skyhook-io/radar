@@ -42,6 +42,18 @@ function makeClusterDetail({
         profileCount: 1,
         counts: { total: 1, delivered: 1 },
         deliveryLabel: '1 delivered',
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'delivered',
+          state: 'delivered',
+          urgency: 'ok',
+          badgeLabel: 'Delivered',
+          badgeSeverity: 'success',
+          breakdown: '1/1 delivered',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 1, delivered: 1 },
+        },
       },
       profiles: [
         {
@@ -76,6 +88,18 @@ function makeClusterDetail({
         profilesPartial: denyProfiles,
         counts: { total: 2, failed: 1, blocked: 1, attention: 1 },
         deliveryLabel: denyProfiles ? '≥1 failed · ≥1 blocked' : '1 failed · 1 blocked',
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: denyProfiles ? 'Delivery unknown · ≥1 failed · ≥1 in progress' : '0/2 delivered · 1 failed · 1 in progress',
+          certainty: denyProfiles ? 'lowerBound' : 'exact',
+          coverageStatus: denyProfiles ? 'partial' : 'complete',
+          counts: { total: 2, failed: 1, progressing: 1 },
+        },
         hasDeliveryProblem: true,
         partial: denyProfiles,
       },
@@ -121,6 +145,18 @@ function makeClusterDetail({
       profileCount: 3,
       counts: { total: 3, failed: 2, conflict: 1, attention: 3 },
       deliveryLabel: '2 failed · 1 in conflict',
+      delivery: {
+        scope: 'selectedTargets',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        breakdown: '0/3 delivered · 3 failed',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 3, failed: 3 },
+      },
       hasDeliveryProblem: true,
     },
     profiles: [
@@ -902,12 +938,24 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
         profileCount: 10,
         unevaluatedProfiles: 1,
         counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 3, delivered: 4 },
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '≥4/10 delivered · ≥1 failed · ≥1 in progress · 1 waiting for rollout · 3 dry run',
+          certainty: 'lowerBound',
+          coverageStatus: 'partial',
+          counts: { total: 10, delivered: 4, failed: 1, progressing: 1, waiting: 1, dryRun: 3 },
+        },
         hasDeliveryProblem: true,
       },
     },
   })
   try {
-    await mixedPage.contains('4 of 7 delivered')
+    await mixedPage.contains('≥4/10 delivered')
     expect(mixedPage.host.textContent).toContain('3 dry run')
     const unevaluatedMatches = mixedPage.host.textContent!.match(/1 paused profile's targets not evaluated/g) ?? []
     expect(unevaluatedMatches).toHaveLength(1)

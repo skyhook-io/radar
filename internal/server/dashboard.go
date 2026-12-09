@@ -1503,7 +1503,7 @@ func (s *Server) collectNamespacedCRDCounts(r *http.Request, allowed []string) [
 		}
 		scope := allowed
 		if k8s.RequiresExactNamespaceAccess(gvr) {
-			readable, all, complete := trivyAccess.scope(gvr, allowed)
+			readable, _, all, complete := trivyAccess.scope(gvr, allowed)
 			if !complete || (!all && len(readable) == 0) {
 				continue
 			}

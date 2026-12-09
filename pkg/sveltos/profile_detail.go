@@ -179,7 +179,14 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	}
 	profileReadsSecret := ProfileReadsSecret(in.Profile)
 	profileResolved := isProfileObject(in.Profile)
-	planOptionsFor := func(ns string, summary *unstructured.Unstructured) ReadPlanOptions {
+	planOptionsFor := func(ns string, report, summary *unstructured.Unstructured) ReadPlanOptions {
+		if in.PlanOptionsForReport != nil && report != nil {
+			opts := in.PlanOptionsForReport(report)
+			if opts.Redact == nil {
+				opts.Redact = planRedact
+			}
+			return opts
+		}
 		if in.ReportsFullRead.coversNamespace(ns) {
 			return ReadPlanOptions{
 				Detail: PlanDetailFull,
@@ -187,15 +194,26 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 		}
 		if in.ReportsExactChecked != nil && !in.ReportsExactChecked(ns) {
-			return ReadPlanOptions{Detail: PlanDetailStructure}
+			return ReadPlanOptions{Detail: PlanDetailStructure, StructureReason: PlanStructureAccessCheckIncomplete}
 		}
 		if !profileResolved {
-			return ReadPlanOptions{Detail: PlanDetailStructure, OwnerUnresolved: true}
+			return ReadPlanOptions{Detail: PlanDetailStructure, StructureReason: PlanStructureOwnerUnresolved}
+		}
+		if profileReadsSecret || ProfileReadsSecret(summary) {
+			return ReadPlanOptions{
+				Detail:               PlanDetailFull,
+				WithholdSecretSource: true,
+				Redact:               planRedact,
+			}
+		}
+		// Without conclusive summary coverage in ns, an older ClusterSummary
+		// may still carry a Secret-reading spec; fail closed to structure-only.
+		if !in.SummariesRead.coversNamespace(ns) {
+			return ReadPlanOptions{Detail: PlanDetailStructure, StructureReason: PlanStructureOwnerUnresolved}
 		}
 		return ReadPlanOptions{
-			Detail:               PlanDetailFull,
-			WithholdSecretSource: profileReadsSecret || ProfileReadsSecret(summary),
-			Redact:               planRedact,
+			Detail: PlanDetailFull,
+			Redact: planRedact,
 		}
 	}
 	remainingDiffBudget := MaxPlanTotalDiffBytes
@@ -223,7 +241,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			ref := d.Targets[i].Detail.Ref
 			if dryRun {
 				if rep := targetReport(key, ref, d.Targets[i].Summary); rep != nil {
-					plan := ReadPlanWithOptions(in.Profile, rep, &ref, d.Targets[i].Summary, planOptionsFor(rep.GetNamespace(), d.Targets[i].Summary))
+					plan := ReadPlanWithOptions(in.Profile, rep, &ref, d.Targets[i].Summary, planOptionsFor(rep.GetNamespace(), rep, d.Targets[i].Summary))
 					var trunc bool
 					plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
 					if trunc {
@@ -231,7 +249,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					}
 					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
 				} else if in.ReportsRead.coversNamespace(ref.Namespace) {
-					plan := ReadPlanWithOptions(in.Profile, nil, &ref, d.Targets[i].Summary, planOptionsFor(ref.Namespace, d.Targets[i].Summary))
+					plan := ReadPlanWithOptions(in.Profile, nil, &ref, d.Targets[i].Summary, planOptionsFor(ref.Namespace, nil, d.Targets[i].Summary))
 					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
 				} else {
 					d.Targets[i].Detail.Plan = &PlanEvidence{
@@ -278,12 +296,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			if rep := targetReport(key, ref, td.Summary); rep != nil {
 				planItems = append(planItems, TargetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), td.Summary)),
+					Plan:   ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary)),
 				})
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
 				planItems = append(planItems, TargetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, td.Summary)),
+					Plan:   ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary)),
 				})
 			} else {
 				planUnavailableCount++

@@ -1541,12 +1541,13 @@ func TestMCPSveltosUnifiedClusterReportPolicy_ExactOnlyCaller(t *testing.T) {
 		return string(b)
 	}
 
-	// Caller has exact clusterreports access in fleet, and NO clustersummaries access anywhere.
+	// Caller can see namespace fleet (Radar namespace-visibility prerequisite) and holds
+	// exact clusterreports access without clustersummaries access (Tier 1).
 	ctx := withRestrictedUser(t, "mcp-reports-only", []string{"fleet"})
 	perms := getPermCache().Get("mcp-reports-only", nil)
 	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
 	for _, ns := range []string{"", "fleet"} {
-		for _, verb := range []string{"get", "list", "watch"} {
+		for _, verb := range []string{"get", "list"} {
 			perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, false)
 			perms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, ns == "fleet")
 		}
@@ -1576,7 +1577,9 @@ func TestMCPSveltosUnifiedClusterReportPolicy_ExactOnlyCaller(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCP list_resources clusterreports: %v", err)
 	}
-	if listBody := callText(t, listRes); !strings.Contains(listBody, "guardrails-next--sveltos--prod-eks") {
+	listBody := callText(t, listRes)
+	if !strings.Contains(listBody, "guardrails-next--sveltos--prod-eks") ||
+		strings.Contains(listBody, "raw-secret-token") {
 		t.Fatalf("MCP list_resources clusterreports = %s", listBody)
 	}
 
@@ -1588,7 +1591,41 @@ func TestMCPSveltosUnifiedClusterReportPolicy_ExactOnlyCaller(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCP search clusterreports: %v", err)
 	}
-	if searchBody := callText(t, searchRes); !strings.Contains(searchBody, "guardrails-next--sveltos--prod-eks") {
+	searchBody := callText(t, searchRes)
+	if !strings.Contains(searchBody, "guardrails-next--sveltos--prod-eks") ||
+		!strings.Contains(searchBody, "owned by baseline-guardrails") ||
+		strings.Contains(searchBody, "raw-secret-token") {
 		t.Fatalf("MCP search clusterreports = %s", searchBody)
+	}
+
+	// Caller who can see fleet but holds neither clusterreports nor clustersummaries is denied (Tier 4).
+	deniedCtx := withRestrictedUser(t, "mcp-reports-denied", []string{"fleet"})
+	deniedPerms := getPermCache().Get("mcp-reports-denied", nil)
+	for _, ns := range []string{"", "fleet"} {
+		for _, verb := range []string{"get", "list"} {
+			deniedPerms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, false)
+			deniedPerms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, false)
+		}
+	}
+	deniedGet, _, err := handleGetResource(deniedCtx, nil, getResourceInput{
+		Kind:      "ClusterReport",
+		Group:     sveltos.ConfigGroup,
+		Namespace: "fleet",
+		Name:      "guardrails-next--sveltos--prod-eks",
+		Context:   "none",
+	})
+	if err == nil && (deniedGet == nil || !deniedGet.IsError) {
+		t.Fatalf("denied caller MCP get_resource succeeded unexpectedly: %s", callText(t, deniedGet))
+	}
+	deniedSearch, _, err := handleSearch(deniedCtx, nil, searchInput{
+		Query:   "kind:ClusterReport guardrails-next",
+		Include: "raw",
+		Context: "none",
+	})
+	if err != nil {
+		t.Fatalf("denied caller MCP search error: %v", err)
+	}
+	if strings.Contains(callText(t, deniedSearch), "guardrails-next--sveltos--prod-eks") {
+		t.Fatalf("denied caller MCP search leaked report: %s", callText(t, deniedSearch))
 	}
 }

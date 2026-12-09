@@ -1671,3 +1671,104 @@ func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
 		t.Fatalf("absent SummaryDrawerFacts = %+v, want empty StopMatchingBehavior", absentFacts)
 	}
 }
+
+func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testing.T) {
+	var scClusters []*unstructured.Unstructured
+	dests := make(map[TargetKey]DestinationIdentity)
+	for i := range 6 {
+		name := fmt.Sprintf("spoke-%02d", i)
+		scClusters = append(scClusters, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"namespace": "fleet", "name": name},
+			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy", "version": "v1.31.0"},
+		}})
+		dests[TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: name}] = DestinationIdentity{
+			Server:         fmt.Sprintf("https://%s.%s.example.com:6443", name, strings.Repeat("k8s-endpoint-segment-", 12)),
+			IdentitySource: "kubeconfigSecret",
+			CAFingerprints: []string{"sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64)},
+		}
+	}
+	capiProf := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "capi-apps", "uid": "uid-capi-apps"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": CAPIGroup + "/v1beta2", "kind": "Cluster", "namespace": "fleet", "name": "capi-01"},
+				map[string]any{"apiVersion": CAPIGroup + "/v1beta2", "kind": "Cluster", "namespace": "fleet", "name": "capi-02"},
+			},
+		},
+	}}
+
+	baseInput := OverviewInput{
+		Context:              "eks-mgmt",
+		Installed:            true,
+		ClusterProfiles:      []*unstructured.Unstructured{capiProf},
+		SveltosClusters:      scClusters,
+		ClusterProfilesRead:  ScopeRead{Complete: true, ClusterComplete: true},
+		SummariesRead:        ScopeRead{Complete: true},
+		SveltosClustersRead:  ScopeRead{Complete: true},
+		IncludeProfiles:      true,
+		IncludeRegistrations: true,
+		ByteBudget:           DefaultByteBudget,
+	}
+	unconstrained, err := BuildOverview(baseInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unconstrainedWire, err := json.Marshal(unconstrained)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pick a tight byte budget whose base share fits all 8 registrations
+	// (6 SveltosCluster + 2 CAPI) without destinations, while leaving
+	// insufficient remaining wire headroom for all 6 verbose destination identities.
+	tightBudget := (len(unconstrainedWire)*4)/3 + 1200
+
+	baseInput.ByteBudget = tightBudget
+	baseOv, err := BuildOverview(baseInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	destInput := baseInput
+	destInput.IncludeDestinations = true
+	destInput.Destinations = dests
+	destOv, err := BuildOverview(destInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	destWire, err := json.Marshal(destOv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(destWire) > tightBudget {
+		t.Fatalf("wire size with destinations = %d, exceeds budget %d", len(destWire), tightBudget)
+	}
+
+	// Base registration IDs, totals, truncation, and profile rows must remain identical.
+	if len(baseOv.Registrations) != 8 || len(destOv.Registrations) != len(baseOv.Registrations) {
+		t.Fatalf("registrations displaced by destinations: base=%d dest=%d", len(baseOv.Registrations), len(destOv.Registrations))
+	}
+	for i := range baseOv.Registrations {
+		if baseOv.Registrations[i].Ref != destOv.Registrations[i].Ref {
+			t.Fatalf("registration[%d] ref changed: base=%+v dest=%+v", i, baseOv.Registrations[i].Ref, destOv.Registrations[i].Ref)
+		}
+		bDel, _ := json.Marshal(baseOv.Registrations[i].Delivery)
+		dDel, _ := json.Marshal(destOv.Registrations[i].Delivery)
+		if string(bDel) != string(dDel) {
+			t.Fatalf("registration[%d] delivery changed: base=%s dest=%s", i, bDel, dDel)
+		}
+	}
+	if baseOv.Truncated != destOv.Truncated {
+		t.Fatalf("base truncated=%v changed to %v with destinations", baseOv.Truncated, destOv.Truncated)
+	}
+	destCov := destOv.Coverage["destinations"]
+	if destCov == nil || destCov.Status != resourceapi.CoveragePartial || len(destCov.Gaps) == 0 || destCov.Gaps[0].Code != readreason.ListTooLarge {
+		t.Fatalf("expected partial list_too_large destinations coverage when destinations omitted for wire headroom, got %+v", destCov)
+	}
+}

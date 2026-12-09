@@ -277,7 +277,7 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Applied object list was shortened to fit the response size limit.')
   })
 
-  it('shows stale-plan note once per target and group, plus structure-only wording and omitted groups', () => {
+  it('shows honest previous-spec freshness note once per target and group, distinct structure-only reasons, and omitted groups', () => {
     const targetHtml = renderToStaticMarkup(
       <SveltosTargetEvidence
         target={spoke('spoke-a')}
@@ -285,9 +285,10 @@ describe('SveltosTargetEvidence', () => {
         plan={{
           state: 'reported',
           detail: 'structure',
+          structureReason: 'owner_unresolved',
           previewState: 'changes',
           summary: '1 update',
-          freshness: { status: 'mayPredateChange', basis: 'summary_reconcile_heuristic' },
+          freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
           entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }],
           entriesTotal: 1,
         }}
@@ -295,17 +296,38 @@ describe('SveltosTargetEvidence', () => {
     )
     expect(targetHtml).toContain('Dry-run plan: 1 update')
     expect(targetHtml).toContain("Structure only: Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
-    expect(targetHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
+    expect(targetHtml.match(/ClusterSummary still has the previous profile spec; this report may reflect it\./g)).toHaveLength(1)
+
+    const tier3TargetHtml = renderToStaticMarkup(
+      <SveltosTargetEvidence
+        target={spoke('spoke-a')}
+        dryRun
+        plan={{
+          state: 'reported',
+          detail: 'structure',
+          structureReason: 'access_check_incomplete',
+          previewState: 'other',
+          summary: '1 unrecognized action · plan may be partial',
+          actionCounts: { other: 1 },
+          entries: [{ source: 'resources', action: 'FutureAction', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }],
+          entriesTotal: 1,
+        }}
+      />,
+    )
+    expect(tier3TargetHtml).toContain("Structure only: Radar couldn&#x27;t complete the ClusterReports permission check, so diffs were withheld.")
+    expect(tier3TargetHtml).not.toContain('verify whether this profile reads from a Secret')
+    expect(tier3TargetHtml).toContain('Plan may be partial: Sveltos reported an unrecognized action.')
 
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
           state: 'reported',
           detail: 'structure',
+          structureReason: 'owner_unresolved',
           previewState: 'changes',
           hash: 'sha256:h-struct',
           summary: '1 update',
-          freshness: { status: 'mayPredateChange', basis: 'summary_reconcile_heuristic' },
+          freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
           entries: [],
           entriesTotal: 1,
           targets: [],
@@ -316,12 +338,12 @@ describe('SveltosTargetEvidence', () => {
       />,
     )
     expect(overviewHtml).toContain('1 update reported on 5 clusters')
-    expect(overviewHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
+    expect(overviewHtml.match(/ClusterSummary still has the previous profile spec; this report may reflect it\./g)).toHaveLength(1)
     expect(overviewHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(overviewHtml).toContain('3 additional plan groups omitted to fit the response size limit.')
   })
 
-  it('renders secret_source_profile withheld entries on diffs and error messages without a Structure only badge', () => {
+  it('renders secret_source_profile withheld entries using typed withheldContent without a Structure only badge', () => {
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
@@ -332,8 +354,8 @@ describe('SveltosTargetEvidence', () => {
           summary: '1 update · 1 error',
           withheldReasons: ['secret_source_profile'],
           entries: [
-            { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile' },
-            { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile' },
+            { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile', withheldContent: 'diff' },
+            { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile', withheldContent: 'message' },
           ],
           entriesTotal: 2,
           targets: [spoke('spoke-a'), spoke('spoke-b')],

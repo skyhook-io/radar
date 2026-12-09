@@ -2173,7 +2173,7 @@ func (s *Server) projectSveltosReportWithFacts(r *http.Request, u *unstructured.
 	if !decision.Allowed() || projected == nil {
 		return projected, nil
 	}
-	return projected, sveltos.DescribeReport(projected, planOpts)
+	return projected, sveltos.DescribeReport(u, planOpts)
 }
 
 func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
@@ -2681,10 +2681,6 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if list.narrowed {
 			target = target.narrowedByCollection(list.collected, list.uncovered)
 		}
-		coverage := target.coverage(list.read, list.gaps)
-		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
-			return
-		}
 		var rows []*unstructured.Unstructured
 		if authz.reportAccess != nil {
 			proj := s.newSveltosReportProjector(r, "list", authz.reportBudget)
@@ -2695,10 +2691,13 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 					Code:       readreason.UserPermissionCheckFailed,
 					Namespaces: resourceapi.UnknownNames(),
 				})
-				coverage = target.coverage(list.read, list.gaps)
 			}
 		} else {
 			rows = s.projectSveltosReportList(r, list.rows)
+		}
+		coverage := target.coverage(list.read, list.gaps)
+		if !s.checkResourceListSize(w, len(rows), limit, target, list.gaps) {
+			return
 		}
 		var result any = rows
 		if includeSummary {
@@ -6022,17 +6021,84 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 	if user == nil || s.permCache == nil {
 		return func(_, _, _, _ string) bool { return true }
 	}
+	var reportBudgetMu sync.Mutex
+	var reportBudgetWindow time.Time
+	var reportBudget *readscope.StagedBudget
+	consumeReportBudget := func() bool {
+		reportBudgetMu.Lock()
+		defer reportBudgetMu.Unlock()
+		now := time.Now()
+		if reportBudget == nil || now.Sub(reportBudgetWindow) >= sseChangeAuthTTL {
+			reportBudgetWindow = now
+			reportBudget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		}
+		return reportBudget.Consume(readscope.StageReportDetails)
+	}
 	base := func(group, resource, namespace, verb string) (bool, bool) {
+		if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+			// Reuse cached authoritative grants on the serving connection first
+			// so warm clients never issue fresh SARs on report frames.
+			var exactKnown, sumKnown bool
+			if adm, ok := k8s.ServingAdmission(); ok {
+				pc := k8s.PermissionCacheFor(k8s.WithConnection(ctx, adm.Connection()), s.permCache)
+				if perms := pc.Get(user.Username, user.Groups); perms != nil {
+					if all, ok := perms.CanI(verb, sveltos.ConfigGroup, "clusterreports", ""); ok && all {
+						return true, true
+					}
+					if v, ok := perms.CanI(verb, sveltos.ConfigGroup, "clusterreports", namespace); ok {
+						if v {
+							return true, true
+						}
+						exactKnown = true
+					}
+					if all, ok := perms.CanI(verb, sveltos.ConfigGroup, "clustersummaries", ""); ok && all {
+						return true, true
+					}
+					if v, ok := perms.CanI(verb, sveltos.ConfigGroup, "clustersummaries", namespace); ok {
+						if v {
+							return true, true
+						}
+						sumKnown = true
+					}
+				}
+			}
+			if exactKnown && sumKnown {
+				return false, true
+			}
+			// Run remaining cold checks concurrently with independent deadlines
+			// under a per-connection windowed SAR budget so a slow clusterreports
+			// SAR cannot prevent a valid clustersummaries grant from completing.
+			var exactAllowed, exactChecked bool
+			var sumAllowed, sumChecked bool
+			if exactKnown {
+				exactChecked = true
+			}
+			if sumKnown {
+				sumChecked = true
+			}
+			var wg sync.WaitGroup
+			if !exactKnown && consumeReportBudget() {
+				wg.Go(func() {
+					c, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
+					defer cancel()
+					exactAllowed, exactChecked = s.canReadUserSAR(c, user, sveltos.ConfigGroup, "clusterreports", namespace, verb)
+				})
+			}
+			if !sumKnown && consumeReportBudget() {
+				wg.Go(func() {
+					c, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
+					defer cancel()
+					sumAllowed, sumChecked = s.canReadUserSAR(c, user, sveltos.ConfigGroup, "clustersummaries", namespace, verb)
+				})
+			}
+			wg.Wait()
+			if exactAllowed || sumAllowed {
+				return true, true
+			}
+			return false, exactChecked && sumChecked
+		}
 		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
 		defer cancel()
-		if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
-			decision := k8s.EvaluateClusterReportAccess(sarCtx, k8s.ReportAccessChecker{
-				Check: func(c context.Context, g, res, ns, v string) (bool, bool) {
-					return s.canReadUserSAR(c, user, g, res, ns, v)
-				},
-			}, namespace, verb)
-			return decision.Allowed(), decision.Checked
-		}
 		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
 	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)

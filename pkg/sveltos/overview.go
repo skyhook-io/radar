@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/version"
@@ -343,7 +344,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		}
 	}
 
-	packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.ByteBudget)
+	packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget)
 	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
 
 	wire, err := json.Marshal(out)
@@ -568,9 +569,31 @@ func packOverview(
 	out *Overview,
 	allProfiles []ProfileOverview,
 	allRegs []RegistrationOverview,
-	includeProfiles, includeRegs bool,
+	includeProfiles, includeRegs, includeDestinations bool,
 	budget int,
 ) {
+	// Exclude destination payloads and coverage["destinations"] while sizing
+	// base profiles and registrations so include=destinations never displaces
+	// a base registration row under the shared byte cap.
+	var destCov *resourceapi.Coverage
+	if out.Coverage != nil {
+		if cov, ok := out.Coverage["destinations"]; ok {
+			destCov = cov
+			delete(out.Coverage, "destinations")
+		}
+	}
+	baseRegs := allRegs
+	var regDests []*DestinationIdentity
+	if includeRegs && len(allRegs) > 0 {
+		baseRegs = make([]RegistrationOverview, len(allRegs))
+		regDests = make([]*DestinationIdentity, len(allRegs))
+		for i, r := range allRegs {
+			regDests[i] = r.Destination
+			r.Destination = nil
+			baseRegs[i] = r
+		}
+	}
+
 	probe := *out
 	probe.Truncated = true
 	probe.RegistrationsTruncated = true
@@ -582,7 +605,16 @@ func packOverview(
 		probe.Registrations = []RegistrationOverview{}
 	}
 	base, _ := json.Marshal(probe)
-	remaining := max(0, budget-len(base)-1)
+
+	// Reserve a fixed share for destinations whenever registrations are included
+	// so base packing gets the exact same allowance whether or not
+	// include=destinations was requested.
+	destReserve := 0
+	if includeRegs {
+		destReserve = min(budget/4, 256<<10)
+	}
+	baseBudget := max(0, budget-destReserve)
+	remaining := max(0, baseBudget-len(base)-1)
 
 	var profLens, regLens []int
 	var profNeed, regNeed int
@@ -590,7 +622,7 @@ func packOverview(
 		profLens, profNeed = measureOverviewItems(allProfiles, remaining)
 	}
 	if includeRegs {
-		regLens, regNeed = measureOverviewItems(allRegs, remaining)
+		regLens, regNeed = measureOverviewItems(baseRegs, remaining)
 	}
 
 	var profBudget, regBudget int
@@ -640,10 +672,12 @@ func packOverview(
 	}
 
 	var packedRegs []RegistrationOverview
+	var packedRegIdx []int
 	if includeRegs {
 		packedRegs = []RegistrationOverview{}
+		packedRegIdx = make([]int, 0, len(baseRegs))
 		used := 0
-		for i, reg := range allRegs {
+		for i, reg := range baseRegs {
 			var itemLen int
 			if i < len(regLens) {
 				itemLen = regLens[i]
@@ -668,9 +702,10 @@ func packOverview(
 				continue
 			}
 			packedRegs = append(packedRegs, reg)
+			packedRegIdx = append(packedRegIdx, i)
 			used += delta
 		}
-		if len(packedRegs) < len(allRegs) {
+		if len(packedRegs) < len(baseRegs) {
 			out.RegistrationsTruncated = true
 			out.Truncated = true
 			out.Partial = true
@@ -679,6 +714,62 @@ func packOverview(
 
 	out.Profiles = packedProfiles
 	out.Registrations = packedRegs
+
+	if destCov != nil {
+		if out.Coverage == nil {
+			out.Coverage = map[string]*resourceapi.Coverage{}
+		}
+		out.Coverage["destinations"] = destCov
+	}
+
+	if includeDestinations && len(packedRegs) > 0 {
+		// Attach destinations only within remaining wire headroom without
+		// dropping any already-packed registration.
+		baseWire, err := json.Marshal(out)
+		if err == nil {
+			// Reserve bytes for a potential list_too_large destination gap.
+			const gapReserve = 128
+			headroom := budget - len(baseWire) - 1
+			destOmitted := false
+			for i, origIdx := range packedRegIdx {
+				dest := regDests[origIdx]
+				if dest == nil {
+					continue
+				}
+				b, err := json.Marshal(dest)
+				if err != nil {
+					continue
+				}
+				// ,"destination":<bytes>
+				delta := len(`,"destination":`) + len(b)
+				if headroom-delta < gapReserve {
+					destOmitted = true
+					continue
+				}
+				packedRegs[i].Destination = dest
+				headroom -= delta
+			}
+			if destOmitted {
+				if out.Coverage == nil {
+					out.Coverage = map[string]*resourceapi.Coverage{}
+				}
+				cov := out.Coverage["destinations"]
+				if cov == nil {
+					cov = &resourceapi.Coverage{
+						Status: resourceapi.CoveragePartial,
+						Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+					}
+					out.Coverage["destinations"] = cov
+				}
+				cov.Status = resourceapi.CoveragePartial
+				cov.Gaps = append(cov.Gaps, resourceapi.Gap{
+					Code:       readreason.ListTooLarge,
+					Namespaces: resourceapi.UnknownNames(),
+				})
+				out.Partial = true
+			}
+		}
+	}
 }
 
 func measureOverviewItems[T any](items []T, capBytes int) (itemLens []int, total int) {

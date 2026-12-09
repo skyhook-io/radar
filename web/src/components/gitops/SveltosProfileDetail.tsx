@@ -203,19 +203,14 @@ function ProfileGlanceStrip({
   stateFilter: SveltosTargetState | undefined
   onSelectStateFilter: (next: SveltosTargetState | undefined) => void
 }) {
+  const { delivery } = detail
   const isDryRun = detail.syncMode === 'DryRun'
-  const stateCounts = detail.stateCounts ?? { total: detail.delivery.counts.total }
-  const delivered = stateCounts.delivered ?? detail.delivery.counts.delivered ?? 0
-  const total = stateCounts.total
-  const unknownCount = stateCounts.unknown ?? detail.delivery.counts.unread ?? 0
-  const summariesPartial = Boolean(detail.coverage?.clustersummaries && detail.coverage.clustersummaries.status !== 'complete')
-  const hasUnreadTargets = unknownCount > 0 || summariesPartial
-  const deliveryUnknown =
-    !detail.targetsNotEvaluated &&
-    !isDryRun &&
-    total > 0 &&
-    ((hasUnreadTargets && delivered === 0) || unknownCount === total)
-  const boundCount = (n: number) => (hasUnreadTargets && n < total ? `≥${n}` : String(n))
+  const stateCounts = detail.stateCounts ?? { total: delivery.counts.total }
+  const total = delivery.counts.total
+  const unreadCount = delivery.counts.unread ?? 0
+  const isPartial = delivery.coverageStatus === 'partial'
+  const isLowerBound = delivery.certainty === 'lowerBound'
+  const boundCount = (n: number) => (isLowerBound && n < total ? `≥${n}` : String(n))
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =
@@ -240,15 +235,7 @@ function ProfileGlanceStrip({
     detail.dependsOn?.length ? pluralize(detail.dependsOn.length, 'dependency', 'dependencies') : undefined,
   ].filter(Boolean).join(' · ')
 
-  const deliveryHeadline = detail.targetsNotEvaluated
-    ? 'Paused · targets not evaluated'
-    : isDryRun
-      ? `${pluralize(total, 'target')} · nothing applied`
-      : total === 0
-        ? 'No matching targets'
-        : deliveryUnknown
-          ? 'Delivery unknown'
-          : `${boundCount(delivered)}/${total} delivered`
+  const deliveryHeadline = delivery.breakdown || delivery.badgeLabel
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -258,14 +245,17 @@ function ProfileGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
+          {delivery.badgeLabel && delivery.badgeLabel !== deliveryHeadline && (
+            <Badge severity={delivery.badgeSeverity} size="sm">{delivery.badgeLabel}</Badge>
+          )}
         </div>
         <div className="mt-1.5 truncate text-sm font-semibold text-theme-text-primary" title={deliveryHeadline}>
           {deliveryHeadline}
         </div>
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
           {detail.targetsNotEvaluated
-              ? 'Targets not evaluated while paused'
-              : pluralize(total, 'matching cluster')}
+            ? 'Targets not evaluated while paused'
+            : pluralize(total, 'matching cluster')}
         </div>
       </div>
 
@@ -293,7 +283,7 @@ function ProfileGlanceStrip({
         ) : attentionCounts.length > 0 ? (
           <>
             <div className={clsx('mt-1.5 text-sm font-semibold', attentionToneClass)}>
-              {hasUnreadTargets && attentionTotal < total ? '≥' : ''}{pluralize(attentionTotal, 'cluster')}
+              {isLowerBound && attentionTotal < total ? '≥' : ''}{pluralize(attentionTotal, 'cluster')}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {attentionCounts.map(({ state, count }) => {
@@ -318,20 +308,20 @@ function ProfileGlanceStrip({
                 )
               })}
             </div>
-            {unknownCount > 0 && (
+            {unreadCount > 0 && (
               <div className="mt-1 text-[11px] text-theme-text-tertiary">
-                {pluralize(unknownCount, 'target')} unreadable
+                {pluralize(unreadCount, 'target')} unreadable
               </div>
             )}
           </>
-        ) : hasUnreadTargets ? (
+        ) : isPartial ? (
           <>
             <div className={clsx('mt-1.5 text-sm font-semibold', SEVERITY_TEXT.neutral)}>
-              {unknownCount > 0 && unknownCount === total ? 'Unknown' : 'None in readable scope'}
+              {delivery.certainty === 'unknown' ? 'Unknown' : 'None in readable scope'}
             </div>
             <div className="mt-1 text-[11px] text-theme-text-tertiary">
-              {unknownCount > 0
-                ? `${pluralize(unknownCount, 'target')} could not be read`
+              {unreadCount > 0
+                ? `${pluralize(unreadCount, 'target')} could not be read`
                 : 'Some ClusterSummaries could not be read'}
             </div>
           </>

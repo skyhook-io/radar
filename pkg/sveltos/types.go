@@ -785,7 +785,11 @@ type ProfileDetailInput struct {
 	// ReportsExactChecked, when non-nil, reports whether the exact
 	// clusterreports check completed for namespace ns. Unchecked namespaces
 	// covered by ReportsRead fail closed to PlanDetailStructure.
-	ReportsExactChecked      func(ns string) bool
+	ReportsExactChecked func(ns string) bool
+	// PlanOptionsForReport, when non-nil, supplies the shared report
+	// projection's ReadPlanOptions for each ClusterReport so derived plans and
+	// raw REST/MCP report projection always make the same D1 owner decision.
+	PlanOptionsForReport     func(report *unstructured.Unstructured) ReadPlanOptions
 	ExplainTargets           []TargetKey
 	IncludeExplainCandidates bool
 	ExplainCandidatesOnly    bool
@@ -1109,13 +1113,14 @@ const (
 )
 
 // PlanPreviewState classifies a reported dry-run plan by worst action
-// precedence (error > wouldConflict > changes > clean).
+// precedence (error > wouldConflict > changes > other > clean).
 type PlanPreviewState string
 
 const (
 	PlanPreviewError         PlanPreviewState = "error"
 	PlanPreviewWouldConflict PlanPreviewState = "wouldConflict"
 	PlanPreviewChanges       PlanPreviewState = "changes"
+	PlanPreviewOther         PlanPreviewState = "other"
 	PlanPreviewClean         PlanPreviewState = "clean"
 )
 
@@ -1136,17 +1141,15 @@ type PlanActionCounts struct {
 type PlanFreshnessStatus string
 
 const (
-	PlanFreshnessUnknown          PlanFreshnessStatus = "unknown"
-	PlanFreshnessPreviousSpec     PlanFreshnessStatus = "previousSpec"
-	PlanFreshnessMayPredateChange PlanFreshnessStatus = "mayPredateChange"
+	PlanFreshnessUnknown      PlanFreshnessStatus = "unknown"
+	PlanFreshnessPreviousSpec PlanFreshnessStatus = "previousSpec"
 )
 
 // PlanFreshnessBasis records the evidence source for a non-unknown freshness status.
 type PlanFreshnessBasis string
 
 const (
-	PlanFreshnessBasisSpecCopyDiff              PlanFreshnessBasis = "spec_copy_diff"
-	PlanFreshnessBasisSummaryReconcileHeuristic PlanFreshnessBasis = "summary_reconcile_heuristic"
+	PlanFreshnessBasisSpecCopyDiff PlanFreshnessBasis = "spec_copy_diff"
 )
 
 // PlanFreshness pairs freshness status with its evidence basis when known.
@@ -1155,25 +1158,55 @@ type PlanFreshness struct {
 	Basis  PlanFreshnessBasis  `json:"basis,omitempty"`
 }
 
+// PlanEntryCategory distinguishes Kubernetes resource entries from Helm release entries.
+type PlanEntryCategory string
+
+const (
+	PlanEntryCategoryResource    PlanEntryCategory = "resource"
+	PlanEntryCategoryHelmRelease PlanEntryCategory = "helmRelease"
+)
+
+// PlanWithheldContent records whether a withheld entry's original content was a
+// unified diff or a non-diff status/error message.
+type PlanWithheldContent string
+
+const (
+	WithheldContentDiff    PlanWithheldContent = "diff"
+	WithheldContentMessage PlanWithheldContent = "message"
+)
+
+// PlanStructureReason states why a plan was downgraded to structure-only detail.
+type PlanStructureReason string
+
+const (
+	PlanStructureOwnerUnresolved       PlanStructureReason = "owner_unresolved"
+	PlanStructureAccessCheckIncomplete PlanStructureReason = "access_check_incomplete"
+)
+
 // PlanEntryRef identifies the Kubernetes object or Helm release named by a PlanEntry.
 // Group is always serialized explicitly ("" means the core API group).
 type PlanEntryRef struct {
-	Group     string `json:"group"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
+	Group            string `json:"group"`
+	Kind             string `json:"kind"`
+	Namespace        string `json:"namespace,omitempty"`
+	Name             string `json:"name"`
+	ChartName        string `json:"chartName,omitempty"`
+	ReleaseName      string `json:"releaseName,omitempty"`
+	ReleaseNamespace string `json:"releaseNamespace,omitempty"`
 }
 
 // PlanEntry describes one previewed resource or Helm release action from a ClusterReport.
 type PlanEntry struct {
-	Source         string             `json:"source"`
-	Action         string             `json:"action"`
-	Ref            PlanEntryRef       `json:"ref"`
-	Version        string             `json:"version,omitempty"`
-	Diff           string             `json:"diff,omitempty"`
-	DiffTruncated  bool               `json:"diffTruncated,omitempty"`
-	Note           string             `json:"note,omitempty"`
-	WithheldReason PlanWithheldReason `json:"withheldReason,omitempty"`
+	Source          string              `json:"source"`
+	Category        PlanEntryCategory   `json:"category,omitempty"`
+	Action          string              `json:"action"`
+	Ref             PlanEntryRef        `json:"ref"`
+	Version         string              `json:"version,omitempty"`
+	Diff            string              `json:"diff,omitempty"`
+	DiffTruncated   bool                `json:"diffTruncated,omitempty"`
+	Note            string              `json:"note,omitempty"`
+	WithheldReason  PlanWithheldReason  `json:"withheldReason,omitempty"`
+	WithheldContent PlanWithheldContent `json:"withheldContent,omitempty"`
 }
 
 // PlanDetailLevel states how much of a dry-run ClusterReport the caller was
@@ -1195,6 +1228,7 @@ const (
 type Plan struct {
 	State                   PlanState            `json:"state"`
 	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
+	StructureReason         PlanStructureReason  `json:"structureReason,omitempty"`
 	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
 	Hash                    string               `json:"hash,omitempty"`
 	Summary                 string               `json:"summary,omitempty"`
@@ -1248,23 +1282,33 @@ type FeatureDrift struct {
 	OtherLabel   string             `json:"otherLabel,omitempty"`
 }
 
+// DrawerDetailTarget carries structured GitOps detail navigation intent so each
+// host (standalone Radar or embedded Hub) resolves its own route shape.
+type DrawerDetailTarget struct {
+	Group     string      `json:"group,omitempty"`
+	Kind      string      `json:"kind"`
+	Namespace string      `json:"namespace,omitempty"`
+	Name      string      `json:"name"`
+	Target    *ClusterRef `json:"target,omitempty"`
+}
+
 // ProfileDrawerFacts holds single-object facts for ClusterProfile and Profile drawers.
 type ProfileDrawerFacts struct {
-	MatchingCount          int           `json:"matchingCount"`
-	TargetsNotEvaluated    bool          `json:"targetsNotEvaluated,omitempty"`
-	SyncMode               string        `json:"syncMode"`
-	ModeNote               string        `json:"modeNote,omitempty"`
-	SourceSummary          SourceSummary `json:"sourceSummary"`
-	Paused                 bool          `json:"paused"`
-	PauseAnnotationPresent bool          `json:"pauseAnnotationPresent"`
-	PauseState             PauseState    `json:"pauseState"`
-	ReconciliationLabel    string        `json:"reconciliationLabel,omitempty"`
-	SpecSummary            SpecSummary   `json:"specSummary"`
-	MaxUpdate              string        `json:"maxUpdate,omitempty"`
-	Tier                   *int64        `json:"tier,omitempty"`
-	DependsOn              []string      `json:"dependsOn,omitempty"`
-	DetailHref             string        `json:"detailHref,omitempty"`
-	DetailLabel            string        `json:"detailLabel,omitempty"`
+	MatchingCount          int                 `json:"matchingCount"`
+	TargetsNotEvaluated    bool                `json:"targetsNotEvaluated,omitempty"`
+	SyncMode               string              `json:"syncMode"`
+	ModeNote               string              `json:"modeNote,omitempty"`
+	SourceSummary          SourceSummary       `json:"sourceSummary"`
+	Paused                 bool                `json:"paused"`
+	PauseAnnotationPresent bool                `json:"pauseAnnotationPresent"`
+	PauseState             PauseState          `json:"pauseState"`
+	ReconciliationLabel    string              `json:"reconciliationLabel,omitempty"`
+	SpecSummary            SpecSummary         `json:"specSummary"`
+	MaxUpdate              string              `json:"maxUpdate,omitempty"`
+	Tier                   *int64              `json:"tier,omitempty"`
+	DependsOn              []string            `json:"dependsOn,omitempty"`
+	DetailTarget           *DrawerDetailTarget `json:"detailTarget,omitempty"`
+	DetailLabel            string              `json:"detailLabel,omitempty"`
 }
 
 // SummaryDrawerFacts holds single-object facts for ClusterSummary drawers.
@@ -1284,47 +1328,46 @@ type SummaryDrawerFacts struct {
 	Dependencies             string              `json:"dependencies,omitempty"`
 	Features                 []FeatureDetail     `json:"features"`
 	HelmReleases             []HelmReleaseDetail `json:"helmReleases,omitempty"`
-	DetailHref               string              `json:"detailHref,omitempty"`
+	DetailTarget             *DrawerDetailTarget `json:"detailTarget,omitempty"`
 	DetailLabel              string              `json:"detailLabel,omitempty"`
 }
 
 // ClusterDrawerFacts holds single-object facts for SveltosCluster drawers.
 type ClusterDrawerFacts struct {
-	Ready               *bool  `json:"ready,omitempty"`
-	Disconnected        bool   `json:"disconnected"`
-	ConnectionStatus    string `json:"connectionStatus,omitempty"`
-	FailureMessage      string `json:"failureMessage,omitempty"`
-	KubernetesVersion   string `json:"kubernetesVersion,omitempty"`
-	Paused              bool   `json:"paused"`
-	PullMode            bool   `json:"pullMode"`
-	HasWorkloadIdentity bool   `json:"hasWorkloadIdentity,omitempty"`
-	AgentLastReportTime string `json:"agentLastReportTime,omitempty"`
-	KubeconfigSecret    string `json:"kubeconfigSecret,omitempty"`
-	DetailHref          string `json:"detailHref,omitempty"`
-	DetailLabel         string `json:"detailLabel,omitempty"`
+	Ready               *bool               `json:"ready,omitempty"`
+	Disconnected        bool                `json:"disconnected"`
+	ConnectionStatus    string              `json:"connectionStatus,omitempty"`
+	FailureMessage      string              `json:"failureMessage,omitempty"`
+	KubernetesVersion   string              `json:"kubernetesVersion,omitempty"`
+	Paused              bool                `json:"paused"`
+	PullMode            bool                `json:"pullMode"`
+	HasWorkloadIdentity bool                `json:"hasWorkloadIdentity,omitempty"`
+	AgentLastReportTime string              `json:"agentLastReportTime,omitempty"`
+	KubeconfigSecret    string              `json:"kubeconfigSecret,omitempty"`
+	DetailTarget        *DrawerDetailTarget `json:"detailTarget,omitempty"`
+	DetailLabel         string              `json:"detailLabel,omitempty"`
 }
 
 // ReportDrawerFacts carries server-derived single-object drawer facts for a ClusterReport.
 type ReportDrawerFacts struct {
-	OwnerProfile *ObjectRef      `json:"ownerProfile,omitempty"`
-	Target       *ClusterRef     `json:"target,omitempty"`
-	Detail       PlanDetailLevel `json:"detail,omitempty"`
-	Plan         *Plan           `json:"plan,omitempty"`
-	DetailHref   string          `json:"detailHref,omitempty"`
-	DetailLabel  string          `json:"detailLabel,omitempty"`
+	OwnerProfile *ObjectRef          `json:"ownerProfile,omitempty"`
+	Target       *ClusterRef         `json:"target,omitempty"`
+	Plan         *Plan               `json:"plan,omitempty"`
+	DetailTarget *DrawerDetailTarget `json:"detailTarget,omitempty"`
+	DetailLabel  string              `json:"detailLabel,omitempty"`
 }
 
 // ConfigurationDrawerFacts carries server-derived single-object drawer facts for a ClusterConfiguration.
 type ConfigurationDrawerFacts struct {
-	Target         *ClusterRef    `json:"target,omitempty"`
-	HasStatus      bool           `json:"hasStatus,omitempty"`
-	Groups         []AppliedGroup `json:"groups,omitempty"`
-	GroupsTotal    int            `json:"groupsTotal,omitempty"`
-	ResourcesTotal int            `json:"resourcesTotal,omitempty"`
-	ChartsTotal    int            `json:"chartsTotal,omitempty"`
-	Truncated      bool           `json:"truncated,omitempty"`
-	DetailHref     string         `json:"detailHref,omitempty"`
-	DetailLabel    string         `json:"detailLabel,omitempty"`
+	Target         *ClusterRef         `json:"target,omitempty"`
+	HasStatus      bool                `json:"hasStatus,omitempty"`
+	Groups         []AppliedGroup      `json:"groups,omitempty"`
+	GroupsTotal    int                 `json:"groupsTotal,omitempty"`
+	ResourcesTotal int                 `json:"resourcesTotal,omitempty"`
+	ChartsTotal    int                 `json:"chartsTotal,omitempty"`
+	Truncated      bool                `json:"truncated,omitempty"`
+	DetailTarget   *DrawerDetailTarget `json:"detailTarget,omitempty"`
+	DetailLabel    string              `json:"detailLabel,omitempty"`
 }
 
 // ResourceFacts is attached as resourceReadResponse.Sveltos for generic resource drawers.

@@ -409,15 +409,20 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 
+	// Base overview reads always receive the same 48-check allowance whether or
+	// not include=destinations is requested; destinations spend a separate
+	// bounded 16-check share so total fresh SARs never exceed MaxAccessChecks (64).
+	const (
+		sveltosOverviewBaseBudget = 48
+		sveltosDestinationsBudget = readscope.MaxAccessChecks - sveltosOverviewBaseBudget
+	)
 	readAuth := s.sveltosReadAuth(r)
+	readAuth.Budget = readscope.NewStagedBudget(sveltosOverviewBaseBudget)
 	if needCP || needP || needSum {
 		readAuth.Budget.Reserve(readscope.StagePrimaryInventory, 24)
 	}
 	if needSC {
 		readAuth.Budget.Reserve(readscope.StageRegistrations, 16)
-	}
-	if includeDestinations && !s.noSveltosDestinations {
-		readAuth.Budget.Reserve(readscope.StageDestinations, 16)
 	}
 
 	var cpRead, pRead, scRead sveltosKindRead
@@ -439,7 +444,9 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		})
 	}
 	wg.Wait()
-	readAuth.Budget.Finish(readscope.StagePrimaryInventory)
+	if !needSum {
+		readAuth.Budget.Finish(readscope.StagePrimaryInventory)
+	}
 
 	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -529,12 +536,14 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 			rolloutRegs = append(rolloutRegs, capiRead.Items...)
 		}
 	}
+	readAuth.Budget.Finish(readscope.StagePrimaryInventory)
 	readAuth.Budget.Finish(readscope.StageRegistrations)
 
 	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
 	if includeDestinations && !s.noSveltosDestinations {
-		destRead := readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterDestinations, requested)
-		readAuth.Budget.Finish(readscope.StageDestinations)
+		destAuth := readAuth
+		destAuth.Budget = readscope.NewStagedBudget(sveltosDestinationsBudget)
+		destRead := readSveltosKindWithAuth(r.Context(), destAuth, conn, started, startedDynamic, sveltosKindSveltosClusterDestinations, requested)
 		if destRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
@@ -918,6 +927,15 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 	// Enforce an exact per-kind `get` decision on the requested profile kind so
 	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
+	readAuth := s.sveltosReadAuth(r)
+	readAuth.Budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	if auth.UserFromContext(r.Context()) != nil {
+		if readAuth.CachedDecision == nil {
+			readAuth.Budget.Consume(readscope.StagePrimaryInventory)
+		} else if _, cached := readAuth.CachedDecision(sveltos.ConfigGroup, kindPlural, namespace, "get"); !cached {
+			readAuth.Budget.Consume(readscope.StagePrimaryInventory)
+		}
+	}
 	if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, kindPlural, namespace, "get"); !allowed {
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
@@ -1017,7 +1035,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 	detail, changed, err := ReadSveltosProfileDetailWithOptions(
 		r.Context(),
-		s.sveltosReadAuth(r),
+		readAuth,
 		conn,
 		started,
 		startedDynamic,
@@ -1128,6 +1146,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 	// Gate target.Namespace before reading anything so hidden or out-of-pin
 	// namespaces never disclose existence, pin membership, or secondary coverage.
 	readAuth := s.sveltosReadAuth(r)
+	readAuth.Budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	selection, selCode := readAuth.namespaceSelection(r.Context(), conn, started, []string{target.Namespace})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)
@@ -1148,6 +1167,13 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	if auth.UserFromContext(r.Context()) != nil {
+		if readAuth.CachedDecision == nil {
+			readAuth.Budget.Consume(readscope.StageRegistrations)
+		} else if _, cached := readAuth.CachedDecision(target.Group, resourceName, target.Namespace, "get"); !cached {
+			readAuth.Budget.Consume(readscope.StageRegistrations)
+		}
+	}
 	regRead, regHardErr, regChanged := s.readSveltosClusterRegistration(r, conn, started, startedDynamic, target, resourceName)
 	if regChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)

@@ -6,6 +6,7 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   formatSveltosChartVersion,
+  resolveSveltosDetailPath,
   sveltosActiveCleanupBehaviorLabel,
   sveltosClusterConnectionStatus,
   sveltosClusterKey,
@@ -14,6 +15,7 @@ import {
   sveltosSyncModeLabel,
   type SveltosClusterDrawerFacts,
   type SveltosClusterRef,
+  type SveltosDrawerDetailTarget,
   type SveltosProfileDrawerFacts,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
@@ -58,6 +60,7 @@ export function SveltosProfileRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
 }: {
   data?: { kind?: string; metadata?: { name?: string; namespace?: string } }
@@ -67,6 +70,7 @@ export function SveltosProfileRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
@@ -112,9 +116,17 @@ export function SveltosProfileRenderer({
   const kustomizationRefsShortened = (specSummary.kustomizationRefsTotal ?? 0) > kustomizationRefs.length
   const deps = facts.dependsOn ?? []
 
-  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+  const openDetail = facts.detailTarget && !headerHasGitOpsLink
+    ? onOpenSveltosDetail
+      ? () => onOpenSveltosDetail(facts.detailTarget!)
+      : onNavigateGitOpsPath
+        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
+        : undefined
+    : undefined
+
+  const actions = openDetail ? (
     <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+      <SveltosActionButton variant="primary" onClick={openDetail}>
         {isDryRun ? <FileDiff className="h-3.5 w-3.5" /> : <ExternalLink className="h-3.5 w-3.5" />}
         {facts.detailLabel || 'Open in GitOps'}
       </SveltosActionButton>
@@ -147,7 +159,19 @@ export function SveltosProfileRenderer({
       actions={actions}
       glance={glance}
     >
-      <SveltosCard title="Targeting and sources" icon={Layers} fullscreen={expanded}>
+      <SveltosCard
+        title="Targeting and sources"
+        icon={Layers}
+        fullscreen={expanded}
+        headerRight={
+          facts.sourceSummary && facts.sourceSummary.count > 0 ? (
+            <span className="text-xs text-theme-text-tertiary">
+              {facts.sourceSummary.count} {facts.sourceSummary.count === 1 ? 'source' : 'sources'}
+              {facts.sourceSummary.kinds?.length ? ` (${facts.sourceSummary.kinds.join(', ')})` : ''}
+            </span>
+          ) : undefined
+        }
+      >
         <PropertyList>
           <Property
             label="Cluster selector"
@@ -347,6 +371,7 @@ export function SveltosClusterSummaryRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
 }: {
   data?: any
@@ -356,6 +381,7 @@ export function SveltosClusterSummaryRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
@@ -372,9 +398,17 @@ export function SveltosClusterSummaryRenderer({
   const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined
   const profileSubtitle = [owner?.kind, stateNote].filter(Boolean).join(' · ') || undefined
 
-  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+  const openDetail = facts.detailTarget && !headerHasGitOpsLink
+    ? onOpenSveltosDetail
+      ? () => onOpenSveltosDetail(facts.detailTarget!)
+      : onNavigateGitOpsPath
+        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
+        : undefined
+    : undefined
+
+  const actions = openDetail ? (
     <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+      <SveltosActionButton variant="primary" onClick={openDetail}>
         <ExternalLink className="h-3.5 w-3.5" />
         {facts.detailLabel || 'Open in GitOps'}
       </SveltosActionButton>
@@ -444,6 +478,7 @@ export function SveltosClusterRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   headerHasGitOpsLink,
 }: {
   data?: any
@@ -453,6 +488,7 @@ export function SveltosClusterRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
   headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
@@ -476,9 +512,17 @@ export function SveltosClusterRenderer({
     <AlertBanner variant="error" className="mb-0" title="Sveltos reported a cluster failure" message={facts.failureMessage} />
   ) : undefined
 
-  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+  const openDetail = facts.detailTarget && !headerHasGitOpsLink
+    ? onOpenSveltosDetail
+      ? () => onOpenSveltosDetail(facts.detailTarget!)
+      : onNavigateGitOpsPath
+        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
+        : undefined
+    : undefined
+
+  const actions = openDetail ? (
     <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+      <SveltosActionButton variant="primary" onClick={openDetail}>
         <ExternalLink className="h-3.5 w-3.5" />
         {facts.detailLabel || 'Open in GitOps'}
       </SveltosActionButton>

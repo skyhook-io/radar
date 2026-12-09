@@ -22,6 +22,8 @@ import (
 // MaxSSEClients limits the number of concurrent SSE connections to prevent resource exhaustion
 const MaxSSEClients = 100
 
+const maxColdReportAuthWorkers = 32
+
 // SSEBroadcaster manages Server-Sent Events connections
 type SSEBroadcaster struct {
 	clients    map[chan SSEEvent]ClientInfo
@@ -58,6 +60,10 @@ type SSEBroadcaster struct {
 	// reason: the worker's scheduling (what a trigger arriving mid-build does)
 	// is otherwise only observable by running real multi-second builds.
 	topoBuild func() bool
+
+	// coldReportSem bounds off-loop authorization goroutines for Sveltos
+	// ClusterReport frames so a slow SAR never blocks the shared broadcast loop.
+	coldReportSem chan struct{}
 }
 
 // ClientInfo stores information about a connected client
@@ -158,11 +164,12 @@ func safeSend(ch chan SSEEvent, event SSEEvent) {
 // NewSSEBroadcaster creates a new SSE broadcaster
 func NewSSEBroadcaster() *SSEBroadcaster {
 	b := &SSEBroadcaster{
-		clients:     make(map[chan SSEEvent]ClientInfo),
-		register:    make(chan clientRegistration),
-		unregister:  make(chan chan SSEEvent),
-		stopCh:      make(chan struct{}),
-		topoTrigger: make(chan struct{}, 1),
+		clients:       make(map[chan SSEEvent]ClientInfo),
+		register:      make(chan clientRegistration),
+		unregister:    make(chan chan SSEEvent),
+		stopCh:        make(chan struct{}),
+		topoTrigger:   make(chan struct{}, 1),
+		coldReportSem: make(chan struct{}, maxColdReportAuthWorkers),
 	}
 	b.topoBuild = func() bool {
 		return b.broadcastTopologyUpdate((*topology.Builder).Build)
@@ -957,11 +964,52 @@ func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, grou
 	}
 	b.mu.RUnlock()
 
+	isSveltosReport := group == sveltos.ConfigGroup && resource == "clusterreports"
 	for _, t := range targets {
-		if clientCanSeeChange(t.info, namespace, group, resource, kind) {
-			safeSend(t.ch, event)
+		if !isSveltosReport || t.info.Authorize == nil {
+			if clientCanSeeChange(t.info, namespace, group, resource, kind) {
+				safeSend(t.ch, event)
+			}
+			continue
+		}
+		if namespace != "" && t.info.Namespaces != nil && !slices.Contains(t.info.Namespaces, namespace) {
+			continue
+		}
+		b.dispatchReportChange(t.ch, t.info, event, namespace, group, resource, kind)
+	}
+}
+
+func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo, event SSEEvent, namespace, group, resource, kind string) {
+	sem := b.coldReportSem
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+		default:
+			perfstats.IncSSEDrop()
+			return
 		}
 	}
+	go func() {
+		if sem != nil {
+			defer func() { <-sem }()
+		}
+		if !clientCanSeeChange(info, namespace, group, resource, kind) {
+			return
+		}
+		if b.stopCh != nil {
+			select {
+			case <-b.stopCh:
+				return
+			default:
+			}
+		}
+		b.mu.RLock()
+		_, active := b.clients[ch]
+		b.mu.RUnlock()
+		if active {
+			safeSend(ch, event)
+		}
+	}()
 }
 
 // clientCanSeeChange reports whether a client's RBAC allows a change frame for

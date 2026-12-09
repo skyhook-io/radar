@@ -130,25 +130,6 @@ type ReportNamespaceAccess struct {
 	Unchecked                 []string
 }
 
-// TierFor returns the evaluated decision for namespace ns from a finite or
-// cluster-wide partition. When namespaces was nil (cluster-wide summary grant),
-// callers must still consult SveltosReportProjector per namespace for Tier 1 vs 2 vs 3.
-func (a ReportNamespaceAccess) TierFor(ns string) ReportAccessDecision {
-	if a.ClusterWideFull || slices.Contains(a.FullRedacted, ns) {
-		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
-	}
-	if a.ClusterWideExactUnchecked || slices.Contains(a.StructureOnly, ns) {
-		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}
-	}
-	if slices.Contains(a.SummaryD1, ns) {
-		return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}
-	}
-	if slices.Contains(a.Denied, ns) {
-		return ReportAccessDecision{Tier: ReportAccessDenied, Checked: true}
-	}
-	return ReportAccessDecision{Tier: ReportAccessDenied, Checked: false}
-}
-
 // EvaluateClusterReportAccessNamespaces evaluates the unified four-tier
 // ClusterReport policy cluster-first across namespaces (nil means unenumerated
 // cluster-wide scope), sharing checker.Budget across all fresh SARs.

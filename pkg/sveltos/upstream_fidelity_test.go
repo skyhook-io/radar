@@ -601,20 +601,22 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		t.Fatalf("BuildProfileDetail(stale report): %v", err)
 	}
 	var staleSpokeB *TargetDetail
-	for i := range staleDetail.Targets {
-		if staleDetail.Targets[i].Ref.Name == "spoke-b" {
-			staleSpokeB = &staleDetail.Targets[i]
+	for i := range staleDetail.RemovalPreviews {
+		if staleDetail.RemovalPreviews[i].Ref.Name == "spoke-b" {
+			staleSpokeB = &staleDetail.RemovalPreviews[i]
 		}
 	}
 	if staleSpokeB == nil || !staleSpokeB.Unmatched || staleSpokeB.State != StateDryRun || staleSpokeB.Plan == nil ||
-		!staleSpokeB.Plan.Previous || !strings.Contains(staleSpokeB.Plan.Summary, "Computed for the previous profile spec") {
-		t.Fatalf("stale Create report during removal window = %+v, want StateDryRun + Plan.Previous=true", staleSpokeB)
+		staleSpokeB.Plan.Freshness == nil || staleSpokeB.Plan.Freshness.Status != PlanFreshnessPreviousSpec ||
+		staleSpokeB.Plan.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
+		t.Fatalf("stale Create report during removal window = %+v, want StateDryRun + Plan.Freshness.Status=previousSpec", staleSpokeB)
 	}
 	hasStaleGroup := slices.ContainsFunc(staleDetail.PlanOverview, func(g PlanGroup) bool {
-		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" && g.Previous
+		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" &&
+			g.Freshness != nil && g.Freshness.Status == PlanFreshnessPreviousSpec
 	})
 	if !hasStaleGroup {
-		t.Fatalf("PlanOverview did not mark stale Create report as Previous: %+v", staleDetail.PlanOverview)
+		t.Fatalf("PlanOverview did not mark stale Create report as previousSpec: %+v", staleDetail.PlanOverview)
 	}
 
 	// Empty report after clearClusterSummaryRefs has no upstream freshness metadata,

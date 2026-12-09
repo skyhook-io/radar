@@ -459,8 +459,8 @@ func formatPlanConflictReason(conflicts []planConflict) string {
 // ReadPlanOptions configures dry-run plan parsing in ReadPlanWithOptions.
 type ReadPlanOptions struct {
 	Detail               PlanDetailLevel
+	StructureReason      PlanStructureReason
 	WithholdSecretSource bool
-	OwnerUnresolved      bool
 	IncludeNoAction      bool
 	Redact               func(string) string
 }
@@ -503,14 +503,20 @@ func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
 	}
 }
 
-func classifyPlanPreviewState(counts PlanActionCounts) PlanPreviewState {
+func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string) PlanPreviewState {
 	switch {
 	case counts.Error > 0:
 		return PlanPreviewError
 	case counts.Conflict > 0:
 		return PlanPreviewWouldConflict
-	case counts.Create > 0 || counts.Update > 0 || counts.Delete > 0 || counts.Other > 0:
+	case len(failed) > 0:
+		return PlanPreviewError
+	case counts.Create > 0 || counts.Update > 0 || counts.Delete > 0:
 		return PlanPreviewChanges
+	case counts.Other > 0:
+		return PlanPreviewOther
+	case len(pending) > 0:
+		return ""
 	default:
 		return PlanPreviewClean
 	}
@@ -585,8 +591,9 @@ func ReadPlanWithOptions(
 			group := nestedString(res, "group")
 			kind := nestedString(res, "kind")
 			entry := PlanEntry{
-				Source: source,
-				Action: action,
+				Source:   source,
+				Category: PlanEntryCategoryResource,
+				Action:   action,
 				Ref: PlanEntryRef{
 					Group:     group,
 					Kind:      kind,
@@ -618,13 +625,20 @@ func ReadPlanWithOptions(
 			excludedNoAction++
 			continue
 		}
+		chartName := nestedString(m, "chartName")
+		releaseName := nestedString(m, "releaseName")
+		releaseNS := nestedString(m, "releaseNamespace")
 		entry := PlanEntry{
-			Source: "helm",
-			Action: action,
+			Source:   "helm",
+			Category: PlanEntryCategoryHelmRelease,
+			Action:   action,
 			Ref: PlanEntryRef{
-				Kind:      "Helm release",
-				Namespace: nestedString(m, "releaseNamespace"),
-				Name:      firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
+				Kind:             "Helm release",
+				Namespace:        releaseNS,
+				Name:             firstNonEmpty(releaseName, chartName),
+				ChartName:        chartName,
+				ReleaseName:      releaseName,
+				ReleaseNamespace: releaseNS,
 			},
 			Version: nestedString(m, "chartVersion"),
 		}
@@ -661,10 +675,35 @@ func ReadPlanWithOptions(
 	for _, e := range entries {
 		addWithheld(e.WithheldReason)
 	}
-	if detail == PlanDetailStructure && opts.OwnerUnresolved {
-		addWithheld(WithheldOwnerUnresolved)
+	var structureReason PlanStructureReason
+	if detail == PlanDetailStructure {
+		structureReason = opts.StructureReason
+		if structureReason == PlanStructureOwnerUnresolved {
+			addWithheld(WithheldOwnerUnresolved)
+		}
 	}
 	slices.Sort(withheldReasons)
+
+	var failed []string
+	if summary != nil {
+		evalSpec := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+		if evalSpec == nil {
+			evalSpec = profileSpec
+		}
+		rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+		for _, src := range configuredFeatureIDs(evalSpec) {
+			for _, item := range rawFeatures {
+				fm, ok := item.(map[string]any)
+				if !ok || nestedString(fm, "featureID") != src {
+					continue
+				}
+				if EffectiveFeatureState(fm, true).Failing {
+					failed = append(failed, src)
+					break
+				}
+			}
+		}
+	}
 
 	totalRaw := counts.Create + counts.Update + counts.Delete + counts.Conflict + counts.NoAction + counts.Error + counts.Other
 	var state PlanState
@@ -675,7 +714,7 @@ func ReadPlanWithOptions(
 		state = PlanStatePending
 	} else {
 		state = PlanStateReported
-		previewState = classifyPlanPreviewState(counts)
+		previewState = classifyPlanPreviewState(counts, failed, pending)
 		c := counts
 		actionCounts = &c
 
@@ -702,30 +741,10 @@ func ReadPlanWithOptions(
 		}
 	}
 
-	var failed []string
-	if summary != nil {
-		evalSpec := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-		if evalSpec == nil {
-			evalSpec = profileSpec
-		}
-		rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
-		for _, src := range configuredFeatureIDs(evalSpec) {
-			for _, item := range rawFeatures {
-				fm, ok := item.(map[string]any)
-				if !ok || nestedString(fm, "featureID") != src {
-					continue
-				}
-				if EffectiveFeatureState(fm, true).Failing {
-					failed = append(failed, src)
-					break
-				}
-			}
-		}
-	}
-
 	plan := Plan{
 		State:                   state,
 		Detail:                  detail,
+		StructureReason:         structureReason,
 		PreviewState:            previewState,
 		ActionCounts:            actionCounts,
 		Freshness:               freshness,
@@ -796,27 +815,31 @@ func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease,
 	if message == "" {
 		return
 	}
-	if reason := k8score.SveltosWithheldReasonForMessage(message); reason != "" {
-		entry.WithheldReason = reason
+	isDiff := strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- ")
+	if isCoreSecret && (isDiff || message == k8score.SveltosSecretDiffWithheld) {
+		entry.WithheldReason = WithheldSecretObject
+		entry.WithheldContent = WithheldContentDiff
 		return
 	}
-	if strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- ") {
-		if isCoreSecret {
-			entry.WithheldReason = WithheldSecretObject
-		} else if isRelease {
-			entry.WithheldReason = WithheldHelmValues
-		} else if withholdSecretSource {
-			entry.WithheldReason = WithheldSecretSourceProfile
-		} else {
-			if redact != nil {
-				message = redact(message)
-			}
-			entry.Diff = message
-		}
+	if isRelease && (isDiff || message == k8score.SveltosValuesDiffWithheld) {
+		entry.WithheldReason = WithheldHelmValues
+		entry.WithheldContent = WithheldContentDiff
 		return
 	}
 	if withholdSecretSource {
 		entry.WithheldReason = WithheldSecretSourceProfile
+		if isDiff {
+			entry.WithheldContent = WithheldContentDiff
+		} else {
+			entry.WithheldContent = WithheldContentMessage
+		}
+		return
+	}
+	if isDiff {
+		if redact != nil {
+			message = redact(message)
+		}
+		entry.Diff = message
 		return
 	}
 	if redact != nil {
@@ -863,19 +886,35 @@ func formatPlanSummary(plan Plan) string {
 	}
 
 	var parts []string
-	if plan.State == PlanStatePending || len(plan.Pending) > 0 {
+	if plan.State == PlanStatePending {
+		if len(plan.Failed) > 0 {
+			parts = append(parts, "Plan incomplete (feature failed)")
+		} else {
+			parts = append(parts, "Plan pending")
+		}
+		return strings.Join(parts, " · ")
+	}
+	if len(plan.Pending) > 0 {
 		parts = append(parts, "Plan pending")
 	}
 	if plan.State == PlanStateReported && len(actions) == 0 {
-		parts = append(parts, "No changes reported")
+		if len(plan.Failed) > 0 {
+			parts = append(parts, "Plan incomplete (feature failed)")
+		} else if len(plan.Pending) == 0 {
+			parts = append(parts, "No changes reported")
+		}
 	}
 	parts = append(parts, actions...)
+	if plan.ActionCounts != nil && plan.ActionCounts.Other > 0 {
+		parts = append(parts, "plan may be partial")
+	}
 	return strings.Join(parts, " · ")
 }
 
 type canonicalPlanDigest struct {
 	State                   PlanState            `json:"state"`
 	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
+	StructureReason         PlanStructureReason  `json:"structureReason,omitempty"`
 	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
 	ActionCounts            *PlanActionCounts    `json:"actionCounts,omitempty"`
 	Freshness               *PlanFreshness       `json:"freshness,omitempty"`
@@ -891,15 +930,20 @@ func computePlanHash(plan Plan) string {
 	slices.SortFunc(entries, func(a, b PlanEntry) int {
 		return cmp.Or(
 			cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Category, b.Category),
 			cmp.Compare(a.Action, b.Action),
 			cmp.Compare(a.Ref.Group, b.Ref.Group),
 			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
 			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
 			cmp.Compare(a.Ref.Name, b.Ref.Name),
+			cmp.Compare(a.Ref.ChartName, b.Ref.ChartName),
+			cmp.Compare(a.Ref.ReleaseName, b.Ref.ReleaseName),
+			cmp.Compare(a.Ref.ReleaseNamespace, b.Ref.ReleaseNamespace),
 			cmp.Compare(a.Version, b.Version),
 			cmp.Compare(a.Diff, b.Diff),
 			cmp.Compare(a.Note, b.Note),
 			cmp.Compare(a.WithheldReason, b.WithheldReason),
+			cmp.Compare(a.WithheldContent, b.WithheldContent),
 		)
 	})
 	pending := slices.Clone(plan.Pending)
@@ -911,6 +955,7 @@ func computePlanHash(plan Plan) string {
 	raw, _ := json.Marshal(canonicalPlanDigest{
 		State:                   plan.State,
 		Detail:                  plan.Detail,
+		StructureReason:         plan.StructureReason,
 		PreviewState:            plan.PreviewState,
 		ActionCounts:            plan.ActionCounts,
 		Freshness:               plan.Freshness,

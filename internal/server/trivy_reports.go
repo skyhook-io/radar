@@ -2,60 +2,76 @@ package server
 
 import (
 	"net/http"
-	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
-// trivyCountAccess decides where the caller may list a Trivy report kind, for
-// count surfaces, which visit every report kind on each load. A Trivy report
-// needs the caller's own list permission, as a Secret does: an
-// ExposedSecretReport quotes the leaked credential. A caller reading every
-// namespace needs the cluster-wide grant: checking each namespace would cost
-// one check per namespace per report kind. Fresh per-namespace checks share one
-// request's budget (readscope.MaxAccessChecks); complete is false when a
-// namespace went unchecked, so the caller reports the count as unavailable
-// instead of a partial number. Later loads reuse the remembered decisions.
+// trivyCountAccess decides where the caller may list exact-access CRD kinds
+// (Trivy reports, Sveltos ClusterReports, etc.) for count and dashboard surfaces.
+// Fresh SARs across every kind — including cluster-wide probes — share one
+// per-request StagedBudget(MaxAccessChecks). For Sveltos ClusterReports,
+// Tiers 1–3 all authorize object existence/identity, so admitted identities are
+// counted and only unchecked namespaces mark the count unavailable.
 type trivyCountAccess struct {
 	s      *Server
 	r      *http.Request
-	budget *atomic.Int32
+	budget *readscope.StagedBudget
 }
 
 func (s *Server) newTrivyCountAccess(r *http.Request) *trivyCountAccess {
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
-	return &trivyCountAccess{s: s, r: r, budget: budget}
+	return &trivyCountAccess{
+		s:      s,
+		r:      r,
+		budget: readscope.NewStagedBudget(readscope.MaxAccessChecks),
+	}
 }
 
-func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []string) (allowed []string, all, complete bool) {
-	everywhere, answered := a.s.canReadDecision(a.r, gvr.Group, gvr.Resource, "", "list")
-	if everywhere {
-		return namespaces, true, true
-	}
-	if namespaces == nil {
-		// A failed check is unknown, not a denial.
-		return []string{}, false, answered
-	}
-	// A denied canRead means auth is on, so there is a user and a cache.
-	user := auth.UserFromContext(a.r.Context())
-	perms := k8s.PermissionCacheFor(a.r.Context(), a.s.permCache).Get(user.Username, user.Groups)
-	allowed, unchecked := readscope.BudgetedNamespaceAccess(a.r.Context(), namespaces, a.budget,
-		func(ns string) (bool, bool) {
-			if perms == nil {
-				return false, false
+func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []string) (allowed, denied []string, all, complete bool) {
+	if gvr.Group == sveltos.ConfigGroup && gvr.Resource == "clusterreports" {
+		access := k8s.EvaluateClusterReportAccessNamespaces(a.r.Context(), a.s.sveltosReportAccessChecker(a.r, a.budget), namespaces, "list")
+		if namespaces == nil {
+			if access.Allowed == nil {
+				return nil, nil, true, true
 			}
-			return perms.CanI("list", gvr.Group, gvr.Resource, ns)
-		},
-		func(ns string) (bool, bool) {
-			return a.s.canReadDecision(a.r, gvr.Group, gvr.Resource, ns, "list")
-		})
+			return []string{}, access.Denied, false, len(access.Unchecked) == 0
+		}
+		if access.Allowed == nil {
+			access.Allowed = []string{}
+		}
+		return access.Allowed, access.Denied, false, len(access.Unchecked) == 0
+	}
+
+	user := auth.UserFromContext(a.r.Context())
+	if user == nil || a.s.permCache == nil {
+		return namespaces, nil, namespaces == nil, true
+	}
+	perms := k8s.PermissionCacheFor(a.r.Context(), a.s.permCache).Get(user.Username, user.Groups)
+	cached := func(ns string) (bool, bool) {
+		if perms == nil {
+			return false, false
+		}
+		return perms.CanI("list", gvr.Group, gvr.Resource, ns)
+	}
+	check := func(ns string) (bool, bool) {
+		return a.s.canReadExactDecision(a.r, gvr.Group, gvr.Resource, ns, "list")
+	}
+	allowed, denied, unchecked := readscope.ClusterFirstNamespaceAccessWith(
+		a.r.Context(),
+		namespaces,
+		a.budget.StageConsumer(readscope.StagePrimaryInventory),
+		cached,
+		check,
+	)
+	if namespaces == nil && allowed == nil && len(denied) == 0 && len(unchecked) == 0 {
+		return nil, nil, true, true
+	}
 	if allowed == nil {
 		allowed = []string{}
 	}
-	return allowed, false, len(unchecked) == 0
+	return allowed, denied, false, len(unchecked) == 0
 }

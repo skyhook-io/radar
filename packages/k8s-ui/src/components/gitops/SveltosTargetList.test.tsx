@@ -286,6 +286,7 @@ describe('SveltosTargetList', () => {
       targets: [{
         ...spokeB,
         profileFailure: conflictMsg,
+        profileFailureIsOptimisticLockConflict: true,
       }],
     })
     expect(withFeatureFailure).toContain('no chart version found for podinfo-99.0.0')
@@ -299,6 +300,7 @@ describe('SveltosTargetList', () => {
         state: 'failed',
         summaryRef: spokeB.summaryRef,
         profileFailure: conflictMsg,
+        profileFailureIsOptimisticLockConflict: true,
         features: [{ featureID: 'Helm', status: 'Provisioned' }],
       }],
     })

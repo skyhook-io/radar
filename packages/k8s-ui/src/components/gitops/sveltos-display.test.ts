@@ -10,7 +10,6 @@ import {
   formatSveltosChartVersion,
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
-  formatSveltosSourceLabel,
   isSveltosProfileKind,
   parseSveltosTargetParam,
   sveltosClusterConnectionStatus,
@@ -23,7 +22,6 @@ import {
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
   sveltosProfileApiPath,
-  sveltosProfileSyncDisplay,
   sveltosSyncBucket,
   sveltosTargetApiKey,
   sveltosTargetParam,
@@ -49,38 +47,6 @@ describe('sveltos-display', () => {
     expect(sveltosSyncBucket(undefined, { noTargets: true })).toBe('NoTargets')
     expect(sveltosSyncBucket('unknown')).toBe('Unknown')
     expect(sveltosSyncBucket(undefined)).toBe('Unknown')
-  })
-
-  it('preserves server-formatted source labels and falls back to referencedCount', () => {
-    expect(formatSveltosSourceLabel({ referencedCount: 1, label: '1 ConfigMap/Secret' })).toBe('1 ConfigMap/Secret')
-    expect(formatSveltosSourceLabel({ referencedCount: 3, label: '3 ConfigMaps/Secrets' })).toBe('3 ConfigMaps/Secrets')
-    expect(formatSveltosSourceLabel({ referencedCount: 1 })).toBe('1 ConfigMap/Secret')
-    expect(formatSveltosSourceLabel({ referencedCount: 2 })).toBe('2 ConfigMaps/Secrets')
-    expect(formatSveltosSourceLabel({ repositoryURL: 'https://charts.example.com', label: 'https://charts.example.com' })).toBe('https://charts.example.com')
-    expect(formatSveltosSourceLabel(undefined)).toBe('')
-  })
-
-  it('derives compact state badge and breakdown from structured state fields without string parsing', () => {
-    expect(sveltosProfileSyncDisplay({ state: 'delivered', deliveryLabel: '2/2 delivered' }))
-      .toEqual({ badgeLabel: 'Delivered', badgeSeverity: 'success', breakdown: '2/2 delivered' })
-    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: '1/2 delivered · 1 failed' }))
-      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: '1/2 delivered · 1 failed' })
-    expect(sveltosProfileSyncDisplay({ state: 'conflict', deliveryLabel: '0/1 delivered · 1 in conflict' }))
-      .toEqual({ badgeLabel: 'In conflict', badgeSeverity: 'error', breakdown: '0/1 delivered · 1 in conflict' })
-    expect(sveltosProfileSyncDisplay({ state: 'blocked', deliveryLabel: '1/2 delivered · 1 blocked' }))
-      .toEqual({ badgeLabel: 'Blocked', badgeSeverity: 'warning', breakdown: '1/2 delivered · 1 blocked' })
-    expect(sveltosProfileSyncDisplay({ state: 'dry-run', deliveryLabel: 'Dry run · nothing applied' }))
-      .toEqual({ badgeLabel: 'Dry run', badgeSeverity: 'neutral', breakdown: 'Dry run · nothing applied' })
-    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Dry run · nothing applied · 1 needs attention' }))
-      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: 'Dry run · nothing applied · 1 needs attention' })
-    expect(sveltosProfileSyncDisplay({ paused: true, deliveryLabel: 'Paused · targets not evaluated' }))
-      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'info', breakdown: 'Paused · targets not evaluated' })
-    expect(sveltosProfileSyncDisplay({ noTargets: true, deliveryLabel: 'No matching clusters' }))
-      .toEqual({ badgeLabel: 'No targets', badgeSeverity: 'neutral', breakdown: 'No matching clusters' })
-    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Failed' }))
-      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: undefined })
-    expect(sveltosProfileSyncDisplay({ cleaning: true, deliveryLabel: 'Cleanup' }))
-      .toEqual({ badgeLabel: 'Cleanup', badgeSeverity: 'warning', breakdown: undefined })
   })
 
   it('builds problems-first semantic delivery segments and profile-count tooltips for clusters', () => {
@@ -253,23 +219,24 @@ describe('sveltos-display', () => {
 })
 
 describe('sveltosHeaderLink', () => {
-  it('reads Go-provided detailHref and detailLabel across all five Sveltos drawer fact shapes', () => {
+  it('resolves Go-provided structured detailTarget and detailLabel across all five Sveltos drawer fact shapes', () => {
     expect(sveltosHeaderLink({
       cluster: {
         disconnected: false,
         paused: false,
         pullMode: false,
-        detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
+        detailTarget: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         detailLabel: 'Open managed cluster',
       },
     })).toEqual({
+      target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
       path: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
       label: 'Open managed cluster',
     })
 
     expect(sveltosHeaderLink({
       configuration: {
-        detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
+        detailTarget: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         detailLabel: 'Open managed cluster',
       },
     })?.path).toBe('/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io')
@@ -278,17 +245,33 @@ describe('sveltosHeaderLink', () => {
       summary: {
         paused: false,
         features: [],
-        detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+        detailTarget: {
+          group: SVELTOS_CONFIG_GROUP,
+          kind: 'ClusterProfile',
+          name: 'podinfo',
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        },
         detailLabel: 'Open profile on this cluster',
       },
-    })?.label).toBe('Open profile on this cluster')
+    })).toMatchObject({
+      path: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+      label: 'Open profile on this cluster',
+    })
 
     expect(sveltosHeaderLink({
       report: {
-        detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+        detailTarget: {
+          group: SVELTOS_CONFIG_GROUP,
+          kind: 'ClusterProfile',
+          name: 'podinfo',
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        },
         detailLabel: 'Open plan on this cluster',
       },
-    })?.label).toBe('Open plan on this cluster')
+    })).toMatchObject({
+      path: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+      label: 'Open plan on this cluster',
+    })
 
     expect(sveltosHeaderLink({
       profile: {
@@ -298,10 +281,13 @@ describe('sveltosHeaderLink', () => {
         pauseAnnotationPresent: false,
         pauseState: 'active',
         specSummary: {},
-        detailHref: '/gitops/detail/clusterprofiles/_/p?apiGroup=config.projectsveltos.io',
+        detailTarget: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'p' },
         detailLabel: 'Open dry-run plan',
       },
-    })?.label).toBe('Open dry-run plan')
+    })).toMatchObject({
+      path: '/gitops/detail/clusterprofiles/_/p?apiGroup=config.projectsveltos.io',
+      label: 'Open dry-run plan',
+    })
 
     expect(sveltosHeaderLink(undefined)).toBeNull()
     expect(sveltosHeaderLink({})).toBeNull()

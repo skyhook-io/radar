@@ -43,10 +43,11 @@ type SveltosReportProjector struct {
 
 	decisionByNS      map[string]ReportAccessDecision
 	structureFallback bool
-	profileByKey      map[sveltosOwnerKey]*unstructured.Unstructured
-	profileSeen       map[sveltosOwnerKey]bool
-	summaryIndexByNS  map[string]map[sveltosSummaryKey][]*unstructured.Unstructured
-	summaryWarmed     map[string]bool
+	profileByKey       map[sveltosOwnerKey]*unstructured.Unstructured
+	profileSeen        map[sveltosOwnerKey]bool
+	summaryIndexByNS   map[string]map[sveltosSummaryKey][]*unstructured.Unstructured
+	summaryConclusive  map[string]bool
+	summaryCheckedByNS map[string]bool
 }
 
 // NewSveltosReportProjectorWithPolicy returns a request-scoped ClusterReport
@@ -168,7 +169,7 @@ func (p *SveltosReportProjector) ProjectWithPlanOptions(ctx context.Context, u *
 	case ReportAccessStructure:
 		p.structureFallback = true
 		return k8score.ProjectSveltosReportStructureCopy(u),
-			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure},
+			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, StructureReason: sveltos.PlanStructureAccessCheckIncomplete},
 			decision
 	default: // ReportAccessSummaryD1
 		switch p.resolveOwnerState(ctx, u) {
@@ -182,7 +183,7 @@ func (p *SveltosReportProjector) ProjectWithPlanOptions(ctx context.Context, u *
 				decision
 		default:
 			return k8score.ProjectSveltosReportStructureCopy(u),
-				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, OwnerUnresolved: true},
+				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, StructureReason: sveltos.PlanStructureOwnerUnresolved},
 				decision
 		}
 	}
@@ -254,7 +255,10 @@ func (p *SveltosReportProjector) resolveOwnerState(ctx context.Context, report *
 		if ownerUID == "" {
 			return reportOwnerUnresolved
 		}
-		summaries := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, ownerUID, true)
+		summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, ownerUID)
+		if !conclusive {
+			return reportOwnerUnresolved
+		}
 		hasUsableSpec := false
 		for _, s := range summaries {
 			if sveltos.ProfileReadsSecret(s) {
@@ -275,13 +279,21 @@ func (p *SveltosReportProjector) resolveOwnerState(ctx context.Context, report *
 		checkUID = string(prof.GetUID())
 	}
 	if checkUID != "" {
-		for _, s := range p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, checkUID, false) {
+		summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, checkUID)
+		if !conclusive {
+			return reportOwnerUnresolved
+		}
+		for _, s := range summaries {
 			if sveltos.ProfileReadsSecret(s) {
 				return reportOwnerSecretSource
 			}
 		}
 	}
-	for _, s := range p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, "", false) {
+	summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, "")
+	if !conclusive {
+		return reportOwnerUnresolved
+	}
+	for _, s := range summaries {
 		if sveltos.ProfileReadsSecret(s) {
 			return reportOwnerSecretSource
 		}
@@ -352,19 +364,18 @@ func (p *SveltosReportProjector) lookupMatchingSummaries(
 	dc *DynamicResourceCache,
 	report *unstructured.Unstructured,
 	ownerKind, ownerNS, ownerName, ownerUID string,
-	warmIfUnsynced bool,
-) []*unstructured.Unstructured {
+) ([]*unstructured.Unstructured, bool) {
 	ns := report.GetNamespace()
 	if ns == "" {
-		return nil
+		return nil, false
 	}
 	repTarget, hasRepTarget := sveltos.ReportTarget(report)
 	if !hasRepTarget {
-		return nil
+		return nil, false
 	}
-	idx := p.summaryIndexForNamespace(ctx, dc, report.GetAPIVersion(), ns, warmIfUnsynced)
-	if len(idx) == 0 {
-		return nil
+	idx, conclusive := p.summaryIndexForNamespace(ctx, dc, report.GetAPIVersion(), ns)
+	if !conclusive {
+		return nil, false
 	}
 	return idx[sveltosSummaryKey{
 		ownerKind:      ownerKind,
@@ -372,45 +383,41 @@ func (p *SveltosReportProjector) lookupMatchingSummaries(
 		ownerName:      ownerName,
 		ownerUID:       ownerUID,
 		targetKey:      repTarget.Key(),
-	}]
+	}], true
 }
 
 func (p *SveltosReportProjector) summaryIndexForNamespace(
 	ctx context.Context,
 	dc *DynamicResourceCache,
 	reportAPIVersion, ns string,
-	warmIfUnsynced bool,
-) map[sveltosSummaryKey][]*unstructured.Unstructured {
+) (map[sveltosSummaryKey][]*unstructured.Unstructured, bool) {
 	if p.summaryIndexByNS == nil {
 		p.summaryIndexByNS = make(map[string]map[sveltosSummaryKey][]*unstructured.Unstructured)
-		p.summaryWarmed = make(map[string]bool)
+		p.summaryConclusive = make(map[string]bool)
+		p.summaryCheckedByNS = make(map[string]bool)
 	}
-	if idx, ok := p.summaryIndexByNS[ns]; ok {
-		return idx
+	if p.summaryCheckedByNS[ns] {
+		return p.summaryIndexByNS[ns], p.summaryConclusive[ns]
 	}
+	p.summaryCheckedByNS[ns] = true
 	sumGVR := p.resolveSveltosGVR(reportAPIVersion, "ClusterSummary", "clustersummaries")
 	var (
 		list []*unstructured.Unstructured
 		err  error
 	)
-	switch {
-	case dc.IsNamespaceSynced(sumGVR, ns):
-		p.summaryWarmed[ns] = true
+	if dc.IsNamespaceSynced(sumGVR, ns) {
 		list, err = dc.ListReadOnly(sumGVR, ns)
-	case warmIfUnsynced && !p.summaryWarmed[ns]:
-		p.summaryWarmed[ns] = true
+	} else {
 		if ctx.Err() != nil {
-			return nil
+			return nil, false
 		}
 		list, err = dc.ListBlockingReadOnlyContext(ctx, sumGVR, ns, dc.ObjectReadSyncWait())
-		if ctx.Err() != nil {
-			return nil
+		if ctx.Err() != nil || !dc.IsNamespaceSynced(sumGVR, ns) {
+			return nil, false
 		}
-	default:
-		return nil
 	}
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	idx := make(map[sveltosSummaryKey][]*unstructured.Unstructured, len(list))
 	for _, s := range list {
@@ -435,5 +442,6 @@ func (p *SveltosReportProjector) summaryIndexForNamespace(
 		idx[key] = append(idx[key], s)
 	}
 	p.summaryIndexByNS[ns] = idx
-	return idx
+	p.summaryConclusive[ns] = true
+	return idx, true
 }
