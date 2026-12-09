@@ -235,10 +235,17 @@ export interface NodeGPUAdvisoryInput {
   onOpenTarget?: (target: GPUAdvisoryTarget) => void
 }
 
+// The advisory refreshes less often than readings, so a decision about a Pod
+// that has since left the GPU must not label the Pod that took it.
+function samePod(a: GPUPodRef | undefined, b: GPUPodRef | undefined): boolean {
+  if (!a) return true
+  return Boolean(b) && a.namespace === b?.namespace && a.name === b.name && (!a.uid || !b.uid || a.uid === b.uid)
+}
+
 function advisoryFor(device: GPUDeviceTelemetry, advisory: NodeGPUAdvisoryInput | undefined): GPUAdvisoryDevice | undefined {
   if (advisory?.data?.status !== 'available') return undefined
   return advisory.data.devices.find((d) => d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu) &&
-    d.migInstanceId === device.migInstanceId && d.migComputeInstanceId === device.migComputeInstanceId)
+    d.migInstanceId === device.migInstanceId && d.migComputeInstanceId === device.migComputeInstanceId && samePod(d.pod, device.pod))
 }
 
 function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDevice; advisory: GPUAdvisoryResponse; input: NodeGPUAdvisoryInput }) {

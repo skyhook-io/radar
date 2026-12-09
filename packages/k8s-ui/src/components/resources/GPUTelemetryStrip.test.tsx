@@ -367,6 +367,11 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
     expect(html).not.toContain('No advisory:')
   })
 
+  it('does not label a Pod that took the GPU after the advisory was read', () => {
+    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: [device({ pod: { namespace: 'ml', name: 'newcomer', uid: 'uid-9' } })] }) }} advisory={{ data: nodeAdvisory([quiet]), onOpenTarget: () => {} }} />)
+    expect(html).not.toContain('compute-quiet')
+  })
+
   it('links to the Pod when it has no workload', () => {
     const html = withNodeAdvisory({ data: nodeAdvisory([{ ...quiet, workload: undefined }]), onOpenTarget: () => {} })
     expect(row(html, '0')).toContain('Open Pod trainer-0')
