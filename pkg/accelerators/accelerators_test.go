@@ -1612,9 +1612,31 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			ResourceSlices:      []*unstructured.Unstructured{migOnlyDRASlice},
 			ResourceSlicesState: SourceFull,
 		})
-		if !migDRAModel.Discovered || len(migDRAModel.Classes) != 0 || migDRAModel.PhysicalInventory.Total.Certainty == CertaintyExact {
-			t.Errorf("MIG-only DRA fleet must be discovered without inflating whole-GPU classes or claiming exact 0 physical inventory, got discovered=%v classes=%+v phys=%+v",
-				migDRAModel.Discovered, migDRAModel.Classes, migDRAModel.PhysicalInventory)
+		if !migDRAModel.Discovered ||
+			len(migDRAModel.Classes) != 1 ||
+			migDRAModel.Classes[0].Allocatable.Certainty != CertaintyUnknown ||
+			migDRAModel.Classes[0].UnitLabel != "DRA MIG slices" ||
+			len(migDRAModel.Devices) != 1 ||
+			migDRAModel.Devices[0].NodeName != "gpu-mig-dra-1" ||
+			migDRAModel.Devices[0].Allocatable.Certainty != CertaintyUnknown ||
+			migDRAModel.PhysicalInventory.ObservedGPUNodes == nil ||
+			*migDRAModel.PhysicalInventory.ObservedGPUNodes != 1 ||
+			migDRAModel.PhysicalInventory.Total.Certainty == CertaintyExact {
+			t.Errorf("MIG-only DRA fleet must preserve unquantified supply and Node association without fabricating whole-GPU counts, got discovered=%v classes=%+v devices=%+v phys=%+v",
+				migDRAModel.Discovered, migDRAModel.Classes, migDRAModel.Devices, migDRAModel.PhysicalInventory)
+		}
+
+		// Bound Pod whose Node disappeared from the cache must produce Unknown
+		// Allocatable on its DeviceRow rather than ExactCount(0).
+		absentNodePod := makePod("ml", "orphan-gpu-pod", "vanished-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})
+		absentModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{absentNodePod},
+			PodsState:  SourceFull,
+		})
+		if len(absentModel.Devices) != 1 || absentModel.Devices[0].Allocatable.Certainty != CertaintyUnknown {
+			t.Errorf("absent Node DeviceRow must emit Unknown Allocatable (never exact 0), got %+v", absentModel.Devices)
 		}
 
 		// Unresolved custom DRA claim must also downgrade waiting & AttentionLowerBound

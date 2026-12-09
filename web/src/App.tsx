@@ -374,9 +374,11 @@ interface AppProps {
   manageDocumentTitle?: boolean
   documentTitleSuffix?: string
   onClusterLoadStateChange?: (state: ClusterLoadState) => void
+  /** True when mounted under MemoryRouter (embedded host); never read window.location.search. */
+  memoryRouter?: boolean
 }
 
-function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadStateChange }: AppProps) {
+function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadStateChange, memoryRouter = false }: AppProps) {
   useLayoutEffect(() => () => resetNavigationMap(), [])
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
@@ -1774,7 +1776,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    const currentSearch = memoryRouter ? locationRef.current.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 
@@ -2913,7 +2915,7 @@ function DockSpacer() {
 }
 
 // Main App component wrapped with providers
-function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadStateChange }: AppProps) {
+function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadStateChange, memoryRouter = false }: AppProps) {
   return (
     <TerminalPreferences>
     <ConnectionProvider>
@@ -2927,6 +2929,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
                   manageDocumentTitle={manageDocumentTitle}
                   documentTitleSuffix={documentTitleSuffix}
                   onClusterLoadStateChange={onClusterLoadStateChange}
+                  memoryRouter={memoryRouter}
                 />
               </KeyboardShortcutProvider>
             </DockProvider>

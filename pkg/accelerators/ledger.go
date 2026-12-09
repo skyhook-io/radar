@@ -326,7 +326,7 @@ func isNodeReady(node *corev1.Node) *bool {
 // together. Pool completeness (observed slices vs spec.pool.resourceSliceCount)
 // is measured across ALL slices of the winning generation — including slices
 // with zero retained GPU devices — before returning only populated GPU slices.
-func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bool, bool) {
+func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, []DRASliceInfo, bool) {
 	type poolKey struct {
 		driver string
 		pool   string
@@ -351,9 +351,14 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 		entries = append(entries, rawEntry{pk: pk, gen: gen, sliceCount: sliceCount, raw: raw})
 	}
 	kept := make([]DRASliceInfo, 0, len(entries))
+	type migCandidate struct {
+		pk   poolKey
+		info DRASliceInfo
+	}
+	var migCandidates []migCandidate
+	wholeGPUPools := map[poolKey]bool{}
 	countByPool := map[poolKey]int64{}
 	expectedByPool := map[poolKey]int64{}
-	hasUnquantifiedMIG := false
 	for _, e := range entries {
 		if e.gen != maxGen[e.pk] {
 			continue
@@ -364,8 +369,15 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 		}
 		if info, ok := ClassifyResourceSlice(e.raw); ok {
 			kept = append(kept, info)
-		} else if hasDRAMIGDevices(e.raw) {
-			hasUnquantifiedMIG = true
+			wholeGPUPools[e.pk] = true
+		} else if migInfo, ok := classifyDRAMIGSlice(e.raw); ok {
+			migCandidates = append(migCandidates, migCandidate{pk: e.pk, info: migInfo})
+		}
+	}
+	var migSlices []DRASliceInfo
+	for _, c := range migCandidates {
+		if !wholeGPUPools[c.pk] {
+			migSlices = append(migSlices, c.info)
 		}
 	}
 	incomplete := false
@@ -374,7 +386,7 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 			incomplete = true
 		}
 	}
-	return kept, incomplete, hasUnquantifiedMIG
+	return kept, migSlices, incomplete
 }
 
 // BuildWorkspace builds the pure GPU/accelerator workspace model.
@@ -410,6 +422,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		excessRequestedTotal int64
 		notAllocTotal        int64
 		draIncomplete        bool
+		unquantified         bool
 		hasMissingNode       bool
 	}
 	classesByID := map[string]*classAgg{}
@@ -500,18 +513,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 	}
 
-	// 2. Populated GPU DRA ResourceSlices (latest generation per pool).
+	// 2. Populated GPU DRA ResourceSlices (latest generation per pool), plus
+	// MIG-only DRA slices preserved as unquantified supply with Node association.
 	type draSliceRecord struct {
-		info  DRASliceInfo
-		entry NodeAcceleratorEntry
+		info         DRASliceInfo
+		entry        NodeAcceleratorEntry
+		unquantified bool
 	}
-	draSlices, draIncomplete, draUnquantifiedMIG := latestDRASlices(in.ResourceSlices)
-	if draUnquantifiedMIG {
-		hasGPU = true
-		addSource(DiscoveryResourceSlices)
-		hasUnmappedDRASupply = true
-	}
-	draRecords := make([]draSliceRecord, 0, len(draSlices))
+	draSlices, draMIGSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
+	draRecords := make([]draSliceRecord, 0, len(draSlices)+len(draMIGSlices))
 	type draDeviceKey struct {
 		driver string
 		pool   string
@@ -519,7 +529,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	draDeviceClass := map[draDeviceKey]string{}
 	ambiguousDRADevice := map[draDeviceKey]bool{}
-	for _, info := range draSlices {
+	registerDRASlice := func(info DRASliceInfo, unit Unit, unitLabel string, unquantified bool) {
 		hasGPU = true
 		addSource(DiscoveryResourceSlices)
 		entry := NodeAcceleratorEntry{
@@ -529,7 +539,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			Product:     info.Product,
 			Sharing:     SharingDRA,
 			ResourceKey: "dra:" + info.Driver,
-			Unit:        UnitDRADevice,
+			Unit:        unit,
 			Allocatable: info.DeviceCount,
 		}
 		cid := entry.ClassID()
@@ -576,18 +586,27 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					Sharing:     entry.Sharing,
 					ResourceKey: entry.ResourceKey,
 					Unit:        entry.Unit,
-					UnitLabel:   UnitPlural(entry.Unit),
+					UnitLabel:   unitLabel,
 				},
 				nodeNames: map[string]struct{}{},
 			}
 			classesByID[cid] = agg
 		}
 		agg.draIncomplete = agg.draIncomplete || draIncomplete
+		agg.unquantified = agg.unquantified || unquantified
 		if info.NodeName != "" {
 			agg.nodeNames[info.NodeName] = struct{}{}
 		}
-		agg.allocTotal += info.DeviceCount
-		draRecords = append(draRecords, draSliceRecord{info: info, entry: entry})
+		if !unquantified {
+			agg.allocTotal += info.DeviceCount
+		}
+		draRecords = append(draRecords, draSliceRecord{info: info, entry: entry, unquantified: unquantified})
+	}
+	for _, info := range draSlices {
+		registerDRASlice(info, UnitDRADevice, UnitPlural(UnitDRADevice), false)
+	}
+	for _, info := range draMIGSlices {
+		registerDRASlice(info, UnitMIGSlice, "DRA MIG slices", true)
 	}
 
 	// 3. GPU DRA ResourceClaims (demand evidence + exact (driver, pool, device)
@@ -1229,8 +1248,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				} else {
 					c.Nodes = UnknownCount()
 				}
-				alloc := agg.allocTotal
-				c.Allocatable = CountFact{Value: &alloc, Certainty: dc}
+				if agg.unquantified {
+					c.Allocatable = UnknownCount()
+				} else {
+					alloc := agg.allocTotal
+					c.Allocatable = CountFact{Value: &alloc, Certainty: dc}
+				}
 			}
 			c.Requested = UnknownCount()
 			c.Unallocated = UnknownCount()
@@ -1332,6 +1355,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				cid := e.ClassID()
 				pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
 				alloc := ExactCount(e.Allocatable)
+				if node == nil {
+					alloc = UnknownCount()
+				}
 				var req CountFact
 				var pCount CountFact
 				if podsReadable {
@@ -1417,6 +1443,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			issues = []AttentionItem{}
 		}
 		alloc := ExactCount(rec.entry.Allocatable)
+		unitLabel := UnitPlural(rec.entry.Unit)
+		if rec.unquantified {
+			alloc = UnknownCount()
+			unitLabel = "DRA MIG slices"
+		}
 		model.Devices = append(model.Devices, DeviceRow{
 			ID:             fmt.Sprintf("dra/%s", rec.info.Name),
 			NodeName:       nodeName,
@@ -1429,7 +1460,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			Sharing:        rec.entry.Sharing,
 			ResourceKey:    rec.entry.ResourceKey,
 			Unit:           rec.entry.Unit,
-			UnitLabel:      UnitPlural(rec.entry.Unit),
+			UnitLabel:      unitLabel,
 			Allocatable:    alloc,
 			Requested:      UnknownCount(),
 			Pods:           UnknownCount(),

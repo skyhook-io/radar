@@ -20,12 +20,9 @@ export function parseGPUsRoute(pathname: string): GPUsRoute {
   return { screen: 'overview' }
 }
 
-export function gpusDevicesPath(classId?: string, q?: string): string {
-  const qs = new URLSearchParams()
-  if (classId) qs.set('class', classId)
-  if (q) qs.set('q', q)
-  const query = qs.toString()
-  return query ? `${GPUS_SCREENS.devices.path}?${query}` : GPUS_SCREENS.devices.path
+export function gpusDevicesPath(classId?: string): string {
+  if (!classId) return GPUS_SCREENS.devices.path
+  return `${GPUS_SCREENS.devices.path}?class=${encodeURIComponent(classId)}`
 }
 
 export function gpusWorkloadsPath(classId?: string, namespace?: string): string {

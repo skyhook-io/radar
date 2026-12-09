@@ -1078,6 +1078,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(faultedHtml).toContain('GPU units')
+    expect(faultedHtml).toContain('In their own units')
     expect(faultedHtml).toContain('Kubernetes allocation')
     expect(faultedHtml).toContain('≥1 issue')
     expect(faultedHtml).toContain('req ·')
@@ -1085,7 +1086,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).not.toContain('>≥2</span><span class="text-theme-text-tertiary">/</span><span>4</span>')
     expect(faultedHtml).toContain('+2 above node allocatable')
     expect(faultedHtml).toContain('+≥2 above node allocatable')
-    expect(faultedHtml).toContain('(≥4 above node allocatable)')
+    expect(faultedHtml).toContain('(≥2 above node allocatable)')
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
     expect(faultedHtml).toContain('unallocated unavailable')

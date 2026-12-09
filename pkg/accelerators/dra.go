@@ -179,22 +179,25 @@ func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string
 	return driver, strings.TrimSpace(poolName), generation, sliceCount, true
 }
 
-// hasDRAMIGDevices reports whether slice belongs to a known GPU DRA driver and
-// advertises at least one partitionable MIG device entry (`type: mig`). Such
-// entries are excluded from whole-GPU counts in ClassifyResourceSlice, but a
-// MIG-only DRA fleet must still be discovered before its first allocation.
-func hasDRAMIGDevices(slice *unstructured.Unstructured) bool {
+// classifyDRAMIGSlice returns (info, true) when slice belongs to a known GPU
+// DRA driver and contains partitionable MIG device entries (`type: mig`) with
+// zero retained whole-GPU devices. DeviceCount is 0 (unquantified) so MIG
+// partitions are never added to whole-GPU totals while still preserving supply
+// discovery and Node association for Overview and Devices.
+func classifyDRAMIGSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
 	if slice == nil {
-		return false
+		return DRASliceInfo{}, false
 	}
 	driver, _, _ := unstructured.NestedString(slice.Object, "spec", "driver")
-	if !isGPUDRADriver(strings.TrimSpace(driver)) {
-		return false
+	driver = strings.TrimSpace(driver)
+	if !isGPUDRADriver(driver) {
+		return DRASliceInfo{}, false
 	}
 	devices, found, _ := unstructured.NestedSlice(slice.Object, "spec", "devices")
 	if !found || len(devices) == 0 {
-		return false
+		return DRASliceInfo{}, false
 	}
+	migDevices := make([]any, 0)
 	for _, raw := range devices {
 		dev, ok := raw.(map[string]any)
 		if !ok {
@@ -205,18 +208,42 @@ func hasDRAMIGDevices(slice *unstructured.Unstructured) bool {
 			attrs, _, _ = unstructured.NestedMap(dev, "attributes")
 		}
 		if strings.ToLower(firstAttributeString(attrs, "type")) == "mig" {
-			return true
+			migDevices = append(migDevices, raw)
 		}
 	}
-	return false
+	if len(migDevices) == 0 {
+		return DRASliceInfo{}, false
+	}
+	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
+	poolName, _, _ := unstructured.NestedString(slice.Object, "spec", "pool", "name")
+	if poolName == "" {
+		if nodeName != "" {
+			poolName = nodeName
+		} else {
+			poolName = slice.GetName()
+		}
+	}
+	product := extractDRAProduct(migDevices, driver)
+	if !strings.Contains(strings.ToLower(product), "mig") {
+		product = product + " (DRA MIG)"
+	}
+	return DRASliceInfo{
+		Name:        slice.GetName(),
+		NodeName:    strings.TrimSpace(nodeName),
+		PoolName:    strings.TrimSpace(poolName),
+		Driver:      driver,
+		Product:     product,
+		DeviceCount: 0,
+		DeviceNames: extractDRADeviceNames(migDevices),
+	}, true
 }
 
 // HasCurrentDRAGPUSlices reports whether rawSlices contains at least one
 // populated GPU or MIG ResourceSlice in the winning (highest) spec.pool.generation
 // per (driver, pool) — matching BuildWorkspace's generation deduplication.
 func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
-	slices, _, hasMIG := latestDRASlices(rawSlices)
-	return len(slices) > 0 || hasMIG
+	slices, migSlices, _ := latestDRASlices(rawSlices)
+	return len(slices) > 0 || len(migSlices) > 0
 }
 
 // IsGPUResourceClaim reports whether claim has an allocated device from a known

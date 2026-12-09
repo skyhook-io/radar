@@ -543,10 +543,10 @@ function HolderBarRow({
     <button
       type="button"
       onClick={onClick}
-      className={`group grid w-full items-center gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
+      className={`group grid w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
         showBar
-          ? 'grid-cols-[minmax(120px,1fr)_minmax(80px,1fr)_136px]'
-          : 'grid-cols-[minmax(120px,1fr)_minmax(0,auto)]'
+          ? 'grid-cols-1 @[380px]/holders:grid-cols-[minmax(120px,1fr)_minmax(80px,1fr)_136px] @[380px]/holders:gap-3'
+          : 'grid-cols-[minmax(120px,1fr)_minmax(0,auto)] gap-3'
       } ${selected ? 'bg-accent/10' : ''}`}
     >
       <div className="min-w-0">
@@ -606,7 +606,6 @@ export function GPUOverview({
     // Attention is cluster-wide across all readable namespaces, so the overflow
     // link clears any narrow Namespace Picker filter to avoid hiding 6th+ findings.
     let path = '/issues'
-    let search = ''
     let nextNamespaces: string[] = []
     if (row) {
       const target = row.issueTarget ?? {
@@ -637,7 +636,7 @@ export function GPUOverview({
       path = `${path}${sep}ai-run=${encodeURIComponent(aiRun)}`
     }
     const qIdx = path.indexOf('?')
-    search = qIdx >= 0 ? path.slice(qIdx) : ''
+    const search = qIdx >= 0 ? path.slice(qIdx) : ''
     const takeoverHref = navCustomization.fleetTakeoverHref?.('issues', search)
     if (takeoverHref) {
       if (navCustomization.onHostNavigate) navCustomization.onHostNavigate(takeoverHref)
@@ -678,9 +677,13 @@ export function GPUOverview({
 
   const gpuClasses = data.classes.filter((c) => c.family === 'gpu')
   const otherAcceleratorClasses = data.classes.filter((c) => c.family === 'other_accelerator')
-  const primaryGpuClasses = gpuClasses.filter((c) => c.unit === 'gpu')
+  // Keep the primary headline strictly confirmed-exclusive whole GPUs so
+  // unconfirmed-sharing `nvidia.com/gpu` units never sum with confirmed cards.
+  const primaryGpuClasses = gpuClasses.filter(
+    (c) => c.unit === 'gpu' && c.sharing === 'exclusive',
+  )
   const ownUnitClasses = [
-    ...gpuClasses.filter((c) => c.unit !== 'gpu'),
+    ...gpuClasses.filter((c) => !(c.unit === 'gpu' && c.sharing === 'exclusive')),
     ...otherAcceleratorClasses,
   ]
 
@@ -691,6 +694,12 @@ export function GPUOverview({
   const openClassRow = (row: AcceleratorClass) => {
     if (row.nodes.value === 1 && row.singleNodeName && !nodesDenied) {
       onInspect({ kind: 'Node', group: '', namespace: '', name: row.singleNodeName })
+      return
+    }
+    // When Nodes are denied and a fallback class comes solely from pending Pods
+    // (zero observed bound Nodes), route to readable Workloads instead of an empty Devices view.
+    if (nodesDenied && (row.nodes.value === null || row.nodes.value === 0)) {
+      navigate(gpusWorkloadsPath(row.id))
       return
     }
     navigate(gpusDevicesPath(row.id))
@@ -819,6 +828,7 @@ export function GPUOverview({
 
   return (
     <ScreenBody>
+      <div className="@container/gpus space-y-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold text-theme-text-primary">GPUs</h1>
@@ -1079,7 +1089,7 @@ export function GPUOverview({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[900px]/gpus:grid-cols-2">
         <section
           id="gpu-needs-attention"
           tabIndex={-1}
@@ -1332,7 +1342,7 @@ export function GPUOverview({
           )}
         </section>
 
-        <section className="flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+        <section className="@container/holders flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div>
               <div className="flex items-center gap-2">
@@ -1498,6 +1508,7 @@ export function GPUOverview({
             </div>
           </div>
         </section>
+      </div>
       </div>
     </ScreenBody>
   )

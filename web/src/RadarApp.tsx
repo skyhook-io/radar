@@ -301,6 +301,7 @@ export function RadarApp({
                           manageDocumentTitle={manageDocumentTitle}
                           documentTitleSuffix={documentTitleSuffix}
                           onClusterLoadStateChange={onClusterLoadStateChange}
+                          memoryRouter={router === "memory"}
                         />
                       </DiagnoseProvider>
                     </DiagnoseCustomizationProvider>
