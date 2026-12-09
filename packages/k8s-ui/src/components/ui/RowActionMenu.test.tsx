@@ -76,6 +76,7 @@ describe('RowActionMenu', () => {
 
     act(() => { window.dispatchEvent(new Event('scroll')) })
     expect(expanded()).toBe('false')
+    expect(document.activeElement).toBe(trigger())
 
     act(() => trigger().click())
     act(() => { menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })

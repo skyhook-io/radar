@@ -74,7 +74,11 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   }, [open, shouldRender, note, renderOpenItems])
 
   // A portaled menu sits at the end of the document, so Tab from the trigger
-  // would skip it: move focus in on open and back to the trigger on Escape.
+  // would skip it: move focus in on open, and back to the trigger when the menu
+  // closes with focus inside it.
+  const returnFocus = () => {
+    if (portal && menuRef.current?.contains(document.activeElement)) ref.current?.querySelector('button')?.focus({ preventScroll: true })
+  }
   useEffect(() => {
     if (portal && open && shouldRender) menuRef.current?.focus({ preventScroll: true })
   }, [portal, open, shouldRender])
@@ -84,6 +88,10 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     const close = () => {
       setOpen(false)
       onOpenChange?.(false)
+    }
+    const dismiss = () => {
+      returnFocus()
+      close()
     }
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node
@@ -95,22 +103,21 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
-      if (portal && menuRef.current?.contains(document.activeElement)) ref.current?.querySelector('button')?.focus()
-      setOpen(false)
-      onOpenChange?.(false)
+      dismiss()
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
     if (portal) {
-      window.addEventListener('scroll', close, true)
-      window.addEventListener('resize', close)
+      window.addEventListener('scroll', dismiss, true)
+      window.addEventListener('resize', dismiss)
     }
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- returnFocus reads only refs and portal
   }, [open, onOpenChange, portal])
 
   const triggerSize = compact ? 'p-1' : 'p-1.5'
@@ -207,7 +214,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     const leaving = items.length === 0 || (e.shiftKey ? active === items[0] || active === menuRef.current : active === items.at(-1))
     if (!leaving) return
     e.preventDefault()
-    ref.current?.querySelector('button')?.focus()
+    returnFocus()
     setOpen(false)
     onOpenChange?.(false)
   }
