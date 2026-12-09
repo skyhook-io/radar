@@ -306,7 +306,7 @@ describe('GPUOverview', () => {
     )
     expect(html).toContain('2 GPU pods pending')
     expect(html).toContain('4 GPU requests')
-    expect(html).toContain('No active GPU issues observed in readable scope.')
+    expect(html).toContain('No active GPU Pod or Node issues observed in readable scope.')
     expect(html).toContain('No bound GPU workloads observed in readable scope')
   })
 
@@ -1099,6 +1099,8 @@ describe('GPUView coverage-aware empty states', () => {
 
     const noKueueNoPending: GPUWorkspaceResponse = {
       ...sampleWorkspace,
+      attention: [],
+      attentionTotal: 0,
       coverage: {
         nodes: { state: 'full' },
         pods: { state: 'full' },
@@ -1123,6 +1125,32 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(noKueueHtml).not.toContain('Queues in Capacity')
+    expect(noKueueHtml).toContain('No active GPU Pod or Node issues.')
+    expect(noKueueHtml).not.toContain('Pre-Pod Kueue queue')
+
+    const kueueOnlyEmptyAttention: GPUWorkspaceResponse = {
+      ...noKueueNoPending,
+      discoverySources: ['kueueWorkloads'],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        kueueWorkloads: { state: 'full' },
+      },
+    }
+    const kueueEmptyHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={kueueOnlyEmptyAttention}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(kueueEmptyHtml).toContain('Pre-Pod Kueue queue or AdmissionCheck issues appear in')
 
     const draZeroSupply: GPUWorkspaceResponse = {
       ...sampleWorkspace,
@@ -1192,7 +1220,7 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(neuronHtml).toContain('DRA pool inventory is incomplete')
+    expect(neuronHtml).toContain('allocatable GPU supply cannot be verified with current cluster coverage')
     expect(neuronHtml).toContain('Accelerator inventory')
   })
 })

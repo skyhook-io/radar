@@ -1068,6 +1068,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	type reqKey struct {
 		classID     string
 		resourceKey string
+		sharing     accelerators.SharingMode
 	}
 	type draClaimInfo struct {
 		driver   string
@@ -1156,7 +1157,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				if draExtVisible {
 					continue
 				}
-				rk := reqKey{classID: "", resourceKey: k}
+				rk := reqKey{classID: "", resourceKey: k, sharing: accelerators.SharingDRA}
 				entry, found := a.reqs[rk]
 				if !found {
 					entry = &GPUWorkloadRequestEntry{
@@ -1174,26 +1175,26 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			if pod.Spec.NodeName != "" {
 				cid = snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
 			}
-			rk := reqKey{classID: cid, resourceKey: k}
+			unit := accelerators.DefaultUnitForKey(k)
+			unitLabel := accelerators.UnitPlural(unit)
+			product := ""
+			sharing := accelerators.SharingUnknown
+			if cls, ok := classByID[cid]; ok {
+				unit = cls.Unit
+				unitLabel = accelerators.UnitPlural(unit)
+				product = cls.Product
+				sharing = cls.Sharing
+			}
+			// Unbound or unreadable-node nvidia.com/gpu requests may map to
+			// time-sliced shares or single-mode MIG slices once scheduled;
+			// keep the unit neutral instead of asserting whole physical GPUs.
+			if k == "nvidia.com/gpu" && (cid == "" || (sharing == accelerators.SharingUnknown && snap.nodesState == accelerators.SourceDenied)) {
+				unit = accelerators.UnitUnknown
+				unitLabel = k
+			}
+			rk := reqKey{classID: cid, resourceKey: k, sharing: sharing}
 			entry, found := a.reqs[rk]
 			if !found {
-				unit := accelerators.DefaultUnitForKey(k)
-				unitLabel := accelerators.UnitPlural(unit)
-				product := ""
-				sharing := accelerators.SharingUnknown
-				if cls, ok := classByID[cid]; ok {
-					unit = cls.Unit
-					unitLabel = accelerators.UnitPlural(unit)
-					product = cls.Product
-					sharing = cls.Sharing
-				}
-				// Unbound or unreadable-node nvidia.com/gpu requests may map to
-				// time-sliced shares or single-mode MIG slices once scheduled;
-				// keep the unit neutral instead of asserting whole physical GPUs.
-				if k == "nvidia.com/gpu" && (cid == "" || (sharing == accelerators.SharingUnknown && snap.nodesState == accelerators.SourceDenied)) {
-					unit = accelerators.UnitUnknown
-					unitLabel = k
-				}
 				entry = &GPUWorkloadRequestEntry{
 					ClassID:     cid,
 					Product:     product,
@@ -1236,7 +1237,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	for rootKey, a := range byRoot {
 		for _, info := range a.draClaims {
 			resKey := "dra:" + info.driver
-			rk := reqKey{classID: info.classID, resourceKey: resKey}
+			rk := reqKey{classID: info.classID, resourceKey: resKey, sharing: accelerators.SharingDRA}
 			entry, found := a.reqs[rk]
 			if !found {
 				product := ""
@@ -1263,7 +1264,13 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			if reqList[i].Quantity != reqList[j].Quantity {
 				return reqList[i].Quantity > reqList[j].Quantity
 			}
-			return reqList[i].ResourceKey < reqList[j].ResourceKey
+			if reqList[i].ResourceKey != reqList[j].ResourceKey {
+				return reqList[i].ResourceKey < reqList[j].ResourceKey
+			}
+			if reqList[i].Sharing != reqList[j].Sharing {
+				return reqList[i].Sharing < reqList[j].Sharing
+			}
+			return reqList[i].ClassID < reqList[j].ClassID
 		})
 		allNodes := make([]string, 0, len(a.nodes))
 		for n := range a.nodes {

@@ -758,7 +758,7 @@ export function GPUOverview({
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-tertiary">
             <span>
               Supply &amp; Attention:{' '}
-              {nodesIncomplete || podsIncomplete || slicesIncomplete
+              {nodesIncomplete || podsIncomplete || slicesIncomplete || data.attentionLowerBound
                 ? 'readable cluster scope'
                 : 'whole cluster'}{' '}
               · Holders &amp; Workloads:{' '}
@@ -814,7 +814,7 @@ export function GPUOverview({
                   : slicesIncomplete
                     ? `but no nodes advertise extended GPU resources and DRA ResourceSlices visibility is ${coverageLabel(data.coverage.resourceSlices) || data.coverage.resourceSlices?.state}, so DRA supply cannot be verified.`
                     : data.physicalInventory.total.certainty !== 'exact'
-                      ? 'but DRA pool inventory is incomplete so allocatable GPU supply cannot be verified.'
+                      ? 'but allocatable GPU supply cannot be verified with current cluster coverage.'
                       : 'but no nodes currently advertise allocatable GPU inventory.'}
               </span>
               {data.classes.length === 0 && pendingDemandBadge}
@@ -1064,10 +1064,37 @@ export function GPUOverview({
 
           <div className="flex-1 divide-y divide-theme-border-subtle/60">
             {data.attention.length === 0 ? (
-              <div className="px-4 py-6 text-xs text-theme-text-tertiary">
-                {data.attentionLowerBound
-                  ? 'No active GPU issues observed in readable scope.'
-                  : 'No active GPU issues.'}
+              <div className="space-y-1.5 px-4 py-6 text-xs text-theme-text-tertiary">
+                <p>
+                  {data.attentionLowerBound
+                    ? 'No active GPU Pod or Node issues observed in readable scope.'
+                    : 'No active GPU Pod or Node issues.'}
+                </p>
+                {(kueueInstalled || data.discoverySources.includes('kueueWorkloads')) && (
+                  <p>
+                    Pre-Pod Kueue queue or AdmissionCheck issues appear in{' '}
+                    {canOpenCapacity ? (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/capacity')}
+                        className="font-medium text-accent hover:underline"
+                      >
+                        Capacity
+                      </button>
+                    ) : (
+                      'Capacity'
+                    )}{' '}
+                    and{' '}
+                    <button
+                      type="button"
+                      onClick={() => openIssues()}
+                      className="font-medium text-accent hover:underline"
+                    >
+                      Issues
+                    </button>
+                    .
+                  </p>
+                )}
               </div>
             ) : (
               data.attention.map((row) => {

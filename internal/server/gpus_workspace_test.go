@@ -1635,4 +1635,34 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if len(mixedWLs) != 1 || len(mixedWLs[0].Requests) != 2 {
 		t.Errorf("workloads must keep both explicit DRA claim and unresolved DRA-backed extended request; got %+v", mixedWLs)
 	}
+
+	// Regression: unresolved DRA-backed extended request and ordinary unbound
+	// request for the same resource under one workload must stay distinct and
+	// produce identical output regardless of Pod slice order.
+	unboundExtPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "unbound-ext-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	rootsOrder := map[string]GPUWorkloadRef{
+		"ml/dra-ext-pod":     {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "rollout"},
+		"ml/unbound-ext-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "rollout"},
+	}
+	snapOrderA := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: accelerators.SourceFull, pods: []*corev1.Pod{draExtPod, unboundExtPod}, podsState: accelerators.SourceFull}
+	snapOrderB := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: accelerators.SourceFull, pods: []*corev1.Pod{unboundExtPod, draExtPod}, podsState: accelerators.SourceFull}
+	rowsA := aggregateGPUWorkloads(snapOrderA, rootsOrder, nil)
+	rowsB := aggregateGPUWorkloads(snapOrderB, rootsOrder, nil)
+	if len(rowsA) != 1 || len(rowsB) != 1 || len(rowsA[0].Requests) != 2 || len(rowsB[0].Requests) != 2 ||
+		rowsA[0].Requests[0].Sharing != rowsB[0].Requests[0].Sharing ||
+		rowsA[0].Requests[1].Sharing != rowsB[0].Requests[1].Sharing {
+		t.Errorf("DRA-backed vs unbound extended requests must stay separate and order-independent: A=%+v B=%+v", rowsA, rowsB)
+	}
 }

@@ -602,6 +602,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	podsByNodeKey := map[nodeKeyPair]int64{}
 	gpuPodKeys := map[string]bool{}                   // group/kind/ns/name
 	gpuPodClasses := map[string]map[string]struct{}{} // group/kind/ns/name -> related classIDs
+	attentionGPUNodeNames := map[string]bool{}        // nodes hosting any bound GPU pod (including pool-scoped DRA)
 	addPodClass := func(podSubject, cid string) {
 		if cid == "" {
 			return
@@ -628,6 +629,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		family, _ := FamilyForKey(k)
 		vendor := VendorForKey(k)
 		unit := DefaultUnitForKey(k)
+		unitLabel := UnitPlural(unit)
 		sharing := SharingUnknown
 		migProfile := ""
 		if p, ok := ParseMIGProfile(k); ok {
@@ -635,7 +637,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if strings.HasSuffix(k, ".shared") {
 				sharing = SharingTimeSliced
 			} else {
-				sharing = SharingMIG
+				// Without Node labels, an unsuffixed MIG key may still be
+				// time-sliced/MPS shared; keep unit and sharing neutral.
+				unit = UnitUnknown
+				unitLabel = k
 			}
 		} else if k == "nvidia.com/gpu.shared" {
 			sharing = SharingTimeSliced
@@ -664,7 +669,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					MIGProfile:  migProfile,
 					ResourceKey: k,
 					Unit:        unit,
-					UnitLabel:   UnitPlural(unit),
+					UnitLabel:   unitLabel,
 				},
 				nodeNames: map[string]struct{}{},
 			}
@@ -698,6 +703,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if podHasGPU {
 			gpuPodKeys[podSubject] = true
 			if pod.Spec.NodeName != "" {
+				attentionGPUNodeNames[pod.Spec.NodeName] = true
 				for driver := range draClaims {
 					if cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00dra:"+driver]; cid != "" {
 						addPodClass(podSubject, cid)
@@ -971,7 +977,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		dedupKey := AttentionDedupKey(iss)
 		rowKey := attentionRowKey(inp)
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
+		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && (gpuNodeNames[iss.Name] || attentionGPUNodeNames[iss.Name]) {
 			iss.Category = AttentionDevice
 			inp.Item = iss
 			for cid := range nodeClassSets[iss.Name] {

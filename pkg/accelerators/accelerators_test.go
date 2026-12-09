@@ -1387,5 +1387,56 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				t.Errorf("DRA-backed extended-resource Pod must not fabricate extended class or ExcessRequested, got %+v", c)
 			}
 		}
+
+		// Denied Nodes with an unsuffixed MIG key must keep sharing and unit neutral
+		// instead of asserting hardware-isolated SharingMIG without Node labels.
+		migDeniedPod := makePod("ml", "mig-denied", "n-hidden", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.10gb": "2"})
+		migDeniedModel := BuildWorkspace(WorkspaceInput{
+			NodesState: SourceDenied,
+			Pods:       []*corev1.Pod{migDeniedPod},
+			PodsState:  SourceFull,
+		})
+		if len(migDeniedModel.Classes) != 1 || migDeniedModel.Classes[0].Sharing != SharingUnknown || migDeniedModel.Classes[0].Unit != UnitUnknown {
+			t.Errorf("unsuffixed MIG class under denied Nodes must stay SharingUnknown/UnitUnknown, got %+v", migDeniedModel.Classes)
+		}
+
+		// Bound pool-scoped DRA Pod must keep its Node's NotReady finding visible
+		// in Needs attention without claiming the Node physically hosts GPUs.
+		poolClaimName := "pool-gpu-claim"
+		poolClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": poolClaimName, "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "shared-pool", "device": "gpu-0"}},
+					},
+				},
+			},
+		}}
+		poolPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pool-dra-pod", Namespace: "ml"},
+			Spec: corev1.PodSpec{
+				NodeName:       "pool-worker-1",
+				ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &poolClaimName}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		poolNode := makeNode("pool-worker-1", nil, nil, nil, false)
+		poolModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{poolNode},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{poolPod},
+			PodsState:           SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{poolClaim},
+			ResourceClaimsState: SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "pool-node-notready", Severity: issuesapi.SeverityCritical, Reason: "NodeNotReady", Title: "Node NotReady", Kind: "Node", Name: "pool-worker-1"}},
+			},
+		})
+		if len(poolModel.Attention) != 1 || poolModel.Attention[0].ID != "pool-node-notready" {
+			t.Errorf("Node NotReady on node hosting bound pool-scoped DRA Pod must appear in Attention, got %+v", poolModel.Attention)
+		}
 	})
 }
