@@ -790,7 +790,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request)' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
-    { key: 'gpu', label: 'GPU', width: 'w-20', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
+    { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
     { key: 'node', label: 'Node', width: 'w-44', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -870,7 +870,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
-    { key: 'gpu', label: 'GPUs', width: 'w-20', tooltip: 'Allocatable GPUs', defaultVisible: false },
+    { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
@@ -9473,9 +9473,12 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
     case 'gpu': {
       const count = getPodGpuCount(resource)
       const shared = getPodSharedGpuLabel(resource)
-      if (count && shared) return <span className="text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span>
+      if (count && shared) {
+        const label = `${count} + ${shared}`
+        return <Tooltip content={label}><span className="block truncate text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span></Tooltip>
+      }
       if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-      if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
+      if (shared) return <Tooltip content={shared}><span className="block truncate text-xs text-theme-text-secondary">{shared}</span></Tooltip>
       return <span className="text-sm text-theme-text-tertiary">-</span>
     }
     default:
@@ -10307,9 +10310,12 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
     case 'gpu': {
       const count = getNodeGpuCount(resource)
       const shared = getNodeSharedGpuLabel(resource)
-      if (count && shared) return <span className="text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span>
+      if (count && shared) {
+        const label = `${count} + ${shared}`
+        return <Tooltip content={label}><span className="block truncate text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span></Tooltip>
+      }
       if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-      if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
+      if (shared) return <Tooltip content={shared}><span className="block truncate text-xs text-theme-text-secondary">{shared}</span></Tooltip>
       return <span className="text-sm text-theme-text-tertiary">-</span>
     }
     default:

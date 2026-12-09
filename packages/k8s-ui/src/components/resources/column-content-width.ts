@@ -43,7 +43,7 @@ import {
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
 import { getBackupExpiry } from './resource-utils-velero'
 import { getCrossplanePauseState, isComposite, isManagedResource } from './resource-utils-crossplane'
-import { getPodGpuCount, getPodSharedGpuLabel } from '../../utils/extended-resources'
+import { getPodGpuCount, getPodSharedGpuLabel, getNodeGpuCount, getNodeSharedGpuLabel } from '../../utils/extended-resources'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getMachineNodeRef } from './resource-utils-capi'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -326,6 +326,13 @@ const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
   'pods:gpu': (r, measure) => {
     const count = getPodGpuCount(r)
     const shared = getPodSharedGpuLabel(r)
+    if (count && shared) return measure(`${count} + ${shared}`, 'body')
+    if (count) return measure(String(count), 'monoSm')
+    return shared ? measure(shared, 'body') : measure('-', 'body')
+  },
+  'nodes:gpu': (r, measure) => {
+    const count = getNodeGpuCount(r)
+    const shared = getNodeSharedGpuLabel(r)
     if (count && shared) return measure(`${count} + ${shared}`, 'body')
     if (count) return measure(String(count), 'monoSm')
     return shared ? measure(shared, 'body') : measure('-', 'body')

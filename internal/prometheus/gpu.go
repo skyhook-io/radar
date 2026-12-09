@@ -607,9 +607,9 @@ func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, droppedSharedPerPro
 	}
 	if droppedSharedPerProcess {
 		if target.Scope == GPUTargetScopeWorkload {
-			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-process vGPU readings were present on a shared physical GPU; whole-device compute or memory metrics require Node access via /api/prometheus/gpu/nodes/{name}.", subject)
+			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; whole-device metrics are available on the Node's GPU telemetry (requires get nodes).", subject)
 		}
-		return fmt.Sprintf("Matching DCGM series were found for %s, but only per-process vGPU readings were present on a shared physical GPU; whole-device compute or memory series are required.", subject)
+		return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; whole-device compute or memory series are required.", subject)
 	}
 	if hadRawSeries {
 		return fmt.Sprintf("DCGM_FI_* series matched %s, but no usable GPU measurements remained after normalization and attribution checks.", subject)
@@ -891,11 +891,6 @@ func normalizeDCGMSeries(
 		}
 	}
 
-	// Reconcile MIG observations from before dcgm-exporter v4.8.4 added
-	// GPU_CI_ID when (node, physicalKey, GPU_I_ID) uniquely identifies a single
-	// observed GPU_CI_ID with compatible profile, keeping multi-CI GIs separate.
-	reconcileUnlabeledMIGCI(devicesByKey)
-
 	keys := make([]string, 0, len(devicesByKey))
 	for k := range devicesByKey {
 		keys = append(keys, k)
@@ -911,11 +906,26 @@ func normalizeDCGMSeries(
 	var out []GPUDeviceTelemetry
 	schemasUsed := map[GPUTelemetrySchema]bool{}
 	migComputeTSByParent := map[string]map[int64]bool{}
-	migFBTSByParent := map[string]map[int64]bool{}
+	migFBUsedTSByParent := map[string]map[int64]bool{}
+	migFBFreeTSByParent := map[string]map[int64]bool{}
 	droppedSharedPerProcess := false
 
+	addTS := func(dst map[string]map[int64]bool, parentID string, timestamps []int64) {
+		if len(timestamps) == 0 {
+			return
+		}
+		tsMap := dst[parentID]
+		if tsMap == nil {
+			tsMap = make(map[int64]bool, len(timestamps))
+			dst[parentID] = tsMap
+		}
+		for _, ts := range timestamps {
+			tsMap[ts] = true
+		}
+	}
+
 	// Pass 1: build MIG slice observations first and record separately which
-	// timestamps have MIG slice compute vs framebuffer observations per card.
+	// timestamps have MIG slice compute, FB used, and FB free observations per card.
 	for _, k := range keys {
 		obs := devicesByKey[k]
 		if !isMIGObs(obs) {
@@ -940,26 +950,9 @@ func normalizeDCGMSeries(
 			continue
 		}
 		parentID := obs.node + "\x00" + obs.physicalKey
-		if len(cov.computeTS) > 0 {
-			tsMap := migComputeTSByParent[parentID]
-			if tsMap == nil {
-				tsMap = make(map[int64]bool, len(cov.computeTS))
-				migComputeTSByParent[parentID] = tsMap
-			}
-			for _, ts := range cov.computeTS {
-				tsMap[ts] = true
-			}
-		}
-		if len(cov.fbTS) > 0 {
-			tsMap := migFBTSByParent[parentID]
-			if tsMap == nil {
-				tsMap = make(map[int64]bool, len(cov.fbTS))
-				migFBTSByParent[parentID] = tsMap
-			}
-			for _, ts := range cov.fbTS {
-				tsMap[ts] = true
-			}
-		}
+		addTS(migComputeTSByParent, parentID, cov.computeTS)
+		addTS(migFBUsedTSByParent, parentID, cov.fbUsedTS)
+		addTS(migFBFreeTSByParent, parentID, cov.fbFreeTS)
 		for sc := range devSchemas {
 			if sc != "" && sc != GPUSchemaNone {
 				schemasUsed[sc] = true
@@ -970,11 +963,12 @@ func normalizeDCGMSeries(
 
 	// Pass 2: build non-MIG observations with metric-aware, timestamp-scoped
 	// suppression: drop parent compute points only at timestamps where MIG
-	// slices already report compute (and parent FB points where slices report
-	// FB). On standard v4.9.0+/v4.10.0 MIG nodes with profiling enabled, phantom
-	// parent rows drop completely; if slice compute is unavailable (FB-only MIG
-	// slices), valid parent GPU utilization is preserved at parent device scope
-	// while ObservedPhysicalDeviceCount still counts the card once.
+	// slices already report compute (and parent FB used/free where slices
+	// report FB used/free). On standard v4.9.0+/v4.10.0 MIG nodes with
+	// profiling enabled, phantom parent rows drop completely; if slice compute
+	// is unavailable (FB-only MIG slices), valid parent GPU utilization is
+	// preserved at parent device scope while ObservedPhysicalDeviceCount still
+	// counts the card once.
 	for _, k := range keys {
 		obs := devicesByKey[k]
 		if isMIGObs(obs) {
@@ -983,9 +977,10 @@ func normalizeDCGMSeries(
 		parentID := obs.node + "\x00" + obs.physicalKey
 		effectiveObs := obs
 		suppressCompute := migComputeTSByParent[parentID]
-		suppressFB := migFBTSByParent[parentID]
-		if len(suppressCompute) > 0 || len(suppressFB) > 0 {
-			effectiveObs = dropObservationTimestamps(obs, suppressCompute, suppressFB)
+		suppressFBUsed := migFBUsedTSByParent[parentID]
+		suppressFBFree := migFBFreeTSByParent[parentID]
+		if len(suppressCompute) > 0 || len(suppressFBUsed) > 0 || len(suppressFBFree) > 0 {
+			effectiveObs = dropObservationTimestamps(obs, suppressCompute, suppressFBUsed, suppressFBFree)
 		}
 		dev, devSchemas, _, droppedVGPU, keep := buildGPUDeviceTelemetry(
 			effectiveObs,
@@ -1034,76 +1029,27 @@ func normalizeDCGMSeries(
 
 type deviceMetricCoverage struct {
 	computeTS []int64
-	fbTS      []int64
+	fbUsedTS  []int64
+	fbFreeTS  []int64
 }
 
-func isComputeDCGMMetric(name string) bool {
-	for i := range dcgmMetrics {
-		if dcgmMetrics[i].name == name {
-			return dcgmMetrics[i].kind == dcgmKindCompute
-		}
-	}
-	return false
-}
-
-func normalizeDCGMMIGProfile(raw string) string {
-	p := strings.ToLower(strings.TrimSpace(raw))
-	p = strings.TrimSpace(strings.TrimPrefix(p, "mig "))
-	return p
-}
-
-func reconcileUnlabeledMIGCI(devicesByKey map[string]*rawDeviceObservation) {
-	labeledByGI := map[string][]*rawDeviceObservation{}
-	for _, obs := range devicesByKey {
-		if obs.migInstanceID != "" && obs.migComputeInstanceID != "" {
-			giKey := obs.node + "\x00" + obs.physicalKey + "\x00" + obs.migInstanceID
-			labeledByGI[giKey] = append(labeledByGI[giKey], obs)
-		}
-	}
-	for k, obs := range devicesByKey {
-		if obs.migInstanceID == "" || obs.migComputeInstanceID != "" {
-			continue
-		}
-		giKey := obs.node + "\x00" + obs.physicalKey + "\x00" + obs.migInstanceID
-		candidates := labeledByGI[giKey]
-		if len(candidates) != 1 {
-			continue
-		}
-		dst := candidates[0]
-		srcProf := normalizeDCGMMIGProfile(obs.migProfile)
-		dstProf := normalizeDCGMMIGProfile(dst.migProfile)
-		if srcProf != "" && dstProf != "" && srcProf != dstProf {
-			continue
-		}
-		if dst.gpu == "" {
-			dst.gpu = obs.gpu
-		}
-		if dst.device == "" {
-			dst.device = obs.device
-		}
-		if dst.uuid == "" {
-			dst.uuid = obs.uuid
-		}
-		if dst.modelName == "" {
-			dst.modelName = obs.modelName
-		}
-		if dst.migProfile == "" {
-			dst.migProfile = obs.migProfile
-		}
-		for metric, seriesList := range obs.byMetric {
-			dst.byMetric[metric] = append(dst.byMetric[metric], seriesList...)
-		}
-		delete(devicesByKey, k)
-	}
-}
-
-func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppressFB map[int64]bool) *rawDeviceObservation {
+func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppressFBUsed, suppressFBFree map[int64]bool) *rawDeviceObservation {
 	cp := *obs
 	cp.byMetric = make(map[string][]prom.Series, len(obs.byMetric))
 	for metric, seriesList := range obs.byMetric {
-		suppress := suppressFB
-		if isComputeDCGMMetric(metric) {
+		var suppress map[int64]bool
+		switch metric {
+		case dcgmMetricGREngineUtilRatio, dcgmMetricGREngineActive, dcgmMetricDevGPUUtilRatio, dcgmMetricDevGPUUtil:
 			suppress = suppressCompute
+		case dcgmMetricFBUsedBytes, dcgmMetricFBUsedMiB:
+			suppress = suppressFBUsed
+		case dcgmMetricFBFreeBytes, dcgmMetricFBFreeMiB:
+			suppress = suppressFBFree
+		case dcgmMetricFBCapacityBytes:
+			// Only suppress parent capacity at timestamps where slices report both used and free.
+			if len(suppressFBUsed) > 0 && len(suppressFBFree) > 0 {
+				suppress = suppressFBUsed
+			}
 		}
 		if len(suppress) == 0 {
 			cp.byMetric[metric] = seriesList
@@ -1113,6 +1059,12 @@ func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppr
 		for _, s := range seriesList {
 			var pts []prom.DataPoint
 			for _, dp := range s.DataPoints {
+				if metric == dcgmMetricFBCapacityBytes {
+					if !(suppressFBUsed[dp.Timestamp] && suppressFBFree[dp.Timestamp]) {
+						pts = append(pts, dp)
+					}
+					continue
+				}
 				if !suppress[dp.Timestamp] {
 					pts = append(pts, dp)
 				}
@@ -1426,20 +1378,17 @@ func buildGPUDeviceTelemetry(
 
 	cov := deviceMetricCoverage{
 		computeTS: make([]int64, 0, len(computePts)),
-		fbTS:      make([]int64, 0, len(fbUsedPts)+len(fbFreePts)),
+		fbUsedTS:  make([]int64, 0, len(fbUsedPts)),
+		fbFreeTS:  make([]int64, 0, len(fbFreePts)),
 	}
 	for ts := range computePts {
 		cov.computeTS = append(cov.computeTS, ts)
 	}
-	fbSeen := map[int64]bool{}
 	for ts := range fbUsedPts {
-		fbSeen[ts] = true
-		cov.fbTS = append(cov.fbTS, ts)
+		cov.fbUsedTS = append(cov.fbUsedTS, ts)
 	}
 	for ts := range fbFreePts {
-		if !fbSeen[ts] {
-			cov.fbTS = append(cov.fbTS, ts)
-		}
+		cov.fbFreeTS = append(cov.fbFreeTS, ts)
 	}
 	return dev, devSchemas, cov, droppedSharedPerProcess, true
 }

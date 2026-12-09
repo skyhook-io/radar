@@ -545,6 +545,17 @@ var karpenterEventClassifications = map[string]activityClassification{
 
 func classifyKarpenterReason(event timeline.TimelineEvent) (activityClassification, bool) {
 	if classification, ok := karpenterEventClassifications[event.Reason]; ok {
+		// When Karpenter emits a generic launch-failure wrapper (such as
+		// InsufficientCapacityError or LaunchFailed) whose message carries a
+		// concrete cloud provider error (e.g. QUOTA_EXCEEDED or VcpuLimitExceeded),
+		// promote Activity's reason code to match Overview and pool summaries.
+		if classification.activityType == capacityapi.ActivityLaunchFailure {
+			if concrete := matchKnownFailureToken(event.Reason, event.Message); concrete != "" && concrete != event.Reason {
+				if specific, ok := karpenterEventClassifications[concrete]; ok && specific.activityType == capacityapi.ActivityLaunchFailure {
+					return specific, true
+				}
+			}
+		}
 		return classification, true
 	}
 	reason := strings.ToLower(event.Reason + " " + event.Message)
