@@ -1436,4 +1436,54 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if u0 == u1 || !strings.Contains(u0, "nvidia.com/gpu") || !strings.Contains(u1, "nvidia.com/gpu.shared") {
 		t.Errorf("expected identical otherUnits labels disambiguated by resource key, got %q and %q", u0, u1)
 	}
+
+	// Regression: shared DRA claim consumed by Pods on conflicting hardware
+	// classes must leave ClassID and Product unset instead of picking arbitrarily.
+	claimName := "shared-dra-claim"
+	draPodA := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-a", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "dra-node-a",
+			ResourceClaims: []corev1.PodResourceClaim{
+				{Name: "gpu", ResourceClaimName: &claimName},
+			},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	draPodB := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-b", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "dra-node-b",
+			ResourceClaims: []corev1.PodResourceClaim{
+				{Name: "gpu", ResourceClaimName: &claimName},
+			},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	draConflictSnap := &gpuClusterSnapshot{
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{draPodA, draPodB},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"ml/shared-dra-claim": "gpu.nvidia.com"},
+		model: accelerators.WorkspaceModel{
+			Classes: []accelerators.AcceleratorClass{
+				{ID: "cls-h100", Product: "NVIDIA H100 80GB"},
+				{ID: "cls-l4", Product: "NVIDIA L4"},
+			},
+			NodeClassByKey: map[string]string{
+				"dra-node-a\x00dra:gpu.nvidia.com": "cls-h100",
+				"dra-node-b\x00dra:gpu.nvidia.com": "cls-l4",
+			},
+		},
+	}
+	draRows := aggregateGPUWorkloads(draConflictSnap, map[string]GPUWorkloadRef{
+		"ml/dra-a": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "dra-app"},
+		"ml/dra-b": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "dra-app"},
+	}, nil)
+	if len(draRows) != 1 || len(draRows[0].Requests) != 1 {
+		t.Fatalf("expected 1 workload row with 1 deduplicated DRA claim entry, got %+v", draRows)
+	}
+	if draRows[0].Requests[0].ClassID != "" || draRows[0].Requests[0].Product != "" {
+		t.Errorf("conflicting shared DRA claim classes must leave ClassID and Product unset, got %+v", draRows[0].Requests[0])
+	}
 }

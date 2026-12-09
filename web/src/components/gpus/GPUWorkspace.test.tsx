@@ -181,7 +181,8 @@ describe('GPUOverview', () => {
     expect(html).toContain('Neuron devices')
     expect(html).not.toContain('partitioned/shared')
     expect(html).toContain('Needs attention')
-    expect(html).toContain('+5 more in Issues')
+    expect(html).toContain('Showing 1 of 6 GPU issues')
+    expect(html).toContain('Open all Issues')
     expect(html).toContain('3 GPU workloads awaiting Kueue')
     expect(html).toContain('Who holds GPUs')
     expect(html).toContain('llama3-finetune')
@@ -266,7 +267,7 @@ describe('GPUOverview', () => {
     )
     const widthMatches = html.match(/width:87\.5%/g) ?? []
     expect(widthMatches.length).toBe(2)
-    expect(html).toContain('2 not allocatable')
+    expect(html).toContain('2 GPUs not allocatable')
     expect(html).toContain('2 issues')
     expect(html).toContain('2 pods')
     expect(html).toContain('4 GPU requests')
@@ -905,10 +906,12 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Cluster-wide overflow links to all-readable /issues so 6th+ findings outside payments are not excluded.
-      expect(container.textContent).toContain('+4 more in Issues')
+      // Cluster-wide overflow shows factual GPU count and "Open all Issues" link opening all readable namespaces,
+      // while Workloads preserves the active namespace filter.
+      expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
+      expect(container.textContent).toContain('Open all Issues')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('+4 more in Issues'),
+        b.textContent?.includes('Open all Issues'),
       )
       expect(overflowBtn).toBeTruthy()
       act(() => {
@@ -987,7 +990,7 @@ describe('GPUView coverage-aware empty states', () => {
       ],
       attention: [
         {
-          id: 'mixed-1',
+          id: 'sched-1',
           severity: 'warning',
           reason: 'Unschedulable',
           title: 'Insufficient nvidia.com/gpu',
@@ -996,8 +999,19 @@ describe('GPUView coverage-aware empty states', () => {
           namespace: 'ml',
           name: 'train',
           category: 'workload',
-          affectedCount: 2,
-          mixedCauses: true,
+          affectedCount: 1,
+        },
+        {
+          id: 'sched-1',
+          severity: 'warning',
+          reason: 'Unschedulable',
+          title: 'Node selector mismatch',
+          kind: 'Deployment',
+          group: 'apps',
+          namespace: 'ml',
+          name: 'train',
+          category: 'workload',
+          affectedCount: 1,
         },
       ],
       waiting: {
@@ -1030,7 +1044,8 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('+2 above node allocatable')
     expect(faultedHtml).toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('(≥4 above node allocatable)')
-    expect(faultedHtml).toContain('Mixed issues across 2 pods — see Issues for per-pod causes')
+    expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
+    expect(faultedHtml).toContain('Node selector mismatch')
     expect(faultedHtml).toContain('≥0 GPU pods pending')
     expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads')
 
@@ -1115,5 +1130,50 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(draZeroHtml).toContain('DRA ResourceSlices visibility is')
     expect(draZeroHtml).toContain('so DRA supply cannot be verified')
+
+    // Zero GPU supply with a Neuron class present + incomplete DRA pool generation
+    // must still render the zero-GPU-supply Notice alongside Accelerator inventory.
+    const neuronOnlyWithIncompleteDRA: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      classes: [
+        {
+          id: 'aws-neuron',
+          family: 'other_accelerator',
+          vendor: 'aws',
+          product: 'AWS Neuron',
+          sharing: 'exclusive',
+          resourceKey: 'aws.amazon.com/neuron',
+          unit: 'neuron_device',
+          unitLabel: 'Neuron devices',
+          nodes: { value: 1, certainty: 'exact' },
+          allocatable: { value: 4, certainty: 'exact' },
+          requested: { value: 2, certainty: 'exact' },
+          unallocated: { value: 2, certainty: 'exact' },
+          attentionCount: 0,
+        },
+      ],
+      discoverySources: ['pods'],
+      physicalInventory: { total: { value: 0, certainty: 'lower_bound' }, provableNodes: 0, observedGpuNodes: 0 },
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        resourceSlices: { state: 'full' },
+      },
+    }
+    const neuronHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={neuronOnlyWithIncompleteDRA}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(neuronHtml).toContain('DRA pool inventory is incomplete')
+    expect(neuronHtml).toContain('Accelerator inventory')
   })
 })

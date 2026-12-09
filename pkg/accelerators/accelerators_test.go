@@ -1135,7 +1135,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 					GroupKey: SubjectKey("apps", "Deployment", "ml", "train"),
 				},
 				{
-					Item:           AttentionItem{ID: "dep-1", Severity: issuesapi.SeverityWarning, Reason: "ProgressDeadlineExceeded", Title: "Pod pending", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					Item:           AttentionItem{ID: "dep-1", Severity: issuesapi.SeverityWarning, Reason: "ProgressDeadlineExceeded", Title: "Deployment stalled", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
 					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
 					OwnerKind:      "Deployment",
 					OwnerGroup:     "apps",
@@ -1178,9 +1178,9 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("ambiguous mixed-product DRA node/driver must omit NodeClassByKey, got %q", cid)
 		}
 
-		// Folded sibling Pods sharing an owner & ID with different blockers must
-		// report a neutral mixed-issues summary instead of pinning Pod 1's cause
-		// onto all affected Pods.
+		// Sibling Pods sharing an owner & ID with different actionable causes must
+		// remain distinct rows (each with its own direct Pod IssueTarget) instead
+		// of collapsing into one row that hides one remediation path.
 		mixedBlockers := BuildWorkspace(WorkspaceInput{
 			Nodes:      []*corev1.Node{healthy},
 			NodesState: SourceFull,
@@ -1194,6 +1194,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 					OwnerGroup:     "apps",
 					OwnerNamespace: "ml",
 					OwnerName:      "train",
+					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
 				},
 				{
 					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Node selector mismatch", Message: "0/1 nodes: didn't match nodeSelector", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
@@ -1202,14 +1203,38 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 					OwnerGroup:     "apps",
 					OwnerNamespace: "ml",
 					OwnerName:      "train",
+					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
 				},
 			},
 		})
-		if len(mixedBlockers.Attention) != 1 || mixedBlockers.Attention[0].AffectedCount != 2 {
-			t.Fatalf("expected 1 folded row with AffectedCount=2, got %+v", mixedBlockers.Attention)
+		if len(mixedBlockers.Attention) != 2 {
+			t.Fatalf("distinct actionable causes under same owner must stay separate rows, got %+v", mixedBlockers.Attention)
 		}
-		if !mixedBlockers.Attention[0].MixedCauses || mixedBlockers.Attention[0].Title == "" {
-			t.Errorf("folded mixed blockers must set MixedCauses=true while preserving representative title, got %+v", mixedBlockers.Attention[0])
+		if mixedBlockers.Attention[0].IssueTarget == nil || mixedBlockers.Attention[1].IssueTarget == nil ||
+			mixedBlockers.Attention[0].IssueTarget.Name == mixedBlockers.Attention[1].IssueTarget.Name {
+			t.Errorf("each distinct-cause row must retain its own Pod IssueTarget, got %+v", mixedBlockers.Attention)
+		}
+
+		// Multi-class Pod (requesting two MIG profiles) issue must deterministically
+		// increment AttentionCount on BOTH classes instead of picking randomly.
+		migNode := makeNode("mig-multi", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100-80GB"},
+			map[string]string{"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"},
+			map[string]string{"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"}, true)
+		migPod := makePod("ml", "multi-mig", "mig-multi", corev1.PodRunning, map[string]string{
+			"nvidia.com/mig-1g.10gb": "1",
+			"nvidia.com/mig-3g.40gb": "1",
+		})
+		migModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{migNode},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{migPod},
+			PodsState:  SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "mig-crash", Severity: issuesapi.SeverityWarning, Reason: "CrashLoopBackOff", Title: "CrashLoopBackOff", Kind: "Pod", Namespace: "ml", Name: "multi-mig"}},
+			},
+		})
+		if len(migModel.Classes) != 2 || migModel.Classes[0].AttentionCount != 1 || migModel.Classes[1].AttentionCount != 1 {
+			t.Errorf("multi-class Pod issue must increment AttentionCount on every requested class, got %+v", migModel.Classes)
 		}
 
 		// Zero-sized GPU PodSet (count: 0) in a Kueue Workload must not trigger

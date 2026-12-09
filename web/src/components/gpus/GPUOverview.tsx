@@ -315,132 +315,145 @@ function ClassAllocationRow({
     excessLowerBound,
   })
 
+  const hasStatusBadges =
+    excessAboveAllocatable > 0 ||
+    (row.notAllocatable !== undefined && row.notAllocatable > 0) ||
+    row.attentionCount > 0
+
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group grid w-full grid-cols-1 gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover sm:grid-cols-[minmax(180px,1.25fr)_minmax(140px,1.6fr)_minmax(175px,auto)] sm:items-center sm:gap-4"
+      className="group flex w-full flex-col gap-1.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover"
     >
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Tooltip content={`Resource key: ${row.resourceKey}`}>
-            <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
-              {row.product}
-            </span>
-          </Tooltip>
-          {row.sharing !== 'exclusive' && (
-            <SharingBadge
-              sharing={row.sharing}
-              sharingFactor={row.sharingFactor}
-              migProfile={row.migProfile}
-            />
-          )}
+      {/* Fixed 3-column grid keeps every class bar track at the exact same pixel
+          width so equal occupancy percentages render as equal bar lengths. */}
+      <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-[minmax(180px,1fr)_minmax(180px,1.5fr)_190px] sm:items-center sm:gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Tooltip content={`Resource key: ${row.resourceKey}`}>
+              <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
+                {row.product}
+              </span>
+            </Tooltip>
+            {row.sharing !== 'exclusive' && (
+              <SharingBadge
+                sharing={row.sharing}
+                sharingFactor={row.sharingFactor}
+                migProfile={row.migProfile}
+              />
+            )}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-theme-text-tertiary">
+            <span className="font-mono truncate">{row.resourceKey}</span>
+            {row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
+              <Tooltip content={`Single-node class on ${row.singleNodeName} — click to open Node`}>
+                <span className="truncate">· {row.singleNodeName}</span>
+              </Tooltip>
+            )}
+          </div>
         </div>
-        <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-theme-text-tertiary">
-          <span className="font-mono truncate">{row.resourceKey}</span>
-          {row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
-            <Tooltip content={`Single-node class on ${row.singleNodeName} — click to open Node`}>
-              <span className="truncate">· {row.singleNodeName}</span>
+
+        {/* Fixed 100%-of-allocatable track — never rescales for overflow demand so
+            identical occupancy ratios always have identical bar lengths. Unknown
+            occupancy uses a dashed track with no meter role so it never mimics 0%. */}
+        <Tooltip content={barTitle}>
+          <div className="w-full">
+            {hasBar && alloc !== null && clampedOccupied !== null ? (
+              <div
+                className="h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
+                role="meter"
+                aria-label={`${row.product} allocation`}
+                aria-valuemin={0}
+                aria-valuemax={alloc}
+                aria-valuenow={clampedOccupied}
+              >
+                {clampedOccupied > 0 && (
+                  <div
+                    className={
+                      tone === 'whole'
+                        ? 'h-full rounded-full bg-accent transition-[width]'
+                        : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width]'
+                    }
+                    style={{ width: `${pct}%` }}
+                  />
+                )}
+              </div>
+            ) : knownZeroAllocatable ? (
+              <div
+                aria-label={`${row.product}: 0 allocatable`}
+                className="h-2.5 w-full rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
+              />
+            ) : (
+              <div
+                aria-label={`${row.product} allocation unavailable`}
+                className="h-2.5 w-full rounded-full border border-dashed border-theme-border bg-transparent"
+              />
+            )}
+          </div>
+        </Tooltip>
+
+        <div className="flex items-center justify-between gap-2 sm:justify-end">
+          <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
+            <span className="font-semibold">{numeratorDisplay}</span>
+            <span className="text-theme-text-tertiary">/</span>
+            <span>{allocDisplay}</span>
+            <span className="font-sans text-[11px] text-theme-text-tertiary">
+              {displayUnitLabel}
+            </span>
+            {(row.allocatable.certainty !== 'exact' || row.requested.certainty !== 'exact') && (
+              <CertaintyGlyph
+                certainty={
+                  row.allocatable.certainty === 'unknown' || row.requested.certainty === 'unknown'
+                    ? 'unknown'
+                    : 'lower_bound'
+                }
+                title={barTitle}
+              />
+            )}
+          </span>
+
+          <span className="min-w-[54px] shrink-0 text-right text-xs tabular-nums text-theme-text-tertiary">
+            {nodesText}
+          </span>
+        </div>
+      </div>
+
+      {hasStatusBadges && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {excessAboveAllocatable > 0 && (
+            <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
+              <span>
+                <Badge tone="note" size="sm">
+                  +{excessLowerBound ? '≥' : ''}
+                  {excessAboveAllocatable.toLocaleString()} above node allocatable
+                </Badge>
+              </span>
             </Tooltip>
           )}
-        </div>
-      </div>
 
-      {/* Fixed 100%-of-allocatable track — never rescales for overflow demand so
-          identical occupancy ratios always have identical bar lengths. Unknown
-          occupancy uses a dashed track with no meter role so it never mimics 0%. */}
-      <Tooltip content={barTitle}>
-        <div className="w-full">
-          {hasBar && alloc !== null && clampedOccupied !== null ? (
-            <div
-              className="h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
-              role="meter"
-              aria-label={`${row.product} allocation`}
-              aria-valuemin={0}
-              aria-valuemax={alloc}
-              aria-valuenow={clampedOccupied}
-            >
-              {clampedOccupied > 0 && (
-                <div
-                  className={
-                    tone === 'whole'
-                      ? 'h-full rounded-full bg-accent transition-[width]'
-                      : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width]'
-                  }
-                  style={{ width: `${pct}%` }}
-                />
-              )}
-            </div>
-          ) : knownZeroAllocatable ? (
-            <div
-              aria-label={`${row.product}: 0 allocatable`}
-              className="h-2.5 w-full rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
-            />
-          ) : (
-            <div
-              aria-label={`${row.product} allocation unavailable`}
-              className="h-2.5 w-full rounded-full border border-dashed border-theme-border bg-transparent"
-            />
-          )}
-        </div>
-      </Tooltip>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
-        <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
-          <span className="font-semibold">{numeratorDisplay}</span>
-          <span className="text-theme-text-tertiary">/</span>
-          <span>{allocDisplay}</span>
-          <span className="font-sans text-[11px] text-theme-text-tertiary">
-            {displayUnitLabel}
-          </span>
-          {(row.allocatable.certainty !== 'exact' || row.requested.certainty !== 'exact') && (
-            <CertaintyGlyph
-              certainty={
-                row.allocatable.certainty === 'unknown' || row.requested.certainty === 'unknown'
-                  ? 'unknown'
-                  : 'lower_bound'
-              }
-              title={barTitle}
-            />
-          )}
-        </span>
-
-        {excessAboveAllocatable > 0 && (
-          <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
-            <span>
-              <Badge tone="note" size="sm">
-                +{excessLowerBound ? '≥' : ''}
-                {excessAboveAllocatable.toLocaleString()} above node allocatable
-              </Badge>
-            </span>
-          </Tooltip>
-        )}
-
-        <span className="min-w-[54px] text-right text-xs tabular-nums text-theme-text-tertiary">
-          {nodesText}
-        </span>
-
-        {row.notAllocatable && row.notAllocatable > 0 ? (
-          <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
-            <span>
-              <Badge tone="note" size="sm">
-                {row.notAllocatable} not allocatable
-              </Badge>
-            </span>
-          </Tooltip>
-        ) : null}
-
-        {row.attentionCount > 0 ? (
-          <Badge severity="warning" size="sm">
-            <span className="inline-flex items-center gap-1">
-              <AlertTriangle className="h-3 w-3" />
+          {row.notAllocatable && row.notAllocatable > 0 ? (
+            <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
               <span>
-                {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                <Badge tone="note" size="sm">
+                  {row.notAllocatable} {displayUnitLabel} not allocatable
+                </Badge>
               </span>
-            </span>
-          </Badge>
-        ) : null}
-      </div>
+            </Tooltip>
+          ) : null}
+
+          {row.attentionCount > 0 ? (
+            <Badge severity="warning" size="sm">
+              <span className="inline-flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                <span>
+                  {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                </span>
+              </span>
+            </Badge>
+          ) : null}
+        </div>
+      )}
     </button>
   )
 }
@@ -488,7 +501,7 @@ function HolderBarRow({
       onClick={onClick}
       className={`group grid w-full items-center gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
         showBar
-          ? 'grid-cols-[minmax(110px,1.2fr)_minmax(64px,0.9fr)_minmax(0,auto)]'
+          ? 'grid-cols-[minmax(120px,1fr)_minmax(80px,1fr)_136px]'
           : 'grid-cols-[minmax(120px,1fr)_minmax(0,auto)]'
       } ${selected ? 'bg-accent/10' : ''}`}
     >
@@ -767,7 +780,32 @@ export function GPUOverview({
         </Notice>
       )}
 
-      {data.classes.length > 0 ? (
+      {gpuClasses.length === 0 && (
+        <Notice>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                GPU demand was detected (
+                {data.discoverySources
+                  .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
+                  .join(', ')}
+                ),{' '}
+                {data.coverage.nodes?.state && data.coverage.nodes.state !== 'full'
+                  ? `but node inventory is ${coverageLabel(data.coverage.nodes) || data.coverage.nodes.state} so allocatable GPU supply cannot be verified.`
+                  : slicesIncomplete
+                    ? `but no nodes advertise extended GPU resources and DRA ResourceSlices visibility is ${coverageLabel(data.coverage.resourceSlices) || data.coverage.resourceSlices?.state}, so DRA supply cannot be verified.`
+                    : data.physicalInventory.total.certainty !== 'exact'
+                      ? 'but DRA pool inventory is incomplete so allocatable GPU supply cannot be verified.'
+                      : 'but no nodes currently advertise allocatable GPU inventory.'}
+              </span>
+              {data.classes.length === 0 && pendingDemandBadge}
+            </div>
+            {data.classes.length === 0 && prometheusStatusNode}
+          </div>
+        </Notice>
+      )}
+
+      {data.classes.length > 0 && (
         <section className="rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-border-subtle px-4 py-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
@@ -918,27 +956,6 @@ export function GPUOverview({
             {prometheusStatusNode}
           </div>
         </section>
-      ) : (
-        <Notice>
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>
-                GPU demand was detected (
-                {data.discoverySources
-                  .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
-                  .join(', ')}
-                ),{' '}
-                {data.coverage.nodes?.state && data.coverage.nodes.state !== 'full'
-                  ? `but node inventory is ${coverageLabel(data.coverage.nodes) || data.coverage.nodes.state} so allocatable GPU supply cannot be verified.`
-                  : slicesIncomplete
-                    ? `but no nodes advertise extended GPU resources and DRA ResourceSlices visibility is ${coverageLabel(data.coverage.resourceSlices) || data.coverage.resourceSlices?.state}, so DRA supply cannot be verified.`
-                    : 'but no nodes currently advertise allocatable GPU inventory.'}
-              </span>
-              {pendingDemandBadge}
-            </div>
-            {prometheusStatusNode}
-          </div>
-        </Notice>
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1006,12 +1023,9 @@ export function GPUOverview({
             ) : (
               data.attention.map((row) => {
                 const selected = isInspected(row.kind, row.group, row.namespace, row.name)
-                const primaryText =
-                  row.mixedCauses && row.affectedCount && row.affectedCount > 1
-                    ? `Mixed issues across ${row.affectedCount} pods — see Issues for per-pod causes`
-                    : row.title || row.message || row.reason
+                const primaryText = row.title || row.message || row.reason
                 const secondaryMessage =
-                  !row.mixedCauses && row.message && row.message !== primaryText ? row.message : ''
+                  row.message && row.message !== primaryText ? row.message : ''
                 const tooltipText = secondaryMessage
                   ? `${primaryText} — ${secondaryMessage}`
                   : primaryText
@@ -1022,7 +1036,7 @@ export function GPUOverview({
                   Boolean(waitingLabel)
                 return (
                   <div
-                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}/${row.reason}`}
+                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}/${row.reason}/${row.title}`}
                     className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
                       selected ? 'bg-accent/10' : ''
                     }`}
@@ -1104,25 +1118,11 @@ export function GPUOverview({
 
           {data.attentionTotal > data.attention.length && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
-              <Tooltip
-                content={
-                  namespaces.length > 0
-                    ? 'Opens Issues across all readable namespaces so GPU findings outside your current namespace filter are included.'
-                    : 'View all active issues in Issues.'
-                }
-              >
-                <button
-                  type="button"
-                  onClick={() => openIssues()}
-                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-                >
-                  <span>
-                    +{data.attentionTotal - data.attention.length} more in Issues
-                  </span>
-                  <ArrowRight className="h-3 w-3" />
-                </button>
-              </Tooltip>
-              <div className="flex items-center gap-3">
+              <span className="text-theme-text-tertiary">
+                Showing {data.attention.length} of {data.attentionLowerBound ? '≥' : ''}
+                {data.attentionTotal} GPU issues
+              </span>
+              <div className="flex flex-wrap items-center gap-3">
                 {data.deviceAttentionCount > 0 && !nodesDenied && (
                   <button
                     type="button"
@@ -1136,13 +1136,29 @@ export function GPUOverview({
                 {data.workloadAttentionCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => routerNavigate(gpusWorkloadsPath())}
+                    onClick={() => navigate(gpusWorkloadsPath())}
                     className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
                   >
                     <span>Workloads</span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 )}
+                <Tooltip
+                  content={
+                    namespaces.length > 0
+                      ? 'Opens the full cluster Issues queue across all readable namespaces (not GPU-filtered).'
+                      : 'Opens the full cluster Issues queue (not GPU-filtered).'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => openIssues()}
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                  >
+                    <span>Open all Issues</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </Tooltip>
               </div>
             </div>
           )}

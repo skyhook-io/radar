@@ -99,7 +99,6 @@ type AttentionItem struct {
 	AffectedCount int                `json:"affectedCount,omitempty"`
 	RequestedGPUs int64              `json:"requestedGpus,omitempty"`
 	WaitingSince  *time.Time         `json:"waitingSince,omitempty"`
-	MixedCauses   bool               `json:"mixedCauses,omitempty"`
 	IssueTarget   *AttentionTarget   `json:"issueTarget,omitempty"`
 }
 
@@ -601,8 +600,17 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	requestedByNodeKey := map[nodeKeyPair]int64{}
 	podsByNodeKey := map[nodeKeyPair]int64{}
-	gpuPodKeys := map[string]bool{}    // group/kind/ns/name
-	gpuPodClass := map[string]string{} // group/kind/ns/name -> first classID
+	gpuPodKeys := map[string]bool{}                   // group/kind/ns/name
+	gpuPodClasses := map[string]map[string]struct{}{} // group/kind/ns/name -> related classIDs
+	addPodClass := func(podSubject, cid string) {
+		if cid == "" {
+			return
+		}
+		if gpuPodClasses[podSubject] == nil {
+			gpuPodClasses[podSubject] = map[string]struct{}{}
+		}
+		gpuPodClasses[podSubject][cid] = struct{}{}
+	}
 	gpuPodPending := map[string]podPendingMeta{}
 	var pendingGPUPodCount int64
 	var pendingWholeGPUCount int64
@@ -692,9 +700,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if pod.Spec.NodeName != "" {
 				for driver := range draClaims {
 					if cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00dra:"+driver]; cid != "" {
-						if _, set := gpuPodClass[podSubject]; !set {
-							gpuPodClass[podSubject] = cid
-						}
+						addPodClass(podSubject, cid)
 					}
 				}
 			}
@@ -723,9 +729,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				// resource-key class row so the Overview ledger reflects demand.
 				for k := range reqs {
 					_, cid := ensureDeniedClass(k)
-					if _, set := gpuPodClass[podSubject]; !set {
-						gpuPodClass[podSubject] = cid
-					}
+					addPodClass(podSubject, cid)
 				}
 			}
 			continue
@@ -774,9 +778,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 						classesByID[cid].hasMissingNode = true
 					}
 				}
-				if _, set := gpuPodClass[podSubject]; !set {
-					gpuPodClass[podSubject] = cid
-				}
+				addPodClass(podSubject, cid)
 				if agg, ok := classesByID[cid]; ok {
 					agg.reqTotal += qty
 				}
@@ -785,9 +787,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				// every bound pod so multi-pod nodes never undercount.
 				agg, cid := ensureDeniedClass(k)
 				model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k] = cid
-				if _, set := gpuPodClass[podSubject]; !set {
-					gpuPodClass[podSubject] = cid
-				}
+				addPodClass(podSubject, cid)
 				agg.nodeNames[pod.Spec.NodeName] = struct{}{}
 				agg.reqTotal += qty
 
@@ -859,19 +859,27 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		classIssueCounts[cid]++
 	}
 	// Group matched issues by canonical or rebound Radar Issue ID scoped by
-	// GroupKey, aggregating distinct Pod count, requested GPU demand, and
-	// earliest PodScheduled=False wait time inside recordMatched before capping at 5.
+	// GroupKey and actionable Title so identical sibling Pod failures fold
+	// together while distinct causes (e.g. GPU capacity vs nodeSelector) remain
+	// independently visible and actionable with their own Pod link.
 	matchedByID := map[string]AttentionItem{}
 	matchedPodsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
+	attentionRowKey := func(inp AttentionInput) string {
+		key := AttentionDedupKey(inp.Item)
+		if inp.GroupKey != "" {
+			key = key + "\x00" + inp.GroupKey
+		}
+		if title := strings.TrimSpace(inp.Item.Title); title != "" {
+			key = key + "\x00" + title
+		}
+		return key
+	}
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
 		isPod := iss.Group == "" && iss.Kind == "Pod"
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		key := AttentionDedupKey(iss)
-		if inp.GroupKey != "" {
-			key = key + "\x00" + inp.GroupKey
-		}
+		key := attentionRowKey(inp)
 		if prev, exists := matchedByID[key]; exists {
 			if isPod {
 				seenPods := matchedPodsByID[key]
@@ -881,10 +889,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					prev.RequestedGPUs += iss.RequestedGPUs
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
-					}
-					if !prev.MixedCauses && (iss.Reason != prev.Reason || iss.Title != prev.Title ||
-						(iss.Message != "" && prev.Message != "" && iss.Message != prev.Message)) {
-						prev.MixedCauses = true
 					}
 				}
 			}
@@ -919,12 +923,13 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	for _, inp := range in.Issues {
 		iss := inp.Item
 		dedupKey := AttentionDedupKey(iss)
+		rowKey := attentionRowKey(inp)
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
 			iss.Category = AttentionDevice
 			inp.Item = iss
 			for cid := range nodeClassSets[iss.Name] {
-				countClassIssue(cid, dedupKey)
+				countClassIssue(cid, rowKey)
 			}
 			if nodeIssueSeen[iss.Name] == nil {
 				nodeIssueSeen[iss.Name] = map[string]struct{}{}
@@ -936,8 +941,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			recordMatched(inp)
 		} else if iss.Group == "" && iss.Kind == "Pod" && gpuPodKeys[subKey] {
 			iss.Category = AttentionWorkload
-			if cid := gpuPodClass[subKey]; cid != "" {
-				countClassIssue(cid, dedupKey)
+			for cid := range gpuPodClasses[subKey] {
+				countClassIssue(cid, rowKey)
 			}
 			if meta, ok := gpuPodPending[subKey]; ok {
 				iss.WaitingSince = meta.waitingSince
