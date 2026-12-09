@@ -342,11 +342,9 @@ function NodeCapacityRequestedRow({
   let valueNode: React.ReactNode
   if (allocatedLoading && !allocated && !allocatedUnavailable) {
     valueNode = (
-      <span
-        className="font-mono font-medium text-theme-text-tertiary tabular-nums"
-        aria-label={`${resourceLabel} requested: loading`}
-      >
-        –
+      <span className="font-mono font-medium text-theme-text-tertiary tabular-nums">
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">{resourceLabel} requested: loading</span>
       </span>
     )
   } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
@@ -634,6 +632,7 @@ export function NodeRenderer({
   const currentAllocated = !allocatedUnavailable && !allocatedUnsupported && allocated?.node === metadata.name && nodeUidMatches
     ? allocated
     : undefined
+  const allocatedRefreshing = Boolean(allocatedLoading) || (Boolean(allocated) && !currentAllocated && !allocatedUnavailable && !allocatedUnsupported)
 
   // Extract platform info from labels
   const instanceType = labels['node.kubernetes.io/instance-type']
@@ -742,7 +741,7 @@ export function NodeRenderer({
                 <div className="space-y-0.5">
                   <div className="text-[10px] text-theme-text-tertiary">In Use</div>
                   <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{cpuUsedFmt}</div>
-                  <div className="text-[11px] text-theme-text-tertiary">- alloc</div>
+                  <div className="text-[11px] text-theme-text-tertiary">{cpuAllocFmt} alloc</div>
                 </div>
               ) : (
                 <div>
@@ -753,7 +752,7 @@ export function NodeRenderer({
             </div>
             <NodeCapacityRequestedRow
               allocated={currentAllocated}
-              allocatedLoading={allocatedLoading}
+              allocatedLoading={allocatedRefreshing}
               allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
               allocatedError={allocatedError}
               allocatedUnsupported={allocatedUnsupported}
@@ -781,7 +780,7 @@ export function NodeRenderer({
                 <div className="space-y-0.5">
                   <div className="text-[10px] text-theme-text-tertiary">In Use</div>
                   <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{memUsedFmt}</div>
-                  <div className="text-[11px] text-theme-text-tertiary">- alloc</div>
+                  <div className="text-[11px] text-theme-text-tertiary">{memAllocFmt} alloc</div>
                 </div>
               ) : (
                 <div>
@@ -792,7 +791,7 @@ export function NodeRenderer({
             </div>
             <NodeCapacityRequestedRow
               allocated={currentAllocated}
-              allocatedLoading={allocatedLoading}
+              allocatedLoading={allocatedRefreshing}
               allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
               allocatedError={allocatedError}
               allocatedUnsupported={allocatedUnsupported}

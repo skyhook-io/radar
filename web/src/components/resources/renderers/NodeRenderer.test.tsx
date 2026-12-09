@@ -104,8 +104,8 @@ describe('web NodeRenderer /allocated polling', () => {
         <NodeRenderer data={cpuNode} />
       </MemoryRouter>,
     )
-    expect(loadingHtml).toContain('aria-label="CPU requested: loading"')
-    expect(loadingHtml).toContain('aria-label="Memory requested: loading"')
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">CPU requested: loading</span>')
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">Memory requested: loading</span>')
 
     useNodeAllocatedMock.mockReturnValue({
       data: undefined,

@@ -284,9 +284,8 @@ describe('NodeRenderer allocated extended resources', () => {
     )
 
     expect(html).toContain('Requested')
-    expect(html).toContain('aria-label="CPU requested: loading"')
-    expect(html).toContain('aria-label="Memory requested: loading"')
-    expect(html).toContain('>–<')
+    expect(html).toContain('<span aria-hidden="true">–</span><span class="sr-only">CPU requested: loading</span>')
+    expect(html).toContain('<span aria-hidden="true">–</span><span class="sr-only">Memory requested: loading</span>')
     expect(html).not.toContain('>0 cores')
     expect(html).not.toContain('Unavailable')
   })
@@ -579,6 +578,33 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(withMetricsHtml).toContain('1.00 GiB')
     expect(withMetricsHtml).toContain('- alloc')
     expect(withMetricsHtml).not.toContain('No live usage')
+
+    // Explicit zero allocatable with live metrics must show 0 cores / 0 B alloc rather than "- alloc".
+    const zeroAllocNode = {
+      ...node,
+      status: {
+        ...node.status,
+        capacity: { cpu: '4', memory: '8Gi', pods: '110' },
+        allocatable: { cpu: '0', memory: '0', pods: '110' },
+      },
+    }
+    const zeroAllocHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={zeroAllocNode}
+        metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'exact',
+          requests: { cpu: '1', memory: '2Gi' },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(zeroAllocHtml).toContain('0 cores alloc')
+    expect(zeroAllocHtml).toContain('0 B alloc')
+    expect(zeroAllocHtml).not.toContain('- alloc')
   })
 
   it('renders Accelerators sub-group with Requested label, uncommitted count, discrete device cells, and Pod source caption', () => {
@@ -886,7 +912,7 @@ describe('NodeRenderer allocated extended resources', () => {
           node: 'demo-a100-1',
           nodeUid: 'uid-stale-node',
           certainty: 'exact',
-          requests: { 'nvidia.com/gpu': '8' },
+          requests: { 'nvidia.com/gpu': '8', cpu: '64', memory: '500Gi' },
           podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
           generatedAt: '2026-12-06T00:00:00Z',
         }}
@@ -895,6 +921,10 @@ describe('NodeRenderer allocated extended resources', () => {
 
     expect(html).toContain('– of 8')
     expect(html).not.toContain('8 of 8')
+    expect(html).toContain('<span aria-hidden="true">–</span><span class="sr-only">CPU requested: loading</span>')
+    expect(html).toContain('<span aria-hidden="true">–</span><span class="sr-only">Memory requested: loading</span>')
+    expect(html).not.toContain('64 cores')
+    expect(html).not.toContain('500.0 GiB')
   })
 
   it('renders HAMi / vGPU fractional keys inside Accelerators with Shared vGPU badge', () => {
