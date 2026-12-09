@@ -1665,4 +1665,39 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		rowsA[0].Requests[1].Sharing != rowsB[0].Requests[1].Sharing {
 		t.Errorf("DRA-backed vs unbound extended requests must stay separate and order-independent: A=%+v B=%+v", rowsA, rowsB)
 	}
+
+	// Regression: with Nodes and claims denied, Holders must keep unresolved
+	// DRA-backed extended requests separate from ordinary device-plugin requests
+	// instead of merging them into one summed quantity.
+	pluginDeniedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "plugin-denied-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "hidden-node-2",
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	draDeniedPod := draExtPod.DeepCopy()
+	draDeniedPod.Name = "dra-denied-pod"
+	draDeniedPod.Spec.Containers[0].Resources.Requests[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("2")
+	draDeniedPod.Spec.Containers[0].Resources.Limits[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("2")
+	deniedMixedSnap := &gpuClusterSnapshot{
+		nodesState: accelerators.SourceDenied,
+		pods:       []*corev1.Pod{draDeniedPod, pluginDeniedPod},
+		podsState:  accelerators.SourceFull,
+	}
+	deniedMixedHolders := computeGPUOverviewHolders(deniedMixedSnap, map[string]GPUWorkloadRef{
+		"ml/dra-denied-pod":    {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mixed-src"},
+		"ml/plugin-denied-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mixed-src"},
+	}, nil, true)
+	if len(deniedMixedHolders.ByWorkload) != 1 || len(deniedMixedHolders.ByWorkload[0].OtherUnits) != 2 ||
+		len(deniedMixedHolders.ByNamespace) != 1 || len(deniedMixedHolders.ByNamespace[0].OtherUnits) != 2 {
+		t.Fatalf("denied-node DRA-backed and device-plugin requests must stay separate in workload and namespace holders, got %+v", deniedMixedHolders)
+	}
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, ExternalLink, Info } from 'lucide-react'
 import {
   Badge,
@@ -8,6 +8,7 @@ import {
   formatAge,
   formatUpdatedAgo,
 } from '@skyhook-io/k8s-ui'
+import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
   AcceleratorClass,
   DiscoverySource,
@@ -15,9 +16,11 @@ import type {
   GPUHolderRow,
   GPUHolderUnit,
   GPUNamespaceHolderRow,
+  GPUOverviewHolders,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
+import { withCrossViewParams } from '../../utils/navigation'
 import { issuesPathForSubject } from '../../utils/page-links'
 import {
   Notice,
@@ -42,6 +45,7 @@ export interface GPUOverviewProps {
   namespaces: string[]
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
+  onNavigateWithNamespaces?: (path: string, namespaces: string[]) => void
 }
 
 type HolderView = 'workload' | 'namespace'
@@ -239,6 +243,7 @@ function ClassAllocationRow({
   nodesDenied,
   podsPartialOrDenied,
   podsCoverageText,
+  attentionLowerBound,
   onClick,
 }: {
   row: AcceleratorClass
@@ -246,6 +251,7 @@ function ClassAllocationRow({
   nodesDenied: boolean
   podsPartialOrDenied: boolean
   podsCoverageText: string
+  attentionLowerBound: boolean
   onClick: () => void
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
@@ -449,14 +455,29 @@ function ClassAllocationRow({
           ) : null}
 
           {row.attentionCount > 0 ? (
-            <Badge severity="warning" size="sm">
-              <span className="inline-flex items-center gap-1">
-                <AlertTriangle className="h-3 w-3" />
+            attentionLowerBound ? (
+              <Tooltip content="At least this many GPU issues observed for this class; cluster visibility is partial.">
                 <span>
-                  {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                  <Badge severity="warning" size="sm">
+                    <span className="inline-flex items-center gap-1">
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>
+                        ≥{row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                      </span>
+                    </span>
+                  </Badge>
                 </span>
-              </span>
-            </Badge>
+              </Tooltip>
+            ) : (
+              <Badge severity="warning" size="sm">
+                <span className="inline-flex items-center gap-1">
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>
+                    {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                  </span>
+                </span>
+              </Badge>
+            )
           ) : null}
         </div>
       )}
@@ -542,13 +563,23 @@ export function GPUOverview({
   namespaces,
   onInspect,
   inspected,
+  onNavigateWithNamespaces,
 }: GPUOverviewProps) {
   const [holderView, setHolderView] = useState<HolderView>('workload')
+  const location = useLocation()
   const navigate = useWorkspaceNavigate()
   const routerNavigate = useNavigate()
   const navCustomization = useNavCustomization()
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const settingsAvailable = !navCustomization.embedded
+
+  const navigateWithScope = (path: string, nextNamespaces: string[]) => {
+    if (onNavigateWithNamespaces) {
+      onNavigateWithNamespaces(path, nextNamespaces)
+      return
+    }
+    routerNavigate(path)
+  }
 
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
@@ -556,6 +587,7 @@ export function GPUOverview({
     // link clears any narrow Namespace Picker filter to avoid hiding 6th+ findings.
     let path = '/issues'
     let search = ''
+    let nextNamespaces: string[] = []
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -563,10 +595,11 @@ export function GPUOverview({
         namespace: row.namespace ?? '',
         name: row.name,
       }
-      const viewNamespaces =
+      nextNamespaces =
         target.namespace && namespaces.length > 0 && !namespaces.includes(target.namespace)
-          ? [...namespaces, target.namespace].join(',')
-          : currentNsParam
+          ? [...namespaces, target.namespace]
+          : namespaces
+      const viewNamespaces = nextNamespaces.length > 0 ? nextNamespaces.join(',') : currentNsParam
       const base = issuesPathForSubject(
         {
           kind: target.kind,
@@ -586,11 +619,12 @@ export function GPUOverview({
       else window.location.assign(takeoverHref)
       return
     }
-    routerNavigate(path)
+    navigateWithScope(path, nextNamespaces)
   }
 
   const openNamespaceWorkloads = (ns: string) => {
-    navigate(gpusWorkloadsPath(undefined, ns))
+    const dest = withCrossViewParams(gpusWorkloadsPath(undefined, ns), location.search)
+    navigateWithScope(dest, [ns])
   }
 
   const nodesDenied = data.coverage.nodes?.state === 'denied'
@@ -635,7 +669,8 @@ export function GPUOverview({
   const kueueAwaiting = data.waiting.kueueAwaitingWorkloads
   const kueueInstalled =
     data.coverage.kueueWorkloads?.state !== undefined &&
-    data.coverage.kueueWorkloads.state !== 'notInstalled'
+    data.coverage.kueueWorkloads.state !== 'notInstalled' &&
+    data.coverage.kueueWorkloads.state !== 'syncing'
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
   const hasPendingReqs = pendingReqs.value !== null && pendingReqs.value > 0
   const pendingUnknown = pendingPods.certainty === 'unknown'
@@ -649,9 +684,15 @@ export function GPUOverview({
 
   const hasCriticalAttention = data.attention.some((a) => a.severity === 'critical')
 
-  const holders = data.holders
-  const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
-  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders?.byNamespace ?? []
+  const holders: GPUOverviewHolders = data.holders ?? {
+    byWorkload: [],
+    totalWorkloads: 0,
+    byNamespace: [],
+    totalNamespaces: 0,
+    lowerBound: podsIncomplete || claimsIncomplete,
+  }
+  const activeWorkloadHolders: GPUHolderRow[] = holders.byWorkload
+  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders.byNamespace
   const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
   const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
 
@@ -937,7 +978,10 @@ export function GPUOverview({
                   type="button"
                   onClick={() => {
                     const el = document.getElementById('gpu-needs-attention')
-                    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                    el?.scrollIntoView({
+                      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                      block: 'nearest',
+                    })
                     el?.focus({ preventScroll: true })
                   }}
                   className="inline-flex items-center"
@@ -971,6 +1015,7 @@ export function GPUOverview({
                 nodesDenied={nodesDenied}
                 podsPartialOrDenied={podsIncomplete}
                 podsCoverageText={podsCoverageText}
+                attentionLowerBound={data.attentionLowerBound}
                 onClick={() => openClassRow(row)}
               />
             ))}
@@ -993,6 +1038,7 @@ export function GPUOverview({
                     nodesDenied={nodesDenied}
                     podsPartialOrDenied={podsIncomplete}
                     podsCoverageText={podsCoverageText}
+                    attentionLowerBound={data.attentionLowerBound}
                     onClick={() => openClassRow(row)}
                   />
                 ))}
@@ -1245,7 +1291,7 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
-              {holders?.lowerBound && (
+              {holders.lowerBound && (
                 <CertaintyGlyph
                   certainty="lower_bound"
                   title={
@@ -1257,53 +1303,40 @@ export function GPUOverview({
               )}
             </div>
 
-            {holders && (
-              <div
-                className="inline-flex rounded-md border border-theme-border bg-theme-elevated p-0.5 text-xs"
-                role="group"
-                aria-label="Group GPU holders"
+            <div
+              className="inline-flex rounded-md border border-theme-border bg-theme-elevated p-0.5 text-xs"
+              role="group"
+              aria-label="Group GPU holders"
+            >
+              <button
+                type="button"
+                aria-pressed={holderView === 'workload'}
+                onClick={() => setHolderView('workload')}
+                className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                  holderView === 'workload'
+                    ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
+                    : 'text-theme-text-tertiary hover:text-theme-text-secondary'
+                }`}
               >
-                <button
-                  type="button"
-                  aria-pressed={holderView === 'workload'}
-                  onClick={() => setHolderView('workload')}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                    holderView === 'workload'
-                      ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
-                      : 'text-theme-text-tertiary hover:text-theme-text-secondary'
-                  }`}
-                >
-                  Workload
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={holderView === 'namespace'}
-                  onClick={() => setHolderView('namespace')}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                    holderView === 'namespace'
-                      ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
-                      : 'text-theme-text-tertiary hover:text-theme-text-secondary'
-                  }`}
-                >
-                  Namespace
-                </button>
-              </div>
-            )}
+                Workload
+              </button>
+              <button
+                type="button"
+                aria-pressed={holderView === 'namespace'}
+                onClick={() => setHolderView('namespace')}
+                className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                  holderView === 'namespace'
+                    ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
+                    : 'text-theme-text-tertiary hover:text-theme-text-secondary'
+                }`}
+              >
+                Namespace
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 divide-y divide-theme-border-subtle/50 px-2 py-1.5">
-            {!holders ? (
-              <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
-                No bound GPU holder summary available.{' '}
-                <button
-                  type="button"
-                  onClick={() => navigate(gpusWorkloadsPath())}
-                  className="font-medium text-accent hover:underline"
-                >
-                  View GPU workloads
-                </button>
-              </div>
-            ) : holderView === 'workload' ? (
+            {holderView === 'workload' ? (
               activeWorkloadHolders.length === 0 ? (
                 <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
                   {holders.lowerBound
@@ -1359,7 +1392,6 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
             <span className="text-theme-text-tertiary">
               {(() => {
-                if (!holders) return 'Bound GPU consumers'
                 const totalPrefix = holders.lowerBound ? '≥' : ''
                 if (holderView === 'workload') {
                   if (holders.totalWorkloads === 0) {

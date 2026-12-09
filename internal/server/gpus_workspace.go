@@ -1626,7 +1626,8 @@ func computeGPUOverviewHolders(
 				uk := holderUnitKey{
 					unit:        accelerators.UnitUnknown,
 					resourceKey: k,
-					unitLabel:   k,
+					sharing:     accelerators.SharingDRA,
+					unitLabel:   k + " (DRA)",
 				}
 				podOther[uk] += qty
 				podProduct, podProductMixed = "", true

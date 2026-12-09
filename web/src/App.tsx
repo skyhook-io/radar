@@ -1634,6 +1634,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       { onSuccess: (_scope, _vars, start) => { if (isAppliedNamespaceSwitch(start)) setNamespaces([]) } },
     )
   }, [namespaceScope?.cacheScoped, namespaces.length, setActiveNamespace])
+  // Navigate across views while moving namespace picker state, server pick,
+  // and URL together so the state->URL and URL->state sync effects never fight.
+  const navigateWithNamespaces = useCallback((path: string, nextNamespaces: string[]) => {
+    const canUpdate =
+      !namespaceScope?.cacheScoped ||
+      (namespaceScope.namespaceRescope && nextNamespaces.length === 1)
+    if (canUpdate) {
+      const unchanged =
+        nextNamespaces.length === namespaces.length &&
+        nextNamespaces.every((ns, i) => ns === namespaces[i])
+      if (!unchanged) {
+        setNamespaces(nextNamespaces)
+        setActiveNamespace.mutate({ namespaces: nextNamespaces })
+      }
+    }
+    navigate(path)
+  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, navigate, setActiveNamespace])
   // A change's timeline event, in its namespace (all namespaces for a
   // cluster-scoped event). See openTimelineEventIn.
   const openTimelineEvent = useCallback((target: IssueTimelineEventTarget) => {
@@ -2634,6 +2651,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onOpenResource={navigateToResource}
             onCloseResource={() => setSelectedResource(null)}
             onClearNamespaces={clearAllNamespaces}
+            onNavigateWithNamespaces={navigateWithNamespaces}
           />
         )}
 

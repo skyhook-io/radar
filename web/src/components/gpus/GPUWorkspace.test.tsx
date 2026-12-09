@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { GPUDevicesResponse, GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
@@ -359,7 +359,8 @@ describe('GPUOverview', () => {
     expect(html).toContain('list Nodes')
     expect(html).toContain('Unknown (no Node access)')
     expect(html).toContain('Sharing unknown')
-    expect(html).toContain('View GPU workloads')
+    expect(html).toContain('No bound GPU workloads observed in readable scope (ml).')
+    expect(html).toContain('None seen in readable scope')
     expect(html).not.toContain('Queues in Capacity')
     expect(html).not.toContain('unallocated')
   })
@@ -851,11 +852,36 @@ describe('GPUView coverage-aware empty states', () => {
   })
 
   it('navigates namespace drill-down via URL and routes Issues via issueTarget while preserving namespace filter', () => {
+    const calls: Array<{ path: string; namespaces: string[] }> = []
     let latestLocation = ''
     function LocationProbe() {
       const loc = useLocation()
       latestLocation = `${loc.pathname}${loc.search}`
       return null
+    }
+    function AppShellHarness({ initialNs }: { initialNs: string[] }) {
+      const [nsState, setNsState] = useState(initialNs)
+      const routerNav = useNavigate()
+      const handleNavigateWithNamespaces = (path: string, nextNs: string[]) => {
+        calls.push({ path, namespaces: nextNs })
+        setNsState(nextNs)
+        routerNav(path)
+      }
+      return (
+        <>
+          <GPUOverview
+            data={attentionWithTarget}
+            dataUpdatedAt={Date.now()}
+            isRefetchError={false}
+            refetchError={null}
+            namespaces={nsState}
+            onInspect={() => {}}
+            inspected={null}
+            onNavigateWithNamespaces={handleNavigateWithNamespaces}
+          />
+          <LocationProbe />
+        </>
+      )
     }
     const attentionWithTarget: GPUWorkspaceResponse = {
       ...sampleWorkspace,
@@ -892,22 +918,13 @@ describe('GPUView coverage-aware empty states', () => {
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/gpus?namespaces=payments']}>
-            <GPUOverview
-              data={attentionWithTarget}
-              dataUpdatedAt={Date.now()}
-              isRefetchError={false}
-              refetchError={null}
-              namespaces={['payments']}
-              onInspect={() => {}}
-              inspected={null}
-            />
-            <LocationProbe />
+            <AppShellHarness initialNs={['payments']} />
           </MemoryRouter>,
         )
       })
 
-      // Cluster-wide overflow shows factual GPU count and "Open all Issues" link opening all readable namespaces,
-      // while Workloads preserves the active namespace filter.
+      // Cluster-wide overflow shows factual GPU count and "Open all Issues" link opening all readable namespaces
+      // while moving picker state and URL together through onNavigateWithNamespaces.
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
       expect(container.textContent).toContain('Open all Issues')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -918,6 +935,16 @@ describe('GPUView coverage-aware empty states', () => {
         overflowBtn!.click()
       })
       expect(latestLocation).toBe('/issues')
+      expect(calls[calls.length - 1]).toEqual({ path: '/issues', namespaces: [] })
+
+      // Re-mount starting in payments for row + namespace holder tests.
+      act(() => {
+        root.render(
+          <MemoryRouter key="row-tests" initialEntries={['/gpus?namespaces=payments']}>
+            <AppShellHarness initialNs={['payments']} />
+          </MemoryRouter>,
+        )
+      })
 
       // 1. Clicking Issues on cluster-scoped Node preserves the active namespace filter.
       const nodeIssueBtn = Array.from(container.querySelectorAll('button')).find(
@@ -936,8 +963,9 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('kind=Node')
       expect(latestLocation).toContain('resource=gpu-1')
       expect(latestLocation).toContain('issue=iss-node-1')
+      expect(calls[calls.length - 1].namespaces).toEqual(['payments'])
 
-      // 2. Clicking Pod issues on promoted ReplicaSet uses Pod issueTarget, includes ml alongside payments so Issues doesn't hide it, and omits synthetic redacted ID.
+      // 2. Clicking Pod issues on promoted ReplicaSet uses Pod issueTarget, moves picker state + URL together to payments,ml, and omits synthetic redacted ID.
       act(() => {
         podIssueBtn!.click()
       })
@@ -945,8 +973,9 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
       expect(latestLocation).toContain('namespaces=payments%2Cml')
       expect(latestLocation).not.toContain('issue=')
+      expect(calls[calls.length - 1].namespaces).toEqual(['payments', 'ml'])
 
-      // 3. Switching to Namespace holders and clicking ml navigates via URL to /gpus/workloads?namespaces=ml.
+      // 3. Switching to Namespace holders and clicking ml moves picker state + URL together to /gpus/workloads?namespaces=ml.
       const nsTab = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Namespace',
       )
@@ -962,6 +991,7 @@ describe('GPUView coverage-aware empty states', () => {
         mlRow!.click()
       })
       expect(latestLocation).toBe('/gpus/workloads?namespaces=ml')
+      expect(calls[calls.length - 1]).toEqual({ path: '/gpus/workloads?namespaces=ml', namespaces: ['ml'] })
     } finally {
       act(() => root.unmount())
       container.remove()
@@ -971,6 +1001,7 @@ describe('GPUView coverage-aware empty states', () => {
   it('reconciles over-requested faulted or partial classes, qualifies partial supply and holders, and uses GPU units when sharing is unconfirmed', () => {
     const faultedAndPartial: GPUWorkspaceResponse = {
       ...sampleWorkspace,
+      attentionLowerBound: true,
       classes: [
         {
           ...sampleWorkspace.classes[0],
@@ -1046,6 +1077,7 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(faultedHtml).toContain('GPU units')
     expect(faultedHtml).toContain('Kubernetes allocation')
+    expect(faultedHtml).toContain('≥1 issue')
     expect(faultedHtml).toContain('+2 above node allocatable')
     expect(faultedHtml).toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('(≥4 above node allocatable)')
@@ -1127,6 +1159,29 @@ describe('GPUView coverage-aware empty states', () => {
     expect(noKueueHtml).not.toContain('Queues in Capacity')
     expect(noKueueHtml).toContain('No active GPU Pod or Node issues.')
     expect(noKueueHtml).not.toContain('Pre-Pod Kueue queue')
+
+    const kueueSyncingNoPending: GPUWorkspaceResponse = {
+      ...noKueueNoPending,
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        kueueWorkloads: { state: 'syncing' },
+      },
+    }
+    const kueueSyncingHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={kueueSyncingNoPending}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(kueueSyncingHtml).not.toContain('Queues in Capacity')
 
     const kueueOnlyEmptyAttention: GPUWorkspaceResponse = {
       ...noKueueNoPending,
