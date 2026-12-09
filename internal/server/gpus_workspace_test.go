@@ -2409,4 +2409,85 @@ func TestGPUPrometheusStatusRelayTimeoutWithStaleOutageReportsUnknown(t *testing
 	}
 }
 
+func TestComputeGPUOverviewHoldersTracksOmittedNonExclusive(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gpu-1",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product": "NVIDIA-H100-80GB",
+				"nvidia.com/gpu.count":   "32",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("32"), "nvidia.com/mig-1g.10gb": resource.MustParse("7")},
+			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("32"), "nvidia.com/mig-1g.10gb": resource.MustParse("7")},
+		},
+	}
+	var pods []*corev1.Pod
+	roots := map[string]GPUWorkloadRef{}
+	// 9 exclusive-GPU workloads in 9 namespaces + 2 MIG-only workloads in 2 other namespaces.
+	for i := 0; i < 9; i++ {
+		ns := "team-" + string(rune('a'+i))
+		name := "trainer-" + string(rune('a'+i))
+		pods = append(pods, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: corev1.PodSpec{
+				NodeName: "gpu-1",
+				Containers: []corev1.Container{{
+					Name: "c",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")},
+						Limits:   corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+		roots[ns+"/"+name] = GPUWorkloadRef{Kind: "Deployment", Group: "apps", Namespace: ns, Name: name}
+	}
+	for i := 0; i < 2; i++ {
+		ns := "mig-" + string(rune('a'+i))
+		name := "infer-" + string(rune('a'+i))
+		pods = append(pods, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: corev1.PodSpec{
+				NodeName: "gpu-1",
+				Containers: []corev1.Container{{
+					Name: "c",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("1")},
+						Limits:   corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("1")},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+		roots[ns+"/"+name] = GPUWorkloadRef{Kind: "Deployment", Group: "apps", Namespace: ns, Name: name}
+	}
+
+	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      []*corev1.Node{node},
+		NodesState: accelerators.SourceFull,
+		Pods:       pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	snap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{node},
+		nodesState: accelerators.SourceFull,
+		pods:       pods,
+		podsState:  accelerators.SourceFull,
+		model:      model,
+	}
+
+	holders := computeGPUOverviewHolders(snap, roots, nil, false)
+	if len(holders.ByWorkload) != 8 || holders.TotalWorkloads != 11 || holders.OmittedNonExclusiveWorkloads != 2 {
+		t.Errorf("expected 8 shown, 11 total, 2 omitted non-exclusive workloads; got len=%d total=%d omitted=%d",
+			len(holders.ByWorkload), holders.TotalWorkloads, holders.OmittedNonExclusiveWorkloads)
+	}
+	if len(holders.ByNamespace) != 8 || holders.TotalNamespaces != 11 || holders.OmittedNonExclusiveNamespaces != 2 {
+		t.Errorf("expected 8 shown, 11 total, 2 omitted non-exclusive namespaces; got len=%d total=%d omitted=%d",
+			len(holders.ByNamespace), holders.TotalNamespaces, holders.OmittedNonExclusiveNamespaces)
+	}
+}
+
 func ptrString(s string) *string { return &s }

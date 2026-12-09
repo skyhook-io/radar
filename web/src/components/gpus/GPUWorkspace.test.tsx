@@ -180,10 +180,10 @@ describe('GPUOverview', () => {
     expect(html).not.toContain('partitioned/shared')
     expect(html).toContain('Needs attention')
     expect(html).toContain('Showing 1 of 6 GPU issues')
-    expect(html).toContain('Open all Issues')
+    expect(html).toContain('Open Issues')
     expect(html).toContain('3 GPU workloads awaiting Kueue')
     expect(html).toContain('Who holds GPUs')
-    expect(html).toContain('Bars scaled to largest visible holder')
+    expect(html).toContain('Ranked by confirmed whole GPUs · bars scaled to largest')
     expect(html).toContain('llama3-finetune')
     expect(html).toContain('Deployment · ml · 2 pods')
     expect(html).toContain('4 × A100 80GB')
@@ -918,17 +918,17 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Cluster-wide overflow shows factual GPU count and "Open all Issues" opens all readable namespaces.
+      // Cluster-wide overflow shows factual GPU count and "Open Issues" preserves active namespace filter.
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
-      expect(container.textContent).toContain('Open all Issues (clears filter)')
+      expect(container.textContent).toContain('Open Issues')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Open all Issues'),
+        b.textContent?.includes('Open Issues'),
       )
       expect(overflowBtn).toBeTruthy()
       act(() => {
         overflowBtn!.click()
       })
-      expect(latestLocation).toBe('/issues')
+      expect(latestLocation).toBe('/issues?namespaces=payments')
 
       // Re-mount starting in payments for row + namespace holder tests.
       act(() => {
@@ -966,7 +966,8 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('namespaces=payments%2Cml')
       expect(latestLocation).not.toContain('issue=')
 
-      // 3. Switching to Namespace holders and clicking ml navigates cleanly to /gpus/workloads?namespaces=ml.
+      // 3. Switching to Namespace holders and clicking ml navigates cleanly to /gpus/workloads?ns=ml
+      //    while preserving the global ?namespaces=payments picker.
       const nsTab = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Namespace',
       )
@@ -981,7 +982,7 @@ describe('GPUView coverage-aware empty states', () => {
       act(() => {
         mlRow!.click()
       })
-      expect(latestLocation).toBe('/gpus/workloads?namespaces=ml')
+      expect(latestLocation).toBe('/gpus/workloads?ns=ml&namespaces=payments%2Cml')
     } finally {
       act(() => root.unmount())
       container.remove()
@@ -1342,7 +1343,8 @@ describe('GPUView coverage-aware empty states', () => {
     expect(mixedHtml).toContain('>nvidia.com/gpu<')
 
     // List-only Node caller (nodeReadOnly: true) must route Node attention actions
-    // to Devices rather than dead-end get-Node drawer or resource-scoped Issues links.
+    // to the specific Node issue in Issues (preserving active namespace filter) rather
+    // than opening the get-Node drawer or losing the clicked Node/namespace context.
     const nodeReadOnlyHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
@@ -1371,7 +1373,7 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(nodeReadOnlyHtml).toContain('All issues')
+    expect(nodeReadOnlyHtml).toContain('See in Issues')
     expect(nodeReadOnlyHtml).not.toContain('>Issues<')
 
     // Unconfirmed-sharing-only fleet (e.g. stock GKE/EKS/AMD device plugin without
@@ -1382,6 +1384,7 @@ describe('GPUView coverage-aware empty states', () => {
         <GPUOverview
           data={{
             ...sampleWorkspace,
+            holders: undefined,
             classes: [
               {
                 ...sampleWorkspace.classes[0],
@@ -2110,8 +2113,9 @@ describe('GPUView coverage-aware empty states', () => {
       const last = visited[visited.length - 1]
       expect(last).toContain('/gpus/workloads?')
       expect(last).toContain(`class=${encodeURIComponent(pendingClassId)}`)
+      expect(last).toContain('scope=all')
       expect(last).toContain('ai-run=abc')
-      expect(last).not.toContain('namespaces=payments')
+      expect(last).toContain('namespaces=payments')
     } finally {
       act(() => root.unmount())
       host.remove()
@@ -2365,6 +2369,182 @@ describe('GPUView coverage-aware empty states', () => {
       act(() => root.unmount())
       host.remove()
       devicesClient.clear()
+    }
+  })
+
+  it('preserves Node issue target on nodeReadOnly click, surfaces omitted non-exclusive holders, and flags unresolved bound DRA on undiscovered overview', async () => {
+    // 1. nodeReadOnly click opens the clicked Node issue and preserves active namespaces.
+    let latestLocation = ''
+    function LocationCapture() {
+      const loc = useLocation()
+      latestLocation = `${loc.pathname}${loc.search}`
+      return null
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus?namespaces=payments']}>
+            <LocationCapture />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                nodeReadOnly: true,
+                attention: [
+                  {
+                    id: 'node-notready-1',
+                    severity: 'critical',
+                    category: 'device',
+                    reason: 'NodeNotReady',
+                    title: 'Node NotReady',
+                    kind: 'Node',
+                    name: 'gpu-1',
+                  },
+                ],
+                attentionTotal: 1,
+                holders: {
+                  ...sampleWorkspace.holders!,
+                  totalWorkloads: 11,
+                  omittedNonExclusiveWorkloads: 2,
+                  totalNamespaces: 10,
+                  omittedNonExclusiveNamespaces: 1,
+                },
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={['payments']}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      expect(host.textContent).toContain('incl. 2 MIG/shared/DRA')
+      const seeBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('See in Issues'),
+      )
+      expect(seeBtn).toBeTruthy()
+      act(() => {
+        seeBtn!.click()
+      })
+      expect(latestLocation).toContain('/issues?')
+      expect(latestLocation).toContain('kind=Node')
+      expect(latestLocation).toContain('resource=gpu-1')
+      expect(latestLocation).toContain('issue=node-notready-1')
+      expect(latestLocation).toContain('namespaces=payments')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+
+    // 2. Bound-only unresolved DRA cluster (discovered: false, unresolvedBoundDemand: true)
+    //    must render "Could not verify GPU inventory", never "No GPUs detected".
+    const undiscoveredClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    undiscoveredClient.setQueryData(['gpus', 'workspace', '/api', ''], {
+      ...sampleWorkspace,
+      discovered: false,
+      unresolvedBoundDemand: true,
+      classes: [],
+      attention: [],
+      attentionTotal: 0,
+    } satisfies GPUWorkspaceResponse)
+    const host2 = document.createElement('div')
+    document.body.appendChild(host2)
+    const root2 = createRoot(host2)
+    try {
+      await act(async () => {
+        root2.render(
+          <QueryClientProvider client={undiscoveredClient}>
+            <MemoryRouter initialEntries={['/gpus']}>
+              <GPUView
+                namespaces={[]}
+                selectedResource={null}
+                onOpenResource={() => {}}
+                onCloseResource={() => {}}
+                onClearNamespaces={() => {}}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+      expect(host2.textContent).toContain('Could not verify GPU inventory')
+      expect(host2.textContent).not.toContain('No GPUs detected')
+    } finally {
+      act(() => root2.unmount())
+      host2.remove()
+      undiscoveredClient.clear()
+    }
+
+    // 3. Local ?ns=ml and ?scope=all on GPUWorkloads override the query locally without
+    //    mutating the global namespaces prop, and clearing restores the global scope.
+    const wlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    wlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', 50, 0], {
+      context: 'demo-cluster',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      items: [],
+      total: 0,
+      visibleTotal: 3,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      selectedNamespaces: ['ml'],
+      coverage: { pods: { state: 'full' } },
+    })
+    wlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], {
+      context: 'demo-cluster',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      items: [],
+      total: 0,
+      visibleTotal: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      selectedNamespaces: [],
+      coverage: { pods: { state: 'full' } },
+    })
+    const clearGlobal = vi.fn()
+    const host3 = document.createElement('div')
+    document.body.appendChild(host3)
+    const root3 = createRoot(host3)
+    try {
+      await act(async () => {
+        root3.render(
+          <QueryClientProvider client={wlClient}>
+            <MemoryRouter initialEntries={['/gpus/workloads?ns=ml&namespaces=payments']}>
+              <LocationCapture />
+              <GPUWorkloads
+                namespaces={['payments']}
+                onClearNamespaces={clearGlobal}
+                onInspect={() => {}}
+                inspected={null}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+      expect(host3.textContent).toContain('No GPU workloads in namespace ml')
+      const showAllBtn = [...host3.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Show all namespaces'),
+      )
+      expect(showAllBtn).toBeTruthy()
+      await act(async () => {
+        showAllBtn!.click()
+      })
+      expect(clearGlobal).not.toHaveBeenCalled()
+      expect(latestLocation).toContain('scope=all')
+      expect(latestLocation).not.toContain('ns=ml')
+      expect(host3.textContent).toContain('Scope: All namespaces')
+    } finally {
+      act(() => root3.unmount())
+      host3.remove()
+      wlClient.clear()
     }
   })
 })

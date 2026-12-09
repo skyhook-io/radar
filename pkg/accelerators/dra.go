@@ -597,17 +597,31 @@ func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 // deviceclass.resource.kubernetes.io/* extended resource key. Without reading
 // DeviceClass objects, an unallocated DeviceClass key cannot be proven GPU vs
 // non-GPU, so callers must not emit an unqualified exact 0 pending count or
-// unqualified empty attention state.
-func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
+// podHasUnresolvedDeviceClassKey reports whether pod requests a Kubernetes 1.34+
+// implicit DRA DeviceClass extended resource (deviceclass.resource.kubernetes.io/*)
+// whose backing implicit ResourceClaim has not yet been resolved (neither proven
+// GPU nor positively allocated to a non-GPU driver).
+func podHasUnresolvedDeviceClassKey(pod *corev1.Pod, allocatedNonGPU map[string]bool, gpuClaimDrivers map[string]string) bool {
 	if pod == nil {
 		return false
+	}
+	var resolvedDRABacked map[string]bool
+	if ext := pod.Status.ExtendedResourceClaimStatus; ext != nil && ext.ResourceClaimName != "" {
+		extKey := pod.Namespace + "/" + ext.ResourceClaimName
+		if gpuClaimDrivers[extKey] != "" || allocatedNonGPU[extKey] {
+			if len(ext.RequestMappings) == 0 {
+				return false
+			}
+			resolvedDRABacked = DRABackedExtendedKeys(pod)
+		}
 	}
 	checkList := func(rl corev1.ResourceList) bool {
 		for k, q := range rl {
 			if q.Value() <= 0 {
 				continue
 			}
-			if strings.HasPrefix(string(k), DRADeviceClassResourcePrefix) {
+			ks := string(k)
+			if strings.HasPrefix(ks, DRADeviceClassResourcePrefix) && !resolvedDRABacked[ks] {
 				return true
 			}
 		}
@@ -626,11 +640,6 @@ func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
 	return false
 }
 
-// podHasUnresolvedPendingDRAClaim reports whether an unbound Pod references at
-// least one ResourceClaim that is neither already classified as a GPU claim nor
-// proven allocated to a non-GPU driver. Without DeviceClass resolution, such
-// unallocated claims may target GPUs, so callers must not emit an unqualified
-// exact 0 pending count or unqualified empty attention state.
 // podHasUnresolvedDRAClaim reports whether pod references any DRA ResourceClaim
 // (explicit spec.resourceClaims or status.extendedResourceClaimStatus) that is
 // neither confirmed as a GPU claim nor positively proven non-GPU (i.e. missing

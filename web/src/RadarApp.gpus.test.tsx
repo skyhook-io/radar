@@ -8,7 +8,7 @@ import { RadarApp } from './RadarApp'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 it.each(['memory', 'browser', 'browser-back'] as const)(
-  '%s router namespace drill-down from GPUs Overview settles on Workloads and survives Back during pending switch',
+  '%s router namespace drill-down from GPUs Overview uses local ?ns= without mutating global picker',
   async (mode) => {
     sessionStorage.clear()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -108,17 +108,12 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
   }
 
   const namespacePosts: string[][] = []
-  let actives: string[] = []
-  let allowOlderResponse = () => {}
-  const pendingDrillDown = new Promise<void>((resolve) => {
-    allowOlderResponse = resolve
-  })
   const scopeResponse = () => ({
-    actives,
+    actives: [] as string[],
     accessibleNamespaces: ['default', 'ml'],
     deniedNamespaces: [],
     authoritative: true,
-    mode: actives.length > 0 ? 'namespace' : 'cluster-wide',
+    mode: 'cluster-wide',
     cacheScoped: false,
     namespaceRescope: false,
     canClearNamespace: true,
@@ -152,10 +147,6 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
       if (init?.method === 'POST') {
         const body = JSON.parse(String(init.body ?? '{}')) as { namespaces?: string[] }
         namespacePosts.push(body.namespaces ?? [])
-        if (mode === 'browser-back' && body.namespaces?.includes('ml')) {
-          await pendingDrillDown
-        }
-        actives = body.namespaces ?? []
         return Response.json(scopeResponse())
       }
       return Response.json(scopeResponse())
@@ -226,18 +217,21 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
       })
     }
 
-    // Workloads tab must be active (not reverted to Overview!) and namespace pick pushed.
+    // Workloads tab must be active with local ?ns=ml, fetching ml workloads
+    // without mutating the global Namespace Picker (zero POST /api/cluster/namespace).
     const activeTab = host.querySelector('nav[aria-label="GPUs sections"] [aria-current="page"]')
     expect(activeTab?.textContent?.trim()).toBe('Workloads')
-    expect(namespacePosts).toContainEqual(['ml'])
+    expect(namespacePosts).toEqual([])
     const workloadsReq = fetchMock.mock.calls.find(([url]) =>
       String(url).includes('/api/gpus/workloads') && String(url).includes('namespaces=ml'),
     )
     expect(workloadsReq).toBeTruthy()
+    expect(host.textContent).toContain('Namespace: ml')
 
     if (mode !== 'memory') {
       expect(window.location.pathname).toBe('/gpus/workloads')
-      expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('ml')
+      expect(new URLSearchParams(window.location.search).get('ns')).toBe('ml')
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
       expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
     }
     if (mode === 'browser-back') {
@@ -245,30 +239,11 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
         window.history.back()
         await new Promise((r) => setTimeout(r, 40))
       })
-      // URL navigates back immediately while the older POST is still in flight;
-      // the compensating [] write is coalesced until the older POST settles so
-      // the server never applies the stale ['ml'] write last.
       expect(window.location.pathname).toBe('/gpus')
+      expect(new URLSearchParams(window.location.search).get('ns')).toBeNull()
       expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
       expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
-      await act(async () => {
-        allowOlderResponse()
-        await new Promise((r) => setTimeout(r, 40))
-      })
-      for (let i = 0; i < 4; i++) {
-        await act(async () => {
-          await new Promise((r) => setTimeout(r, 15))
-        })
-      }
-      expect(namespacePosts).toEqual([['ml'], []])
-      expect(actives).toEqual([])
-      expect(scopeResponse().actives).toEqual([])
-      expect(window.location.pathname).toBe('/gpus')
-      expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
-      expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
-      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual([])
-    } else {
-      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['ml'])
+      expect(namespacePosts).toEqual([])
     }
   } finally {
     act(() => root.unmount())

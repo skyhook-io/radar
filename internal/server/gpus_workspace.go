@@ -106,13 +106,15 @@ type GPUNamespaceHolderRow struct {
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
 // /gpus Overview. Omitted when Discovered is false.
 type GPUOverviewHolders struct {
-	ByWorkload                 []GPUHolderRow          `json:"byWorkload"`
-	TotalWorkloads             int                     `json:"totalWorkloads"`
-	ByNamespace                []GPUNamespaceHolderRow `json:"byNamespace"`
-	TotalNamespaces            int                     `json:"totalNamespaces"`
-	LowerBound                 bool                    `json:"lowerBound"`
-	WorkloadMixedUnitFallback  bool                    `json:"workloadMixedUnitFallback,omitempty"`
-	NamespaceMixedUnitFallback bool                    `json:"namespaceMixedUnitFallback,omitempty"`
+	ByWorkload                    []GPUHolderRow          `json:"byWorkload"`
+	TotalWorkloads                int                     `json:"totalWorkloads"`
+	ByNamespace                   []GPUNamespaceHolderRow `json:"byNamespace"`
+	TotalNamespaces               int                     `json:"totalNamespaces"`
+	LowerBound                    bool                    `json:"lowerBound"`
+	WorkloadMixedUnitFallback     bool                    `json:"workloadMixedUnitFallback,omitempty"`
+	NamespaceMixedUnitFallback    bool                    `json:"namespaceMixedUnitFallback,omitempty"`
+	OmittedNonExclusiveWorkloads  int                     `json:"omittedNonExclusiveWorkloads,omitempty"`
+	OmittedNonExclusiveNamespaces int                     `json:"omittedNonExclusiveNamespaces,omitempty"`
 }
 
 // GPUWorkspaceResponse is GET /api/gpus/workspace.
@@ -140,22 +142,24 @@ type GPUWorkspaceResponse struct {
 	Holders                  *GPUOverviewHolders                 `json:"holders,omitempty"`
 	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
 	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
+	UnresolvedBoundDemand    bool                                `json:"unresolvedBoundDemand,omitempty"`
 }
 
 // GPUDevicesResponse is GET /api/gpus/devices.
 type GPUDevicesResponse struct {
-	Context       string                              `json:"context"`
-	GeneratedAt   time.Time                           `json:"generatedAt"`
-	Discovered    bool                                `json:"discovered"`
-	Items         []accelerators.DeviceRow            `json:"items"`
-	Total         int                                 `json:"total"`
-	Limit         int                                 `json:"limit"`
-	Offset        int                                 `json:"offset"`
-	HasMore       bool                                `json:"hasMore"`
-	Classes       []accelerators.AcceleratorClass     `json:"classes"`
-	Coverage      map[string]integration.KindCoverage `json:"coverage"`
-	NodeReadOnly  bool                                `json:"nodeReadOnly,omitempty"`
-	SliceReadOnly bool                                `json:"sliceReadOnly,omitempty"`
+	Context          string                              `json:"context"`
+	GeneratedAt      time.Time                           `json:"generatedAt"`
+	Discovered       bool                                `json:"discovered"`
+	Items            []accelerators.DeviceRow            `json:"items"`
+	Total            int                                 `json:"total"`
+	Limit            int                                 `json:"limit"`
+	Offset           int                                 `json:"offset"`
+	HasMore          bool                                `json:"hasMore"`
+	Classes          []accelerators.AcceleratorClass     `json:"classes"`
+	Coverage         map[string]integration.KindCoverage `json:"coverage"`
+	UnresolvedDemand bool                                `json:"unresolvedDemand,omitempty"`
+	NodeReadOnly     bool                                `json:"nodeReadOnly,omitempty"`
+	SliceReadOnly    bool                                `json:"sliceReadOnly,omitempty"`
 }
 
 // GPUWorkloadRequestEntry carries one unit-honest accelerator request on a workload.
@@ -1007,6 +1011,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		Holders:                  holders,
 		NodeReadOnly:             nodeReadOnly,
 		CapacityDemandAccessible: capacityDemandAccessible,
+		UnresolvedBoundDemand:    len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0,
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1039,22 +1044,24 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
+	unresolvedDemand := len(snap.model.UnresolvedDRAPodNamespaces) > 0 || len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 	if !snap.model.Discovered {
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
 			return
 		}
 		s.writeJSON(w, GPUDevicesResponse{
-			Context:     snap.clusterContext,
-			GeneratedAt: time.Now().UTC(),
-			Discovered:  false,
-			Items:       []accelerators.DeviceRow{},
-			Total:       0,
-			Limit:       limit,
-			Offset:      offset,
-			HasMore:     false,
-			Classes:     []accelerators.AcceleratorClass{},
-			Coverage:    snap.coverage,
+			Context:          snap.clusterContext,
+			GeneratedAt:      time.Now().UTC(),
+			Discovered:       false,
+			Items:            []accelerators.DeviceRow{},
+			Total:            0,
+			Limit:            limit,
+			Offset:           offset,
+			HasMore:          false,
+			Classes:          []accelerators.AcceleratorClass{},
+			Coverage:         snap.coverage,
+			UnresolvedDemand: unresolvedDemand,
 		})
 		return
 	}
@@ -1086,18 +1093,19 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, GPUDevicesResponse{
-		Context:       snap.clusterContext,
-		GeneratedAt:   time.Now().UTC(),
-		Discovered:    true,
-		Items:         page,
-		Total:         total,
-		Limit:         limit,
-		Offset:        offset,
-		HasMore:       hasMore,
-		Classes:       classesCatalog,
-		Coverage:      snap.coverage,
-		NodeReadOnly:  nodeReadOnly,
-		SliceReadOnly: sliceReadOnly,
+		Context:          snap.clusterContext,
+		GeneratedAt:      time.Now().UTC(),
+		Discovered:       true,
+		Items:            page,
+		Total:            total,
+		Limit:            limit,
+		Offset:           offset,
+		HasMore:          hasMore,
+		Classes:          classesCatalog,
+		Coverage:         snap.coverage,
+		UnresolvedDemand: unresolvedDemand,
+		NodeReadOnly:     nodeReadOnly,
+		SliceReadOnly:    sliceReadOnly,
 	})
 }
 
@@ -2016,7 +2024,7 @@ func computeGPUOverviewHolders(
 		}
 		return out
 	}
-	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) ([]*holderBucket, bool) {
+	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) ([]*holderBucket, bool, int) {
 		list := make([]*holderBucket, 0, len(m))
 		for _, b := range m {
 			prepareRankKey(b)
@@ -2061,12 +2069,18 @@ func computeGPUOverviewHolders(
 		})
 		mixedFallback := !uniformOther && zeroGPUBuckets > 1
 		if len(list) > gpusOverviewTopHolder {
-			return list[:gpusOverviewTopHolder], mixedFallback
+			omittedNonExclusive := 0
+			for _, b := range list[gpusOverviewTopHolder:] {
+				if b.gpus == 0 && (len(b.otherByUnit) > 0 || len(b.draClaims) > 0) {
+					omittedNonExclusive++
+				}
+			}
+			return list[:gpusOverviewTopHolder], mixedFallback, omittedNonExclusive
 		}
-		return list, mixedFallback
+		return list, mixedFallback, 0
 	}
 
-	rankedWL, wlMixedFallback := rankBuckets(byWorkload, func(a, b *holderBucket) bool {
+	rankedWL, wlMixedFallback, omittedNonExclWL := rankBuckets(byWorkload, func(a, b *holderBucket) bool {
 		if a.ref.Namespace != b.ref.Namespace {
 			return a.ref.Namespace < b.ref.Namespace
 		}
@@ -2089,7 +2103,7 @@ func computeGPUOverviewHolders(
 		})
 	}
 
-	rankedNS, nsMixedFallback := rankBuckets(byNamespace, func(a, b *holderBucket) bool {
+	rankedNS, nsMixedFallback, omittedNonExclNS := rankBuckets(byNamespace, func(a, b *holderBucket) bool {
 		if len(a.workloads) != len(b.workloads) {
 			return len(a.workloads) > len(b.workloads)
 		}
@@ -2108,12 +2122,14 @@ func computeGPUOverviewHolders(
 	}
 
 	return &GPUOverviewHolders{
-		ByWorkload:                 topWorkloads,
-		TotalWorkloads:             len(byWorkload),
-		ByNamespace:                topNamespaces,
-		TotalNamespaces:            len(byNamespace),
-		LowerBound:                 lowerBound,
-		WorkloadMixedUnitFallback:  wlMixedFallback,
-		NamespaceMixedUnitFallback: nsMixedFallback,
+		ByWorkload:                    topWorkloads,
+		TotalWorkloads:                len(byWorkload),
+		ByNamespace:                   topNamespaces,
+		TotalNamespaces:               len(byNamespace),
+		LowerBound:                    lowerBound,
+		WorkloadMixedUnitFallback:     wlMixedFallback,
+		NamespaceMixedUnitFallback:    nsMixedFallback,
+		OmittedNonExclusiveWorkloads:  omittedNonExclWL,
+		OmittedNonExclusiveNamespaces: omittedNonExclNS,
 	}
 }

@@ -142,7 +142,10 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     return (
       <ScreenBody>
         <RefreshFailedNotice queries={[query]} />
-        <GPUUndiscoveredState coverage={data.coverage} />
+        <GPUUndiscoveredState
+          coverage={data.coverage}
+          unresolvedDemand={Boolean(data.unresolvedDemand)}
+        />
       </ScreenBody>
     )
   }

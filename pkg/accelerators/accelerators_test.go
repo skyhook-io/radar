@@ -2374,5 +2374,76 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if boundDRAModel.UnresolvedBoundDRAPodNamespaces["net"] {
 			t.Errorf("bound Pod with positively allocated non-GPU DRA claim must NOT mark UnresolvedBoundDRAPodNamespaces[net], got %+v", boundDRAModel.UnresolvedBoundDRAPodNamespaces)
 		}
+
+		// Hybrid bound Pod (extended nvidia.com/gpu + unresolved DRA claim) must
+		// STILL record UnresolvedBoundDRAPodNamespaces, and a resolved implicit
+		// deviceclass.resource.kubernetes.io/* claim must clear uncertainty.
+		hybridBoundPod := makePod("hybrid", "hybrid-dra-pod", "gpu-node-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})
+		hybridBoundPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+			{Name: "extra-dra", ResourceClaimName: &missingBoundClaimName},
+		}
+		implicitResolvedPod := makePod("net", "implicit-nic-pod", "gpu-node-1", corev1.PodRunning, map[string]string{
+			"deviceclass.resource.kubernetes.io/nic-class": "1",
+		})
+		implicitResolvedPod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{
+			ResourceClaimName: nonGPUClaimName,
+			RequestMappings: []corev1.ContainerExtendedResourceRequest{
+				{ContainerName: "c", ResourceName: "deviceclass.resource.kubernetes.io/nic-class", RequestName: "req-0"},
+			},
+		}
+		hybridModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{hybridBoundPod, implicitResolvedPod},
+			PodsState:           SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{nonGPUClaim},
+			ResourceClaimsState: SourceFull,
+			SkipAttention:       true,
+		})
+		if !hybridModel.UnresolvedBoundDRAPodNamespaces["hybrid"] {
+			t.Errorf("hybrid bound Pod with extended GPU + unresolved DRA claim must still record UnresolvedBoundDRAPodNamespaces[hybrid], got %+v", hybridModel.UnresolvedBoundDRAPodNamespaces)
+		}
+		if hybridModel.UnresolvedBoundDRAPodNamespaces["net"] {
+			t.Errorf("bound Pod with resolved non-GPU implicit DeviceClass claim must clear UnresolvedBoundDRAPodNamespaces[net], got %+v", hybridModel.UnresolvedBoundDRAPodNamespaces)
+		}
+
+		// DRA class TaintedCount must only count tainted devices from the same
+		// pool set counted in Allocatable (never mixing publishing-pool taints
+		// into a class whose Allocatable counts only complete pools).
+		completeUntaintedSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-complete-ok"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-complete-1",
+				"pool":     map[string]any{"name": "gpu-complete-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+					map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+				},
+			},
+		}}
+		publishingTaintedSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-publishing-tainted"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-pub-1",
+				"pool":     map[string]any{"name": "gpu-pub-1", "generation": int64(1), "resourceSliceCount": int64(2)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+					map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+					map[string]any{"name": "gpu-2", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+				},
+			},
+		}}
+		taintScopeModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-complete-1", nil, nil, nil, false), makeNode("gpu-pub-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{completeUntaintedSlice, publishingTaintedSlice},
+			ResourceSlicesState: SourceFull,
+			SkipAttention:       true,
+		})
+		if len(taintScopeModel.Classes) != 1 || taintScopeModel.Classes[0].Allocatable.Value == nil || *taintScopeModel.Classes[0].Allocatable.Value != 2 || taintScopeModel.Classes[0].TaintedCount != 0 {
+			t.Errorf("complete-pool class Allocatable=2 must not include publishing-pool taints, got classes=%+v", taintScopeModel.Classes)
+		}
 	})
 }

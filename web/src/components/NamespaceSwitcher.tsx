@@ -1,7 +1,6 @@
-import { forwardRef, useRef } from 'react'
+import { forwardRef } from 'react'
 import { NamespacePicker, type NamespacePickerHandle } from '@skyhook-io/k8s-ui'
 import { useAuthMe, useCapabilities, useNamespaceScope, useSetActiveNamespace } from '../api/client'
-import { enqueueNamespaceWrite } from '../utils/namespaceWriteCoordinator'
 
 export type NamespaceSwitcherHandle = NamespacePickerHandle
 
@@ -26,8 +25,6 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
   ref,
 ) {
   const { data: scope, isLoading } = useNamespaceScope()
-  const scopeContextRef = useRef(scope?.context)
-  scopeContextRef.current = scope?.context
   const setActive = useSetActiveNamespace()
 
   const { data: capabilities } = useCapabilities()
@@ -53,15 +50,7 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
       pending={setActive.isPending}
       onApply={namespaces => {
         onApply?.()
-        const expectedContext = scope?.context
-        void enqueueNamespaceWrite({
-          namespaces,
-          shouldRun: () =>
-            !expectedContext ||
-            !scopeContextRef.current ||
-            scopeContextRef.current === expectedContext,
-          run: () => setActive.mutateAsync({ namespaces }),
-        }).catch(() => undefined)
+        setActive.mutate({ namespaces })
       }}
       disabled={disabled}
       disabledTooltip={disabledTooltip}

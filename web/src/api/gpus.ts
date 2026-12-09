@@ -175,6 +175,8 @@ export interface GPUOverviewHolders {
   lowerBound: boolean
   workloadMixedUnitFallback?: boolean
   namespaceMixedUnitFallback?: boolean
+  omittedNonExclusiveWorkloads?: number
+  omittedNonExclusiveNamespaces?: number
 }
 
 export interface GPUWorkloadsScopeSummary {
@@ -211,6 +213,8 @@ export interface GPUWorkspaceResponse {
   nodeReadOnly?: boolean
   /** True when /capacity/demand is accessible without a Karpenter NodePools 403. */
   capacityDemandAccessible: boolean
+  /** True when a bound non-terminal Pod references an unresolved DRA claim. */
+  unresolvedBoundDemand?: boolean
 }
 
 export interface GPUDevicesResponse {
@@ -224,6 +228,7 @@ export interface GPUDevicesResponse {
   hasMore: boolean
   classes: AcceleratorClass[]
   coverage: Record<string, WorkspaceKindCoverage>
+  unresolvedDemand?: boolean
   /** True when the caller can list Nodes but lacks get Nodes (disable Node drawer click). */
   nodeReadOnly?: boolean
   /** True when the caller can list DRA ResourceSlices but lacks get ResourceSlices. */

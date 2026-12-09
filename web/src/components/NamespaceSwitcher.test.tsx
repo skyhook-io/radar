@@ -12,7 +12,7 @@ vi.mock('@skyhook-io/k8s-ui', () => ({
 }))
 vi.mock('../api/client', () => ({
   useNamespaceScope: () => ({ data: undefined, isLoading: false }),
-  useSetActiveNamespace: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useSetActiveNamespace: () => ({ isPending: false, mutate: vi.fn() }),
   useCapabilities: () => ({ data: state.mode === undefined ? undefined : { deployment: { mode: state.mode } } }),
   useAuthMe: () => ({ data: state.authEnabled === undefined ? undefined : { authEnabled: state.authEnabled } }),
 }))

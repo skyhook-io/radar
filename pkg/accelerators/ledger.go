@@ -363,7 +363,8 @@ type workspaceClassAgg struct {
 	unavailableUnallocatedTotal int64
 	excessRequestedTotal        int64
 	notAllocTotal               int64
-	taintedTotal                int64
+	completeTaintedTotal        int64
+	publishingTaintedTotal      int64
 	hasCompletePool             bool
 	hasIncompletePool           bool
 	unquantified                bool
@@ -706,15 +707,18 @@ func (b *workspaceBuilder) ingestDRASlices() {
 			// Kubernetes DRA withholds allocation from an incomplete pool
 			// generation until every slice in the pool publishes. Retain the
 			// class and DeviceRow as advertised inventory, but exclude its
-			// devices from allocatable supply totals.
+			// devices from allocatable supply totals and keep its taints
+			// separate from complete-pool taint totals so the taint badge
+			// never exceeds the advertised count beside it.
 			agg.hasIncompletePool = true
+			agg.publishingTaintedTotal += info.TaintedCount
 		} else {
 			agg.hasCompletePool = true
 			if !unquantified {
 				agg.allocTotal += info.DeviceCount
 			}
+			agg.completeTaintedTotal += info.TaintedCount
 		}
-		agg.taintedTotal += info.TaintedCount
 		if !b.in.SkipDevices {
 			b.draRecords = append(b.draRecords, draSliceRecord{info: info, entry: entry, unquantified: unquantified})
 		}
@@ -856,7 +860,8 @@ func (b *workspaceBuilder) ensureDeniedClass(k string) (*workspaceClassAgg, stri
 }
 
 func (b *workspaceBuilder) recordUnresolvedDRAPod(pod *corev1.Pod) {
-	if !(podHasUnresolvedDRAClaim(pod, b.allocatedNonGPUClaims, b.gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
+	if !(podHasUnresolvedDRAClaim(pod, b.allocatedNonGPUClaims, b.gpuClaimDrivers) ||
+		podHasUnresolvedDeviceClassKey(pod, b.allocatedNonGPUClaims, b.gpuClaimDrivers)) {
 		return
 	}
 	b.hasUnresolvedAttentionDRAClaims = true
@@ -878,10 +883,14 @@ func (b *workspaceBuilder) ingestPods() {
 		if pod == nil || isTerminalPod(pod) {
 			continue
 		}
+		// Track unresolved DRA claims independently of whether the Pod also
+		// carries a recognized extended GPU request so a hybrid Pod with one
+		// known GPU request and a second unresolved DRA claim still marks
+		// holder/demand certainty as a lower bound.
+		b.recordUnresolvedDRAPod(pod)
 		reqs := EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := PodGPUClaimKeys(pod, b.gpuClaimDrivers)
 		if len(reqs) == 0 && len(draClaimKeys) == 0 {
-			b.recordUnresolvedDRAPod(pod)
 			continue
 		}
 		podHasGPU := false
@@ -907,8 +916,6 @@ func (b *workspaceBuilder) ingestPods() {
 					b.addPodClass(podSubject, cid)
 				}
 			}
-		} else {
-			b.recordUnresolvedDRAPod(pod)
 		}
 
 		if podHasGPU && pod.Spec.NodeName == "" {
@@ -1426,8 +1433,12 @@ func (b *workspaceBuilder) finalizeClasses() {
 			}
 			c.Requested = UnknownCount()
 			c.Unallocated = UnknownCount()
-			if agg.taintedTotal > 0 {
-				c.TaintedCount = agg.taintedTotal
+			if agg.hasCompletePool {
+				if agg.completeTaintedTotal > 0 {
+					c.TaintedCount = agg.completeTaintedTotal
+				}
+			} else if agg.publishingTaintedTotal > 0 {
+				c.TaintedCount = agg.publishingTaintedTotal
 			}
 		} else if b.nodesReadable {
 			nc := b.nodeCertainty()

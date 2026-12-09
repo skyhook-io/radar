@@ -655,10 +655,7 @@ export function GPUOverview({
 
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
-    // Attention is cluster-wide across all readable namespaces, so the overflow
-    // link opens all readable namespaces (matching its tooltip) while a specific
-    // row link preserves the active picker and adds the row's namespace if excluded.
-    let path = '/issues'
+    let path = withCrossViewParams('/issues', location.search)
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -681,11 +678,11 @@ export function GPUOverview({
         viewNamespaces,
       )
       path = row.id && !row.id.startsWith('redacted:') ? `${base}&issue=${encodeURIComponent(row.id)}` : base
-    }
-    const aiRun = new URLSearchParams(location.search).get('ai-run')
-    if (aiRun) {
-      const sep = path.includes('?') ? '&' : '?'
-      path = `${path}${sep}ai-run=${encodeURIComponent(aiRun)}`
+      const aiRun = new URLSearchParams(location.search).get('ai-run')
+      if (aiRun) {
+        const sep = path.includes('?') ? '&' : '?'
+        path = `${path}${sep}ai-run=${encodeURIComponent(aiRun)}`
+      }
     }
     const qIdx = path.indexOf('?')
     const search = qIdx >= 0 ? path.slice(qIdx) : ''
@@ -699,15 +696,11 @@ export function GPUOverview({
   }
 
   const openAllWorkloads = () => {
-    const searchWithoutNamespaces = new URLSearchParams(location.search)
-    searchWithoutNamespaces.delete('namespaces')
-    const path = withCrossViewParams(gpusWorkloadsPath(), searchWithoutNamespaces.toString())
-    routerNavigate(path)
+    navigate(gpusWorkloadsPath(undefined, undefined, namespaces.length > 0))
   }
 
   const openNamespaceWorkloads = (ns: string) => {
-    const dest = withCrossViewParams(gpusWorkloadsPath(undefined, ns), location.search)
-    routerNavigate(dest)
+    navigate(gpusWorkloadsPath(undefined, ns))
   }
 
   const nodesState = data.coverage.nodes?.state
@@ -769,12 +762,10 @@ export function GPUOverview({
     }
     // When Nodes are unreadable (denied, uncached, syncing, or error) and a
     // fallback class comes solely from pending Pods (zero observed bound Nodes),
-    // route to cluster-wide Workloads for that class (clearing any narrower
-    // Namespace Picker that would hide the pending Pod that created the row).
+    // route to all-readable-namespaces Workloads for that class via local
+    // ?scope=all without mutating the user's global Namespace Picker.
     if (nodesUnreadable && (row.nodes.value === null || row.nodes.value === 0)) {
-      const searchWithoutNamespaces = new URLSearchParams(location.search)
-      searchWithoutNamespaces.delete('namespaces')
-      routerNavigate(withCrossViewParams(gpusWorkloadsPath(row.id), searchWithoutNamespaces.toString()))
+      navigate(gpusWorkloadsPath(row.id, undefined, namespaces.length > 0))
       return
     }
     navigate(gpusDevicesPath(row.id))
@@ -828,7 +819,7 @@ export function GPUOverview({
           type="button"
           onClick={() => {
             if (nodeReadOnlyRow) {
-              openIssues()
+              openIssues(row)
               return
             }
             onInspect({
@@ -888,13 +879,13 @@ export function GPUOverview({
         </button>
 
         {nodeReadOnlyRow ? (
-          <Tooltip content="Opens Issues queue (Node details require get Nodes permission).">
+          <Tooltip content="Open this Node issue in Issues (Node details require get Nodes permission).">
             <button
               type="button"
-              onClick={() => openIssues()}
+              onClick={() => openIssues(row)}
               className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
             >
-              <span>All issues</span>
+              <span>See in Issues</span>
               <ExternalLink className="h-3 w-3" />
             </button>
           </Tooltip>
@@ -1494,33 +1485,27 @@ export function GPUOverview({
                   <Tooltip
                     content={
                       namespaces.length > 0
-                        ? 'Clears your active namespace filter across Radar to show GPU workloads in all readable namespaces.'
+                        ? 'Opens GPU Workloads across all readable namespaces (leaves your global namespace picker unchanged).'
                         : 'Opens GPU Workloads.'
                     }
                   >
                     <button
                       type="button"
-                      onClick={() => (namespaces.length > 0 ? openAllWorkloads() : navigate(gpusWorkloadsPath()))}
+                      onClick={() => openAllWorkloads()}
                       className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
                     >
-                      <span>{namespaces.length > 0 ? 'All workloads (clears filter)' : 'Workloads'}</span>
+                      <span>{namespaces.length > 0 ? 'All workloads' : 'Workloads'}</span>
                       <ArrowRight className="h-3 w-3" />
                     </button>
                   </Tooltip>
                 )}
-                <Tooltip
-                  content={
-                    namespaces.length > 0
-                      ? 'Opens the full cluster Issues queue across all readable namespaces and clears your active namespace filter across Radar (not GPU-filtered).'
-                      : 'Opens the full cluster Issues queue (not GPU-filtered).'
-                  }
-                >
+                <Tooltip content="Opens the Issues queue (not GPU-filtered; preserves your active namespace filter).">
                   <button
                     type="button"
                     onClick={() => openIssues()}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
-                    <span>{namespaces.length > 0 ? 'Open all Issues (clears filter)' : 'Open all Issues'}</span>
+                    <span>Open Issues</span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 </Tooltip>
@@ -1547,7 +1532,7 @@ export function GPUOverview({
               </div>
               {(holderView === 'workload' ? maxWorkloadGPUs : maxNamespaceGPUs) > 0 && (
                 <p className="text-[11px] text-theme-text-tertiary">
-                  Bars scaled to largest visible holder
+                  Ranked by confirmed whole GPUs · bars scaled to largest
                 </p>
               )}
             </div>
@@ -1634,7 +1619,7 @@ export function GPUOverview({
                   maxGpus={maxNamespaceGPUs}
                   product={row.product}
                   otherUnits={row.otherUnits}
-                  tooltip={`Filter Radar to namespace ${row.namespace} and open GPU Workloads`}
+                  tooltip={`View GPU workloads in namespace ${row.namespace}`}
                   onClick={() => openNamespaceWorkloads(row.namespace)}
                 />
               ))
@@ -1657,7 +1642,13 @@ export function GPUOverview({
                   if (activeWorkloadHolders.length === holders.totalWorkloads) {
                     return `${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
                   }
-                  return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
+                  const omitted = holders.totalWorkloads - activeWorkloadHolders.length
+                  const omittedNonExcl = holders.omittedNonExclusiveWorkloads ?? 0
+                  const omittedNote =
+                    omittedNonExcl > 0
+                      ? ` · ${omitted} more (incl. ${omittedNonExcl} MIG/shared/DRA)`
+                      : ''
+                  return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}${omittedNote}${mixedNote}`
                 }
                 if (holders.totalNamespaces === 0) {
                   return holders.lowerBound ? 'None seen in readable scope' : 'No bound namespaces'
@@ -1669,7 +1660,13 @@ export function GPUOverview({
                 if (activeNamespaceHolders.length === holders.totalNamespaces) {
                   return `${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`
                 }
-                return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`
+                const omitted = holders.totalNamespaces - activeNamespaceHolders.length
+                const omittedNonExcl = holders.omittedNonExclusiveNamespaces ?? 0
+                const omittedNote =
+                  omittedNonExcl > 0
+                    ? ` · ${omitted} more (incl. ${omittedNonExcl} MIG/shared/DRA)`
+                    : ''
+                return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}${omittedNote}${mixedNote}`
               })()}
             </span>
             <div className="flex items-center gap-3">
