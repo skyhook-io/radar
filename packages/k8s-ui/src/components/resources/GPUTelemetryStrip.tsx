@@ -337,6 +337,7 @@ function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevic
     case 'sharing_changed': return `How this GPU is shared changed in the last ${window}.`
     case 'name_matched': return 'Readings are matched to this Pod by name only, not by its UID.'
     case 'device_only': return 'Readings are not attributed to this Pod.'
+    case 'device_unknown': return 'Readings do not name the physical GPU, so Radar cannot tell they all come from one device.'
     case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
     case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
     case 'access_denied': return 'Its Pod is outside your access.'

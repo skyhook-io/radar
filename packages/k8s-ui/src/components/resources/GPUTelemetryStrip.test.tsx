@@ -310,6 +310,7 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     ['stale', 'older than five minutes'],
     ['name_matched', 'by name only'],
     ['device_only', 'not attributed to this Pod'],
+    ['device_unknown', 'do not name the physical GPU'],
     ['pod_recreated', 'recreated in the last 24h'],
     ['migrated', 'moved to another GPU or node'],
     ['serving', 'Inference servers'],
