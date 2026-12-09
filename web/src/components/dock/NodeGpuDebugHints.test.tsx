@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NodeGpuDebugHints, gpuDebugHintState } from './NodeGpuDebugHints'
@@ -33,7 +34,7 @@ describe('gpuDebugHintState', () => {
 
 describe('NodeGpuDebugHints', () => {
   it('renders the copyable commands', () => {
-    const html = renderToStaticMarkup(<NodeGpuDebugHints state="commands" defaultOpen />).replace(/<[^>]+>/g, '')
+    const html = new DOMParser().parseFromString(renderToStaticMarkup(<NodeGpuDebugHints state="commands" defaultOpen />), 'text/html').body.textContent
     expect(html).toContain('chroot /host nvidia-smi')
     expect(html).toContain('chroot /host/run/nvidia/driver nvidia-smi pmon -c 5')
     expect(html).toContain('chroot /host /home/kubernetes/bin/nvidia/bin/nvidia-smi')
