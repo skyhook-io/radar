@@ -312,10 +312,10 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 		}
 	}
 	if nvidiaCount == 0 {
-		// Under NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports the number
-		// of MIG instances rather than physical cards, so do not claim a physical
-		// card count from it.
-		if !strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
+		// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
+		// the number of MIG instances rather than physical cards, so do not claim
+		// a physical card count from it.
+		if !nodeIsSingleMIG(node) {
 			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
 				nvidiaCount = c
 			} else if wholeGPUAlloc > 0 {

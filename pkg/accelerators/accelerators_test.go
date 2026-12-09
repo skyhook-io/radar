@@ -375,6 +375,15 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 				res:  map[string]string{"nvidia.com/gpu": "4"},
 				want: SharingMPS,
 			},
+			{
+				name: "per-profile MIG product -SHARED suffix",
+				labels: map[string]string{
+					"nvidia.com/mig-1g.10gb.product": "NVIDIA-A100-SXM4-80GB-MIG-1g.10gb-SHARED",
+				},
+				res:     map[string]string{"nvidia.com/mig-1g.10gb": "4"},
+				want:    SharingTimeSliced,
+				wantMIG: "1g.10gb",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -384,6 +393,22 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 					t.Fatalf("%s: got %+v, want sharing=%q mig=%q", tc.name, entries, tc.want, tc.wantMIG)
 				}
 			})
+		}
+	})
+
+	t.Run("mig.strategy=single without -MIG- product stays exclusive and proves physical count", func(t *testing.T) {
+		node := makeNode("t4-operator-default", map[string]string{
+			"nvidia.com/mig.strategy": "single",
+			"nvidia.com/gpu.product":  "Tesla-T4",
+			"nvidia.com/gpu.count":    "1",
+		}, nil, map[string]string{"nvidia.com/gpu": "1"}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 1 || entries[0].Sharing != SharingExclusive || entries[0].Unit != UnitGPU {
+			t.Fatalf("unpartitioned GPU with default mig.strategy=single misclassified: %+v", entries)
+		}
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if !provable || !exact || phys != 1 {
+			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (1, true, true)", phys, exact, provable)
 		}
 	})
 }

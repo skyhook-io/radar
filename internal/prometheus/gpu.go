@@ -1616,7 +1616,9 @@ func detectDeviceSharingMode(
 
 	// Layer telemetry-only runtime facts on top of the canonical node classifier:
 	// 1. Live HAMi Pod annotations/requests (when HAMi metadata is Pod-only).
-	if mode != accelerators.SharingHAMi {
+	// Skip for identified MIG slices so a HAMi Pod on another GPU cannot
+	// override an unshared MIG partition on a mixed node.
+	if mode != accelerators.SharingHAMi && !isMIGSlice {
 		for _, p := range gpuPodsByNode[node.Name] {
 			if podHasHAMi(p) {
 				return accelerators.SharingHAMi, physicalCount, true, isMIGSlice

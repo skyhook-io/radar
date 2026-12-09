@@ -24,6 +24,11 @@ import (
 //     Pending Pods — their Pod requests are already counted in Capacity's
 //     Pending pods / aggregateDemand, never added to Awaiting.
 //
+// Workload and LocalQueue reads are always cluster-wide (scoped only by caller
+// RBAC and --namespace-scope, independent of ?namespaces= query filters);
+// AdmittedWithPendingPods joins against Overview's Pod snapshot and downgrades
+// its certainty to lower_bound whenever Pod visibility is narrowed.
+//
 // Omitted entirely (nil on OverviewResponse) on clusters where Kueue Workloads
 // are not discovered (unless Kueue group discovery itself was partial, in which
 // case WorkloadsError is populated).

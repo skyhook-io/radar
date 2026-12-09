@@ -2447,6 +2447,19 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			wantReadingScope: GPUReadingScopePod,
 		},
 		{
+			name: "exclusive_default_mig_strategy_single_unpartitioned_t4",
+			labels: map[string]string{
+				"nvidia.com/mig.strategy": "single",
+				"nvidia.com/gpu.product":  "Tesla-T4",
+				"nvidia.com/gpu.count":    "1",
+			},
+			capacity: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
+			},
+			wantSharing:      accelerators.SharingExclusive,
+			wantReadingScope: GPUReadingScopePod,
+		},
+		{
 			name: "unlabeled",
 			capacity: corev1.ResourceList{
 				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
@@ -2578,6 +2591,19 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			wantReadingScope: GPUReadingScopeDevice,
 		},
 		{
+			name: "mig_product_shared_suffix",
+			labels: map[string]string{
+				"nvidia.com/gpu.count":           "1",
+				"nvidia.com/mig-1g.10gb.product": "NVIDIA-A100-SXM4-80GB-MIG-1g.10gb-SHARED",
+			},
+			capacity: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("4"),
+			},
+			dcgmLabels:       map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"},
+			wantSharing:      accelerators.SharingTimeSliced,
+			wantReadingScope: GPUReadingScopeDevice,
+		},
+		{
 			name:        "hami",
 			annotations: map[string]string{"hami.io/node-nvidia-register": "GPU-hami-0,10,46068,100,NVIDIA-L40S,0,true"},
 			capacity: corev1.ResourceList{
@@ -2677,4 +2703,48 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("hami_pod_on_mixed_node_does_not_override_identified_mig_slice", func(t *testing.T) {
+		node := gpuNode("gpu-mig-hami-mixed", "2", map[string]string{
+			"nvidia.com/gpu.count": "2",
+		}, nil, corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("2"),
+			corev1.ResourceName("nvidia.com/gpu"):         resource.MustParse("1"),
+		})
+		migPod := gpuPod("ml", "mig-worker", "uid-mig-1", "gpu-mig-hami-mixed", corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
+		}, nil)
+		hamiPod := gpuPod("ml", "hami-worker", "uid-hami-1", "gpu-mig-hami-mixed", corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/gpumem"): resource.MustParse("16384"),
+		}, nil)
+		cache := initGPUCache(t, node, migPod, hamiPod)
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"hostname": "gpu-mig-hami-mixed", "gpu": "0", "UUID": "GPU-mh-0",
+						"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb",
+						"namespace": "ml", "pod": "mig-worker", "pod_uid": "uid-mig-1",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.40}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-hami-mixed"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		d := resp.Devices[0]
+		if d.Sharing != accelerators.SharingMIG || d.ReadingScope != GPUReadingScopePod || d.Provenance != GPUProvenanceUIDVerified {
+			t.Fatalf("unshared MIG slice was overridden by sibling HAMi pod: %+v", d)
+		}
+	})
 }

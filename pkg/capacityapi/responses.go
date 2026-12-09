@@ -82,6 +82,10 @@ type OverviewResponse struct {
 	OrphanAutoscalerGroupsMeta BoundedResultMeta            `json:"orphanAutoscalerGroupsMeta"`
 	// KueueAdmission summarizes Kueue Workloads awaiting admission, separated
 	// from rejected, deactivated, and admitted-with-pending-pods Workloads.
+	// Workload and LocalQueue reads are always cluster-wide (scoped only by
+	// caller RBAC and --namespace-scope, independent of ?namespaces= query
+	// filters); AdmittedWithPendingPods joins against Overview's Pod snapshot
+	// and downgrades its certainty to lower_bound when Pods are narrowed.
 	// Omitted when Kueue is not detected on the cluster.
 	KueueAdmission *KueueAdmissionOverview `json:"kueueAdmission,omitempty"`
 }
