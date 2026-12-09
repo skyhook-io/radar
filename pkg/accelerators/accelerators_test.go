@@ -2529,5 +2529,60 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if claimStatusModel.UnresolvedBoundDRAPodNamespaces["unneeded-st"] {
 			t.Errorf("PodResourceClaimStatus with nil ResourceClaimName (no claim needed) must NOT mark UnresolvedBoundDRAPodNamespaces[unneeded-st], got %+v", claimStatusModel.UnresolvedBoundDRAPodNamespaces)
 		}
+
+		// Upstream Kueue KEP-2941 partitionable-device ResourceSlice structure:
+		// two overlapping counter-backed MIG placements carrying driver-qualified
+		// gpu.nvidia.com/profile + consumesCounters WITHOUT an explicit `type`
+		// attribute must stay unquantified (never exact whole-GPU count 2).
+		kep2941Slice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-kep2941"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-part-1",
+				"pool":     map[string]any{"name": "gpu-part-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{
+						"name":             "mig-0",
+						"attributes":       map[string]any{"gpu.nvidia.com/profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"}},
+						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0", "counters": map[string]any{"memory": map[string]any{"value": "10Gi"}}}},
+					},
+					map[string]any{
+						"name":             "mig-1",
+						"attributes":       map[string]any{"gpu.nvidia.com/profile": map[string]any{"string": "2g.20gb"}, "productName": map[string]any{"string": "NVIDIA H100"}},
+						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0", "counters": map[string]any{"memory": map[string]any{"value": "20Gi"}}}},
+					},
+				},
+			},
+		}}
+		kepModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-part-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{kep2941Slice},
+			ResourceSlicesState: SourceFull,
+			SkipAttention:       true,
+		})
+		if len(kepModel.Classes) != 1 || kepModel.Classes[0].Unit != UnitMIGSlice || kepModel.Classes[0].Allocatable.Certainty != CertaintyUnknown {
+			t.Errorf("counter-backed partitionable DRA slice without explicit type must classify as unquantified DRA MIG, got %+v", kepModel.Classes)
+		}
+
+		// Distinct pending scheduler resource keys (nvidia.com/gpu + gpu.intel.com/xe)
+		// must NEVER be summed into a single UnscheduledGPURequests integer; they must
+		// be preserved per key in UnscheduledRequestsByKey.
+		pendNvidia := makePod("ml", "pend-nv", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"})
+		pendIntel := makePod("ml", "pend-xe", "", corev1.PodPending, map[string]string{"gpu.intel.com/xe": "4"})
+		mixedPendModel := BuildWorkspace(WorkspaceInput{
+			NodesState:    SourceFull,
+			Pods:          []*corev1.Pod{pendNvidia, pendIntel},
+			PodsState:     SourceFull,
+			SkipAttention: true,
+		})
+		if mixedPendModel.Waiting.UnscheduledGPURequests.Certainty != CertaintyUnknown {
+			t.Errorf("distinct pending scheduler keys must yield Unknown UnscheduledGPURequests (never combined sum), got %+v", mixedPendModel.Waiting.UnscheduledGPURequests)
+		}
+		if len(mixedPendModel.Waiting.UnscheduledRequestsByKey) != 2 ||
+			mixedPendModel.Waiting.UnscheduledRequestsByKey[0] != (PendingResourceRequest{ResourceKey: "gpu.intel.com/xe", Quantity: 4}) ||
+			mixedPendModel.Waiting.UnscheduledRequestsByKey[1] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 2}) {
+			t.Errorf("expected per-key pending breakdown [4 gpu.intel.com/xe, 2 nvidia.com/gpu], got %+v", mixedPendModel.Waiting.UnscheduledRequestsByKey)
+		}
 	})
 }

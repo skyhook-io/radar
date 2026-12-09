@@ -89,21 +89,30 @@ type AttentionTarget struct {
 // count, requested GPU demand, and earliest PodScheduled=False wait time, and
 // promoting the display/inspect subject to the permission-filtered Owner when
 // set) before capping at 5 items.
+// PendingResourceRequest summarizes unscheduled scheduler-resource requests
+// grouped by exact Kubernetes resource key (never summing distinct keys like
+// nvidia.com/gpu and gpu.intel.com/xe into one count).
+type PendingResourceRequest struct {
+	ResourceKey string `json:"resourceKey"`
+	Quantity    int64  `json:"quantity"`
+}
+
 type AttentionItem struct {
-	ID            string             `json:"id"`
-	Severity      issuesapi.Severity `json:"severity"`
-	Reason        string             `json:"reason"`
-	Title         string             `json:"title"`
-	Message       string             `json:"message,omitempty"`
-	Kind          string             `json:"kind"`
-	Group         string             `json:"group,omitempty"`
-	Namespace     string             `json:"namespace,omitempty"`
-	Name          string             `json:"name"`
-	Category      AttentionCategory  `json:"category"`
-	AffectedCount int                `json:"affectedCount,omitempty"`
-	RequestedGPUs int64              `json:"requestedGpus,omitempty"`
-	WaitingSince  *time.Time         `json:"waitingSince,omitempty"`
-	IssueTarget   *AttentionTarget   `json:"issueTarget,omitempty"`
+	ID             string                   `json:"id"`
+	Severity       issuesapi.Severity       `json:"severity"`
+	Reason         string                   `json:"reason"`
+	Title          string                   `json:"title"`
+	Message        string                   `json:"message,omitempty"`
+	Kind           string                   `json:"kind"`
+	Group          string                   `json:"group,omitempty"`
+	Namespace      string                   `json:"namespace,omitempty"`
+	Name           string                   `json:"name"`
+	Category       AttentionCategory        `json:"category"`
+	AffectedCount  int                      `json:"affectedCount,omitempty"`
+	RequestedGPUs  int64                    `json:"requestedGpus,omitempty"`
+	RequestedByKey []PendingResourceRequest `json:"requestedByKey,omitempty"`
+	WaitingSince   *time.Time               `json:"waitingSince,omitempty"`
+	IssueTarget    *AttentionTarget         `json:"issueTarget,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -168,9 +177,10 @@ type DeviceRow struct {
 // awaiting admission (never summed into Pod demand and never duplicating
 // Capacity's Kueue reason tables or Karpenter provisioning bars).
 type WaitingSummary struct {
-	UnscheduledGPUPods     CountFact  `json:"unscheduledGpuPods"`
-	UnscheduledGPURequests CountFact  `json:"unscheduledGpuRequests"`
-	KueueAwaitingWorkloads *CountFact `json:"kueueAwaitingWorkloads,omitempty"`
+	UnscheduledGPUPods       CountFact                `json:"unscheduledGpuPods"`
+	UnscheduledGPURequests   CountFact                `json:"unscheduledGpuRequests"`
+	UnscheduledRequestsByKey []PendingResourceRequest `json:"unscheduledRequestsByKey,omitempty"`
+	KueueAwaitingWorkloads   *CountFact               `json:"kueueAwaitingWorkloads,omitempty"`
 }
 
 // WorkspaceInput holds all caller-authorized observations for BuildWorkspace.
@@ -393,6 +403,7 @@ type nodeKeyPair struct {
 type podPendingMeta struct {
 	waitingSince *time.Time
 	wholeGPUReq  int64
+	reqsByKey    map[string]int64
 }
 
 type deniedNodeKeyAgg struct {
@@ -447,6 +458,8 @@ type workspaceBuilder struct {
 	gpuPodPending                   map[string]podPendingMeta
 	pendingGPUPodCount              int64
 	pendingWholeGPUCount            int64
+	pendingUnitGPUKeys              map[string]int64
+	pendingReqsByKey                map[string]int64
 	hasUnresolvedPendingDRAClaims   bool
 	hasUnresolvedAttentionDRAClaims bool
 	deniedDeviceMap                 map[nodeKeyPair]*deniedNodeKeyAgg
@@ -496,6 +509,8 @@ func newWorkspaceBuilder(in WorkspaceInput) *workspaceBuilder {
 		gpuPodClasses:         map[string]map[string]struct{}{},
 		attentionGPUNodeNames: map[string]bool{},
 		gpuPodPending:         map[string]podPendingMeta{},
+		pendingUnitGPUKeys:    map[string]int64{},
+		pendingReqsByKey:      map[string]int64{},
 		deniedDeviceMap:       map[nodeKeyPair]*deniedNodeKeyAgg{},
 		nodeIssues:            map[string][]AttentionItem{},
 		classIssueCounts:      map[string]int{},
@@ -920,19 +935,36 @@ func (b *workspaceBuilder) ingestPods() {
 
 		if podHasGPU && pod.Spec.NodeName == "" {
 			var wholeReq int64
+			unitGPUKeyCount := 0
+			podReqsByKey := map[string]int64{}
 			for k, qty := range reqs {
+				if !IsGPUCountKey(k) || qty <= 0 {
+					continue
+				}
+				podReqsByKey[k] += qty
 				if DefaultUnitForKey(k) == UnitGPU {
 					wholeReq += qty
+					unitGPUKeyCount++
 				}
+			}
+			if unitGPUKeyCount > 1 {
+				wholeReq = 0
 			}
 			waitSince := podSchedulingWaitSince(pod)
 			b.gpuPodPending[podSubject] = podPendingMeta{
 				waitingSince: waitSince,
 				wholeGPUReq:  wholeReq,
+				reqsByKey:    podReqsByKey,
 			}
 			if isPendingUnscheduledPod(pod) {
 				b.pendingGPUPodCount++
 				b.pendingWholeGPUCount += wholeReq
+				for k, qty := range podReqsByKey {
+					b.pendingReqsByKey[k] += qty
+					if DefaultUnitForKey(k) == UnitGPU {
+						b.pendingUnitGPUKeys[k] += qty
+					}
+				}
 			}
 		}
 		if pod.Spec.NodeName == "" {
@@ -1135,7 +1167,8 @@ func (b *workspaceBuilder) foldAttention() {
 				if _, dupPod := seenPods[sub]; !dupPod {
 					seenPods[sub] = struct{}{}
 					prev.AffectedCount = len(seenPods)
-					prev.RequestedGPUs += iss.RequestedGPUs
+					prev.RequestedByKey = mergePendingRequests(prev.RequestedByKey, iss.RequestedByKey)
+					prev.RequestedGPUs = singleUnitGPURequestTotal(prev.RequestedByKey)
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
 					}
@@ -1238,7 +1271,8 @@ func (b *workspaceBuilder) foldAttention() {
 			}
 			if meta, ok := b.gpuPodPending[subKey]; ok {
 				iss.WaitingSince = meta.waitingSince
-				iss.RequestedGPUs = meta.wholeGPUReq
+				iss.RequestedByKey = sortedPendingRequests(meta.reqsByKey)
+				iss.RequestedGPUs = singleUnitGPURequestTotal(iss.RequestedByKey)
 			}
 			inp.Item = iss
 			recordMatched(inp)
@@ -1740,18 +1774,31 @@ func (b *workspaceBuilder) buildDevices() {
 func (b *workspaceBuilder) buildWaitingSummary() {
 	var pendingFact CountFact
 	var pendingReqFact CountFact
+	multiUnitGPUKeys := len(b.pendingUnitGPUKeys) > 1
 	switch b.in.PodsState {
 	case SourceFull:
 		if b.claimsComplete && !b.hasUnresolvedPendingDRAClaims {
 			pendingFact = ExactCount(b.pendingGPUPodCount)
-			pendingReqFact = ExactCount(b.pendingWholeGPUCount)
+			if multiUnitGPUKeys {
+				pendingReqFact = UnknownCount()
+			} else {
+				pendingReqFact = ExactCount(b.pendingWholeGPUCount)
+			}
 		} else {
 			pendingFact = LowerBoundCount(b.pendingGPUPodCount)
-			pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+			if multiUnitGPUKeys {
+				pendingReqFact = UnknownCount()
+			} else {
+				pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+			}
 		}
 	case SourcePartial:
 		pendingFact = LowerBoundCount(b.pendingGPUPodCount)
-		pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+		if multiUnitGPUKeys {
+			pendingReqFact = UnknownCount()
+		} else {
+			pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+		}
 	default:
 		pendingFact = UnknownCount()
 		pendingReqFact = UnknownCount()
@@ -1774,10 +1821,62 @@ func (b *workspaceBuilder) buildWaitingSummary() {
 		kueueFact = &f
 	}
 	b.model.Waiting = WaitingSummary{
-		UnscheduledGPUPods:     pendingFact,
-		UnscheduledGPURequests: pendingReqFact,
-		KueueAwaitingWorkloads: kueueFact,
+		UnscheduledGPUPods:       pendingFact,
+		UnscheduledGPURequests:   pendingReqFact,
+		UnscheduledRequestsByKey: sortedPendingRequests(b.pendingReqsByKey),
+		KueueAwaitingWorkloads:   kueueFact,
 	}
+}
+
+func sortedPendingRequests(byKey map[string]int64) []PendingResourceRequest {
+	if len(byKey) == 0 {
+		return nil
+	}
+	out := make([]PendingResourceRequest, 0, len(byKey))
+	for k, qty := range byKey {
+		if qty > 0 {
+			out = append(out, PendingResourceRequest{ResourceKey: k, Quantity: qty})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Quantity != out[j].Quantity {
+			return out[i].Quantity > out[j].Quantity
+		}
+		return out[i].ResourceKey < out[j].ResourceKey
+	})
+	return out
+}
+
+func mergePendingRequests(a, b []PendingResourceRequest) []PendingResourceRequest {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	byKey := make(map[string]int64, len(a)+len(b))
+	for _, r := range a {
+		byKey[r.ResourceKey] += r.Quantity
+	}
+	for _, r := range b {
+		byKey[r.ResourceKey] += r.Quantity
+	}
+	return sortedPendingRequests(byKey)
+}
+
+// singleUnitGPURequestTotal returns the quantity only when all UnitGPU-classified
+// entries share a single scheduler resource key (never summing distinct keys like
+// nvidia.com/gpu and gpu.intel.com/xe).
+func singleUnitGPURequestTotal(reqs []PendingResourceRequest) int64 {
+	var total int64
+	unitGPUKeys := 0
+	for _, r := range reqs {
+		if DefaultUnitForKey(r.ResourceKey) == UnitGPU && r.Quantity > 0 {
+			total += r.Quantity
+			unitGPUKeys++
+		}
+	}
+	if unitGPUKeys != 1 {
+		return 0
+	}
+	return total
 }
 
 func podSchedulingWaitSince(pod *corev1.Pod) *time.Time {

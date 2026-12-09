@@ -1755,6 +1755,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
+  const prevUrlSyncSearchRef = useRef(location.search)
+
   // Update URL query params when state changes (path is handled by setMainView).
   // Under BrowserRouter, read window.location.search to preserve params set via
   // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
@@ -1766,6 +1768,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
+    // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
+    // changed both pathname and ?namespaces= in the same commit, let the URL→state
+    // effect below adopt the destination's namespaces instead of overwriting the
+    // new URL with the previous view's stale namespaces state.
+    if (location.search !== prevUrlSyncSearchRef.current) {
+      const incomingNs = namespacesFromSearch(new URLSearchParams(location.search)).join(',')
+      if (incomingNs !== namespacesKey) return
+    }
     const useRouterSearch =
       navCustomization.embedded ||
       mainView === 'gpus' ||
@@ -1793,6 +1803,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    prevUrlSyncSearchRef.current = location.search
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),

@@ -898,8 +898,8 @@ func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Cli
 
 // handleGPUsWorkspace serves GET /api/gpus/workspace?namespaces=&view=:
 // the Overview ledger, discovery status, physical inventory, bounded attention
-// items (cap 5), telemetry status, and namespace-scoped workload counts.
-// Pass `?view=sidebar` for the dedicated GPUWorkspaceSidebarResponse DTO.
+// items (cap 50), holders, Prometheus connectivity status, and namespace-scoped
+// workload counts. Pass `?view=sidebar` for the dedicated GPUWorkspaceSidebarResponse DTO.
 func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -1044,9 +1044,10 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
-	kueueUnresolved := snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+	kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
+		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
 		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-	unresolvedDemand := kueueUnresolved ||
+	unresolvedDemand := kueueUnresolvedDRA ||
 		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
 		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 	if !snap.model.Discovered {
@@ -1150,12 +1151,15 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
-	kueueUnresolved := snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-	unresolvedDemand := kueueUnresolved ||
-		hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces) ||
+	scopedPodUnresolved := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces) ||
 		hasUnresolvedDRAInScope(snap.model.UnresolvedBoundDRAPodNamespaces, selectedNamespaces)
 	if !snap.model.Discovered {
+		kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
+			snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+			snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+		undiscoveredUnresolved := kueueUnresolvedDRA ||
+			len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
+			len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
 			return
@@ -1173,7 +1177,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 			Classes:            []accelerators.AcceleratorClass{},
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 			ForcedNamespace:    snap.forcedNamespace,
-			UnresolvedDemand:   unresolvedDemand,
+			UnresolvedDemand:   undiscoveredUnresolved,
 			Coverage:           snap.coverage,
 		})
 		return
@@ -1224,7 +1228,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		Classes:            snap.model.Classes,
 		SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		ForcedNamespace:    snap.forcedNamespace,
-		UnresolvedDemand:   unresolvedDemand,
+		UnresolvedDemand:   scopedPodUnresolved,
 		Coverage:           snap.coverage,
 	})
 }

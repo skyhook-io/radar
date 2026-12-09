@@ -472,3 +472,158 @@ it.each(['browser', 'memory'] as const)(
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['memory', 'browser'] as const)(
+  '%s router Open all Issues handoff from filtered /gpus clears filter once without oscillating',
+  async (mode) => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    const namespacePosts: string[][] = []
+    let actives: string[] = ['payments']
+    const scopeResponse = () => ({
+      actives,
+      accessibleNamespaces: ['payments', 'ml'],
+      deniedNamespaces: [],
+      authoritative: true,
+      mode: actives.length > 0 ? 'namespace' : 'cluster-wide',
+      cacheScoped: false,
+      namespaceRescope: false,
+      canClearNamespace: true,
+      context: `issues-handoff-${mode}`,
+      accessChecked: true,
+      kubeconfigNamespace: '',
+    })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/capabilities')) {
+        return Response.json({ exec: false, logs: false, portForward: false, features: { gpuWorkspace: true } })
+      }
+      if (url.includes('/api/health')) {
+        return Response.json({ status: 'ok', connected: true, context: `issues-handoff-${mode}` })
+      }
+      if (url.includes('/api/connection')) {
+        return Response.json({ state: 'connected', context: `issues-handoff-${mode}` })
+      }
+      if (url.includes('/api/contexts')) {
+        return Response.json([{ name: `issues-handoff-${mode}`, isCurrent: true }])
+      }
+      if (url.includes('/api/api-resources')) return Response.json([])
+      if (url.includes('/api/namespaces')) return Response.json([{ name: 'payments' }, { name: 'ml' }])
+      if (url.includes('/api/cluster/namespace')) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as { namespaces?: string[] }
+          namespacePosts.push(body.namespaces ?? [])
+          actives = body.namespaces ?? []
+          return Response.json(scopeResponse())
+        }
+        return Response.json(scopeResponse())
+      }
+      if (url.includes('/api/gpus/workspace')) {
+        return Response.json({
+          context: `issues-handoff-${mode}`,
+          generatedAt: '2026-12-09T00:00:00Z',
+          discovered: true,
+          discoverySources: ['nodes', 'pods'],
+          coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+          physicalInventory: { total: { value: 8, certainty: 'exact' }, provableNodes: 1, observedGpuNodes: 1 },
+          classes: [],
+          attention: [
+            {
+              id: 'iss-ml-1',
+              severity: 'critical',
+              category: 'workload',
+              reason: 'Unschedulable',
+              title: 'Pod unschedulable in ml',
+              kind: 'Pod',
+              namespace: 'ml',
+              name: 'train-0',
+            },
+          ],
+          attentionTotal: 55,
+          attentionLowerBound: false,
+          deviceAttentionCount: 0,
+          workloadAttentionCount: 55,
+          waiting: {
+            unscheduledGpuPods: { value: 0, certainty: 'exact' },
+            unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+          },
+          capacityDemandAccessible: true,
+        })
+      }
+      if (url.includes('/api/issues')) {
+        return Response.json({ issues: [], summary: { total: 0, critical: 0, warning: 0 } })
+      }
+      return Response.json({})
+    })
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', fetchMock)
+
+    if (mode === 'memory') {
+      window.history.replaceState({}, '', '/hub/clusters/issues-handoff')
+    } else {
+      window.history.replaceState({}, '', '/gpus?namespaces=payments')
+    }
+    try {
+      await act(async () => {
+        root.render(
+          <RadarApp
+            router={mode}
+            initialPath="/gpus?namespaces=payments"
+            navSlots={{ embedded: mode === 'memory' }}
+            queryClient={client}
+          />,
+        )
+      })
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10))
+        })
+      }
+
+      const openAllBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Open all Issues (clears filter)'),
+      )
+      expect(openAllBtn).toBeTruthy()
+      await act(async () => {
+        openAllBtn!.click()
+      })
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15))
+        })
+      }
+
+      // Exactly one clear write — zero oscillation back to ['payments'].
+      expect(namespacePosts).toEqual([[]])
+      expect(actives).toEqual([])
+      if (mode === 'browser') {
+        expect(window.location.pathname).toBe('/issues')
+        expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
+        await act(async () => {
+          window.history.back()
+          await new Promise((r) => setTimeout(r, 40))
+        })
+        for (let i = 0; i < 4; i++) {
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 15))
+          })
+        }
+        expect(window.location.pathname).toBe('/gpus')
+        expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('payments')
+      }
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  },
+)

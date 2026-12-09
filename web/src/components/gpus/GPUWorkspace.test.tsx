@@ -2615,5 +2615,51 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).toContain('4 requested')
     expect(html).toContain('2 GPU pods pending')
     expect(html).toContain('Bound Pod holder summary unavailable.')
+
+    // Pending demand with distinct resource keys renders per-key quantities without summing them.
+    const mixedPendingHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            waiting: {
+              unscheduledGpuPods: { value: 2, certainty: 'exact' },
+              unscheduledGpuRequests: { value: null, certainty: 'unknown' },
+              unscheduledRequestsByKey: [
+                { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
+                { resourceKey: 'nvidia.com/gpu', quantity: 2 },
+              ],
+            },
+            attention: [
+              {
+                id: 'pend-mixed',
+                severity: 'warning',
+                category: 'workload',
+                reason: 'Unschedulable',
+                title: 'Pods pending',
+                kind: 'Deployment',
+                namespace: 'ml',
+                name: 'mixed-app',
+                affectedCount: 2,
+                requestedByKey: [
+                  { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
+                  { resourceKey: 'nvidia.com/gpu', quantity: 2 },
+                ],
+              },
+            ],
+            attentionTotal: 1,
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe, 2 nvidia.com/gpu')
+    expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe')
+    expect(mixedPendingHtml).toContain('2 nvidia.com/gpu')
   })
 })

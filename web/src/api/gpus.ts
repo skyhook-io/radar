@@ -88,6 +88,11 @@ export interface GPUAttentionTarget {
   name: string
 }
 
+export interface PendingResourceRequest {
+  resourceKey: string
+  quantity: number
+}
+
 export interface GPUAttentionItem {
   id: string
   severity: AttentionSeverity
@@ -101,6 +106,7 @@ export interface GPUAttentionItem {
   category: AttentionCategory
   affectedCount?: number
   requestedGpus?: number
+  requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
   issueTarget?: GPUAttentionTarget
 }
@@ -141,6 +147,7 @@ export interface GPUPrometheusStatus {
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
   unscheduledGpuRequests: CountFact
+  unscheduledRequestsByKey?: PendingResourceRequest[]
   kueueAwaitingWorkloads?: CountFact
 }
 

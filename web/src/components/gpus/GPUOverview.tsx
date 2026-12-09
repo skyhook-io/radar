@@ -809,6 +809,7 @@ export function GPUOverview({
     const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
     const hasMetaChips =
       (row.affectedCount !== undefined && row.affectedCount > 1) ||
+      (row.requestedByKey !== undefined && row.requestedByKey.length > 0) ||
       (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
       Boolean(waitingLabel)
     const isRedacted = row.id.startsWith('redacted:')
@@ -857,9 +858,20 @@ export function GPUOverview({
                   {row.affectedCount} pods
                 </Badge>
               ) : null}
-              {row.requestedGpus && row.requestedGpus > 0 ? (
+              {row.requestedByKey && row.requestedByKey.length > 0 ? (
+                row.requestedByKey.slice(0, 2).map((req) => (
+                  <Badge key={req.resourceKey} tone="note" size="sm">
+                    {req.quantity.toLocaleString()} {req.resourceKey}
+                  </Badge>
+                ))
+              ) : row.requestedGpus && row.requestedGpus > 0 ? (
                 <Badge tone="note" size="sm">
                   {row.requestedGpus} {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
+                </Badge>
+              ) : null}
+              {row.requestedByKey && row.requestedByKey.length > 2 ? (
+                <Badge tone="note" size="sm">
+                  +{row.requestedByKey.length - 2} more
                 </Badge>
               ) : null}
               {waitingLabel ? (
@@ -896,7 +908,19 @@ export function GPUOverview({
             </button>
           </Tooltip>
         ) : (
-          <Tooltip content={isRedacted ? 'See issues for representative Pod' : 'See in Issues'}>
+          <Tooltip
+            content={(() => {
+              const targetNs = row.issueTarget?.namespace ?? row.namespace ?? ''
+              const widensPicker =
+                Boolean(targetNs) && namespaces.length > 0 && !namespaces.includes(targetNs)
+              const baseLabel = isRedacted
+                ? 'See issues for representative Pod'
+                : 'See in Issues'
+              return widensPicker
+                ? `${baseLabel} (adds namespace ${targetNs} to your active filter).`
+                : baseLabel
+            })()}
+          >
             <button
               type="button"
               onClick={() => openIssues(row)}
@@ -975,8 +999,25 @@ export function GPUOverview({
   const pendingPartialZero =
     pendingPods.certainty === 'lower_bound' && pendingPods.value === 0
 
+  const pendingReqsByKey = data.waiting.unscheduledRequestsByKey ?? []
+  const pendingReqsSummary =
+    pendingReqsByKey.length > 0
+      ? (() => {
+          const prefix = pendingPods.certainty !== 'exact' ? '≥' : ''
+          const shown = pendingReqsByKey
+            .slice(0, 2)
+            .map((r) => `${prefix}${r.quantity.toLocaleString()} ${r.resourceKey}`)
+            .join(', ')
+          return pendingReqsByKey.length > 2
+            ? `${shown} +${pendingReqsByKey.length - 2} more`
+            : shown
+        })()
+      : hasPendingReqs && pendingReqs
+        ? `${pendingReqs.certainty !== 'exact' ? '≥' : ''}${pendingReqs.value?.toLocaleString()} ${pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'}`
+        : ''
+
   const pendingDemandBadge = hasPendingPods ? (
-    <Tooltip content="Unscheduled, ungated, non-DaemonSet GPU Pods. When shown, GPU requests count neutral */gpu, gpu.intel.com/i915, and gpu.intel.com/xe requests (excluding MIG/DRA); Kueue pre-Pod queues live in Capacity.">
+    <Tooltip content="Unscheduled, ungated, non-DaemonSet GPU Pods. Requested quantities are grouped by Kubernetes resource key so distinct scheduler units (e.g. nvidia.com/gpu, MIG, amd.com/gpu, Intel) are never combined; Kueue pre-Pod queues live in Capacity.">
       <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
         <span className="h-2 w-2 rounded-full bg-accent" />
         <span>
@@ -984,11 +1025,9 @@ export function GPUOverview({
           {pendingPods.value?.toLocaleString()}{' '}
           {pendingPods.value === 1 ? 'GPU pod' : 'GPU pods'} pending
         </span>
-        {hasPendingReqs && pendingReqs && (
+        {pendingReqsSummary && (
           <span className="text-xs font-normal text-theme-text-tertiary">
-            ({pendingReqs.certainty !== 'exact' ? '≥' : ''}
-            {pendingReqs.value?.toLocaleString()}{' '}
-            {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'})
+            ({pendingReqsSummary})
           </span>
         )}
       </span>
