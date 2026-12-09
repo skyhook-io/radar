@@ -41,8 +41,7 @@ type SveltosReportProjector struct {
 	checker   ReportAccessChecker
 	hasPolicy bool
 
-	decisionByNS      map[string]ReportAccessDecision
-	structureFallback bool
+	decisionByNS       map[string]ReportAccessDecision
 	profileByKey       map[sveltosOwnerKey]*unstructured.Unstructured
 	profileSeen        map[sveltosOwnerKey]bool
 	summaryIndexByNS   map[string]map[sveltosSummaryKey][]*unstructured.Unstructured
@@ -59,30 +58,6 @@ func NewSveltosReportProjectorWithPolicy(conn *Connection, verb string, checker 
 		checker:   checker,
 		hasPolicy: true,
 	}
-}
-
-// NewSveltosReportProjector returns a request-scoped ClusterReport projector
-// for callers that have already admitted the namespace under clustersummaries
-// and only supply an exact clusterreports check callback. A nil canExact
-// callback treats every caller as a full ClusterReport reader (local / no-auth mode).
-func NewSveltosReportProjector(conn *Connection, verb string, canExact func(namespace, verb string) bool) *SveltosReportProjector {
-	if canExact == nil {
-		return NewSveltosReportProjectorWithPolicy(conn, verb, ReportAccessChecker{Unauthenticated: true})
-	}
-	return NewSveltosReportProjectorWithPolicy(conn, verb, ReportAccessChecker{
-		Cached: func(_, resource, _, _ string) (bool, bool) {
-			if resource == "clustersummaries" {
-				return true, true
-			}
-			return false, false
-		},
-		Check: func(_ context.Context, _, resource, namespace, v string) (bool, bool) {
-			if resource == "clustersummaries" {
-				return true, true
-			}
-			return canExact(namespace, v), true
-		},
-	})
 }
 
 // SeedAccess pre-populates memoized namespace decisions from a batch
@@ -105,32 +80,12 @@ func (p *SveltosReportProjector) SeedAccess(access ReportNamespaceAccess) {
 	for _, ns := range access.SummaryD1 {
 		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}
 	}
-	for _, ns := range access.StructureOnly {
-		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}
-		p.structureFallback = true
-	}
 	for _, ns := range access.Denied {
 		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessDenied, Checked: true}
 	}
 	for _, ns := range access.Unchecked {
 		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessDenied, Checked: false}
 	}
-	if access.ClusterWideExactUnchecked {
-		p.structureFallback = true
-		// Cluster-wide exact check failed; fail closed to Tier 3 without starting more exact SARs.
-		p.checker.Check = func(_ context.Context, _, resource, _, _ string) (bool, bool) {
-			if resource == "clustersummaries" {
-				return true, true
-			}
-			return false, false
-		}
-	}
-}
-
-// StructureFallback reports whether any projected ClusterReport fell back to
-// Tier 3 (structure-only) because the exact clusterreports check could not complete.
-func (p *SveltosReportProjector) StructureFallback() bool {
-	return p != nil && p.structureFallback
 }
 
 // CanRead reports whether the caller is authorized to observe ClusterReport
@@ -174,11 +129,6 @@ func (p *SveltosReportProjector) ProjectWithPlanOptions(ctx context.Context, u *
 	case ReportAccessFullRedacted:
 		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets),
 			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets},
-			decision
-	case ReportAccessStructure:
-		p.structureFallback = true
-		return k8score.ProjectSveltosReportStructureCopy(u),
-			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, StructureReason: sveltos.PlanStructureAccessCheckIncomplete},
 			decision
 	default: // ReportAccessSummaryD1
 		switch p.resolveOwnerState(ctx, u) {

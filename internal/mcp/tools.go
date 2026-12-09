@@ -2961,7 +2961,6 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 	var reportProjector *k8s.SveltosReportProjector
 	var canReadReport func(*unstructured.Unstructured) bool
 	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
-	var reportStructureFallback func() bool
 	if user, _ := resolveUserPerms(ctx); user != nil {
 		reportProjector = newMCPSveltosReportProjector(ctx, "list", searchBudget)
 		canReadReport = func(u *unstructured.Unstructured) bool {
@@ -2970,7 +2969,6 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			return reportProjector.Project(ctx, u)
 		}
-		reportStructureFallback = reportProjector.StructureFallback
 	}
 	kindRBAC := mcpSearchKindRBACWithBudget(ctx, searchBudget)
 	opts := search.Options{
@@ -2980,10 +2978,9 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},
-		DynamicKindAccess:              mcpSearchKindAccess(ctx, kindRBAC),
-		CanReadSveltosReport:           canReadReport,
-		ProjectSveltosReport:           projectReport,
-		SveltosReportStructureFallback: reportStructureFallback,
+		DynamicKindAccess:    mcpSearchKindAccess(ctx, kindRBAC),
+		CanReadSveltosReport: canReadReport,
+		ProjectSveltosReport: projectReport,
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

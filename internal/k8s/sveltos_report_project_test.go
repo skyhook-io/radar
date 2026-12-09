@@ -156,7 +156,17 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		},
 	}
 
-	denyExact := func(string, string) bool { return false }
+	summaryOnlyChecker := ReportAccessChecker{
+		Cached: func(_, resource, _, _ string) (bool, bool) {
+			if resource == "clustersummaries" {
+				return true, true
+			}
+			return false, false
+		},
+		Check: func(_ context.Context, _, resource, _, _ string) (bool, bool) {
+			return resource == "clustersummaries", true
+		},
+	}
 
 	t.Run("namespaced Profile owner plain and secret-source", func(t *testing.T) {
 		plainProf := &unstructured.Unstructured{Object: map[string]any{
@@ -172,7 +182,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 			"spec":       secretSpec,
 		}}
 		conn := setupSveltosProjectorCache(t, allGVRs, plainProf, secretProf)
-		proj := NewSveltosReportProjector(conn, "get", denyExact)
+		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		plainRep := makeTestClusterReport("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", "plain-cm-val", "plain-err-msg")
 		gotPlain, detail := proj.ProjectWithDetail(context.Background(), plainRep)
@@ -208,7 +218,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		oldSummaryB := makeTestClusterSummary("fleet", "recreated-sveltos-spoke-b", "spoke-b", "ClusterProfile", "recreated", "old-uid", plainSpec)
 
 		conn := setupSveltosProjectorCache(t, allGVRs, newCP, newSummary, oldSummaryB)
-		proj := NewSveltosReportProjector(conn, "get", denyExact)
+		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		staleRepA := makeTestClusterReport("fleet", "recreated--sveltos--spoke-a", "spoke-a", "ClusterProfile", "recreated", "old-uid", "old-diff-a", "old-err-a")
 		gotA, detailA := proj.ProjectWithDetail(context.Background(), staleRepA)
@@ -232,7 +242,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		sumMatchingSecret := makeTestClusterSummary("fleet", "gone-secret-sveltos-spoke-a", "spoke-a", "ClusterProfile", "gone-secret", "uid-secret", secretSpec)
 
 		conn := setupSveltosProjectorCache(t, allGVRs, sumMatchingPlain, sumMatchingNoSpec, sumEmptyUID, sumMatchingSecret)
-		proj := NewSveltosReportProjector(conn, "get", denyExact)
+		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		// Admitted: non-empty matching UID + embedded clusterProfileSpec.
 		repMatch := makeTestClusterReport("fleet", "gone-plain--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-plain", "uid-match", "fallback-ok-diff", "fallback-ok-err")
@@ -284,7 +294,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		}}
 		staleSummary := makeTestClusterSummary("fleet", "edited-prof-sveltos-spoke-a", "spoke-a", "ClusterProfile", "edited-prof", "edited-uid", secretSpec)
 		conn := setupSveltosProjectorCache(t, allGVRs, editedCP, staleSummary)
-		proj := NewSveltosReportProjector(conn, "get", denyExact)
+		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		rep := makeTestClusterReport("fleet", "edited-prof--sveltos--spoke-a", "spoke-a", "ClusterProfile", "edited-prof", "edited-uid", "edited-cm-diff", "edited-err-msg")
 		got, detail := proj.ProjectWithDetail(context.Background(), rep)
@@ -306,7 +316,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		}}
 		// Do not sync clusterprofiles or clustersummaries before calling ProjectWithDetail.
 		conn := setupSveltosProjectorCache(t, nil, cp)
-		proj := NewSveltosReportProjector(conn, "get", denyExact)
+		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()

@@ -86,7 +86,7 @@ func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
 
 func newMCPSveltosReportProjector(ctx context.Context, verb string, budget *atomic.Int32) *k8s.SveltosReportProjector {
 	if user, _ := resolveUserPerms(ctx); user == nil {
-		return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(ctx), verb, nil)
+		return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(ctx), verb, k8s.ReportAccessChecker{Unauthenticated: true})
 	}
 	return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(ctx), verb, mcpReportAccessChecker(ctx, budget))
 }
@@ -98,15 +98,15 @@ func projectMCPSveltosReport(ctx context.Context, u *unstructured.Unstructured, 
 	return newMCPSveltosReportProjector(ctx, verb, nil).Project(ctx, u)
 }
 
-func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured, seeded *k8s.ReportNamespaceAccess, budget *atomic.Int32) ([]*unstructured.Unstructured, bool) {
+func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured, seeded *k8s.ReportNamespaceAccess, budget *atomic.Int32) []*unstructured.Unstructured {
 	if len(items) == 0 {
-		return items, false
+		return items
 	}
 	projector := newMCPSveltosReportProjector(ctx, "list", budget)
 	if seeded != nil {
 		projector.SeedAccess(*seeded)
 	}
-	return projector.ProjectList(ctx, items), projector.StructureFallback()
+	return projector.ProjectList(ctx, items)
 }
 
 func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, bool) {

@@ -81,7 +81,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
-	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -2714,12 +2713,6 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 			proj := s.newSveltosReportProjector(r, "list", authz.reportBudget)
 			proj.SeedAccess(*authz.reportAccess)
 			rows = proj.ProjectList(r.Context(), list.rows)
-			if proj.StructureFallback() && len(authz.reportAccess.StructureOnly) == 0 {
-				list.gaps = append(list.gaps, resourceapi.Gap{
-					Code:       readreason.UserPermissionCheckFailed,
-					Namespaces: resourceapi.UnknownNames(),
-				})
-			}
 		} else {
 			rows = s.projectSveltosReportList(r, list.rows)
 		}
@@ -6028,20 +6021,6 @@ func (s *Server) newSSEClientAuthorizer(ctx context.Context, user *auth.User) ss
 		}
 	}
 
-	var reportBudgetMu sync.Mutex
-	var reportBudgetWindow time.Time
-	var reportBudget *atomic.Int32
-	currentReportBudget := func() *atomic.Int32 {
-		reportBudgetMu.Lock()
-		defer reportBudgetMu.Unlock()
-		now := time.Now()
-		if reportBudget == nil || now.Sub(reportBudgetWindow) >= sseChangeAuthTTL {
-			reportBudgetWindow = now
-			reportBudget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
-		}
-		return reportBudget
-	}
-
 	lookupCached := func(group, resource, namespace, verb string) (bool, bool) {
 		adm, ok := k8s.ServingAdmission()
 		if !ok {
@@ -6055,26 +6034,15 @@ func (s *Server) newSSEClientAuthorizer(ctx context.Context, user *auth.User) ss
 		return perms.CanI(verb, group, resource, namespace)
 	}
 
-	reportChecker := func(withBudget bool) k8s.ReportAccessChecker {
-		checker := k8s.ReportAccessChecker{
-			Cached: lookupCached,
-			Check: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
-				c, cancel := context.WithTimeout(checkCtx, sseChangeAuthSARTimeout)
-				defer cancel()
-				return s.canReadUserSAR(c, user, group, resource, namespace, verb)
-			},
-		}
-		if withBudget {
-			checker.Budget = currentReportBudget()
-		}
-		return checker
-	}
+	cachedReportChecker := k8s.ReportAccessChecker{Cached: lookupCached}
 
 	base := func(group, resource, namespace, verb string) (bool, bool) {
 		switch {
 		case group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch"):
-			d := k8s.EvaluateClusterReportExistence(ctx, reportChecker(true), namespace, verb)
-			return d.Allowed(), d.Checked
+			if d, ok := k8s.EvaluateClusterReportExistenceCached(cachedReportChecker, namespace, verb); ok {
+				return d.Allowed(), true
+			}
+			return false, false
 		default:
 			if v, hit := lookupCached(group, resource, namespace, verb); hit {
 				return v, true
@@ -6087,7 +6055,7 @@ func (s *Server) newSSEClientAuthorizer(ctx context.Context, user *auth.User) ss
 	cachedBase := func(group, resource, namespace, verb string) (bool, bool) {
 		switch {
 		case group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch"):
-			if d, ok := k8s.EvaluateClusterReportExistenceCached(reportChecker(false), namespace, verb); ok {
+			if d, ok := k8s.EvaluateClusterReportExistenceCached(cachedReportChecker, namespace, verb); ok {
 				return d.Allowed(), true
 			}
 			return false, false

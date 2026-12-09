@@ -789,10 +789,6 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		if gvr.Group == trivyGroup && findings.exhausted() {
 			findingsIncomplete = append(findingsIncomplete, resourceapi.KindRef{Kind: kind, Group: gvr.Group})
 		}
-		if gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports" &&
-			opts.SveltosReportStructureFallback != nil && opts.SveltosReportStructureFallback() {
-			cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, true)
-		}
 	}
 
 	// While the catalog is loading, a kind: term that matched nothing may

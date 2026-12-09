@@ -19,8 +19,6 @@ const (
 	MaxAppliedBatchPairs         = 1000
 	DefaultAppliedBatchLimit     = 100
 	MaxAppliedBatchLimit         = 250
-	MaxResourcesPerPageItem      = 250
-	MaxChartsPerPageItem         = 100
 	MaxAppliedBatchRequestBytes  = 256 << 10
 	MaxAppliedBatchResponseBytes = 1 << 20
 )
@@ -96,28 +94,26 @@ func AppliedPairKey(req AppliedBatchPairRequest) string {
 }
 
 type AppliedBatchInput struct {
-	Pairs                   []AppliedBatchPairRequest
-	IncludeDisplayMeta      bool
-	Redact                  func(string) string
-	ClusterProfiles         []*unstructured.Unstructured
-	ClusterProfilesRead     ScopeRead
-	Profiles                []*unstructured.Unstructured
-	ProfilesRead            ScopeRead
-	Summaries               []*unstructured.Unstructured
-	SummariesRead           ScopeRead
-	SveltosClusters         []*unstructured.Unstructured
-	SveltosClustersRead     ScopeRead
-	CAPIClusters            []*unstructured.Unstructured
-	CAPIClustersRead        ScopeRead
-	Configurations          []*unstructured.Unstructured
-	ConfigurationsRead      ScopeRead
-	ConfigurationsCoverage  *resourceapi.Coverage
-	TargetNamespaceAllowed  func(ns string) bool
-	PairLimit               int
-	MaxResourcesPerPageItem int
-	MaxChartsPerPageItem    int
-	ByteBudget              int
-	AfterPairKey            string
+	Pairs                  []AppliedBatchPairRequest
+	IncludeDisplayMeta     bool
+	Redact                 func(string) string
+	ClusterProfiles        []*unstructured.Unstructured
+	ClusterProfilesRead    ScopeRead
+	Profiles               []*unstructured.Unstructured
+	ProfilesRead           ScopeRead
+	Summaries              []*unstructured.Unstructured
+	SummariesRead          ScopeRead
+	SveltosClusters        []*unstructured.Unstructured
+	SveltosClustersRead    ScopeRead
+	CAPIClusters           []*unstructured.Unstructured
+	CAPIClustersRead       ScopeRead
+	Configurations         []*unstructured.Unstructured
+	ConfigurationsRead     ScopeRead
+	ConfigurationsCoverage *resourceapi.Coverage
+	TargetNamespaceAllowed func(ns string) bool
+	PairLimit              int
+	ByteBudget             int
+	AfterPairKey           string
 }
 
 type AppliedBatchResult struct {
@@ -175,8 +171,6 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 		return min(v, hi)
 	}
 	pairLimit := clamp(in.PairLimit, DefaultAppliedBatchLimit, MaxAppliedBatchLimit)
-	maxRes := clamp(in.MaxResourcesPerPageItem, MaxResourcesPerPageItem, MaxResourcesPerPageItem)
-	maxCharts := clamp(in.MaxChartsPerPageItem, MaxChartsPerPageItem, MaxChartsPerPageItem)
 	byteBudget := in.ByteBudget
 	if byteBudget <= 0 {
 		byteBudget = MaxAppliedBatchResponseBytes - (8 << 10)
@@ -210,7 +204,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 			comma = 1
 		}
 		remaining := byteBudget - usedBytes - comma
-		item, itemBytes, fits := packAppliedPair(rp, maxRes, maxCharts, remaining, len(out.Items) == 0)
+		item, itemBytes, fits := packAppliedPair(rp, remaining, len(out.Items) == 0)
 		if !fits {
 			if len(out.Items) > 0 {
 				out.HasMore = true
@@ -248,11 +242,11 @@ func addPairIncompleteReason(cov AppliedPairCoverage, reason string) AppliedPair
 }
 
 func packAppliedPair(
-	rp resolvedAppliedPair, maxRes, maxCharts, remainingBytes int, isFirst bool,
+	rp resolvedAppliedPair, remainingBytes int, isFirst bool,
 ) (AppliedBatchItem, int, bool) {
 	resCount, chartCount := len(rp.resources), len(rp.charts)
-	resSlice := rp.resources[:min(resCount, maxRes)]
-	chartSlice := rp.charts[:min(chartCount, maxCharts)]
+	resSlice := rp.resources
+	chartSlice := rp.charts
 
 	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool) {
 		truncated := len(r) < resCount || len(c) < chartCount

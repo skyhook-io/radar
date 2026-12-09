@@ -44,6 +44,7 @@ type sveltosAppliedProfileReq struct {
 
 type sveltosAppliedResponse struct {
 	Context    string                           `json:"context"`
+	SessionGen string                           `json:"sessionGen,omitempty"`
 	Items      []sveltos.AppliedBatchItem       `json:"items"`
 	HasMore    bool                             `json:"hasMore"`
 	NextCursor string                           `json:"nextCursor,omitempty"`
@@ -79,6 +80,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		s.writeNotConnected(w)
 		return
 	}
+	sessionGen := sveltosSessionGen(r.Context(), conn)
 
 	inputDigest := appliedRequestInputDigest(parsed.pairs, req.IncludeDisplayMeta)
 
@@ -173,8 +175,8 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	}
 	sampleCursor := makeCursor(longestKey)
 	baseProbe, _ := json.Marshal(sveltosAppliedResponse{
-		Context: conn.ContextName(),
-		Items:   []sveltos.AppliedBatchItem{}, HasMore: true, NextCursor: sampleCursor,
+		Context: conn.ContextName(), SessionGen: sessionGen,
+		Items: []sveltos.AppliedBatchItem{}, HasMore: true, NextCursor: sampleCursor,
 		Coverage: coverage,
 	})
 	itemsBudget := max(sveltos.MaxAppliedBatchResponseBytes-len(baseProbe)-1, 0)
@@ -190,14 +192,14 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		TargetNamespaceAllowed: baseVis.CallerAllowed(),
 		PairLimit:              req.Limit, ByteBudget: itemsBudget, AfterPairKey: afterPairKey,
 	})
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
 
 	resp := sveltosAppliedResponse{
-		Context: conn.ContextName(),
-		Items:   res.Items, HasMore: res.HasMore, Coverage: coverage,
+		Context: conn.ContextName(), SessionGen: sessionGen,
+		Items: res.Items, HasMore: res.HasMore, Coverage: coverage,
 	}
 	if res.HasMore && res.LastPairKey != "" {
 		resp.NextCursor = makeCursor(res.LastPairKey)

@@ -1027,10 +1027,7 @@ func narrowByExactAccessWithReport(ctx context.Context, target []string, group, 
 		budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 		access := k8s.EvaluateClusterReportAccessNamespaces(ctx, mcpReportAccessChecker(ctx, budget), target, verb)
 		if target == nil {
-			if access.Allowed == nil && (access.ClusterWideFull || access.ClusterWideExactUnchecked || len(access.Denied) == 0 && len(access.Unchecked) == 0) {
-				if access.ClusterWideExactUnchecked {
-					gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, verb, group, resource, ""))
-				}
+			if access.Allowed == nil && (access.ClusterWideFull || len(access.Denied) == 0 && len(access.Unchecked) == 0) {
 				return nil, gaps, &access, budget, nil
 			}
 			checked := len(access.Unchecked) == 0
@@ -1042,9 +1039,6 @@ func narrowByExactAccessWithReport(ctx context.Context, target []string, group, 
 		}
 		if len(access.Unchecked) > 0 {
 			gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, verb, group, resource, namespaceForError(access.Unchecked)), access.Unchecked...)
-		}
-		if len(access.StructureOnly) > 0 {
-			gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, verb, group, resource, ""))
 		}
 		if len(access.Allowed) == 0 {
 			if gaps.empty() {

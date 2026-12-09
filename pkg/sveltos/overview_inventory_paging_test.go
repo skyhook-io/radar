@@ -908,8 +908,8 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage1): %v", err)
 	}
-	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 || capPage1.CleanupCursor == "" {
-		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated, capPage1.CleanupCursor)
+	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 {
+		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated)
 	}
 	if len(capPage1.RemovalPreviews) != 50 || !capPage1.RemovalPreviewsTruncated || capPage1.RemovalPreviewsTotal != 60 || capPage1.RemovalPreviewsCursor == "" {
 		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews), capPage1.RemovalPreviewsTotal, capPage1.RemovalPreviewsTruncated, capPage1.RemovalPreviewsCursor)
@@ -920,15 +920,14 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		Profile:               cpMany,
 		Summaries:             manySums,
 		SummariesRead:         testCompleteScope(),
-		CleanupCursor:         capPage1.CleanupCursor,
 		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
 		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage2): %v", err)
 	}
-	if len(capPage2.Cleanup) != 5 || capPage2.CleanupTruncated || capPage2.CleanupCursor != "" {
-		t.Fatalf("cleanup cap page2 = len=%d trunc=%v next=%q", len(capPage2.Cleanup), capPage2.CleanupTruncated, capPage2.CleanupCursor)
+	if len(capPage2.Cleanup) != MaxInlineCleanupRecords || !capPage2.CleanupTruncated {
+		t.Fatalf("cleanup stays inline-capped at %d, got len=%d trunc=%v", MaxInlineCleanupRecords, len(capPage2.Cleanup), capPage2.CleanupTruncated)
 	}
 	if len(capPage2.RemovalPreviews) != 10 || capPage2.RemovalPreviewsTruncated || capPage2.RemovalPreviewsCursor != "" {
 		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews), capPage2.RemovalPreviewsTruncated, capPage2.RemovalPreviewsCursor)
@@ -940,14 +939,80 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		Profile:               cpMany,
 		Summaries:             manySums[1 : len(manySums)-1],
 		SummariesRead:         testCompleteScope(),
-		CleanupCursor:         capPage1.CleanupCursor,
 		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
 		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(churnPage): %v", err)
 	}
-	if len(churnPage.Cleanup) != 5 || len(churnPage.RemovalPreviews) != 9 {
-		t.Fatalf("expected stable seek continuation after churn: cleanup=%d removal=%d", len(churnPage.Cleanup), len(churnPage.RemovalPreviews))
+	if len(churnPage.RemovalPreviews) != 9 {
+		t.Fatalf("expected stable seek continuation after churn: removal=%d", len(churnPage.RemovalPreviews))
+	}
+}
+
+func TestBuildJoinInventorySessionGenAndCompletenessDigest(t *testing.T) {
+	scA := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "alpha", nil, nil, map[string]any{"ready": true})
+	scA.SetUID("uid-sc-a")
+	scB := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "beta", nil, nil, map[string]any{"ready": true})
+	scB.SetUID("uid-sc-b")
+	scC := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "gamma", nil, nil, map[string]any{"ready": true})
+	scC.SetUID("uid-sc-c")
+	cp := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "platform", nil, map[string]any{"syncMode": "Continuous"}, map[string]any{
+		"matchingClusters": []any{
+			map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "beta"},
+			map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "gamma"},
+		},
+	})
+	cp.SetUID("uid-cp-1")
+
+	baseIn := JoinInventoryInput{
+		Context:             "mgmt",
+		SessionGen:          "adm-42",
+		InputDigest:         "dig-1",
+		Limit:               1,
+		ClusterProfiles:     []*unstructured.Unstructured{cp},
+		SveltosClusters:     []*unstructured.Unstructured{scA, scB, scC},
+		ClusterProfilesRead: testCompleteScope(),
+		SummariesRead:       testCompleteScope(),
+		SveltosClustersRead: testCompleteScope(),
+	}
+	p1, err := BuildJoinInventory(baseIn)
+	if err != nil {
+		t.Fatalf("p1: %v", err)
+	}
+	if p1.SessionGen != "adm-42" || p1.InventoryDigest == "" || !p1.HasMore || p1.NextCursor == "" {
+		t.Fatalf("p1 = %+v, want sessionGen=adm-42, non-empty inventoryDigest, hasMore=true", p1)
+	}
+	// Cursor must not embed sessionGen.
+	if cur, err := DecodePageCursor(p1.NextCursor, CursorRouteJoinInventory); err != nil || cur.LastKey == "" {
+		t.Fatalf("cursor decode = %+v (%v)", cur, err)
+	}
+
+	// Stable page 2 keeps the same InventoryDigest.
+	p2In := baseIn
+	p2In.Cursor = p1.NextCursor
+	p2, err := BuildJoinInventory(p2In)
+	if err != nil {
+		t.Fatalf("p2: %v", err)
+	}
+	if p2.InventoryDigest != p1.InventoryDigest || p2.HasMore {
+		t.Fatalf("p2 digest=%q want %q (hasMore=%v)", p2.InventoryDigest, p1.InventoryDigest, p2.HasMore)
+	}
+
+	// Inserting an earlier relation ("alpha" < "beta") before the seek key changes InventoryDigest so Hub detects an incomplete drain.
+	cpWithAlpha := cp.DeepCopy()
+	_ = unstructured.SetNestedSlice(cpWithAlpha.Object, []any{
+		map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "alpha"},
+		map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "beta"},
+		map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "gamma"},
+	}, "status", "matchingClusters")
+	p2ChurnIn := p2In
+	p2ChurnIn.ClusterProfiles = []*unstructured.Unstructured{cpWithAlpha}
+	p2Churn, err := BuildJoinInventory(p2ChurnIn)
+	if err != nil {
+		t.Fatalf("p2Churn: %v", err)
+	}
+	if p2Churn.InventoryDigest == p1.InventoryDigest {
+		t.Fatalf("expected InventoryDigest to change when relation inserted before seek key: %q", p2Churn.InventoryDigest)
 	}
 }

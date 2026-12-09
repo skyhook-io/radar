@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,15 +186,20 @@ func TestProxyAuth_SveltosClusterReportAccessTiersInVisibleNamespace(t *testing.
 				}
 				switch {
 				case tt.summaries || tt.reports:
-					if !strings.Contains(body, sveltosConfigMapValueA) ||
-						!strings.Contains(body, `"detail":"full"`) ||
+					if !strings.Contains(body, `"detail":"full"`) ||
 						!strings.Contains(body, `"withheldReason":"secret_object"`) ||
-						!strings.Contains(body, `"withheldReason":"helm_values"`) ||
-						!strings.Contains(body, "[REDACTED]") {
+						!strings.Contains(body, `"withheldReason":"helm_values"`) {
 						t.Errorf("%s: body %s, want full secret-redacted plan for plain profile", path, body)
 					}
-					if strings.Contains(path, "plan-overview") && len(detail.PlanOverview) != 2 {
-						t.Errorf("%s: plain-profile summary/report reader should see 2 distinct plan groups for differing ConfigMap diffs, got %d", path, len(detail.PlanOverview))
+					if strings.Contains(path, "include=evidence") {
+						if !strings.Contains(body, sveltosConfigMapValueA) || !strings.Contains(body, "[REDACTED]") {
+							t.Errorf("%s: body %s, want per-target diff and redacted message on include=evidence", path, body)
+						}
+					}
+					if strings.Contains(path, "plan-overview") {
+						if len(detail.PlanOverview) != 1 || detail.PlanOverview[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview[0].Targets) != 2 {
+							t.Errorf("%s: plain-profile summary/report reader should see 1 action_outline plan group covering both targets, got %+v", path, detail.PlanOverview)
+						}
 					}
 				default:
 					if strings.Contains(body, sveltosConfigMapValueA) || !strings.Contains(body, `"user_forbidden"`) {
@@ -525,8 +531,15 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 		if err := json.Unmarshal(wPlan.Body.Bytes(), &detail); err != nil {
 			t.Fatalf("decode ProfileDetail: %v", err)
 		}
-		if len(detail.PlanOverview) != 2 {
-			t.Fatalf("full report reader on secret-prof should see 2 plan groups, got %d", len(detail.PlanOverview))
+		if len(detail.PlanOverview) != 1 || detail.PlanOverview[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview[0].Targets) != 2 {
+			t.Fatalf("full report reader on secret-prof should see 1 action_outline plan group for both targets, got %+v", detail.PlanOverview)
+		}
+		if slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) {
+			t.Fatalf("full report reader should not have secret_source_profile withheld reason: %+v", detail.PlanOverview[0].WithheldReasons)
+		}
+		wEv := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/secret-prof?include=evidence", "report-viewer", "", "same-origin")
+		if evBody := wEv.Body.String(); wEv.Code != http.StatusOK || !strings.Contains(evBody, secretDiffA) || !strings.Contains(evBody, secretErrMsg) {
+			t.Fatalf("full report reader include=evidence missing per-target diffs: status=%d body=%s", wEv.Code, evBody)
 		}
 	})
 

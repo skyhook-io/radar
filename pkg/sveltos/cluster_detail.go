@@ -775,7 +775,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	detail := ClusterDetail{
 		Context:                                 ctx,
 		Registration:                            reg,
-		Profiles:                                []ClusterProfileTargeting{},
+		Profiles:                                nonNilSlice(allTargeting),
 		ProfilesTotal:                           len(allTargeting),
 		NonTargetingTotal:                       nonTargetingTotal,
 		Offset:                                  ntOffset,
@@ -791,10 +791,21 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		TargetingDisagreementsTruncated:         disagreementsTruncated,
 		TargetingDisagreementsTotalIsLowerBound: disagreementsLowerBound,
 	}
+	if in.IncludeNonTargeting {
+		detail.NonTargeting = nonNilSlice(nonTargetingPage)
+		if next := ntStart + len(detail.NonTargeting); next < nonTargetingTotal {
+			detail.HasMore = true
+			detail.NextOffset = &next
+		}
+	}
+	if in.IncludeApplied {
+		detail.Applied = nonNilSlice(allApplied)
+	}
 
-	packClusterDetail(&detail, allTargeting, nonTargetingPage, ntStart, nonTargetingTotal, in.IncludeNonTargeting, allApplied, in.IncludeApplied, budget)
-	finalized, err := finalizeClusterDetail(detail, budget)
-	return finalized, siblingVisits, err
+	if err := boundClusterDetail(&detail, len(allApplied), ntStart, nonTargetingTotal, in.IncludeNonTargeting, in.IncludeApplied, budget); err != nil {
+		return ClusterDetail{}, siblingVisits, err
+	}
+	return detail, siblingVisits, nil
 }
 
 func targetingDisagreementsInputIncomplete(in ClusterDetailInput, clusterNS string, coverage map[string]*resourceapi.Coverage) bool {
@@ -835,246 +846,119 @@ func profileMatchesQuery(kind, namespace, name, lowerQuery string) bool {
 	return strings.Contains(strings.ToLower(kind), lowerQuery)
 }
 
-func packClusterDetail(
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func boundClusterDetail(
 	detail *ClusterDetail,
-	allTargeting []ClusterProfileTargeting,
-	nonTargetingPage []NonTargetingProfile,
-	ntStart, ntTotal int,
-	includeNonTargeting bool,
-	allApplied []AppliedGroup,
-	includeApplied bool,
+	totalAppliedGroups, ntStart, ntTotal int,
+	includeNonTargeting, includeApplied bool,
 	budget int,
-) {
-	probe := *detail
-	probe.Profiles = []ClusterProfileTargeting{}
-	probe.ProfilesTruncated = true
-	if includeNonTargeting {
-		probe.NonTargeting = []NonTargetingProfile{}
-		if ntStart+1 < ntTotal {
-			probe.HasMore = true
-			next := ntTotal
-			probe.NextOffset = &next
+) error {
+	fits := func() (bool, error) {
+		wire, err := json.Marshal(detail)
+		if err != nil {
+			return false, err
 		}
+		return len(wire)+1 <= budget, nil
 	}
-	if includeApplied {
-		probe.Applied = []AppliedGroup{}
-		probe.AppliedOmittedGroups = len(allApplied)
-		probe.AppliedTruncated = true
+	if ok, err := fits(); err != nil || ok {
+		return err
 	}
-	probe.Partial = true
-	// Account for the trailing newline added by the HTTP JSON writer.
-	used := jsonLen(probe) + 1
+	detail.Partial = true
 
-	packed := make([]ClusterProfileTargeting, 0, len(allTargeting))
-	for _, row := range allTargeting {
-		delta := jsonLen(row)
-		if len(packed) > 0 {
-			delta++
+	if includeApplied && len(detail.Applied) > 0 {
+		stripped := make([]AppliedGroup, len(detail.Applied))
+		for i, g := range detail.Applied {
+			if len(g.Resources) > 0 || len(g.Charts) > 0 {
+				g.Resources = nil
+				g.Charts = nil
+				g.Truncated = true
+				detail.AppliedTruncated = true
+			}
+			stripped[i] = g
 		}
-		if used+delta > budget {
-			if len(packed) == 0 {
-				bounded := boundClusterProfileTargeting(row, max(0, budget-used))
-				packed = append(packed, bounded)
-				used += jsonLen(bounded)
-			}
-			if len(packed) < len(allTargeting) {
-				detail.ProfilesTruncated = true
-				detail.Partial = true
-			}
-			break
+		detail.Applied = stripped
+		if ok, err := fits(); err != nil || ok {
+			return err
 		}
-		packed = append(packed, row)
-		used += delta
-	}
-	detail.Profiles = packed
-
-	if includeNonTargeting {
-		packedNT := make([]NonTargetingProfile, 0, len(nonTargetingPage))
-		omitted := 0
-		for _, row := range nonTargetingPage {
-			comma := 0
-			if len(packedNT) > 0 {
-				comma = 1
-			}
-			delta := comma + jsonLen(row)
-			if used+delta <= budget {
-				packedNT = append(packedNT, row)
-				used += delta
-				continue
-			}
-			// Try bounding checks/reason; if even the minimum bounded row does
-			// not fit, drop it rather than appending oversized and failing the response.
-			if avail := budget - used - comma; avail > 0 {
-				bounded := boundNonTargetingProfile(row, avail)
-				if bDelta := comma + jsonLen(bounded); used+bDelta <= budget {
-					packedNT = append(packedNT, bounded)
-					used += bDelta
-					detail.Partial = true
-					continue
-				}
-			}
-			detail.Partial = true
-			if len(packedNT) == 0 {
-				omitted = 1
-			}
-			break
-		}
-		detail.NonTargeting = packedNT
-		if next := ntStart + len(packedNT) + omitted; next < ntTotal {
-			detail.HasMore = true
-			detail.NextOffset = &next
-		}
-	}
-
-	if includeApplied {
-		packedApplied := make([]AppliedGroup, 0, len(allApplied))
-		groupLens := make([]int, 0, len(allApplied))
-		// Pass 1: reserve every group's identity, state, and totals before filling
-		// rows so an early large group cannot starve later group summaries.
-		for _, grp := range allApplied {
-			summary := grp
-			summary.Resources = nil
-			summary.Charts = nil
-			if len(grp.Resources) > 0 || len(grp.Charts) > 0 {
-				summary.Truncated = true
-			}
-			sLen := jsonLen(summary)
-			delta := sLen
-			if len(packedApplied) > 0 {
-				delta++
-			}
-			if used+delta <= budget {
-				packedApplied = append(packedApplied, summary)
-				groupLens = append(groupLens, sLen)
-				used += delta
-				continue
-			}
-			detail.AppliedOmittedGroups = len(allApplied) - len(packedApplied)
+		for len(detail.Applied) > 0 {
+			detail.Applied = detail.Applied[:len(detail.Applied)/2]
+			detail.AppliedOmittedGroups = totalAppliedGroups - len(detail.Applied)
 			detail.AppliedTruncated = true
-			detail.Partial = true
-			break
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
 		}
-		// Pass 2: fill rows in group order while budget remains.
-		for i := range packedApplied {
-			full := allApplied[i]
-			if len(full.Resources) == 0 && len(full.Charts) == 0 {
-				continue
-			}
-			baseLen := groupLens[i]
-			fullLen := jsonLen(full)
-			if used-baseLen+fullLen <= budget {
-				packedApplied[i] = full
-				used = used - baseLen + fullLen
-				continue
-			}
-			partialGrp := packedApplied[i]
-			partialGrp.Truncated = true
-			detail.AppliedTruncated = true
-			detail.Partial = true
-			resExhausted := false
-			for _, r := range full.Resources {
-				if len(partialGrp.Resources) == 0 {
-					cand := partialGrp
-					cand.Resources = []AppliedResource{r}
-					candLen := jsonLen(cand)
-					if used-baseLen+candLen > budget {
-						resExhausted = true
-						break
-					}
-					partialGrp = cand
-					used = used - baseLen + candLen
-					baseLen = candLen
-					continue
+	}
+
+	if includeNonTargeting && len(detail.NonTargeting) > 0 {
+		compacted := make([]NonTargetingProfile, len(detail.NonTargeting))
+		for i, row := range detail.NonTargeting {
+			if len(row.Explanation.Checks) > 0 {
+				if row.Explanation.ChecksTotal == 0 {
+					row.Explanation.ChecksTotal = len(row.Explanation.Checks)
 				}
-				delta := 1 + jsonLen(r)
-				if used+delta > budget {
-					resExhausted = true
-					break
-				}
-				partialGrp.Resources = append(partialGrp.Resources, r)
-				used += delta
-				baseLen += delta
+				row.Explanation.Checks = []TargetingCheck{}
+				row.Explanation.ChecksTruncated = true
+			} else if row.Explanation.Checks == nil {
+				row.Explanation.Checks = []TargetingCheck{}
 			}
-			if !resExhausted {
-				for _, ch := range full.Charts {
-					if len(partialGrp.Charts) == 0 {
-						cand := partialGrp
-						cand.Charts = []AppliedChart{ch}
-						candLen := jsonLen(cand)
-						if used-baseLen+candLen > budget {
-							break
-						}
-						partialGrp = cand
-						used = used - baseLen + candLen
-						baseLen = candLen
-						continue
-					}
-					delta := 1 + jsonLen(ch)
-					if used+delta > budget {
-						break
-					}
-					partialGrp.Charts = append(partialGrp.Charts, ch)
-					used += delta
-					baseLen += delta
-				}
-			}
-			packedApplied[i] = partialGrp
+			row.Explanation.Reason = truncateDiagnostic(firstReasonLine(row.Explanation.Reason), 256)
+			row.Explanation.Delivery = nil
+			compacted[i] = row
 		}
-		detail.Applied = packedApplied
-	}
-}
-
-func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) ClusterProfileTargeting {
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation = nil
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Reason = ""
-	row.SummaryRef = nil
-	row.LastApplied = ""
-	return row
-}
-
-func boundNonTargetingProfile(row NonTargetingProfile, maxBytes int) NonTargetingProfile {
-	if row.Explanation.Checks == nil {
-		row.Explanation.Checks = []TargetingCheck{}
-	}
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	if len(row.Explanation.Checks) > 0 {
-		if row.Explanation.ChecksTotal == 0 {
-			row.Explanation.ChecksTotal = len(row.Explanation.Checks)
+		detail.NonTargeting = compacted
+		if ok, err := fits(); err != nil || ok {
+			return err
 		}
-		row.Explanation.Checks = []TargetingCheck{}
-		row.Explanation.ChecksTruncated = true
+		for len(detail.NonTargeting) > 0 {
+			detail.NonTargeting = detail.NonTargeting[:len(detail.NonTargeting)/2]
+			next := ntStart + max(1, len(detail.NonTargeting))
+			if next < ntTotal {
+				detail.HasMore = true
+				detail.NextOffset = &next
+			} else {
+				detail.HasMore = false
+				detail.NextOffset = nil
+			}
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
 	}
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation.Reason = truncateDiagnostic(firstReasonLine(row.Explanation.Reason), 256)
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation.Reason = ""
-	row.Explanation.Delivery = nil
-	return row
-}
 
-func finalizeClusterDetail(detail ClusterDetail, budget int) (ClusterDetail, error) {
-	wire, err := json.Marshal(detail)
-	if err != nil {
-		return ClusterDetail{}, err
+	if len(detail.Profiles) > 0 {
+		compacted := make([]ClusterProfileTargeting, len(detail.Profiles))
+		for i, row := range detail.Profiles {
+			row.Explanation = nil
+			row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)
+			compacted[i] = row
+		}
+		detail.Profiles = compacted
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+		for len(detail.Profiles) > 1 {
+			detail.Profiles = detail.Profiles[:len(detail.Profiles)/2]
+			detail.ProfilesTruncated = true
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
+		row := detail.Profiles[0]
+		row.Reason = ""
+		row.SummaryRef = nil
+		row.LastApplied = ""
+		detail.Profiles[0] = row
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
 	}
-	if len(wire)+1 > budget {
-		return ClusterDetail{}, ErrDetailTooLarge
-	}
-	return detail, nil
+
+	return ErrDetailTooLarge
 }

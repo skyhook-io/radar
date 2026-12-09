@@ -32,7 +32,6 @@ const (
 	CursorRouteJoinInventory          CursorRoute = "join-inventory"
 	CursorRouteApplied                CursorRoute = "applied"
 	CursorRouteProfileTargets         CursorRoute = "profile.targets"
-	CursorRouteProfileCleanup         CursorRoute = "profile.cleanup"
 	CursorRouteProfileRemovalPreviews CursorRoute = "profile.removal-previews"
 )
 

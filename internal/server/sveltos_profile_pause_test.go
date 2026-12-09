@@ -11,12 +11,14 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -412,5 +414,124 @@ func TestSveltosProfilePauseMutatingAdmissionRevertedReturnsConflict(t *testing.
 				t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+func TestSveltosProfileDetailRefreshLiveReadback(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
+	cachedProfile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform",
+		map[string]any{"syncMode": "Continuous"},
+		map[string]any{"matchingClusters": []any{map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a",
+		}}},
+	)
+	cachedProfile.SetResourceVersion("7")
+	cachedProfile.SetUID("uid-old")
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cachedProfile)
+
+	var (
+		mu             sync.Mutex
+		liveCalls      []string
+		liveStatusCode = http.StatusOK
+		liveObj        = cachedProfile.DeepCopy()
+	)
+	liveObj.SetResourceVersion("12")
+	liveObj.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
+
+	prevCfg := k8s.SetTestConfig(&rest.Config{
+		Host: "https://sveltos-refresh.invalid",
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			liveCalls = append(liveCalls, r.Method+" "+r.URL.Path+" as "+r.Header.Get("Impersonate-User"))
+			if liveStatusCode == http.StatusNotFound {
+				st := apierrors.NewNotFound(sveltosClusterProfileTestGVR.GroupResource(), "platform").ErrStatus
+				st.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+				b, _ := json.Marshal(st)
+				return jsonHTTPResponse(http.StatusNotFound, string(b)), nil
+			}
+			if liveStatusCode == http.StatusForbidden {
+				st := apierrors.NewForbidden(sveltosClusterProfileTestGVR.GroupResource(), "platform", errors.New("forbidden")).ErrStatus
+				st.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+				b, _ := json.Marshal(st)
+				return jsonHTTPResponse(http.StatusForbidden, string(b)), nil
+			}
+			b, _ := json.Marshal(liveObj)
+			return jsonHTTPResponse(http.StatusOK, string(b)), nil
+		}),
+	})
+	t.Cleanup(func() { k8s.SetTestConfig(prevCfg) })
+
+	srv := newProxyAuthServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
+	srv.seedUserPerms("alice", nil, perms)
+	h := srv.Handler()
+
+	// 1. Without refresh=1: reads informer cache (no live GET), returns RV=7 unpaused.
+	wCached := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/platform", "alice", "", "same-origin")
+	if wCached.Code != http.StatusOK {
+		t.Fatalf("cached GET = %d %s", wCached.Code, wCached.Body.String())
+	}
+	var cachedDet sveltos.ProfileDetail
+	if err := json.Unmarshal(wCached.Body.Bytes(), &cachedDet); err != nil {
+		t.Fatal(err)
+	}
+	if cachedDet.ResourceVersion != "7" || cachedDet.Paused || len(liveCalls) != 0 {
+		t.Fatalf("cached detail = rv=%q paused=%v liveCalls=%v", cachedDet.ResourceVersion, cachedDet.Paused, liveCalls)
+	}
+
+	// 2. With refresh=1: performs one caller-authorized live GET, returns newer RV=12 paused.
+	wLive := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/platform?refresh=1", "alice", "", "same-origin")
+	if wLive.Code != http.StatusOK {
+		t.Fatalf("refresh=1 GET = %d %s", wLive.Code, wLive.Body.String())
+	}
+	var liveDet sveltos.ProfileDetail
+	if err := json.Unmarshal(wLive.Body.Bytes(), &liveDet); err != nil {
+		t.Fatal(err)
+	}
+	if liveDet.ResourceVersion != "12" || liveDet.UID != "uid-old" || !liveDet.Paused || !liveDet.PauseAnnotationPresent {
+		t.Fatalf("refresh=1 detail = rv=%q uid=%q paused=%v ann=%v", liveDet.ResourceVersion, liveDet.UID, liveDet.Paused, liveDet.PauseAnnotationPresent)
+	}
+	if len(liveCalls) != 1 || liveCalls[0] != "GET /apis/config.projectsveltos.io/v1beta1/clusterprofiles/platform as alice" {
+		t.Fatalf("liveCalls = %v", liveCalls)
+	}
+
+	// 3. Recreated UID returned directly on refresh=1 (and stale-UID cursor sets pageReset=true).
+	mu.Lock()
+	liveObj = cachedProfile.DeepCopy()
+	liveObj.SetUID("uid-recreated")
+	liveObj.SetResourceVersion("19")
+	mu.Unlock()
+	staleCursor := sveltos.EncodePageCursor(sveltos.PageCursor{
+		Route:   sveltos.CursorRouteProfileTargets,
+		UID:     "uid-old",
+		LastKey: "00\x00fleet\x00spoke-a\x00SveltosCluster",
+	})
+	wRec := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/platform?refresh=1&cursor="+staleCursor, "alice", "", "same-origin")
+	if wRec.Code != http.StatusOK {
+		t.Fatalf("recreated refresh=1 GET = %d %s", wRec.Code, wRec.Body.String())
+	}
+	var recDet sveltos.ProfileDetail
+	if err := json.Unmarshal(wRec.Body.Bytes(), &recDet); err != nil {
+		t.Fatal(err)
+	}
+	if recDet.UID != "uid-recreated" || recDet.ResourceVersion != "19" || recDet.Paused || !recDet.Targets.PageReset {
+		t.Fatalf("recreated detail = uid=%q rv=%q paused=%v pageReset=%v", recDet.UID, recDet.ResourceVersion, recDet.Paused, recDet.Targets.PageReset)
+	}
+
+	// 4. Live 404 -> 404 object_not_found; live 403 -> 403 user_forbidden.
+	mu.Lock()
+	liveStatusCode = http.StatusNotFound
+	mu.Unlock()
+	if w404 := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/platform?refresh=1", "alice", "", "same-origin"); w404.Code != http.StatusNotFound {
+		t.Fatalf("live 404 = %d %s", w404.Code, w404.Body.String())
+	}
+	mu.Lock()
+	liveStatusCode = http.StatusForbidden
+	mu.Unlock()
+	if w403 := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/platform?refresh=1", "alice", "", "same-origin"); w403.Code != http.StatusForbidden {
+		t.Fatalf("live 403 = %d %s", w403.Code, w403.Body.String())
 	}
 }

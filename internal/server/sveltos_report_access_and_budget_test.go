@@ -210,9 +210,9 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 			wantPlainText: false,
 		},
 		{
-			name:        "tier3_summary_cached_exact_report_sar_error_returns_structure_only",
+			name:        "summary_cached_exact_report_sar_error_folds_into_d1_plain",
 			profileName: "plain-prof",
-			user:        "tier3-incomplete",
+			user:        "d1-incomplete-plain",
 			seed: func(p *auth.UserPermissions) {
 				for _, ns := range []string{"", "fleet"} {
 					for _, verb := range []string{"get", "list"} {
@@ -220,12 +220,26 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 					}
 				}
 			},
-			sarFailReport:      true,
-			wantGETStatus:      http.StatusOK,
-			wantDetail:         sveltos.PlanDetailStructure,
-			wantStructureCause: sveltos.PlanStructureAccessCheckIncomplete,
-			wantPlainText:      false,
-			wantGapCode:        readreason.UserPermissionCheckFailed,
+			sarFailReport: true,
+			wantGETStatus: http.StatusOK,
+			wantDetail:    sveltos.PlanDetailFull,
+			wantPlainText: true,
+		},
+		{
+			name:        "summary_cached_exact_report_sar_error_folds_into_d1_secret_withheld",
+			profileName: "secret-prof",
+			user:        "d1-incomplete-secret",
+			seed: func(p *auth.UserPermissions) {
+				for _, ns := range []string{"", "fleet"} {
+					for _, verb := range []string{"get", "list"} {
+						p.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, ns == "fleet")
+					}
+				}
+			},
+			sarFailReport: true,
+			wantGETStatus: http.StatusOK,
+			wantDetail:    sveltos.PlanDetailFull,
+			wantPlainText: false,
 		},
 		{
 			name:        "tier4_denied_neither_grant",
@@ -363,7 +377,7 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 // across 100 namespaces with real DryRun + Continuous Profiles, Summaries,
 // SveltosClusters, ClusterConfigurations, and ClusterReports. It proves total
 // fresh SARs stay <= 64, higher-priority summaries/registrations are populated
-// ahead of reports, and report text obeys Tier 1/2/3 without leaking Secrets.
+// ahead of reports, and report text obeys the D1 policy without leaking Secrets.
 func TestSveltosStagedSARBudgetPriorityOn100ColdNamespaces(t *testing.T) {
 	var nsNames []string
 	var nsObjs []runtime.Object
@@ -567,15 +581,13 @@ func TestSveltosStagedSARBudgetPriorityOn100ColdNamespaces(t *testing.T) {
 	if detail.Delivery.Counts.Total != 40 {
 		t.Fatalf("delivery total = %d, want 40", detail.Delivery.Counts.Total)
 	}
-	// Exact report budget runs out mid-way across 40 namespaces -> remaining targets must fall back to Tier 3 structure-only.
-	var sawStructureFallback bool
-	for _, group := range detail.PlanOverview {
-		if group.Detail == sveltos.PlanDetailStructure && group.StructureReason == sveltos.PlanStructureAccessCheckIncomplete {
-			sawStructureFallback = true
-		}
+	if len(detail.PlanOverview) == 0 {
+		t.Fatalf("expected D1 planOverview groups once report SAR budget exhausted; planOverview=%+v", detail.PlanOverview)
 	}
-	if !sawStructureFallback {
-		t.Fatalf("expected Tier 3 structure fallback with access_check_incomplete once report SAR budget exhausted; planOverview=%+v", detail.PlanOverview)
+	for _, group := range detail.PlanOverview {
+		if group.Detail != sveltos.PlanDetailFull {
+			t.Fatalf("expected plain profile targets to remain D1 full under exact-report SAR exhaustion; group=%+v", group)
+		}
 	}
 }
 
@@ -1013,15 +1025,23 @@ func TestSveltosCountsDashboardAndAIListAccounting(t *testing.T) {
 		t.Fatalf("dashboard fresh SARs = %d, want <= %d", got, readscope.MaxAccessChecks)
 	}
 
-	// Incomplete bare AI list fails with its error contract when exact report SAR fails (Tier 3 structure fallback).
+	// Cached clustersummaries grant with failing exact report SAR folds into D1 (returns 200 without leaking raw diffs on unresolved owners).
 	failExactReportSAR.Store(true)
 	srvAI := newProxyAuthServer(t)
 	permsAI := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	permsAI.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "", true)
-	srvAI.seedUserPerms("ai-tier3", nil, permsAI)
-	wAI := serveSveltosGet(srvAI.Handler(), "/api/ai/resources/clusterreports?group="+sveltos.ConfigGroup, "ai-tier3", "", "same-origin")
-	if wAI.Code == http.StatusOK {
-		t.Fatalf("incomplete bare AI list must not return 200 bare success: %s", wAI.Body.String())
+	srvAI.seedUserPerms("ai-d1-fallback", nil, permsAI)
+	wAI := serveSveltosGet(srvAI.Handler(), "/api/ai/resources/clusterreports?group="+sveltos.ConfigGroup, "ai-d1-fallback", "", "same-origin")
+	if wAI.Code != http.StatusOK {
+		t.Fatalf("cached summary caller with failing exact report SAR = %d %s, want 200 D1 projection", wAI.Code, wAI.Body.String())
+	}
+
+	// Without a clustersummaries grant in team-b, failing exact report SAR still returns the incomplete bare AI list error contract.
+	srvAIUnchecked := newProxyAuthServer(t)
+	srvAIUnchecked.seedUserPerms("ai-unchecked", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-b"}})
+	wAIUnchecked := serveSveltosGet(srvAIUnchecked.Handler(), "/api/ai/resources/clusterreports?group="+sveltos.ConfigGroup, "ai-unchecked", "", "same-origin")
+	if wAIUnchecked.Code == http.StatusOK {
+		t.Fatalf("incomplete bare AI list without summary grant must not return 200: %s", wAIUnchecked.Body.String())
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/version"
@@ -379,57 +378,15 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		regSlice = allRegs[regStart:min(regStart+regLimit, len(allRegs))]
 	}
 
-	if in.ByteBudget <= 0 {
-		out.Profiles = profSlice
-		out.Registrations = regSlice
-		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs)
-		return out, nil
-	}
-
-	if in.IncludeProfiles {
-		page := &OverviewPage{
-			Total:   len(allProfiles),
-			Limit:   profLimit,
-			Partial: profilesPartial,
-		}
-		if profStart+1 < len(allProfiles) {
-			page.HasMore = true
-			page.NextCursor = EncodePageCursor(PageCursor{
-				Route:      CursorRouteOverviewProfiles,
-				FilterHash: profFilterHash,
-				LastKey:    longestSeekKey(profSlice, profileSeekKey),
-			})
-		}
-		out.ProfilesPage = page
-	}
-	if includeRegs {
-		page := &OverviewPage{
-			Total:   len(allRegs),
-			Limit:   regLimit,
-			Partial: regsPartial,
-		}
-		if regStart+1 < len(allRegs) {
-			page.HasMore = true
-			page.NextCursor = EncodePageCursor(PageCursor{
-				Route:      CursorRouteOverviewRegistrations,
-				FilterHash: regFilterHash,
-				LastKey:    longestSeekKey(regSlice, registrationSeekKey),
-			})
-		}
-		out.RegistrationsPage = page
-	}
-
-	if err := packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget); err != nil {
-		return Overview{}, err
-	}
+	out.Profiles = profSlice
+	out.Registrations = regSlice
 	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs)
 
-	wire, err := json.Marshal(out)
-	if err != nil {
-		return Overview{}, err
+	if in.ByteBudget <= 0 {
+		return out, nil
 	}
-	if len(wire)+1 > in.ByteBudget {
-		return Overview{}, ErrDetailTooLarge
+	if err := boundOverview(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs); err != nil {
+		return Overview{}, err
 	}
 	return out, nil
 }
@@ -641,239 +598,40 @@ func compareAPIVersion(a, b string) int {
 	return cmp.Compare(a, b)
 }
 
-func packOverview(
+// boundOverview enforces the coarse encoded-size guard on an already
+// row-capped overview while protecting cursor progress (>= 1 row per non-empty
+// section) and destination proof on every returned registration.
+func boundOverview(
 	out *Overview,
-	allProfiles []ProfileOverview,
-	allRegs []RegistrationOverview,
-	includeProfiles, includeRegs, includeDestinations bool,
-	budget int,
+	in OverviewInput,
+	totalProfiles, profStart, profLimit int,
+	profilesPartial bool,
+	totalRegs, regStart, regLimit int,
+	regsPartial bool,
+	includeRegs bool,
 ) error {
-	// Exclude destination payloads and coverage["destinations"] while sizing
-	// base profiles and registrations so include=destinations never displaces
-	// a base registration row under the shared byte cap.
-	var destCov *resourceapi.Coverage
-	if out.Coverage != nil {
-		if cov, ok := out.Coverage["destinations"]; ok {
-			destCov = cov
-			delete(out.Coverage, "destinations")
+	for {
+		wire, err := json.Marshal(out)
+		if err != nil {
+			return err
 		}
-	}
-	baseRegs := allRegs
-	var regDests []*DestinationIdentity
-	if includeRegs && len(allRegs) > 0 {
-		baseRegs = make([]RegistrationOverview, len(allRegs))
-		regDests = make([]*DestinationIdentity, len(allRegs))
-		for i, r := range allRegs {
-			regDests[i] = r.Destination
-			r.Destination = nil
-			baseRegs[i] = r
+		if len(wire)+1 <= in.ByteBudget {
+			return nil
 		}
-	}
-
-	probe := *out
-	probe.Truncated = true
-	probe.RegistrationsTruncated = true
-	probe.Partial = true
-	if includeProfiles {
-		probe.Profiles = []ProfileOverview{}
-	}
-	if includeRegs {
-		probe.Registrations = []RegistrationOverview{}
-	}
-	base, _ := json.Marshal(probe)
-
-	// Reserve a fixed share for destinations whenever registrations are included
-	// so base packing gets the exact same allowance whether or not
-	// include=destinations was requested.
-	destReserve := 0
-	if includeRegs {
-		destReserve = min(budget/4, 256<<10)
-	}
-	baseBudget := max(0, budget-destReserve)
-	remaining := max(0, baseBudget-len(base)-1)
-
-	var profLens, regLens []int
-	var profNeed, regNeed int
-	if includeProfiles {
-		profLens, profNeed = measureOverviewItems(allProfiles, remaining)
-	}
-	if includeRegs {
-		regLens, regNeed = measureOverviewItems(baseRegs, remaining)
-	}
-
-	var profBudget, regBudget int
-	switch {
-	case includeProfiles && includeRegs:
-		half := remaining / 2
-		switch {
-		case profNeed+regNeed <= remaining:
-			profBudget, regBudget = remaining, remaining
-		case regNeed <= half:
-			regBudget = regNeed
-			profBudget = remaining - regNeed
-		case profNeed <= half:
-			profBudget = profNeed
-			regBudget = remaining - profNeed
-		default:
-			regBudget = half
-			profBudget = remaining - half
-			if len(profLens) > 0 && len(regLens) > 0 && profLens[0]+regLens[0] <= remaining {
-				if profLens[0] > profBudget {
-					profBudget = profLens[0]
-					regBudget = remaining - profBudget
-				} else if regLens[0] > regBudget {
-					regBudget = regLens[0]
-					profBudget = remaining - regBudget
-				}
-			}
-		}
-	case includeProfiles:
-		profBudget = remaining
-	case includeRegs:
-		regBudget = remaining
-	}
-
-	// Pack a strict contiguous prefix per section so every non-terminal page
-	// advances its cursor without skipping or repeating rows. If the first row
-	// of a non-empty section cannot fit in its budget, fail explicitly with
-	// ErrDetailTooLarge instead of returning a non-advancing cursor.
-	var packedProfiles []ProfileOverview
-	if includeProfiles {
-		packedProfiles = []ProfileOverview{}
-		used := 0
-		for i, itemLen := range profLens {
-			delta := itemLen
-			if len(packedProfiles) > 0 {
-				delta++
-			}
-			if used+delta > profBudget {
-				if len(packedProfiles) == 0 {
-					return ErrDetailTooLarge
-				}
-				out.Truncated = true
-				out.Partial = true
-				break
-			}
-			packedProfiles = append(packedProfiles, allProfiles[i])
-			used += delta
-		}
-		if len(allProfiles) > 0 && len(packedProfiles) == 0 {
+		canShrinkProf := in.IncludeProfiles && len(out.Profiles) > 1
+		canShrinkReg := includeRegs && len(out.Registrations) > 1
+		if !canShrinkProf && !canShrinkReg {
 			return ErrDetailTooLarge
 		}
-		if len(packedProfiles) < len(allProfiles) {
+		if canShrinkProf && (!canShrinkReg || len(out.Profiles) >= len(out.Registrations)) {
+			out.Profiles = out.Profiles[:len(out.Profiles)/2]
 			out.Truncated = true
-			out.Partial = true
-		}
-	}
-
-	var packedRegs []RegistrationOverview
-	if includeRegs {
-		packedRegs = []RegistrationOverview{}
-		used := 0
-		for i, itemLen := range regLens {
-			delta := itemLen
-			if len(packedRegs) > 0 {
-				delta++
-			}
-			if used+delta > regBudget {
-				if len(packedRegs) == 0 {
-					return ErrDetailTooLarge
-				}
-				out.RegistrationsTruncated = true
-				out.Truncated = true
-				out.Partial = true
-				break
-			}
-			packedRegs = append(packedRegs, baseRegs[i])
-			used += delta
-		}
-		if len(baseRegs) > 0 && len(packedRegs) == 0 {
-			return ErrDetailTooLarge
-		}
-		if len(packedRegs) < len(baseRegs) {
+		} else {
+			out.Registrations = out.Registrations[:len(out.Registrations)/2]
 			out.RegistrationsTruncated = true
 			out.Truncated = true
-			out.Partial = true
 		}
+		out.Partial = true
+		finalizeOverviewPages(out, in, totalProfiles, profStart, profLimit, profilesPartial, totalRegs, regStart, regLimit, regsPartial, includeRegs)
 	}
-
-	out.Profiles = packedProfiles
-	out.Registrations = packedRegs
-
-	if destCov != nil {
-		if out.Coverage == nil {
-			out.Coverage = map[string]*resourceapi.Coverage{}
-		}
-		out.Coverage["destinations"] = destCov
-	}
-
-	if includeDestinations && len(packedRegs) > 0 {
-		// Attach destinations only within remaining wire headroom without
-		// dropping any already-packed registration.
-		baseWire, err := json.Marshal(out)
-		if err == nil {
-			// Reserve bytes for a potential list_too_large destination gap.
-			const gapReserve = 128
-			headroom := budget - len(baseWire) - 1
-			destOmitted := false
-			for i := range packedRegs {
-				dest := regDests[i]
-				if dest == nil {
-					continue
-				}
-				b, err := json.Marshal(dest)
-				if err != nil {
-					continue
-				}
-				// ,"destination":<bytes>
-				delta := len(`,"destination":`) + len(b)
-				if headroom-delta < gapReserve {
-					destOmitted = true
-					continue
-				}
-				packedRegs[i].Destination = dest
-				headroom -= delta
-			}
-			if destOmitted {
-				if out.Coverage == nil {
-					out.Coverage = map[string]*resourceapi.Coverage{}
-				}
-				cov := out.Coverage["destinations"]
-				if cov == nil {
-					cov = &resourceapi.Coverage{
-						Status: resourceapi.CoveragePartial,
-						Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-					}
-					out.Coverage["destinations"] = cov
-				}
-				cov.Status = resourceapi.CoveragePartial
-				cov.Gaps = append(cov.Gaps, resourceapi.Gap{
-					Code:       readreason.ListTooLarge,
-					Namespaces: resourceapi.UnknownNames(),
-				})
-				out.Partial = true
-			}
-		}
-	}
-	return nil
-}
-
-func measureOverviewItems[T any](items []T, capBytes int) (itemLens []int, total int) {
-	itemLens = make([]int, 0, len(items))
-	for _, item := range items {
-		b, err := json.Marshal(item)
-		if err != nil {
-			continue
-		}
-		delta := len(b)
-		if len(itemLens) > 0 {
-			delta++
-		}
-		itemLens = append(itemLens, len(b))
-		total += delta
-		if total > capBytes {
-			break
-		}
-	}
-	return itemLens, total
 }

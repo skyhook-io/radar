@@ -376,9 +376,7 @@ type SveltosProfileDetailOptions struct {
 	ExplainTargets           []sveltos.TargetKey
 	AutoExplainZeroTargets   bool
 	Cursor                   string
-	CleanupCursor            string
 	RemovalPreviewsCursor    string
-	CleanupLimit             int
 	RemovalPreviewsLimit     int
 	FilterHash               string
 	Query                    string
@@ -575,7 +573,6 @@ func ReadSveltosProfileDetailWithOptions(
 	}
 
 	var reportsFullRead sveltos.ScopeRead
-	var reportsExactChecked func(string) bool
 	var planOptionsForReport func(*unstructured.Unstructured) sveltos.ReadPlanOptions
 	if ev.ReadReports && len(repRead.Items) > 0 {
 		// Reuse SveltosReportProjector so derived ProfileDetail plans and raw
@@ -589,7 +586,7 @@ func ReadSveltosProfileDetailWithOptions(
 			if !decision.Allowed() {
 				return sveltos.ReadPlanOptions{
 					Detail:          sveltos.PlanDetailStructure,
-					StructureReason: sveltos.PlanStructureAccessCheckIncomplete,
+					StructureReason: sveltos.PlanStructureOwnerUnresolved,
 				}
 			}
 			return planOpts
@@ -609,15 +606,6 @@ func ReadSveltosProfileDetailWithOptions(
 			}
 			reportsFullRead = sveltos.ScopeRead{
 				Covers: func(ns string) bool { return fullSet[ns] },
-			}
-		}
-		if access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
-			structureSet := make(map[string]bool, len(access.StructureOnly))
-			for _, ns := range access.StructureOnly {
-				structureSet[ns] = true
-			}
-			reportsExactChecked = func(ns string) bool {
-				return !access.ClusterWideExactUnchecked && !structureSet[ns]
 			}
 		}
 	}
@@ -689,11 +677,9 @@ func ReadSveltosProfileDetailWithOptions(
 		Relationships:              rels,
 		SelectedTarget:             selectedTarget,
 		Cursor:                     opts.Cursor,
-		CleanupCursor:              opts.CleanupCursor,
 		RemovalPreviewsCursor:      opts.RemovalPreviewsCursor,
 		FilterHash:                 opts.FilterHash,
 		Limit:                      limit,
-		CleanupLimit:               opts.CleanupLimit,
 		RemovalPreviewsLimit:       opts.RemovalPreviewsLimit,
 		Query:                      opts.Query,
 		StateFilter:                opts.StateFilter,
@@ -704,7 +690,6 @@ func ReadSveltosProfileDetailWithOptions(
 		Reports:                    repRead.Items,
 		ReportsRead:                repRead.ScopeRead,
 		ReportsFullRead:            reportsFullRead,
-		ReportsExactChecked:        reportsExactChecked,
 		PlanOptionsForReport:       planOptionsForReport,
 		ExplainTargets:             explainTargets,
 		IncludeExplainCandidates:   opts.IncludeExplainCandidates,

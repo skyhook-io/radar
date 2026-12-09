@@ -71,7 +71,6 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	var reportProjector *k8s.SveltosReportProjector
 	var canReadReport func(*unstructured.Unstructured) bool
 	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
-	var reportFallback func() bool
 	if auth.UserFromContext(r.Context()) != nil {
 		reportProjector = s.newSveltosReportProjector(r, "list", searchBudget)
 		canReadReport = func(u *unstructured.Unstructured) bool {
@@ -80,7 +79,6 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			return reportProjector.Project(r.Context(), u)
 		}
-		reportFallback = reportProjector.StructureFallback
 	}
 	kindRBAC := s.computeSearchKindRBAC(r)
 	opts := search.Options{
@@ -90,10 +88,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return s.canReadDecision(r, group, resource, "", "list")
 		},
-		DynamicKindAccess:              s.searchKindAccess(r, kindRBAC),
-		CanReadSveltosReport:           canReadReport,
-		ProjectSveltosReport:           projectReport,
-		SveltosReportStructureFallback: reportFallback,
+		DynamicKindAccess:    s.searchKindAccess(r, kindRBAC),
+		CanReadSveltosReport: canReadReport,
+		ProjectSveltosReport: projectReport,
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

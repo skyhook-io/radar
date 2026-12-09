@@ -18,7 +18,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
-	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // listDynamicResources lists a kind the dynamic cache serves. namespaces is
@@ -30,11 +29,7 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 	if err != nil {
 		return nil, nil, err
 	}
-	var structureFallback bool
-	r.items, structureFallback = projectMCPSveltosReportList(ctx, r.items, reportAccess, reportBudget)
-	if structureFallback {
-		r.gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, "list", sveltos.ConfigGroup, "clusterreports", ""))
-	}
+	r.items = projectMCPSveltosReportList(ctx, r.items, reportAccess, reportBudget)
 	allItems := make([]any, 0, len(r.items))
 	for _, item := range r.items {
 		allItems = append(allItems, aicontext.MinifyUnstructured(item, aicontext.LevelSummary))

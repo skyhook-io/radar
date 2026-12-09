@@ -86,11 +86,11 @@ into a ClusterSummary. ClusterConfigurations (what each profile applied to a
 cluster) are granted. The `clusterreports` resource is withheld: dry-run diffs
 can hold Secret data, which Radar redacts from its own readers but a direct
 grant would return through kubectl. Callers who can read ClusterSummaries in a
-namespace still see dry-run diffs and Sveltos messages for profiles that do not
+namespace (including when an exact `clusterreports` check cannot complete) still see dry-run diffs and Sveltos messages for profiles that do not
 read from Secrets (with Secret-object and Helm values diffs withheld); for
-profiles that read from a Secret, diffs and messages are withheld unless
+profiles that read from a Secret, diffs and messages are withheld (`secret_source_profile`) unless
 `clusterreports` is granted, and reports whose owning profile cannot be resolved
-fall back to structure-only.
+fall back to structure-only (`owner_unresolved`).
 
 The table cites the source for each exception. Arbitrary Crossplane MR/XR/Claim
 groups, collector-only integrations and custom `rbac.additionalCrdGroups` are not

@@ -154,8 +154,8 @@ func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
 		}
 	})
 
-	// Tier 3: clustersummaries allowed (cached), exact clusterreports budget exhausted -> structure-only.
-	t.Run("tier3_budget_exhausted_after_summary", func(t *testing.T) {
+	// Exact clusterreports check unanswered while clustersummaries is cached allowed -> folds into D1.
+	t.Run("exact_budget_exhausted_after_summary_folds_into_d1", func(t *testing.T) {
 		budget := readscope.NewAccessBudget(0)
 		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
 			Budget: budget,
@@ -169,8 +169,8 @@ func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
 				return res == "clustersummaries", true
 			},
 		}, "fleet", "list")
-		if d.Tier != ReportAccessStructure || !d.Allowed() || d.Checked {
-			t.Fatalf("got %+v, want Tier 3 structure fallback", d)
+		if d.Tier != ReportAccessSummaryD1 || !d.Allowed() || d.Checked {
+			t.Fatalf("got %+v, want D1 summary access with Checked=false", d)
 		}
 	})
 

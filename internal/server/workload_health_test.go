@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -870,5 +871,94 @@ func TestWorkloadsHealth_SingleObservationAcrossDirectAndHelmUpdate(t *testing.T
 	rollup := health.RollupFleetHealth(got.Members, "")
 	if rollup.Level != health.FleetHealthy || rollup.Checked != 1 {
 		t.Fatalf("rollup = %+v, want confirmed healthy checked=1", rollup)
+	}
+}
+
+func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
+	// Build 1 huge release (260 deployments > maxWorkloadHealthExpandedPerRelease=250)
+	// and 1 normal sibling release (2 deployments) in the same batch: the huge release
+	// must cap at 250 with release_budget_exceeded without starving the sibling release.
+	var objs []runtime.Object
+	objs = append(objs, testNamespaces("edge")...)
+	var hugeManifest strings.Builder
+	for i := range 260 {
+		name := fmt.Sprintf("huge-%03d", i)
+		objs = append(objs, &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "edge", Name: name, UID: types.UID("u-h-" + name), Generation: 1},
+			Spec:       appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+		})
+		fmt.Fprintf(&hugeManifest, "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  namespace: edge\n", name)
+	}
+	var siblingManifest strings.Builder
+	for i := range 2 {
+		name := fmt.Sprintf("sib-%02d", i)
+		objs = append(objs, &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "edge", Name: name, UID: types.UID("u-s-" + name), Generation: 1},
+			Spec:       appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+		})
+		fmt.Fprintf(&siblingManifest, "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  namespace: edge\n", name)
+	}
+
+	useTestResourceCache(t, fake.NewClientset(objs...))
+	setupWorkloadHealthDynamicCRDs(t, true)
+	k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "spoke-1"})
+
+	var hugeList, sibList corev1.SecretList
+	_ = json.Unmarshal([]byte(makeHelmReleaseSecretJSON(t, "edge", "huge-rel", 3, hugeManifest.String())), &hugeList)
+	_ = json.Unmarshal([]byte(makeHelmReleaseSecretJSON(t, "edge", "sib-rel", 3, siblingManifest.String())), &sibList)
+	combinedBytes, _ := json.Marshal(corev1.SecretList{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"},
+		Items:    append(hugeList.Items, sibList.Items...),
+	})
+	combinedJSON := string(combinedBytes)
+	useInstrumentedHelmAndSARTransport(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/secrets") {
+			return jsonHTTPResponse(http.StatusOK, combinedJSON), nil
+		}
+		return jsonHTTPResponse(http.StatusNotFound, `{}`), nil
+	})
+
+	srv := New(Config{ListenAddress: "127.0.0.1", AuthConfig: auth.Config{Mode: "none"}})
+	t.Cleanup(srv.Stop)
+
+	reqBody := workloadHealthRequest{
+		HelmReleases: []workloadHealthHelmReq{
+			{ClaimID: "c-huge", StorageNamespace: "edge", ReleaseName: "huge-rel", OwnerBinding: "bound"},
+			{ClaimID: "c-sib", StorageNamespace: "edge", ReleaseName: "sib-rel", OwnerBinding: "bound"},
+		},
+	}
+	w := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	var got workloadHealthResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SessionGen == "" {
+		t.Fatalf("expected non-empty top-level sessionGen on /api/workloads/health")
+	}
+	byRel := map[string]workloadHealthHelmResult{}
+	for _, hr := range got.HelmReleases {
+		byRel[hr.ReleaseName] = hr
+	}
+	if byRel["huge-rel"].Coverage.Status != "partial" || !slices.Contains(byRel["huge-rel"].Coverage.IncompleteReasons, "release_budget_exceeded") {
+		t.Fatalf("huge-rel coverage = %+v, want partial release_budget_exceeded", byRel["huge-rel"].Coverage)
+	}
+	if byRel["sib-rel"].Coverage.Status != "complete" {
+		t.Fatalf("sib-rel should not be starved by huge-rel, got %+v", byRel["sib-rel"].Coverage)
+	}
+	hugeCount, sibCount := 0, 0
+	for _, m := range got.Members {
+		if strings.HasPrefix(m.Ref.Name, "huge-") {
+			hugeCount++
+		} else if strings.HasPrefix(m.Ref.Name, "sib-") {
+			sibCount++
+		}
+	}
+	if hugeCount != maxWorkloadHealthExpandedPerRelease || sibCount != 2 {
+		t.Fatalf("expanded counts huge=%d sib=%d, want %d and 2", hugeCount, sibCount, maxWorkloadHealthExpandedPerRelease)
 	}
 }

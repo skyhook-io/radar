@@ -352,7 +352,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
 	objs := seedOverviewRunningExampleObjects()
-	// Add 2 cleanup records for podinfo so cleanupLimit=1 exercises cleanupCursor continuation.
+	// Add 2 cleanup records for podinfo to verify inline cleanup reporting alongside target paging.
 	for _, name := range []string{"old-a", "old-b"} {
 		sum := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterSummary", "fleet", "podinfo-sveltos-"+name,
 			map[string]any{"clusterNamespace": "fleet", "clusterName": name, "clusterType": "Sveltos"},
@@ -369,8 +369,8 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
 
-	// Active targets cursor paging + cleanupLimit=1 cursor continuation.
-	wDet1 := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?limit=1&cleanupLimit=1&target=sveltos/fleet/prod-eks", "", "", "same-origin")
+	// Active targets cursor paging + inline cleanup records.
+	wDet1 := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?limit=1&target=sveltos/fleet/prod-eks", "", "", "same-origin")
 	if wDet1.Code != http.StatusOK {
 		t.Fatalf("GET profile detail page1 = %d %s", wDet1.Code, wDet1.Body.String())
 	}
@@ -384,11 +384,11 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	if det1.SelectedTarget == nil || det1.SelectedTarget.Membership != sveltos.MembershipActive || det1.SelectedTarget.Target == nil {
 		t.Fatalf("detail selectedTarget = %+v", det1.SelectedTarget)
 	}
-	if len(det1.Cleanup) != 1 || det1.CleanupTotal != 2 || !det1.CleanupTruncated || det1.CleanupCursor == "" {
-		t.Fatalf("detail cleanup page1 = len=%d total=%d trunc=%v cur=%q", len(det1.Cleanup), det1.CleanupTotal, det1.CleanupTruncated, det1.CleanupCursor)
+	if len(det1.Cleanup) != 2 || det1.CleanupTotal != 2 || det1.CleanupTruncated {
+		t.Fatalf("detail cleanup page1 = len=%d total=%d trunc=%v", len(det1.Cleanup), det1.CleanupTotal, det1.CleanupTruncated)
 	}
 
-	wDet2 := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?limit=1&cursor="+det1.Targets.NextCursor+"&cleanupLimit=1&cleanupCursor="+det1.CleanupCursor, "", "", "same-origin")
+	wDet2 := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?limit=1&cursor="+det1.Targets.NextCursor, "", "", "same-origin")
 	if wDet2.Code != http.StatusOK {
 		t.Fatalf("GET profile detail page2 = %d %s", wDet2.Code, wDet2.Body.String())
 	}
@@ -399,8 +399,8 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	if len(det2.Targets.Items) != 1 || det2.Targets.PageReset {
 		t.Fatalf("detail targets page2 = %+v", det2.Targets)
 	}
-	if len(det2.Cleanup) != 1 || det2.CleanupTruncated || det2.CleanupCursor != "" || det2.Cleanup[0].Ref.Name == det1.Cleanup[0].Ref.Name {
-		t.Fatalf("detail cleanup page2 = %+v (page1=%+v)", det2.Cleanup, det1.Cleanup)
+	if len(det2.Cleanup) != 2 || det2.CleanupTruncated {
+		t.Fatalf("detail cleanup page2 = %+v", det2.Cleanup)
 	}
 }
 
@@ -927,5 +927,50 @@ func TestSveltosOverviewExplicitOutsidePinBoundedSARs(t *testing.T) {
 	}
 	if got := sarCalls.Load(); got > readscope.MaxAccessChecks {
 		t.Fatalf("POST cold SAR count = %d, want <= %d", got, readscope.MaxAccessChecks)
+	}
+}
+
+func TestSveltosSessionGenOnJoinInventoryAndApplied(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
+	objs := seedOverviewRunningExampleObjects()
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+	k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "mgmt-1"})
+
+	srv := New(Config{ListenAddress: "127.0.0.1"})
+	t.Cleanup(srv.Stop)
+	h := srv.Handler()
+
+	// POST /api/sveltos/join-inventory returns top-level sessionGen + inventoryDigest.
+	joinReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9280/api/sveltos/join-inventory", strings.NewReader(`{"targets":["sveltos/fleet/prod-eks"]}`))
+	joinReq.Header.Set("Content-Type", "application/json")
+	joinReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	wJoin := httptest.NewRecorder()
+	h.ServeHTTP(wJoin, joinReq)
+	if wJoin.Code != http.StatusOK {
+		t.Fatalf("join-inventory = %d %s", wJoin.Code, wJoin.Body.String())
+	}
+	var joinResp sveltos.JoinInventory
+	if err := json.Unmarshal(wJoin.Body.Bytes(), &joinResp); err != nil {
+		t.Fatal(err)
+	}
+	if joinResp.SessionGen == "" || joinResp.InventoryDigest == "" {
+		t.Fatalf("join-inventory missing sessionGen or inventoryDigest: %+v", joinResp)
+	}
+
+	// POST /api/sveltos/applied returns top-level sessionGen matching join-inventory's admission.
+	appReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9280/api/sveltos/applied", strings.NewReader(`{"targets":[{"key":"sveltos/fleet/prod-eks","profiles":[{"kind":"ClusterProfile","name":"podinfo"}]}]}`))
+	appReq.Header.Set("Content-Type", "application/json")
+	appReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	wApp := httptest.NewRecorder()
+	h.ServeHTTP(wApp, appReq)
+	if wApp.Code != http.StatusOK {
+		t.Fatalf("applied = %d %s", wApp.Code, wApp.Body.String())
+	}
+	var appResp sveltosAppliedResponse
+	if err := json.Unmarshal(wApp.Body.Bytes(), &appResp); err != nil {
+		t.Fatal(err)
+	}
+	if appResp.SessionGen == "" || appResp.SessionGen != joinResp.SessionGen {
+		t.Fatalf("applied sessionGen=%q, want %q", appResp.SessionGen, joinResp.SessionGen)
 	}
 }

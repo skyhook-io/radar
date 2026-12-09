@@ -2,7 +2,10 @@ package sveltos
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -53,6 +56,7 @@ type JoinRelation struct {
 // JoinInventoryInput feeds BuildJoinInventory.
 type JoinInventoryInput struct {
 	Context                string
+	SessionGen             string
 	InputDigest            string
 	Cursor                 string
 	Limit                  int
@@ -75,11 +79,13 @@ type JoinInventoryInput struct {
 
 // JoinInventory is the wire response for POST /api/sveltos/join-inventory.
 type JoinInventory struct {
-	Context    string                           `json:"context"`
-	Relations  []JoinRelation                   `json:"relations"`
-	HasMore    bool                             `json:"hasMore"`
-	NextCursor string                           `json:"nextCursor,omitempty"`
-	Coverage   map[string]*resourceapi.Coverage `json:"coverage"`
+	Context         string                           `json:"context"`
+	SessionGen      string                           `json:"sessionGen,omitempty"`
+	InventoryDigest string                           `json:"inventoryDigest,omitempty"`
+	Relations       []JoinRelation                   `json:"relations"`
+	HasMore         bool                             `json:"hasMore"`
+	NextCursor      string                           `json:"nextCursor,omitempty"`
+	Coverage        map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // BuildJoinInventory constructs one deterministic, cursor-bound page of
@@ -260,9 +266,11 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 	}
 
 	out := JoinInventory{
-		Context:   in.Context,
-		Relations: []JoinRelation{},
-		Coverage:  coverage,
+		Context:         in.Context,
+		SessionGen:      in.SessionGen,
+		InventoryDigest: computeJoinInventoryDigest(all, coverage),
+		Relations:       []JoinRelation{},
+		Coverage:        coverage,
 	}
 
 	probe := out
@@ -326,6 +334,29 @@ func joinRelationSeekKey(r JoinRelation) string {
 		r.ProfileRef.Kind + "\x00" +
 		r.ProfileRef.Namespace + "\x00" +
 		r.ProfileRef.Name
+}
+
+func computeJoinInventoryDigest(all []JoinRelation, coverage map[string]*resourceapi.Coverage) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "n=%d\n", len(all))
+	for _, r := range all {
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\n", joinRelationSeekKey(r), r.Coverage.Status, r.Coverage.Reason)
+	}
+	if len(coverage) > 0 {
+		keys := make([]string, 0, len(coverage))
+		for k := range coverage {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			c := coverage[k]
+			if c == nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "cov=%s:%s:%d:%d\n", k, c.Status, len(c.Gaps), len(c.NarrowedBy))
+		}
+	}
+	return "ji:" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func compareJoinRelation(a, b JoinRelation) int {

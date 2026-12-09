@@ -110,12 +110,6 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		if len(access.Unchecked) > 0 {
 			authz.gaps = append(authz.gaps, gapOf(readreason.UserPermissionCheckFailed, access.Unchecked))
 		}
-		if len(access.StructureOnly) > 0 {
-			authz.gaps = append(authz.gaps, resourceapi.Gap{
-				Code:       readreason.UserPermissionCheckFailed,
-				Namespaces: resourceapi.UnknownNames(),
-			})
-		}
 		if len(access.Allowed) == 0 {
 			return authz, permissionFailure(len(access.Unchecked) == 0, fmt.Sprintf("insufficient permissions to list %s", resource))
 		}

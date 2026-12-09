@@ -44,6 +44,7 @@ const (
 	maxWorkloadHealthDecodedBatchBytes   = 16 << 20
 	maxWorkloadHealthDecodedReleaseBytes = 2 << 20
 	maxWorkloadHealthExpandedMembers     = 2000
+	maxWorkloadHealthExpandedPerRelease  = 250
 	maxWorkloadHealthInspectedChildren   = 4000
 	maxWorkloadHealthChildrenPerWorkload = 200
 	maxWorkloadHealthResponseBytes       = 1 << 20
@@ -108,6 +109,7 @@ type workloadHealthHelmResult struct {
 
 type workloadHealthResponse struct {
 	ObservedAt   string                      `json:"observedAt"`
+	SessionGen   string                      `json:"sessionGen,omitempty"`
 	Members      []health.RollupMember       `json:"members"`
 	DeniedClaims []workloadHealthDeniedClaim `json:"deniedClaims"`
 	HelmReleases []workloadHealthHelmResult  `json:"helmReleases"`
@@ -148,6 +150,7 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 		s.writeNotConnected(w)
 		return
 	}
+	sessionGen := sveltosSessionGen(ctx, conn)
 
 	now, user := time.Now().UTC(), auth.UserFromContext(ctx)
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
@@ -172,14 +175,14 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eval.evaluateRefs(append(authorizedRefs, helmRefs...), helmPending)
-	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(ctx, conn, sessionGen) {
 		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
 		return
 	}
 
 	resp := workloadHealthResponse{
-		ObservedAt: now.Format(time.RFC3339),
-		Members:    eval.sortedMembers(), DeniedClaims: eval.sortedDeniedClaims(),
+		ObservedAt: now.Format(time.RFC3339), SessionGen: sessionGen,
+		Members: eval.sortedMembers(), DeniedClaims: eval.sortedDeniedClaims(),
 		HelmReleases: eval.sortedHelmResults(), HasMore: false, Coverage: eval.buildCoverage(),
 	}
 	raw, err := packBoundedWorkloadHealthResponse(&resp, eval, maxWorkloadHealthResponseBytes)
@@ -638,6 +641,7 @@ func (e *workloadHealthEvaluator) authorizeDirectItems(items []normalizedWorkloa
 }
 
 func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, helmPending []workloadHealthHelmResult) {
+	perReleaseCount := make([]int, len(helmPending))
 	for _, r := range refs {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
@@ -646,6 +650,10 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 				continue
 			}
 			break
+		}
+		if r.helmResultIdx >= 0 && perReleaseCount[r.helmResultIdx] >= maxWorkloadHealthExpandedPerRelease {
+			helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "release_budget_exceeded")
+			continue
 		}
 		obs := e.observeLiveObject(r.ref.Ref, r.isClusterScoped, r.kindClass)
 		var claim health.RollupMemberClaim
@@ -666,6 +674,10 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 			if r.helmResultIdx >= 0 {
 				helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "batch_budget_exceeded")
 			}
+			continue
+		}
+		if r.helmResultIdx >= 0 {
+			perReleaseCount[r.helmResultIdx]++
 		}
 	}
 	e.helmResults = append(e.helmResults, helmPending...)
@@ -1022,7 +1034,7 @@ func (e *workloadHealthEvaluator) buildCoverage() *resourceapi.Coverage {
 				e.coverageGaps[readreason.UserPermissionCheckFailed] = true
 			case slices.Contains(r, string(readreason.OutsideNamespacePin)):
 				e.coverageGaps[readreason.OutsideNamespacePin] = true
-			case slices.Contains(r, "manifest_truncated") || slices.Contains(r, "batch_budget_exceeded") || slices.Contains(r, "scan_budget_exceeded"):
+			case slices.Contains(r, "manifest_truncated") || slices.Contains(r, "batch_budget_exceeded") || slices.Contains(r, "release_budget_exceeded") || slices.Contains(r, "scan_budget_exceeded"):
 				e.coverageGaps[readreason.ListTooLarge] = true
 			default:
 				e.coverageGaps[readreason.ReadError] = true

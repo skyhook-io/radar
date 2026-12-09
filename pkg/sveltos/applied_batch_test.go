@@ -2,6 +2,7 @@ package sveltos
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -791,5 +792,60 @@ func TestResolveAppliedBatch_UnmatchedCleanupIneligibleAndHiddenMembershipStable
 	rhAfter := run(cpAfter, hiddenPairs)
 	if len(rhBefore.Items) != 1 || len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].CollectionState != AppliedStateUnavailable {
 		t.Fatalf("hidden target leaked mismatch from parent matchingClusters: %+v", rhAfter.Items)
+	}
+}
+
+func TestResolveAppliedBatch_SinglePairUsesPageByteBudget(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}
+	reg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+	}}
+	// 300 resources (> old 250 cap) is ~45 KiB and fits easily in the 1 MiB page budget.
+	res300 := make([]any, 300)
+	for i := range res300 {
+		res300[i] = map[string]any{
+			"group": "apps", "kind": "Deployment", "namespace": "apps",
+			"name": fmt.Sprintf("deploy-%03d", i),
+		}
+	}
+	cfg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "sveltos--prod-eks", "uid": "cfg-1",
+			"labels": map[string]any{"projectsveltos.io/cluster-name": "prod-eks", "projectsveltos.io/cluster-type": "Sveltos"},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{
+				map[string]any{
+					"clusterProfileName": "large-platform",
+					"Features":           []any{map[string]any{"featureID": "Resources", "resources": res300}},
+				},
+			},
+		},
+	}}
+	in := AppliedBatchInput{
+		Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "large-platform", UID: "u1"}}},
+		ClusterProfilesRead: allRead,
+		SummariesRead:       allRead,
+		SveltosClusters:     []*unstructured.Unstructured{reg},
+		SveltosClustersRead: allRead,
+		Configurations:      []*unstructured.Unstructured{cfg},
+		ConfigurationsRead:  allRead,
+	}
+	res := ResolveAppliedBatch(in)
+	if len(res.Items) != 1 || len(res.Items[0].Resources) != 300 || res.Items[0].ResourcesTotal != 300 || res.Items[0].Coverage.Status != "complete" {
+		t.Fatalf("300-resource pair should complete inside 1 MiB budget: got len=%d total=%d cov=%+v",
+			len(res.Items[0].Resources), res.Items[0].ResourcesTotal, res.Items[0].Coverage)
+	}
+
+	// Pathological pair exceeding the byte budget caps and marks partial with pair_truncated.
+	in.ByteBudget = 8 << 10
+	capped := ResolveAppliedBatch(in)
+	if len(capped.Items) != 1 || len(capped.Items[0].Resources) == 0 || len(capped.Items[0].Resources) >= 300 ||
+		capped.Items[0].ResourcesTotal != 300 || capped.Items[0].Coverage.Status != "partial" ||
+		!slices.Contains(capped.Items[0].Coverage.IncompleteReasons, "pair_truncated") {
+		t.Fatalf("oversized pair should cap with pair_truncated: got %+v", capped.Items)
 	}
 }

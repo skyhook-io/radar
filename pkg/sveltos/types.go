@@ -790,11 +790,9 @@ type ProfileDetailInput struct {
 	Relationships              *topology.Relationships
 	SelectedTarget             *TargetKey
 	Cursor                     string
-	CleanupCursor              string
 	RemovalPreviewsCursor      string
 	FilterHash                 string
 	Limit                      int
-	CleanupLimit               int
 	RemovalPreviewsLimit       int
 	Query                      string
 	StateFilter                TargetState
@@ -810,10 +808,6 @@ type ProfileDetailInput struct {
 	// only by ReportsRead still receive diffs/messages on plain profiles, with
 	// all diffs and messages withheld when the profile reads from a Secret.
 	ReportsFullRead ScopeRead
-	// ReportsExactChecked, when non-nil, reports whether the exact
-	// clusterreports check completed for namespace ns. Unchecked namespaces
-	// covered by ReportsRead fail closed to PlanDetailStructure.
-	ReportsExactChecked func(ns string) bool
 	// PlanOptionsForReport, when non-nil, supplies the shared report
 	// projection's ReadPlanOptions for each ClusterReport so derived plans and
 	// raw REST/MCP report projection always make the same D1 owner decision.
@@ -1030,7 +1024,6 @@ type ProfileDetail struct {
 	Cleanup                    []CleanupRecord                  `json:"cleanup"`
 	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
-	CleanupCursor              string                           `json:"cleanupCursor,omitempty"`
 	RemovalPreviews            []TargetDetail                   `json:"removalPreviews,omitempty"`
 	RemovalPreviewsTotal       int                              `json:"removalPreviewsTotal,omitempty"`
 	RemovalPreviewsTruncated   bool                             `json:"removalPreviewsTruncated,omitempty"`
@@ -1212,8 +1205,7 @@ const (
 type PlanStructureReason string
 
 const (
-	PlanStructureOwnerUnresolved       PlanStructureReason = "owner_unresolved"
-	PlanStructureAccessCheckIncomplete PlanStructureReason = "access_check_incomplete"
+	PlanStructureOwnerUnresolved PlanStructureReason = "owner_unresolved"
 )
 
 // PlanEntryRef identifies the Kubernetes object or Helm release named by a PlanEntry.

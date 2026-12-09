@@ -59,10 +59,6 @@ type Options struct {
 	// hit serialization. Returning nil excludes the report from search. Nil
 	// callback falls back to full secret-redacted projection.
 	ProjectSveltosReport func(*unstructured.Unstructured) *unstructured.Unstructured
-	// SveltosReportStructureFallback, when non-nil and returning true after
-	// scanning ClusterReports, records a coarse user_permission_check_failed gap
-	// on ClusterReports because the exact-check SAR budget fell back to structure-only.
-	SveltosReportStructureFallback func() bool
 	// skip, visit, maxVisited, and noObjectDerivedExactSAR carry Scan's options.
 	skip                    func(kind, group string) bool
 	visit                   func(ScannedObject)

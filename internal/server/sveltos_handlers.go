@@ -17,8 +17,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -605,13 +607,14 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		s.writeNotConnected(w)
 		return
 	}
+	sessionGen := sveltosSessionGen(r.Context(), conn)
 
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	r = withRequestAccessBudget(r, budget)
 
 	pinSpecs := []sveltosKindSpec{sveltosKindProfiles, sveltosKindClusterSummaries, sveltosKindSveltosClusterRegistrations}
 	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -691,13 +694,14 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	inputParts = append(inputParts, "kinds="+strings.Join(slices.Compact(mkStrings), ","))
 
 	targetVis := SveltosTargetNamespaceVisibility(r.Context(), readAuth, conn, requested)
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
 
 	inv, buildErr := sveltos.BuildJoinInventory(sveltos.JoinInventoryInput{
 		Context:                conn.ContextName(),
+		SessionGen:             sessionGen,
 		InputDigest:            sveltosShortDigest(inputParts...),
 		Cursor:                 strings.TrimSpace(req.Cursor),
 		Limit:                  req.Limit,
@@ -717,7 +721,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		MembershipKinds:        membershipKinds,
 		Coverage:               coverage,
 	})
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -788,8 +792,8 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		selectedTarget = &tk
 	}
 	cursor := strings.TrimSpace(q.Get("cursor"))
-	cleanupCursor := strings.TrimSpace(q.Get("cleanupCursor"))
 	removalPreviewsCursor := strings.TrimSpace(q.Get("removalPreviewsCursor"))
+	refresh := strings.TrimSpace(q.Get("refresh")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("refresh")), "true")
 	limit := sveltos.DefaultTargetsLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
@@ -799,15 +803,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 		limit = v
 	}
-	var cleanupLimit, removalPreviewsLimit int
-	if rawLimit := strings.TrimSpace(q.Get("cleanupLimit")); rawLimit != "" {
-		v, err := strconv.Atoi(rawLimit)
-		if err != nil || v < 1 || v > sveltos.MaxInlineCleanupRecords {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("cleanupLimit must be between 1 and %d", sveltos.MaxInlineCleanupRecords))
-			return
-		}
-		cleanupLimit = v
-	}
+	var removalPreviewsLimit int
 	if rawLimit := strings.TrimSpace(q.Get("removalPreviewsLimit")); rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
 		if err != nil || v < 1 || v > sveltos.MaxInlineCleanupRecords {
@@ -871,7 +867,8 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		s.writeReadFailure(w, kindPlural, readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", kindPlural), nil)
 		return
 	}
-	if _, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup); !ok {
+	gvr, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup)
+	if !ok {
 		if startedDynamic != nil && startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 			s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindSyncPending, "Resource discovery is still loading"), nil)
 			return
@@ -891,7 +888,21 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	obj, err := readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
+	var obj *unstructured.Unstructured
+	if refresh {
+		client := s.getDynamicClientForRequest(r)
+		if client == nil {
+			s.writeReadFailure(w, kindPlural, readFailuref(readreason.ClusterConnecting, "cluster client not available"), nil)
+			return
+		}
+		var res dynamic.ResourceInterface = client.Resource(gvr)
+		if namespace != "" {
+			res = client.Resource(gvr).Namespace(namespace)
+		}
+		obj, err = res.Get(r.Context(), name, metav1.GetOptions{})
+	} else {
+		obj, err = readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
+	}
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
@@ -899,6 +910,14 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if errors.Is(err, k8s.ErrUnknownDynamicKind) {
 			s.writeErrorCode(w, http.StatusBadRequest, string(readreason.KindUnknown), err.Error())
+			return
+		}
+		if apierrors.IsForbidden(err) {
+			s.writeReadFailure(w, kindPlural, permissionFailure(true, err.Error()), nil)
+			return
+		}
+		if apierrors.IsUnauthorized(err) {
+			s.writeReadFailure(w, kindPlural, permissionFailure(false, err.Error()), nil)
 			return
 		}
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -941,8 +960,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 			IncludeExplainCandidates: includeExplainCandidates,
 			ExplainTargets:           explainTargets,
 			Cursor:                   cursor,
-			CleanupCursor:            cleanupCursor,
-			CleanupLimit:             cleanupLimit,
 			RemovalPreviewsCursor:    removalPreviewsCursor,
 			RemovalPreviewsLimit:     removalPreviewsLimit,
 			FilterHash:               nsHash,

@@ -13,10 +13,9 @@ import (
 )
 
 const (
-	lastAppliedAnnotationKey    = "kubectl.kubernetes.io/last-applied-configuration"
-	selectedTargetFieldOverhead = len(`,"selectedTarget":`)
-	maxSpecStringBytes          = 512
-	maxSelectorValues           = 20
+	lastAppliedAnnotationKey = "kubectl.kubernetes.io/last-applied-configuration"
+	maxSpecStringBytes       = 512
+	maxSelectorValues        = 20
 )
 
 // BuildProfileDetail constructs the single-profile detail response with
@@ -81,8 +80,9 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			Coverage:                   coverage,
 		}
 		for len(detail.ExplainCandidates) > 0 && jsonLen(detail)+1 > budget {
-			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)-1]
+			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)/2]
 			detail.ExplainCandidatesTruncated = true
+			detail.Partial = true
 		}
 		return finalizeProfileDetail(detail, budget)
 	}
@@ -274,9 +274,6 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Detail: PlanDetailFull,
 				Redact: planRedact,
 			}
-		}
-		if in.ReportsExactChecked != nil && !in.ReportsExactChecked(ns) {
-			return ReadPlanOptions{Detail: PlanDetailStructure, StructureReason: PlanStructureAccessCheckIncomplete}
 		}
 		if !profileResolved {
 			return ReadPlanOptions{Detail: PlanDetailStructure, StructureReason: PlanStructureOwnerUnresolved}
@@ -499,21 +496,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	targetsTotal := len(filtered)
 	regular := filtered[start:min(start+limit, targetsTotal)]
 
-	cleanupLimit := in.CleanupLimit
-	if cleanupLimit <= 0 || cleanupLimit > MaxInlineCleanupRecords {
-		cleanupLimit = MaxInlineCleanupRecords
-	}
-	cleanupStart := 0
-	if in.CleanupCursor != "" {
-		cur, err := DecodePageCursor(in.CleanupCursor, CursorRouteProfileCleanup)
-		if err != nil {
-			return ProfileDetail{}, err
-		}
-		if cur.UID == profileUID && cur.FilterHash == in.FilterHash {
-			cleanupStart = seekAfterKey(d.Cleanup, cur.LastKey, cleanupSeekKey)
-		}
-	}
-	cleanupWindow := d.Cleanup[cleanupStart:min(cleanupStart+cleanupLimit, len(d.Cleanup))]
+	cleanupWindow := d.Cleanup[:min(MaxInlineCleanupRecords, len(d.Cleanup))]
 
 	removalLimit := in.RemovalPreviewsLimit
 	if removalLimit <= 0 || removalLimit > MaxInlineCleanupRecords {
@@ -645,14 +628,15 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		SpecSummary:            specSummary,
 		EnvelopeTruncated:      envelopeTruncated,
 		Targets: TargetPage{
-			Items:     []TargetDetail{},
+			Items:     nonNilSlice(regular),
 			Total:     targetsTotal,
 			Limit:     limit,
 			PageReset: pageReset,
 		},
 		SelectedTarget:             selectedTarget,
-		Cleanup:                    []CleanupRecord{},
+		Cleanup:                    nonNilSlice(cleanupWindow),
 		CleanupTotal:               len(d.Cleanup),
+		CleanupTruncated:           len(cleanupWindow) < len(d.Cleanup),
 		RemovalPreviewsTotal:       len(removalPreviews),
 		PlanOverview:               planOverview,
 		PlanOverviewTotal:          len(planOverview),
@@ -665,20 +649,15 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		EvidenceTruncated:          evidenceTruncated,
 		Coverage:                   coverage,
 	}
+	if len(removalWindow) > 0 {
+		detail.RemovalPreviews = removalWindow
+	}
 
 	nextCursorFn := func(lastKey string) string {
 		return EncodePageCursor(PageCursor{
 			Route:      CursorRouteProfileTargets,
 			UID:        profileUID,
 			FilterHash: filterHash,
-			LastKey:    lastKey,
-		})
-	}
-	cleanupCursorFn := func(lastKey string) string {
-		return EncodePageCursor(PageCursor{
-			Route:      CursorRouteProfileCleanup,
-			UID:        profileUID,
-			FilterHash: in.FilterHash,
 			LastKey:    lastKey,
 		})
 	}
@@ -691,28 +670,19 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		})
 	}
 
-	if err := packProfileDetail(
+	if err := boundProfileDetail(
 		&detail,
-		regular,
 		start,
 		targetsTotal,
 		nextCursorFn,
-		cleanupWindow,
-		cleanupStart,
-		len(d.Cleanup),
-		in.CleanupCursor != "",
-		cleanupCursorFn,
-		removalWindow,
 		removalStart,
 		len(removalPreviews),
-		in.RemovalPreviewsCursor != "",
 		removalCursorFn,
-		selectedTarget,
 		budget,
 	); err != nil {
 		return ProfileDetail{}, err
 	}
-	return finalizeProfileDetail(detail, budget)
+	return detail, nil
 }
 
 func finalizeProfileDetail(detail ProfileDetail, budget int) (ProfileDetail, error) {
@@ -720,7 +690,7 @@ func finalizeProfileDetail(detail ProfileDetail, budget int) (ProfileDetail, err
 	if err != nil {
 		return ProfileDetail{}, err
 	}
-	if len(wire) > budget {
+	if len(wire)+1 > budget {
 		return ProfileDetail{}, ErrDetailTooLarge
 	}
 	return detail, nil
@@ -920,348 +890,186 @@ func selectExplainCandidates(
 	return []ClusterRef(top), total, total > len(top)
 }
 
-func boundSelectedTarget(st SelectedTarget, maxBytes int) SelectedTarget {
-	if jsonLen(st) <= maxBytes {
-		return st
-	}
-	out := st
-	if out.Target != nil {
-		t := boundTargetDetail(*out.Target, max(0, maxBytes-selectedTargetFieldOverhead))
-		out.Target = &t
-	}
-	if out.RemovalPreview != nil {
-		rp := boundTargetDetail(*out.RemovalPreview, max(0, maxBytes-selectedTargetFieldOverhead))
-		out.RemovalPreview = &rp
-	}
-	if out.Cleanup != nil {
-		c := boundCleanupRecord(*out.Cleanup, max(0, maxBytes-selectedTargetFieldOverhead))
-		out.Cleanup = &c
-	}
-	if jsonLen(out) <= maxBytes {
-		return out
-	}
-	if out.Targeting != nil {
-		t := *out.Targeting
-		if len(t.Checks) > 0 {
-			if t.ChecksTotal == 0 {
-				t.ChecksTotal = len(t.Checks)
-			}
-			t.Checks = []TargetingCheck{}
-			t.ChecksTruncated = true
-		}
-		t.Delivery = nil
-		t.Reason = truncateDiagnostic(firstReasonLine(t.Reason), 256)
-		out.Targeting = &t
-	}
-	return out
-}
-
 func targetDetailSeekKey(t TargetDetail) string {
 	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", StateRank(t.State), t.Ref.Namespace, t.Ref.Name, t.Ref.Kind)
 }
 
-func cleanupSeekKey(c CleanupRecord) string {
-	return c.Ref.Namespace + "\x00" + c.Ref.Name + "\x00" + c.Ref.Kind + "\x00" + c.SummaryRef.Name
-}
-
-func packProfileDetail(
+func boundProfileDetail(
 	detail *ProfileDetail,
-	regular []TargetDetail,
 	start, targetsTotal int,
 	nextCursorFn func(string) string,
-	cleanupWindow []CleanupRecord,
-	cleanupStart, cleanupTotal int,
-	explicitCleanupPage bool,
-	cleanupCursorFn func(string) string,
-	removalWindow []TargetDetail,
 	removalStart, removalTotal int,
-	explicitRemovalPage bool,
 	removalCursorFn func(string) string,
-	selectedTarget *SelectedTarget,
 	budget int,
 ) error {
-	minFirstRow := 0
-	if len(regular) > 0 {
-		minFirstRow = jsonLen(boundTargetDetail(regular[0], 0))
+	updatePages := func() {
+		if next := start + len(detail.Targets.Items); next < targetsTotal && len(detail.Targets.Items) > 0 {
+			detail.Targets.HasMore = true
+			detail.Targets.NextCursor = nextCursorFn(targetDetailSeekKey(detail.Targets.Items[len(detail.Targets.Items)-1]))
+		} else {
+			detail.Targets.HasMore = false
+			detail.Targets.NextCursor = ""
+		}
+		if len(detail.RemovalPreviews) > 0 {
+			if next := removalStart + len(detail.RemovalPreviews); next < removalTotal {
+				detail.RemovalPreviewsTruncated = true
+				detail.RemovalPreviewsCursor = removalCursorFn(targetDetailSeekKey(detail.RemovalPreviews[len(detail.RemovalPreviews)-1]))
+			} else {
+				detail.RemovalPreviewsTruncated = false
+				detail.RemovalPreviewsCursor = ""
+			}
+		} else if removalTotal > 0 {
+			detail.RemovalPreviewsTruncated = true
+			detail.RemovalPreviewsCursor = ""
+		}
 	}
-	minSelRow := 0
-	if selectedTarget != nil {
-		minSelRow = selectedTargetFieldOverhead + jsonLen(boundSelectedTarget(*selectedTarget, 0))
-	}
-	minCleanupRow := 0
-	if len(cleanupWindow) > 0 {
-		minCleanupRow = jsonLen(boundCleanupRecord(cleanupWindow[0], 0))
-	}
-	minRemovalRow := 0
-	if len(removalWindow) > 0 {
-		minRemovalRow = jsonLen(boundTargetDetail(removalWindow[0], 0))
-	}
-	minRequired := minFirstRow + minSelRow + minCleanupRow + minRemovalRow
+	updatePages()
 
-	sampleNextCursor := nextCursorFn(longestSeekKey(regular, targetDetailSeekKey))
-	sampleCleanupCursor := cleanupCursorFn(longestSeekKey(cleanupWindow, cleanupSeekKey))
-	sampleRemovalCursor := removalCursorFn(longestSeekKey(removalWindow, targetDetailSeekKey))
-	used := probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
+	fits := func() (bool, error) {
+		wire, err := json.Marshal(detail)
+		if err != nil {
+			return false, err
+		}
+		return len(wire)+1 <= budget, nil
+	}
+	if ok, err := fits(); err != nil || ok {
+		return err
+	}
+	detail.Partial = true
 
-	if used+minRequired > budget && len(detail.PlanOverview) > 0 {
+	// Step 1: trim optional auxiliary sections before touching SelectedTarget or page progress.
+	if len(detail.PlanOverview) > 0 {
 		for i := range detail.PlanOverview {
 			if len(detail.PlanOverview[i].Entries) > 0 {
 				detail.PlanOverview[i].Entries = nil
 				detail.PlanOverview[i].Truncated = true
 				detail.EvidenceTruncated = true
 			}
-		}
-		used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		if used+minRequired > budget {
-			for i := range detail.PlanOverview {
-				if len(detail.PlanOverview[i].Targets) > 0 {
-					if detail.PlanOverview[i].TargetsTotal == 0 {
-						detail.PlanOverview[i].TargetsTotal = len(detail.PlanOverview[i].Targets)
-					}
-					detail.PlanOverview[i].Targets = []ClusterRef{}
-					detail.PlanOverview[i].Truncated = true
-					detail.EvidenceTruncated = true
+			if len(detail.PlanOverview[i].Targets) > 0 {
+				if detail.PlanOverview[i].TargetsTotal == 0 {
+					detail.PlanOverview[i].TargetsTotal = len(detail.PlanOverview[i].Targets)
 				}
-			}
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
-		if used+minRequired > budget {
-			for len(detail.PlanOverview) > 0 && used+minRequired > budget {
-				detail.PlanOverview = detail.PlanOverview[:len(detail.PlanOverview)-1]
-				detail.PlanOverviewOmittedGroups++
+				detail.PlanOverview[i].Targets = []ClusterRef{}
+				detail.PlanOverview[i].Truncated = true
 				detail.EvidenceTruncated = true
-				used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
+			}
+		}
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+		for len(detail.PlanOverview) > 0 {
+			detail.PlanOverview = detail.PlanOverview[:len(detail.PlanOverview)/2]
+			detail.PlanOverviewOmittedGroups = detail.PlanOverviewTotal - len(detail.PlanOverview)
+			detail.EvidenceTruncated = true
+			if ok, err := fits(); err != nil || ok {
+				return err
 			}
 		}
 	}
 
-	if used+minRequired > budget && len(detail.Targeting) > 0 {
-		const targetingChecksPrefix = 20
-		trimmedPrefix := false
-		for i := range detail.Targeting {
-			if len(detail.Targeting[i].Checks) > targetingChecksPrefix {
-				if detail.Targeting[i].ChecksTotal == 0 {
-					detail.Targeting[i].ChecksTotal = len(detail.Targeting[i].Checks)
+	if len(detail.Targeting) > 0 {
+		detail.Targeting = nil
+		detail.TargetingTruncated = true
+	}
+	if len(detail.ExplainCandidates) > 0 {
+		detail.ExplainCandidates = nil
+		detail.ExplainCandidatesTruncated = true
+	}
+	if ok, err := fits(); err != nil || ok {
+		return err
+	}
+	for len(detail.Cleanup) > 0 {
+		detail.Cleanup = detail.Cleanup[:len(detail.Cleanup)/2]
+		detail.CleanupTruncated = true
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+
+	// Step 2: shrink paged slices down to 1 row so cursors always advance.
+	for len(detail.Targets.Items) > 1 {
+		detail.Targets.Items = detail.Targets.Items[:len(detail.Targets.Items)/2]
+		updatePages()
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+	for len(detail.RemovalPreviews) > 1 {
+		detail.RemovalPreviews = detail.RemovalPreviews[:len(detail.RemovalPreviews)/2]
+		updatePages()
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+
+	// Step 3: compact inline evidence on remaining page rows before SelectedTarget.
+	for i := range detail.Targets.Items {
+		compacted, evTrim := compactTargetDetail(detail.Targets.Items[i])
+		detail.Targets.Items[i] = compacted
+		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
+	}
+	for i := range detail.RemovalPreviews {
+		compacted, evTrim := compactTargetDetail(detail.RemovalPreviews[i])
+		detail.RemovalPreviews[i] = compacted
+		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
+	}
+	if ok, err := fits(); err != nil || ok {
+		return err
+	}
+
+	// Step 4: compact SelectedTarget last while keeping its identity, membership, and verdict.
+	if detail.SelectedTarget != nil {
+		st := *detail.SelectedTarget
+		if st.Target != nil {
+			t, evTrim := compactTargetDetail(*st.Target)
+			st.Target = &t
+			detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
+		}
+		if st.RemovalPreview != nil {
+			rp, evTrim := compactTargetDetail(*st.RemovalPreview)
+			st.RemovalPreview = &rp
+			detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
+		}
+		if st.Cleanup != nil {
+			c := *st.Cleanup
+			c.Reason = truncateDiagnostic(firstReasonLine(c.Reason), 256)
+			c.HubMatch = nil
+			st.Cleanup = &c
+		}
+		if st.Targeting != nil {
+			t := *st.Targeting
+			if len(t.Checks) > 0 {
+				if t.ChecksTotal == 0 {
+					t.ChecksTotal = len(t.Checks)
 				}
-				detail.Targeting[i].Checks = slices.Clone(detail.Targeting[i].Checks[:targetingChecksPrefix])
-				detail.Targeting[i].ChecksTruncated = true
-				detail.TargetingTruncated = true
-				trimmedPrefix = true
+				t.Checks = []TargetingCheck{}
+				t.ChecksTruncated = true
 			}
+			t.Delivery = nil
+			t.Reason = truncateDiagnostic(firstReasonLine(t.Reason), 256)
+			st.Targeting = &t
 		}
-		if trimmedPrefix {
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
-		if used+minRequired > budget {
-			cleared := false
-			for i := range detail.Targeting {
-				if len(detail.Targeting[i].Checks) > 0 {
-					if detail.Targeting[i].ChecksTotal == 0 {
-						detail.Targeting[i].ChecksTotal = len(detail.Targeting[i].Checks)
-					}
-					detail.Targeting[i].Checks = []TargetingCheck{}
-					detail.Targeting[i].ChecksTruncated = true
-					detail.TargetingTruncated = true
-					cleared = true
-				}
-			}
-			if cleared {
-				used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-			}
-		}
-		if used+minRequired > budget {
-			for i := range detail.Targeting {
-				detail.Targeting[i].Reason = truncateDiagnostic(firstReasonLine(detail.Targeting[i].Reason), 256)
-				detail.Targeting[i].Delivery = nil
-				detail.TargetingTruncated = true
-			}
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
-		for len(detail.Targeting) > 0 && used+minRequired > budget {
-			detail.Targeting = detail.Targeting[:len(detail.Targeting)-1]
-			detail.TargetingTruncated = true
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
-	}
-
-	if used+minRequired > budget && len(detail.ExplainCandidates) > 0 {
-		for len(detail.ExplainCandidates) > 0 && used+minRequired > budget {
-			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)-1]
-			detail.ExplainCandidatesTruncated = true
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
-	}
-
-	// Reserve space for selectedTarget and any explicitly paged cleanup/removal rows
-	// before packing target page rows so they are never squeezed out.
-	selReserve := 0
-	if selectedTarget != nil {
-		full := selectedTargetFieldOverhead + jsonLen(*selectedTarget)
-		if used+minFirstRow+minCleanupRow+minRemovalRow+full <= budget {
-			selReserve = full
-		} else {
-			selReserve = minSelRow
-		}
-	}
-	tailReserve := selReserve + minCleanupRow + minRemovalRow
-
-	packedTargets := make([]TargetDetail, 0, len(regular))
-	for _, t := range regular {
-		delta := jsonLen(t)
-		if len(packedTargets) > 0 {
-			delta++
-		}
-		if used+delta+tailReserve > budget {
-			if len(packedTargets) == 0 {
-				bounded := boundTargetDetail(t, max(0, budget-used-tailReserve))
-				if (bounded.Plan != nil && bounded.Plan.Truncated) || (bounded.Applied != nil && bounded.Applied.Truncated) {
-					detail.EvidenceTruncated = true
-				}
-				packedTargets = append(packedTargets, bounded)
-				used += jsonLen(bounded)
-			}
-			break
-		}
-		packedTargets = append(packedTargets, t)
-		used += delta
-	}
-	detail.Targets.Items = packedTargets
-	if next := start + len(packedTargets); next < targetsTotal && len(packedTargets) > 0 {
-		detail.Targets.HasMore = true
-		detail.Targets.NextCursor = nextCursorFn(targetDetailSeekKey(packedTargets[len(packedTargets)-1]))
-	}
-
-	if selectedTarget != nil {
-		st := boundSelectedTarget(*selectedTarget, max(0, budget-used-minCleanupRow-minRemovalRow-selectedTargetFieldOverhead))
 		detail.SelectedTarget = &st
-		used += selectedTargetFieldOverhead + jsonLen(st)
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
 	}
 
-	packedCleanup := make([]CleanupRecord, 0, len(cleanupWindow))
-	for _, c := range cleanupWindow {
-		delta := jsonLen(c)
-		if len(packedCleanup) > 0 {
-			delta++
-		}
-		if used+delta+minRemovalRow > budget {
-			if len(packedCleanup) == 0 {
-				bounded := boundCleanupRecord(c, max(0, budget-used-minRemovalRow))
-				if used+jsonLen(bounded)+minRemovalRow <= budget {
-					packedCleanup = append(packedCleanup, bounded)
-					used += jsonLen(bounded)
-				}
-			}
-			detail.CleanupTruncated = true
-			break
-		}
-		packedCleanup = append(packedCleanup, c)
-		used += delta
-	}
-	if explicitCleanupPage && len(cleanupWindow) > 0 && len(packedCleanup) == 0 {
-		return ErrDetailTooLarge
-	}
-	detail.Cleanup = packedCleanup
-	if nextCleanup := cleanupStart + len(packedCleanup); nextCleanup < cleanupTotal && len(packedCleanup) > 0 {
-		detail.CleanupTruncated = true
-		detail.CleanupCursor = cleanupCursorFn(cleanupSeekKey(packedCleanup[len(packedCleanup)-1]))
-	}
-
-	if len(removalWindow) > 0 {
-		packedRemovals := make([]TargetDetail, 0, len(removalWindow))
-		for _, rp := range removalWindow {
-			delta := jsonLen(rp)
-			if len(packedRemovals) > 0 {
-				delta++
-			}
-			if used+delta > budget {
-				if len(packedRemovals) == 0 {
-					bounded := boundTargetDetail(rp, max(0, budget-used))
-					if used+jsonLen(bounded) <= budget {
-						packedRemovals = append(packedRemovals, bounded)
-						used += jsonLen(bounded)
-					}
-				}
-				detail.RemovalPreviewsTruncated = true
-				break
-			}
-			packedRemovals = append(packedRemovals, rp)
-			used += delta
-		}
-		if explicitRemovalPage && len(packedRemovals) == 0 {
-			return ErrDetailTooLarge
-		}
-		detail.RemovalPreviews = packedRemovals
-		if nextRemoval := removalStart + len(packedRemovals); nextRemoval < removalTotal && len(packedRemovals) > 0 {
-			detail.RemovalPreviewsTruncated = true
-			detail.RemovalPreviewsCursor = removalCursorFn(targetDetailSeekKey(packedRemovals[len(packedRemovals)-1]))
-		}
-	}
-	return nil
+	return ErrDetailTooLarge
 }
 
-func probeEnvelopeSize(detail ProfileDetail, start, targetsTotal, cleanupTotal, removalTotal int, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor string) int {
-	detail.Targets.Items = []TargetDetail{}
-	detail.Cleanup = []CleanupRecord{}
-	detail.RemovalPreviews = nil
-	detail.SelectedTarget = nil
-	if start+1 < targetsTotal {
-		detail.Targets.HasMore = true
-		detail.Targets.NextCursor = sampleNextCursor
-	}
-	if cleanupTotal > 0 {
-		detail.CleanupTruncated = true
-		detail.CleanupCursor = sampleCleanupCursor
-	}
-	if removalTotal > 0 {
-		detail.RemovalPreviewsTruncated = true
-		detail.RemovalPreviewsCursor = sampleRemovalCursor
-	}
-	size := jsonLen(detail)
-	if removalTotal > 0 {
-		size += len(`,"removalPreviews":[]`)
-	}
-	return size
-}
-
-func jsonLen(v any) int {
-	b, _ := json.Marshal(v)
-	return len(b)
-}
-
-func boundTargetDetail(t TargetDetail, maxBytes int) TargetDetail {
-	if jsonLen(t) <= maxBytes {
-		return t
-	}
+func compactTargetDetail(t TargetDetail) (TargetDetail, bool) {
 	out := t
 	out.Truncated = true
-	if out.Features == nil {
-		out.Features = []FeatureDetail{}
-	}
-
+	evTrim := false
 	if out.Plan != nil {
 		p := *out.Plan
 		if len(p.Entries) > 0 {
-			compact := make([]PlanEntry, len(p.Entries))
-			for i, e := range p.Entries {
-				if e.Diff != "" {
-					e.Diff = ""
-					e.DiffTruncated = true
-					p.Truncated = true
-				}
-				compact[i] = e
-			}
-			p.Entries = compact
-			out.Plan = &p
-			if jsonLen(out) <= maxBytes {
-				return out
-			}
+			p.Entries = nil
+			p.Truncated = true
+			evTrim = true
 		}
-		p.Entries = nil
-		p.Truncated = true
 		out.Plan = &p
-		if jsonLen(out) <= maxBytes {
-			return out
-		}
 	}
 	if out.Applied != nil {
 		a := *out.Applied
@@ -1269,53 +1077,22 @@ func boundTargetDetail(t TargetDetail, maxBytes int) TargetDetail {
 			a.Resources = nil
 			a.Charts = nil
 			a.Truncated = true
-			out.Applied = &a
-			if jsonLen(out) <= maxBytes {
-				return out
-			}
+			evTrim = true
 		}
+		out.Applied = &a
 	}
-
 	out.HelmReleases = nil
-	if len(out.Features) > 0 {
-		compact := make([]FeatureDetail, len(out.Features))
-		for i, f := range out.Features {
-			f.FailureMessage, f.FailureReason, f.Drift = "", "", nil
-			compact[i] = f
-		}
-		out.Features = compact
-	}
-	if jsonLen(out) <= maxBytes {
-		return out
-	}
-
 	out.Features = []FeatureDetail{}
-	if jsonLen(out) <= maxBytes {
-		return out
-	}
-
 	out.ProfileFailure, out.SummaryFailure, out.Dependencies = "", "", ""
 	out.DependencyBlockers, out.HelmTargets = nil, nil
 	out.SummarySuspension, out.ClusterPausedReason = "", ""
-	out.Reason = truncateDiagnostic(firstReasonLine(out.Reason), 256)
-	if jsonLen(out) <= maxBytes {
-		return out
-	}
-
 	out.Reason, out.ModeNote, out.LastApplied, out.HubMatch = "", "", "", nil
-	return out
+	return out, evTrim
 }
 
-func boundCleanupRecord(c CleanupRecord, maxBytes int) CleanupRecord {
-	if jsonLen(c) <= maxBytes {
-		return c
-	}
-	c.Reason = truncateDiagnostic(firstReasonLine(c.Reason), 256)
-	if jsonLen(c) <= maxBytes {
-		return c
-	}
-	c.Reason, c.HubMatch = "", nil
-	return c
+func jsonLen(v any) int {
+	b, _ := json.Marshal(v)
+	return len(b)
 }
 
 func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) ([]T, int) {

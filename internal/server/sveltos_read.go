@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -192,6 +193,36 @@ func sveltosCacheUnchanged(conn *k8s.Connection, started *k8s.ResourceCache, sta
 	return true
 }
 
+func sveltosSessionGen(ctx context.Context, conn *k8s.Connection) string {
+	if adm, ok := k8s.AdmissionFrom(ctx); ok && adm.Connection() == conn && adm.ID() != "" {
+		return adm.ID()
+	}
+	if adm, ok := k8s.ServingAdmission(); ok && adm.Connection() == conn && adm.ID() != "" {
+		return adm.ID()
+	}
+	if conn != nil && conn.ClientGeneration() > 0 {
+		return strconv.FormatUint(conn.ClientGeneration(), 10)
+	}
+	return ""
+}
+
+func sveltosAdmissionUnchanged(ctx context.Context, conn *k8s.Connection, startedGen string) bool {
+	if startedGen == "" {
+		return true
+	}
+	if adm, ok := k8s.AdmissionFrom(ctx); ok && adm.Connection() == conn && adm.Done() != nil {
+		select {
+		case <-adm.Done():
+			return false
+		default:
+		}
+	}
+	if adm, ok := k8s.ServingAdmission(); ok && adm.ID() != "" {
+		return adm.Connection() == conn && adm.ID() == startedGen
+	}
+	return true
+}
+
 func sveltosNamespaceReadFailure(dynamicCache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string, clusterScoped bool) *resourceReadFailure {
 	var target []string
 	if !clusterScoped && namespace != "" {
@@ -286,21 +317,6 @@ func readSveltosKindWithAuth(
 
 	res := collectSveltosDynamicList(ctx, conn, started, startedDynamic, spec, target, namespaces, scopeAll)
 	res.ReportAccess = reportAccess
-	if reportAccess != nil && (reportAccess.ClusterWideExactUnchecked || len(reportAccess.StructureOnly) > 0) {
-		if len(res.Items) > 0 || (res.Coverage != nil && res.Coverage.Status == resourceapi.CoverageComplete) {
-			if res.Coverage == nil {
-				res.Coverage = &resourceapi.Coverage{
-					Status: resourceapi.CoveragePartial,
-					Scope:  target.scope(),
-				}
-			}
-			res.Coverage.Status = resourceapi.CoveragePartial
-			res.Coverage.Gaps = append(res.Coverage.Gaps, resourceapi.Gap{
-				Code:       readreason.UserPermissionCheckFailed,
-				Namespaces: resourceapi.UnknownNames(),
-			})
-		}
-	}
 	return res
 }
 

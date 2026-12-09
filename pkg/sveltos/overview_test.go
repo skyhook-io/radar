@@ -1750,25 +1750,47 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 		t.Fatalf("wire size with destinations = %d, exceeds budget %d", len(destWire), tightBudget)
 	}
 
-	// Base registration IDs, totals, truncation, and profile rows must remain identical.
-	if len(baseOv.Registrations) != 8 || len(destOv.Registrations) != len(baseOv.Registrations) {
-		t.Fatalf("registrations displaced by destinations: base=%d dest=%d", len(baseOv.Registrations), len(destOv.Registrations))
+	// Destination proof is protected: when destinations push page 1 past the
+	// tight byte budget, the coarse size guard pages registrations (keeping
+	// Destination intact on every returned row) and advances NextCursor so
+	// draining all pages yields every registration and its destination proof.
+	if len(baseOv.Registrations) != 8 {
+		t.Fatalf("base registrations = %d, want 8", len(baseOv.Registrations))
 	}
-	for i := range baseOv.Registrations {
-		if baseOv.Registrations[i].Ref != destOv.Registrations[i].Ref {
-			t.Fatalf("registration[%d] ref changed: base=%+v dest=%+v", i, baseOv.Registrations[i].Ref, destOv.Registrations[i].Ref)
+	if len(destOv.Registrations) == 0 || len(destOv.Registrations) >= 8 {
+		t.Fatalf("expected destination-heavy page 1 to shrink registrations, got %d", len(destOv.Registrations))
+	}
+	if !destOv.Partial || !destOv.Truncated || !destOv.RegistrationsTruncated {
+		t.Fatalf("expected partial/truncated flags on destination-bounded overview: partial=%v trunc=%v regTrunc=%v",
+			destOv.Partial, destOv.Truncated, destOv.RegistrationsTruncated)
+	}
+	if destOv.RegistrationsPage == nil || !destOv.RegistrationsPage.HasMore || destOv.RegistrationsPage.NextCursor == "" {
+		t.Fatalf("expected advancing registrations cursor: %+v", destOv.RegistrationsPage)
+	}
+	seenRegs := map[TargetKey]bool{}
+	seenDests := 0
+	for page := destOv; ; {
+		for _, r := range page.Registrations {
+			seenRegs[r.Ref.Key()] = true
+			if r.Ref.Kind == "SveltosCluster" {
+				if r.Destination == nil {
+					t.Fatalf("registration %s lost destination proof under byte budget", r.Ref.Name)
+				}
+				seenDests++
+			}
 		}
-		bDel, _ := json.Marshal(baseOv.Registrations[i].Delivery)
-		dDel, _ := json.Marshal(destOv.Registrations[i].Delivery)
-		if string(bDel) != string(dDel) {
-			t.Fatalf("registration[%d] delivery changed: base=%s dest=%s", i, bDel, dDel)
+		if page.RegistrationsPage == nil || !page.RegistrationsPage.HasMore {
+			break
+		}
+		nextIn := destInput
+		nextIn.RegistrationsCursor = page.RegistrationsPage.NextCursor
+		var err error
+		page, err = BuildOverview(nextIn)
+		if err != nil {
+			t.Fatalf("next destinations page: %v", err)
 		}
 	}
-	if baseOv.Truncated != destOv.Truncated {
-		t.Fatalf("base truncated=%v changed to %v with destinations", baseOv.Truncated, destOv.Truncated)
-	}
-	destCov := destOv.Coverage["destinations"]
-	if destCov == nil || destCov.Status != resourceapi.CoveragePartial || len(destCov.Gaps) == 0 || destCov.Gaps[0].Code != readreason.ListTooLarge {
-		t.Fatalf("expected partial list_too_large destinations coverage when destinations omitted for wire headroom, got %+v", destCov)
+	if len(seenRegs) != 8 || seenDests != 6 {
+		t.Fatalf("drained registrations=%d dests=%d, want 8 and 6", len(seenRegs), seenDests)
 	}
 }

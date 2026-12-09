@@ -1137,14 +1137,6 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 			t.Fatalf("empty initialized status plan = %+v, want pending", emptyPlan)
 		}
 
-		// Structure reasons stay separate: access_check_incomplete vs owner_unresolved.
-		tier3Plan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{
-			Detail:          PlanDetailStructure,
-			StructureReason: PlanStructureAccessCheckIncomplete,
-		})
-		if tier3Plan.StructureReason != PlanStructureAccessCheckIncomplete || slices.Contains(tier3Plan.WithheldReasons, WithheldOwnerUnresolved) {
-			t.Fatalf("tier3 structure plan = %+v, want structureReason=access_check_incomplete without owner_unresolved", tier3Plan)
-		}
 		unresolvedPlan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{
 			Detail:          PlanDetailStructure,
 			StructureReason: PlanStructureOwnerUnresolved,
@@ -1578,26 +1570,6 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 	if first.CleanupTotal != 3 || first.RemovalPreviewsTotal != 3 {
 		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.CleanupTotal, first.RemovalPreviewsTotal)
 	}
-	// Drain cleanup from first page.
-	gotCleanup := len(first.Cleanup)
-	cur := first.CleanupCursor
-	for steps := 0; cur != "" && steps < 10; steps++ {
-		in := baseIn
-		in.CleanupCursor = cur
-		page, err := BuildProfileDetail(in)
-		if err != nil {
-			t.Fatalf("cleanup page %d: %v", steps+1, err)
-		}
-		if len(page.Cleanup) == 0 {
-			t.Fatalf("cleanup page %d returned 0 rows with cursor", steps+1)
-		}
-		gotCleanup += len(page.Cleanup)
-		cur = page.CleanupCursor
-	}
-	if gotCleanup != 3 {
-		t.Fatalf("drained cleanup = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotCleanup, len(first.Cleanup), first.CleanupTruncated, first.CleanupCursor)
-	}
-
 	// Drain removal previews from first page.
 	gotRemovals := len(first.RemovalPreviews)
 	rCur := first.RemovalPreviewsCursor

@@ -14,19 +14,16 @@ import (
 type ReportAccessTier int
 
 const (
-	// ReportAccessDenied (Tier 4): caller has neither clusterreports nor clustersummaries access.
+	// ReportAccessDenied: caller has neither clusterreports nor clustersummaries access.
 	ReportAccessDenied ReportAccessTier = iota
-	// ReportAccessStructure (Tier 3): caller has clustersummaries access, but the exact
-	// clusterreports check could not complete (e.g. SAR budget exhausted); fail closed to
-	// structure-only and emit a coarse coverage gap.
-	ReportAccessStructure
-	// ReportAccessSummaryD1 (Tier 2): caller has clustersummaries access only; D1 redaction
-	// applies (plain profiles visible minus Secret/Helm-values, Secret-sourced profiles
-	// withheld, unresolved owner fails closed to structure-only).
+	// ReportAccessSummaryD1: caller has clustersummaries access without direct
+	// clusterreports access; D1 redaction applies (plain profiles visible minus
+	// Secret/Helm-values, Secret-sourced profiles withheld, unresolved owner
+	// fails closed to structure-only).
 	ReportAccessSummaryD1
-	// ReportAccessFullRedacted (Tier 1): caller has exact clusterreports access; diffs and
-	// messages are visible (with Secret-object/Helm-values withheld and secret scrubbing)
-	// even without clustersummaries access.
+	// ReportAccessFullRedacted: caller has exact clusterreports access; diffs and
+	// messages are visible (with Secret-object/Helm-values withheld and secret
+	// scrubbing) even without clustersummaries access.
 	ReportAccessFullRedacted
 )
 
@@ -37,7 +34,7 @@ type ReportAccessDecision struct {
 	Checked bool
 }
 
-// Allowed reports whether the caller may read the ClusterReport at all (Tiers 1-3).
+// Allowed reports whether the caller may read the ClusterReport at all.
 func (d ReportAccessDecision) Allowed() bool {
 	return d.Tier != ReportAccessDenied
 }
@@ -83,8 +80,8 @@ func (c ReportAccessChecker) checkScoped(ctx context.Context, group, resource, n
 	return c.Check(ctx, group, resource, namespace, verb)
 }
 
-// EvaluateClusterReportAccess evaluates the unified four-tier ClusterReport
-// read policy for a single namespace (or cluster-wide when namespace == "").
+// EvaluateClusterReportAccess evaluates the unified ClusterReport read policy
+// for a single namespace (or cluster-wide when namespace == "").
 func EvaluateClusterReportAccess(ctx context.Context, checker ReportAccessChecker, namespace, verb string) ReportAccessDecision {
 	if checker.Unauthenticated {
 		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
@@ -95,10 +92,7 @@ func EvaluateClusterReportAccess(ctx context.Context, checker ReportAccessChecke
 	}
 	sumAllowed, sumChecked := checker.checkScoped(ctx, sveltos.ConfigGroup, "clustersummaries", namespace, verb)
 	if sumAllowed {
-		if exactChecked {
-			return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}
-		}
-		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}
+		return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: exactChecked}
 	}
 	return ReportAccessDecision{
 		Tier:    ReportAccessDenied,
@@ -107,7 +101,7 @@ func EvaluateClusterReportAccess(ctx context.Context, checker ReportAccessChecke
 }
 
 // EvaluateClusterReportExistenceCached answers whether a caller can observe
-// ClusterReport existence (Tier 1, 2, or 3) using cached decisions only.
+// ClusterReport existence using cached decisions only.
 func EvaluateClusterReportExistenceCached(checker ReportAccessChecker, namespace, verb string) (ReportAccessDecision, bool) {
 	if checker.Unauthenticated {
 		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}, true
@@ -118,10 +112,7 @@ func EvaluateClusterReportExistenceCached(checker ReportAccessChecker, namespace
 	}
 	sumAllowed, sumHit := checker.cachedScoped(sveltos.ConfigGroup, "clustersummaries", namespace, verb)
 	if sumHit && sumAllowed {
-		if exactHit {
-			return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}, true
-		}
-		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}, true
+		return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: exactHit}, true
 	}
 	if exactHit && sumHit {
 		return ReportAccessDecision{Tier: ReportAccessDenied, Checked: true}, true
@@ -129,37 +120,23 @@ func EvaluateClusterReportExistenceCached(checker ReportAccessChecker, namespace
 	return ReportAccessDecision{}, false
 }
 
-// EvaluateClusterReportExistence answers whether a caller can observe
-// ClusterReport existence (Tier 1, 2, or 3), short-circuiting on either cached
-// or fresh exact/summary grants without forcing an unnecessary second SAR.
-func EvaluateClusterReportExistence(ctx context.Context, checker ReportAccessChecker, namespace, verb string) ReportAccessDecision {
-	if decision, ok := EvaluateClusterReportExistenceCached(checker, namespace, verb); ok {
-		return decision
-	}
-	return EvaluateClusterReportAccess(ctx, checker, namespace, verb)
-}
-
 // ReportNamespaceAccess holds the partitioned result of evaluating the unified
 // ClusterReport policy across a namespace set (or cluster-wide when input is nil).
 type ReportNamespaceAccess struct {
-	// Allowed lists namespaces admitted under Tier 1, 2, or 3 (nil when input
-	// namespaces was nil and cluster-wide access was granted).
+	// Allowed lists namespaces admitted under exact or D1 summary access (nil
+	// when input namespaces was nil and cluster-wide access was granted).
 	Allowed []string
 	// ClusterWideFull is true when cluster-wide exact clusterreports access succeeded.
 	ClusterWideFull bool
-	// ClusterWideExactUnchecked is true when cluster-wide exact clusterreports
-	// failed or hit budget exhaustion on a cluster-wide summary-authorized caller.
-	ClusterWideExactUnchecked bool
-	FullRedacted              []string
-	SummaryD1                 []string
-	StructureOnly             []string
-	Denied                    []string
-	Unchecked                 []string
+	FullRedacted    []string
+	SummaryD1       []string
+	Denied          []string
+	Unchecked       []string
 }
 
-// EvaluateClusterReportAccessNamespaces evaluates the unified four-tier
-// ClusterReport policy cluster-first across namespaces (nil means unenumerated
-// cluster-wide scope), sharing checker.Budget across all fresh SARs.
+// EvaluateClusterReportAccessNamespaces evaluates the unified ClusterReport
+// policy cluster-first across namespaces (nil means unenumerated cluster-wide
+// scope), sharing checker.Budget across all fresh SARs.
 func EvaluateClusterReportAccessNamespaces(
 	ctx context.Context,
 	checker ReportAccessChecker,
@@ -199,7 +176,7 @@ func EvaluateClusterReportAccessNamespaces(
 	}
 
 	// Cluster-wide exact clusterreports check first: a single grant admits every
-	// namespace at Tier 1 without any per-namespace SARs.
+	// namespace with full redacted access without any per-namespace SARs.
 	exactAll, exactAllUnchecked := readscope.BudgetedNamespaceAccess(
 		ctx, []string{""}, budget, cachedFor("clusterreports"), checkFor("clusterreports"),
 	)
@@ -220,8 +197,7 @@ func EvaluateClusterReportAccessNamespaces(
 		)
 		if len(sumAll) > 0 {
 			return ReportNamespaceAccess{
-				Allowed:                   nil,
-				ClusterWideExactUnchecked: len(exactAllUnchecked) > 0,
+				Allowed: nil,
 			}
 		}
 		if len(exactAllUnchecked) > 0 || len(sumAllUnchecked) > 0 {
@@ -285,12 +261,9 @@ func EvaluateClusterReportAccessNamespaces(
 		case exactAllowedSet[ns]:
 			out.Allowed = append(out.Allowed, ns)
 			out.FullRedacted = append(out.FullRedacted, ns)
-		case sumAllowedSet[ns] && !exactUncheckedSet[ns]:
+		case sumAllowedSet[ns]:
 			out.Allowed = append(out.Allowed, ns)
 			out.SummaryD1 = append(out.SummaryD1, ns)
-		case sumAllowedSet[ns] && exactUncheckedSet[ns]:
-			out.Allowed = append(out.Allowed, ns)
-			out.StructureOnly = append(out.StructureOnly, ns)
 		case sumDeniedSet[ns] && !exactUncheckedSet[ns]:
 			out.Denied = append(out.Denied, ns)
 		default:
@@ -300,7 +273,6 @@ func EvaluateClusterReportAccessNamespaces(
 	slices.Sort(out.Allowed)
 	slices.Sort(out.FullRedacted)
 	slices.Sort(out.SummaryD1)
-	slices.Sort(out.StructureOnly)
 	slices.Sort(out.Denied)
 	slices.Sort(out.Unchecked)
 	return out
