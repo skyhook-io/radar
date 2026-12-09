@@ -31,6 +31,7 @@ import {
   dedupeResourceRefs,
   gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
+  isSveltosDetailRouteTarget,
   gitOpsOwnerFromRelationships,
   resolveSveltosDetailPath,
   sveltosTargetParam,
@@ -1113,7 +1114,7 @@ export function WorkloadView({
     (ref: GitOpsOwnerRef) => {
       if (resolveGitOpsDetailRoute) {
         const target = gitOpsDetailTargetForOwner(ref)
-        if (target) {
+        if (target && isSveltosDetailRouteTarget(target)) {
           const url = resolveGitOpsDetailRoute(target)
           if (onHostNavigate) onHostNavigate(url)
           else window.location.assign(url)

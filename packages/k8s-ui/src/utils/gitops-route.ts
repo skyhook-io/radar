@@ -149,6 +149,38 @@ function isSveltosProfileRef<T extends { group?: string; kind?: string; name?: s
   )
 }
 
+export function isSveltosDetailRouteTarget(
+  target: Pick<SveltosDetailRouteTarget, 'kind' | 'group'> | null | undefined,
+): boolean {
+  if (!target?.kind) return false
+  const kindLower = target.kind.toLowerCase()
+  if (target.group === SVELTOS_CONFIG_GROUP) {
+    return (
+      kindLower === 'clusterprofile' ||
+      kindLower === 'clusterprofiles' ||
+      kindLower === 'profile' ||
+      kindLower === 'profiles'
+    )
+  }
+  if (target.group === SVELTOS_CLUSTER_GROUP) {
+    return kindLower === 'sveltoscluster' || kindLower === 'sveltosclusters'
+  }
+  if (target.group === SVELTOS_CAPI_GROUP) {
+    return kindLower === 'cluster' || kindLower === 'clusters'
+  }
+  if (!target.group) {
+    return (
+      kindLower === 'clusterprofile' ||
+      kindLower === 'clusterprofiles' ||
+      kindLower === 'profile' ||
+      kindLower === 'profiles' ||
+      kindLower === 'sveltoscluster' ||
+      kindLower === 'sveltosclusters'
+    )
+  }
+  return false
+}
+
 export function gitOpsDetailTargetForOwner(owner: GitOpsOwnerRef): SveltosDetailRouteTarget | null {
   if (owner.tool === 'argocd' && !owner.namespace) {
     return null

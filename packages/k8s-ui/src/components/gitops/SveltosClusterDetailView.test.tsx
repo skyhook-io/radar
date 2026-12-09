@@ -258,4 +258,70 @@ describe('SveltosClusterDetailView', () => {
       host.remove()
     }
   })
+
+  it('labels cluster profile state chips as counting shown rows when truncated, and uses lower-bound counts when partial and untruncated', async () => {
+    const truncatedDetail = makeClusterDetail({
+      registration: {
+        ...makeClusterDetail().registration,
+        profileCount: 5,
+        profilesPartial: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '≥1 failed · ≥1 delivered',
+          certainty: 'lowerBound',
+          coverageStatus: 'partial',
+          counts: { total: 5, failed: 3, delivered: 2 },
+        },
+      },
+      profilesTotal: 5,
+      profilesTruncated: true,
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(<SveltosClusterDetailView target={targetRef} detail={truncatedDetail} adapter={makeAdapter()} />)
+      })
+
+      expect(host.textContent).toContain('Shown rows:')
+      const shownGroup = host.querySelector('[role="group"][aria-label="Filter shown targeting profiles by delivery state"]')
+      expect(shownGroup).not.toBeNull()
+      expect(shownGroup?.textContent).toContain('1 failed')
+      expect(shownGroup?.textContent).toContain('1 delivered')
+      expect(host.textContent).toContain('Showing 2 of ≥5 targeting profiles because the response size limit was reached.')
+
+      // Non-truncated but partial coverage: chips reflect lower-bound certainty without "Shown rows:" truncation label.
+      const partialUntruncated = makeClusterDetail({
+        registration: {
+          ...makeClusterDetail().registration,
+          profileCount: 2,
+          profilesPartial: true,
+        },
+        profilesTotal: 2,
+        profilesTruncated: false,
+      })
+      await act(async () => {
+        root.render(<SveltosClusterDetailView target={targetRef} detail={partialUntruncated} adapter={makeAdapter()} />)
+      })
+      expect(host.textContent).not.toContain('Shown rows:')
+      const fullGroup = host.querySelector('[role="group"][aria-label="Filter targeting profiles by delivery state"]')
+      expect(fullGroup).not.toBeNull()
+      expect(fullGroup?.textContent).toContain('≥1 failed')
+      expect(fullGroup?.textContent).toContain('≥1 delivered')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
 })

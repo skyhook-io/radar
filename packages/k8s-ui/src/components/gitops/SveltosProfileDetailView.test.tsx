@@ -313,4 +313,72 @@ describe('SveltosProfileDetailView', () => {
       host.remove()
     }
   })
+
+  it('preserves lower-bound certainty on matching total, tab count, and failure chip even when every visible target failed, and reuses rollup header badge', async () => {
+    const lowerBoundDetail = makeProfileDetail({
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Delivery failed',
+        badgeSeverity: 'error',
+        breakdown: '≥1 failed (partial coverage)',
+        certainty: 'lowerBound',
+        coverageStatus: 'partial',
+        counts: { total: 1, failed: 1 },
+      },
+      stateCounts: { total: 1, failed: 1, attention: 1 },
+      targets: {
+        items: [makeProfileDetail().targets.items[0]],
+        total: 1,
+        limit: 50,
+        hasMore: false,
+        pageReset: false,
+      },
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          <SveltosProfileDetailView
+            kind="clusterprofiles"
+            namespace=""
+            name="podinfo"
+            detail={lowerBoundDetail}
+            targets={lowerBoundDetail.targets.items}
+            limit={50}
+            query=""
+            onQueryChange={() => {}}
+            onStateFilterChange={() => {}}
+            adapter={makeAdapter()}
+          />,
+        )
+      })
+
+      // Header badge reuses Go rollup badgeLabel directly.
+      const headerBadges = [...host.querySelectorAll('header .badge-sm')].map(el => el.textContent)
+      expect(headerBadges).toContain('Delivery failed')
+
+      // Tab count carries lower-bound prefix.
+      const clustersTab = [...host.querySelectorAll('button[role="tab"]')].find(b => b.textContent?.includes('Clusters'))!
+      expect(clustersTab.textContent).toContain('≥1')
+
+      // Matching total, attention total, and failure chip ALL preserve ≥ even though count === total === 1.
+      expect(host.textContent).toContain('≥1 matching cluster · partial coverage')
+      expect(host.textContent).toContain('≥1 cluster')
+      expect(host.textContent).toContain('≥1 failed')
+      expect(host.textContent).not.toMatch(/(?:^|[^≥])1 matching cluster/)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
 })

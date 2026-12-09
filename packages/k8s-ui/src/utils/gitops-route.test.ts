@@ -5,6 +5,7 @@ import {
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
   gitOpsRouteForResource,
+  isSveltosDetailRouteTarget,
   sveltosDrawerTargetForResource,
   sveltosIssueGitOpsPath,
   sveltosIssueGitOpsTarget,
@@ -220,6 +221,21 @@ describe('sveltosIssueGitOpsPath', () => {
       namespace: '',
       name: 'guestbook',
     })).toBeNull()
+  })
+
+  it('scopes isSveltosDetailRouteTarget to Sveltos targets only and excludes Argo CD, Flux, and group-less Cluster', () => {
+    expect(isSveltosDetailRouteTarget({ kind: 'ClusterProfile', group: 'config.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'profiles', group: 'config.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'SveltosCluster', group: 'lib.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster', group: 'cluster.x-k8s.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'ClusterProfile' })).toBe(true)
+
+    expect(isSveltosDetailRouteTarget({ kind: 'Application', group: 'argoproj.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'applications', group: 'argoproj.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Kustomization', group: 'kustomize.toolkit.fluxcd.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster', group: 'postgresql.cnpg.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster' })).toBe(false)
   })
 
   it('pins ?target= when clicking an affected profile inside a SveltosCluster issue, and opens cluster detail for the cluster itself', () => {

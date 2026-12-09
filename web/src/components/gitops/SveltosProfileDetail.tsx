@@ -5,13 +5,11 @@ import {
   SveltosProfileDetailView,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
-  sveltosClusterKey,
   sveltosTargetParam,
   type RadarUpgradeRequirement,
   type SelectedResource,
   type SveltosClusterRef,
   type SveltosHostAdapter,
-  type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
@@ -72,9 +70,7 @@ export function SveltosProfileDetail({
     q: query,
     state: stateFilter,
   })
-  const pages = detailQuery.data?.pages
-  const firstPage = pages?.[0]
-  const detail = pages?.[pages.length - 1]
+  const detail = detailQuery.detail
 
   const {
     permissions: actionPermissions,
@@ -97,21 +93,6 @@ export function SveltosProfileDetail({
         .flatMap(permission => permission.denied ?? []),
     [actionPermissions],
   )
-
-  const allTargets = useMemo(() => {
-    if (!pages?.length) return []
-    const seen = new Set<string>()
-    const merged: SveltosTargetDetail[] = []
-    for (const page of pages) {
-      for (const target of page.targets.items) {
-        const key = sveltosClusterKey(target.ref)
-        if (seen.has(key)) continue
-        seen.add(key)
-        merged.push(target)
-      }
-    }
-    return merged
-  }, [pages])
 
   const backHref = withCrossViewParams('/gitops', searchParams.toString())
 
@@ -261,19 +242,26 @@ export function SveltosProfileDetail({
       name={name}
       namespaces={namespaces}
       detail={detail}
-      targets={allTargets}
-      cleanup={detailQuery.cleanupItems ?? detail?.cleanup}
+      targets={detailQuery.targets}
+      targetsTotal={detailQuery.targetsTotal}
+      cleanup={detailQuery.cleanupItems}
+      cleanupTotal={detailQuery.cleanupTotal}
+      cleanupTruncated={detailQuery.cleanupTruncated}
       cleanupHasMore={detailQuery.cleanupHasMore}
       cleanupPageReset={detailQuery.cleanupPageReset}
+      cleanupPageResetPaused={detailQuery.cleanupPageResetPaused}
       onLoadMoreCleanup={detailQuery.loadMoreCleanup}
       loadingMoreCleanup={detailQuery.loadingMoreCleanup}
-      removalPreviews={detailQuery.removalPreviewItems ?? detail?.removalPreviews}
+      removalPreviews={detailQuery.removalPreviewItems}
+      removalPreviewsTotal={detailQuery.removalPreviewsTotal}
+      removalPreviewsTruncated={detailQuery.removalPreviewsTruncated}
       removalPreviewsHasMore={detailQuery.removalPreviewsHasMore}
       removalPreviewsPageReset={detailQuery.removalPreviewsPageReset}
+      removalPreviewsPageResetPaused={detailQuery.removalPreviewsPageResetPaused}
       onLoadMoreRemovalPreviews={detailQuery.loadMoreRemovalPreviews}
       loadingMoreRemovalPreviews={detailQuery.loadingMoreRemovalPreviews}
       selectedTarget={selectedTarget}
-      selectedTargetEnvelope={detail?.selectedTarget ?? firstPage?.selectedTarget}
+      selectedTargetEnvelope={detail?.selectedTarget}
       onSelectTarget={(ref: SveltosClusterRef) => {
         const next = new URLSearchParams(searchParams)
         next.set('target', sveltosTargetParam(ref))

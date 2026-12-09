@@ -96,10 +96,12 @@ export interface NavCustomization {
    */
   fleetTakeoverHref?: (target: FleetTakeoverTarget, search?: string) => string | undefined;
   /**
-   * Resolves a structured GitOps detail target (e.g. a Sveltos profile or
-   * cluster opened from an embedded resource drawer) to a host-owned URL
+   * Resolves a structured Sveltos GitOps detail target (`ClusterProfile`,
+   * `Profile`, `SveltosCluster`, or Cluster API `Cluster`) to a host-owned URL
    * (such as Hub's controller-scoped `/gitops/detail/<clusterId>/...`).
    * Handed to `onHostNavigate` when provided, or `window.location.assign`.
+   * Applies to Sveltos targets only; Argo CD and Flux links keep Radar's
+   * built-in routes and navigation context (`namespaces`, `ai-run`).
    */
   resolveGitOpsDetailRoute?: (target: GitOpsDetailRouteTarget) => string;
   /**

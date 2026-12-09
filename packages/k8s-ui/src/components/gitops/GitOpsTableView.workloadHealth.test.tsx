@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { FilterLocationProvider } from '../../filter-state'
 import {
@@ -169,7 +168,7 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
     }
   })
 
-  it('renders an Argo CD and Flux board with no multi-target, workload health or Tool facet chrome', () => {
+  it('renders an Argo CD and Flux board with no multi-target, workload health or Tool facet chrome, preserving sort, row click, and actions', async () => {
     const argoHealthy = normalizeArgoApplication({
       metadata: {
         namespace: 'argocd',
@@ -223,24 +222,105 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       'kustomize.toolkit.fluxcd.io/Kustomization': 1,
       'helm.toolkit.fluxcd.io/HelmRelease': 1,
     }
+    const onRowClick = vi.fn()
+    const onAction = vi.fn()
 
-    const html1 = renderToStaticMarkup(<GitOpsTableView rows={rows} counts={counts} onRowClick={() => {}} />)
-    const html2 = renderToStaticMarkup(<GitOpsTableView rows={rows} counts={counts} onRowClick={() => {}} />)
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
 
-    expect(html1).toBe(html2)
-    expect(html1).not.toMatch(/>Tool</)
-    expect(html1).toContain('payments')
-    expect(html1).toContain('infra')
-    expect(html1).toContain('ingress')
-    expect(html1).toContain('ArgoCD Application')
-    expect(html1).toContain('FluxCD Kustomization')
-    expect(html1).toContain('FluxCD HelmRelease')
-    expect(html1).not.toContain('Delivery failed')
-    expect(html1).not.toContain('Dry run')
-    expect(html1).not.toContain('No targets')
-    expect(html1).not.toContain('Sveltos')
-    expect(html1).not.toContain('Reports delivery, not workload health')
-    expect(html1).not.toContain('Last observed')
-    expect(html1).not.toContain('Spoke Radar agent offline')
+    function Harness() {
+      const [params, setParams] = useState(() => new URLSearchParams())
+      const update = useCallback(
+        (updater: (prev: URLSearchParams) => URLSearchParams) => {
+          setParams(prev => updater(new URLSearchParams(prev)))
+        },
+        [],
+      )
+      return (
+        <FilterLocationProvider value={{ searchParams: params, update }}>
+          <GitOpsTableView rows={rows} counts={counts} onRowClick={onRowClick} onRowAction={onAction} />
+        </FilterLocationProvider>
+      )
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Harness />)
+      })
+
+      expect(host.innerHTML).not.toMatch(/>Tool</)
+      expect(host.textContent).toContain('ArgoCD Application')
+      expect(host.textContent).toContain('FluxCD Kustomization')
+      expect(host.textContent).toContain('FluxCD HelmRelease')
+      expect(host.textContent).not.toContain('Delivery failed')
+      expect(host.textContent).not.toContain('Dry run')
+      expect(host.textContent).not.toContain('No targets')
+      expect(host.textContent).not.toContain('Sveltos')
+      expect(host.textContent).not.toContain('Reports delivery, not workload health')
+      expect(host.textContent).not.toContain('Last observed')
+      expect(host.textContent).not.toContain('Spoke Radar agent offline')
+
+      // Default sort puts degraded Flux Kustomization ahead of healthy rows.
+      const rowNames = () => [...host.querySelectorAll('tbody tr')].map(tr => {
+        if (tr.textContent?.includes('infra')) return 'infra'
+        if (tr.textContent?.includes('ingress')) return 'ingress'
+        if (tr.textContent?.includes('payments')) return 'payments'
+        return ''
+      })
+      expect(rowNames()[0]).toBe('infra')
+
+      // Clicking Application header sorts rows by name ascending then descending.
+      const nameHeaderBtn = [...host.querySelectorAll<HTMLTableCellElement>('thead th')]
+        .find(th => th.textContent?.trim().startsWith('Application'))
+        ?.querySelector<HTMLButtonElement>('button')
+      expect(nameHeaderBtn).toBeDefined()
+      await act(async () => {
+        nameHeaderBtn!.click()
+      })
+      expect(rowNames()).toEqual(['infra', 'ingress', 'payments'])
+      await act(async () => {
+        nameHeaderBtn!.click()
+      })
+      expect(rowNames()).toEqual(['payments', 'ingress', 'infra'])
+
+      // Row click invokes onRowClick with the clicked Argo Application row.
+      const paymentsRow = [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(tr => tr.textContent?.includes('payments'))!
+      await act(async () => {
+        paymentsRow.click()
+      })
+      expect(onRowClick).toHaveBeenCalledWith(expect.objectContaining({ tool: 'argo', name: 'payments' }))
+
+      // Row action menu triggers onAction for Argo CD Sync and Flux Reconcile.
+      const paymentsActionsBtn = paymentsRow.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+      expect(paymentsActionsBtn).not.toBeNull()
+      await act(async () => {
+        paymentsActionsBtn.click()
+      })
+      const syncItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent?.includes('Sync'))!
+      expect(syncItem).toBeDefined()
+      await act(async () => {
+        syncItem.click()
+      })
+      expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ tool: 'argo', name: 'payments' }), 'sync')
+
+      const infraRow = [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(tr => tr.textContent?.includes('infra'))!
+      const infraActionsBtn = infraRow.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+      await act(async () => {
+        infraActionsBtn.click()
+      })
+      const reconcileItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent?.includes('Reconcile'))!
+      expect(reconcileItem).toBeDefined()
+      await act(async () => {
+        reconcileItem.click()
+      })
+      expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ tool: 'flux', name: 'infra' }), 'reconcile')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
   })
 })

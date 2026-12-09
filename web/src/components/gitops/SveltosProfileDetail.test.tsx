@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { MutationCache, QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -222,33 +222,28 @@ it.each([
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', name, '', '', 50, '', ''],
-    {
-      pages: [
-        makeDetail({
-          name,
-          paused: true,
-          pauseAnnotationPresent,
-          pauseState,
-          reconciliationLabel,
-          targetsNotEvaluated: true,
-          delivery: {
-            scope: 'all',
-            bucket: 'paused',
-            urgency: 'info',
-            badgeLabel: 'Paused',
-            badgeSeverity: 'info',
-            breakdown: 'Targets not evaluated',
-            certainty: 'exact',
-            coverageStatus: 'complete',
-            counts: { total: 0 },
-          },
-          stateCounts: { total: 0 },
-          targets: { items: [], total: 0, limit: 50, hasMore: false, pageReset: false },
-          specSummary: { suspensionReason: reason },
-        }),
-      ],
-      pageParams: [undefined],
-    },
+    makeDetail({
+      name,
+      paused: true,
+      pauseAnnotationPresent,
+      pauseState,
+      reconciliationLabel,
+      targetsNotEvaluated: true,
+      delivery: {
+        scope: 'all',
+        bucket: 'paused',
+        urgency: 'info',
+        badgeLabel: 'Paused',
+        badgeSeverity: 'info',
+        breakdown: 'Targets not evaluated',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 0 },
+      },
+      stateCounts: { total: 0 },
+      targets: { items: [], total: 0, limit: 50, hasMore: false, pageReset: false },
+      specSummary: { suspensionReason: reason },
+    }),
   )
   const markup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/${name}?apiGroup=${group}`]}>
@@ -450,7 +445,7 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
     const client = createTestClient(true)
     client.setQueryData(
       ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'cov-test', '', '', 50, '', ''],
-      { pages: [makeDetail({ name: 'cov-test', ...tc.overrides })], pageParams: [undefined] },
+      makeDetail({ name: 'cov-test', ...tc.overrides }),
     )
     const markup = renderToStaticMarkup(
       <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/cov-test?apiGroup=${group}`]}>
@@ -541,7 +536,8 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
       expect(host.textContent).toContain('fleet/spoke-b')
     })
 
-    // Simulate SSE invalidation after targets crossed page boundaries.
+    // Simulate SSE invalidation after targets crossed page boundaries:
+    // the changed page-zero revision drops the old tail so stale gen1 rows never linger.
     generation = 2
     await act(async () => {
       await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
@@ -551,7 +547,16 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
       expect(host.textContent).toContain('gen2 failure')
     })
     expect(host.textContent).not.toContain('gen1 failure')
-    expect(host.textContent).toContain('fleet/spoke-a')
+    expect(host.textContent).not.toContain('fleet/spoke-a')
+
+    // Loading page 2 of gen2 fetches fleet/spoke-a after fleet/spoke-b.
+    const loadMoreGen2Btn = Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show 1 more'))!
+    expect(loadMoreGen2Btn).toBeDefined()
+    await act(async () => loadMoreGen2Btn.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-a')
+    })
     expect(host.textContent!.indexOf('fleet/spoke-b')).toBeLessThan(host.textContent!.indexOf('fleet/spoke-a'))
 
     // While a state filter is pending (showing placeholder data from the unfiltered query),
@@ -943,7 +948,7 @@ it.each([
       await act(async () => {})
       expect(detailReads).toBeGreaterThan(1)
       expect(client.getQueryState(detailQueryKey)?.fetchStatus).toBe('idle')
-      const cached = client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]
+      const cached = client.getQueryData<SveltosProfileDetail>(detailQueryKey)
       if (writeMismatch) {
         expect(cached?.resourceVersion).toBe('7')
         expect(dialog.textContent).toContain(isPausedAnn ? 'with the pause annotation still set' : 'without the pause annotation')
@@ -982,7 +987,7 @@ it.each([
       await vi.waitFor(async () => {
         await act(async () => {})
         expect(host.querySelector('header')?.textContent).not.toContain('Resume requested')
-        expect(client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]?.resourceVersion).toBe('9')
+        expect(client.getQueryData<SveltosProfileDetail>(detailQueryKey)?.resourceVersion).toBe('9')
       })
     }
   } finally {
@@ -1302,7 +1307,7 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
-      expect(client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]?.syncMode).toBe('OneTime')
+      expect(client.getQueryData<SveltosProfileDetail>(detailQueryKey)?.syncMode).toBe('OneTime')
       expect(button(host, 'Resume')?.disabled).toBe(false)
     })
     await act(async () => button(host, 'Resume')!.click())
@@ -2177,31 +2182,28 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
   const emptyClient = createTestClient(true)
   emptyClient.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'prod-only', '', '', 50, '', ''],
-    {
-      pages: [makeDetail({
-        name: 'prod-only',
-        delivery: {
-          scope: 'all',
-          bucket: 'noTargets',
-          urgency: 'ok',
-          badgeLabel: 'No targets',
-          badgeSeverity: 'neutral',
-          breakdown: 'No matching clusters',
-          certainty: 'exact',
-          coverageStatus: 'complete',
-          counts: { total: 0 },
-        },
-        stateCounts: { total: 0 },
-        targets: {
-          items: [],
-          total: 0,
-          limit: 50,
-          hasMore: false,
-          pageReset: false,
-        },
-      })],
-      pageParams: [undefined],
-    },
+    makeDetail({
+      name: 'prod-only',
+      delivery: {
+        scope: 'all',
+        bucket: 'noTargets',
+        urgency: 'ok',
+        badgeLabel: 'No targets',
+        badgeSeverity: 'neutral',
+        breakdown: 'No matching clusters',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 0 },
+      },
+      stateCounts: { total: 0 },
+      targets: {
+        items: [],
+        total: 0,
+        limit: 50,
+        hasMore: false,
+        pageReset: false,
+      },
+    }),
   )
   const emptyMarkup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/prod-only?apiGroup=${group}`]}>
@@ -2387,11 +2389,11 @@ it('honors unknown and partial delivery counts in profile tiles without printing
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'unreadable-profile', 'fleet', '', 50, '', ''],
-    { pages: [unknownDetail], pageParams: [undefined] },
+    unknownDetail,
   )
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'partial-fail-profile', 'fleet', '', 50, '', ''],
-    { pages: [partialFailDetail], pageParams: [undefined] },
+    partialFailDetail,
   )
 
   const host = document.createElement('div')
@@ -2482,7 +2484,7 @@ it('shows exact profile tile counts when every matched target was read despite e
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'scoped-complete-profile', 'fleet', '', 50, '', ''],
-    { pages: [scopedCompleteDetail], pageParams: [undefined] },
+    scopedCompleteDetail,
   )
 
   const host = document.createElement('div')
@@ -2516,28 +2518,23 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'platform-guardrails', '', '', 50, '', ''],
-    {
-      pages: [
-        makeDetail({
-          name: 'platform-guardrails',
-          syncMode: 'ContinuousWithDriftDetection',
-          delivery: {
-            scope: 'all',
-            bucket: 'delivered',
-            state: 'delivered',
-            urgency: 'ok',
-            badgeLabel: 'Delivered',
-            badgeSeverity: 'success',
-            breakdown: '2/2 delivered',
-            certainty: 'exact',
-            coverageStatus: 'complete',
-            counts: { total: 2, delivered: 2 },
-          },
-          stateCounts: { total: 2, delivered: 2 },
-        }),
-      ],
-      pageParams: [undefined],
-    },
+    makeDetail({
+      name: 'platform-guardrails',
+      syncMode: 'ContinuousWithDriftDetection',
+      delivery: {
+        scope: 'all',
+        bucket: 'delivered',
+        state: 'delivered',
+        urgency: 'ok',
+        badgeLabel: 'Delivered',
+        badgeSeverity: 'success',
+        breakdown: '2/2 delivered',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 2, delivered: 2 },
+      },
+      stateCounts: { total: 2, delivered: 2 },
+    }),
   )
   const markup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/platform-guardrails?apiGroup=${group}`]}>
@@ -2557,42 +2554,37 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
-    {
-      pages: [
-        makeDetail({
-          name: 'guardrails-next',
-          syncMode: 'DryRun',
-          delivery: {
-            scope: 'all',
-            bucket: 'dryRun',
+    makeDetail({
+      name: 'guardrails-next',
+      syncMode: 'DryRun',
+      delivery: {
+        scope: 'all',
+        bucket: 'dryRun',
+        state: 'dry-run',
+        urgency: 'info',
+        badgeLabel: 'Dry run',
+        badgeSeverity: 'neutral',
+        breakdown: 'Dry run · 1 target',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, dryRun: 1 },
+        lastApplied: '2026-12-06T11:00:00Z',
+      },
+      stateCounts: { total: 1, dryRun: 1 },
+      targets: {
+        items: [
+          {
+            ref: targetRef,
             state: 'dry-run',
-            urgency: 'info',
-            badgeLabel: 'Dry run',
-            badgeSeverity: 'neutral',
-            breakdown: 'Dry run · 1 target',
-            certainty: 'exact',
-            coverageStatus: 'complete',
-            counts: { total: 1, dryRun: 1 },
-            lastApplied: '2026-12-06T11:00:00Z',
+            features: [],
           },
-          stateCounts: { total: 1, dryRun: 1 },
-          targets: {
-            items: [
-              {
-                ref: targetRef,
-                state: 'dry-run',
-                features: [],
-              },
-            ],
-            total: 1,
-            limit: 50,
-            hasMore: false,
-            pageReset: false,
-          },
-        }),
-      ],
-      pageParams: [undefined],
-    },
+        ],
+        total: 1,
+        limit: 50,
+        hasMore: false,
+        pageReset: false,
+      },
+    }),
   )
   const markup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>
@@ -2613,36 +2605,31 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
   const conflictClient = createTestClient(true)
   conflictClient.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
-    {
-      pages: [
-        makeDetail({
-          name: 'guardrails-next',
-          syncMode: 'DryRun',
-          delivery: {
-            scope: 'all',
-            bucket: 'warning',
-            state: 'wouldConflict',
-            urgency: 'warning',
-            badgeLabel: 'Would conflict',
-            badgeSeverity: 'warning',
-            breakdown: 'Dry run · 1 would conflict',
-            certainty: 'exact',
-            coverageStatus: 'complete',
-            counts: { total: 1, wouldConflict: 1 },
-            warnings: ['would_conflict'],
-          },
-          stateCounts: { total: 1, wouldConflict: 1, attention: 1 },
-          targets: {
-            items: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
-            total: 1,
-            limit: 50,
-            hasMore: false,
-            pageReset: false,
-          },
-        }),
-      ],
-      pageParams: [undefined],
-    },
+    makeDetail({
+      name: 'guardrails-next',
+      syncMode: 'DryRun',
+      delivery: {
+        scope: 'all',
+        bucket: 'warning',
+        state: 'wouldConflict',
+        urgency: 'warning',
+        badgeLabel: 'Would conflict',
+        badgeSeverity: 'warning',
+        breakdown: 'Dry run · 1 would conflict',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, wouldConflict: 1 },
+        warnings: ['would_conflict'],
+      },
+      stateCounts: { total: 1, wouldConflict: 1, attention: 1 },
+      targets: {
+        items: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
+        total: 1,
+        limit: 50,
+        hasMore: false,
+        pageReset: false,
+      },
+    }),
   )
   const conflictMarkup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>

@@ -14,7 +14,7 @@ import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
-import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsDetailTargetForResource, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsDetailTargetForResource, gitOpsRouteForKind, gitOpsRouteForResource, isSveltosDetailRouteTarget, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
@@ -930,7 +930,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       metadata: { namespace: resource.namespace ?? '', name: resource.name },
     }
     const gitOpsTarget = gitOpsDetailTargetForResource(gitOpsResource)
-    if (gitOpsTarget && navCustomization.resolveGitOpsDetailRoute) {
+    if (gitOpsTarget && isSveltosDetailRouteTarget(gitOpsTarget) && navCustomization.resolveGitOpsDetailRoute) {
       goHost(navCustomization.resolveGitOpsDetailRoute(gitOpsTarget))
       return
     }
@@ -1618,13 +1618,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
-      if (navCustomization.resolveGitOpsDetailRoute) {
-        goHost(navCustomization.resolveGitOpsDetailRoute({
-          kind: resourceKind,
-          group: nodeGroup || undefined,
-          namespace: namespace || undefined,
-          name: node.name,
-        }))
+      const hostTarget = {
+        kind: resourceKind,
+        group: nodeGroup || undefined,
+        namespace: namespace || undefined,
+        name: node.name,
+      }
+      if (navCustomization.resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(hostTarget)) {
+        goHost(navCustomization.resolveGitOpsDetailRoute(hostTarget))
         return
       }
       navigate(gitOpsPath)
