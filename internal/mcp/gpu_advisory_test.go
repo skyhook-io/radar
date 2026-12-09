@@ -26,38 +26,8 @@ import (
 // window and counts the queries it answers.
 func gpuAdvisoryProm(t *testing.T) (*prometheus.Client, func() int) {
 	t.Helper()
-	var mu sync.Mutex
-	queries := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		q := r.Form.Get("query")
-		if r.URL.Path == "/api/v1/query" && q == "up" {
-			_, _ = w.Write([]byte(probeOKBody))
-			return
-		}
-		mu.Lock()
-		queries++
-		mu.Unlock()
-		switch {
-		case strings.HasPrefix(q, "label_replace(") && strings.Contains(q, "radar_dcgm_metric"):
-			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"radar_dcgm_metric":"DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"},"value":[1700000090,"1"]}]}}`))
-		case r.URL.Path == "/api/v1/query_range" && strings.Contains(q, "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"):
-			end := time.Now().Truncate(time.Minute)
-			var vals []string
-			for ts := end.Add(-24 * time.Hour); !ts.After(end); ts = ts.Add(time.Minute) {
-				vals = append(vals, fmt.Sprintf(`[%d,"0.01"]`, ts.Unix()))
-			}
-			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"Hostname":"n1","gpu":"0","UUID":"GPU-0","namespace":"ml","pod":"train-0","pod_uid":"uid-train"},"values":[` + strings.Join(vals, ",") + `]}]}}`))
-		default:
-			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return installTestMetrics(t, srv.URL), func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return queries
-	}
+	url, queries := quietGPUProm(t, "ml/train-0/uid-train")
+	return installTestMetrics(t, url), queries
 }
 
 func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
