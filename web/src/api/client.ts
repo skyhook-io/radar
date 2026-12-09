@@ -6710,9 +6710,9 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
 export function useNodeAllocated(
   nodeName: string | undefined,
   nodeUid?: string,
-  enabled = true,
 ) {
   const apiBase = getApiBase()
+  const capabilities = useCapabilities()
   const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
   const query = useQuery<NodeAllocatedResources>({
     queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
@@ -6723,17 +6723,33 @@ export function useNodeAllocated(
           signal,
         ),
       ),
-    enabled: enabled && Boolean(nodeName) && support === 'supported',
+    enabled: Boolean(nodeName) && support === 'supported',
     staleTime: 15_000,
     refetchInterval: (q) =>
       q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
     retry: shouldRetryRadarQuery,
   })
   const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  const capabilitiesUnavailable = !unsupported && support === 'unknown' && capabilities.isError
+  const checking = !unsupported && Boolean(nodeName) && (
+    (support === 'unknown' && capabilities.isPending) ||
+    (support === 'supported' && query.isPending)
+  )
+  const unavailable = !unsupported && (query.isError || capabilitiesUnavailable)
+  const errorMessage = !unsupported
+    ? (query.isError
+      ? query.error?.message
+      : capabilitiesUnavailable
+        ? (capabilities.error instanceof Error ? capabilities.error.message : 'Failed to check server capabilities')
+        : undefined)
+    : undefined
   return {
     ...query,
     unsupported,
     upgrade: unsupported ? upgrade : null,
+    checking,
+    unavailable,
+    errorMessage,
   }
 }
 

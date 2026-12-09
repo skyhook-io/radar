@@ -39,6 +39,7 @@ interface NodeRendererProps {
   metricsUnavailable?: boolean
   hideMetricsServer?: boolean
   allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
   allocatedUnavailable?: boolean
   allocatedError?: string
   allocatedUnsupported?: boolean
@@ -289,10 +290,26 @@ function formatLowerBoundMemory(raw: string): string {
   return `${Math.floor(bytes)} B`
 }
 
+// Preserve the 0% and 100% scheduling boundaries so rounding never hides a
+// small positive request as "0%" or conflates under-allocatable (<100%) and
+// overcommitted (>100%) totals with an exact 100% fit.
+function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
+  if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
+  if (reqVal === 0) return '0%'
+  const pct = (reqVal / allocVal) * 100
+  const rounded = Math.round(pct)
+  if (rounded === 0) return '<1%'
+  if (reqVal < allocVal && rounded >= 100) return '<100%'
+  if (reqVal > allocVal && rounded <= 100) return '>100%'
+  return `${rounded}%`
+}
+
 function NodeCapacityRequestedRow({
   allocated,
+  allocatedLoading,
   allocatedUnavailable,
   allocatedError,
+  allocatedUnsupported,
   resourceKey,
   allocValue,
   parseValue,
@@ -300,17 +317,35 @@ function NodeCapacityRequestedRow({
   formatLowerBound,
 }: {
   allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
   allocatedUnavailable?: boolean
   allocatedError?: string
+  allocatedUnsupported?: boolean
   resourceKey: 'cpu' | 'memory'
   allocValue: number
   parseValue: (value: string) => number
   formatValue: (value: string) => string
   formatLowerBound: (value: string) => string
 }) {
-  // Omit cleanly on older Radar servers (allocatedUnsupported clears allocated),
-  // while loading, or when the caller did not supply allocated data.
-  if (!allocated && !allocatedUnavailable) return null
+  // Omit cleanly on older Radar servers (allocatedUnsupported), or when the
+  // caller did not supply allocated state at all.
+  if (allocatedUnsupported || (!allocated && !allocatedUnavailable && !allocatedLoading)) return null
+
+  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+
+  if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    return (
+      <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+        <span className="text-theme-text-tertiary">Requested</span>
+        <span
+          className="font-mono font-medium text-theme-text-tertiary tabular-nums"
+          aria-label={`${resourceLabel} requested: loading`}
+        >
+          –
+        </span>
+      </div>
+    )
+  }
 
   const errorTitle = allocatedError
     ? `Pod requests unavailable: ${allocatedError}`
@@ -336,12 +371,16 @@ function NodeCapacityRequestedRow({
   const rawRequested = allocated.requests[resourceKey] ?? '0'
 
   if (allocated.certainty === 'lower_bound') {
+    const lowerFmt = formatLowerBound(rawRequested)
+    const lowerBoundTitle = coverageDetail
+      ? `${resourceLabel} requested: at least ${lowerFmt}. ${coverageDetail}`
+      : `${resourceLabel} requested: at least ${lowerFmt}.`
     return (
       <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
         <span className="text-theme-text-tertiary">Requested</span>
         <span className="inline-flex items-center gap-1 font-mono font-medium text-theme-text-primary tabular-nums">
-          <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
-          <span>{formatLowerBound(rawRequested)}</span>
+          <CertaintyGlyph certainty="lower_bound" title={lowerBoundTitle} />
+          <span>{lowerFmt}</span>
         </span>
       </div>
     )
@@ -349,15 +388,12 @@ function NodeCapacityRequestedRow({
 
   const reqFmt = formatValue(rawRequested)
   const reqVal = parseValue(rawRequested)
-  const reqPct = allocValue > 0 && Number.isFinite(reqVal) && reqVal >= 0
-    ? Math.round((reqVal / allocValue) * 100)
-    : null
-  const podCount = allocated.requestingPods?.[resourceKey]
-  const pctPart = reqPct !== null ? ` · ${reqPct}% of allocatable` : ''
+  const reqPct = formatExactRequestPercent(reqVal, allocValue)
+  const podCount = allocated.requestingPods?.[resourceKey] ?? (reqVal === 0 ? 0 : undefined)
+  const pctPart = reqPct !== null ? ` · ${reqPct} of allocatable` : ''
   const podPart = podCount !== undefined ? ` (${pluralize(podCount, 'Pod')})` : ''
   const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
 
-  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
   const exactAriaLabel = `${resourceLabel} requested: ${reqFmt} (${exactTitle})`
 
   return (
@@ -372,7 +408,7 @@ function NodeCapacityRequestedRow({
         >
           {reqFmt}
           {reqPct !== null && (
-            <span className="font-normal text-theme-text-tertiary"> ({reqPct}%)</span>
+            <span className="font-normal text-theme-text-tertiary"> ({reqPct})</span>
           )}
         </span>
       </WithTooltip>
@@ -558,6 +594,7 @@ export function NodeRenderer({
   metricsUnavailable,
   hideMetricsServer,
   allocated,
+  allocatedLoading,
   allocatedUnavailable,
   allocatedError,
   allocatedUnsupported,
@@ -606,7 +643,7 @@ export function NodeRenderer({
 
   const cpuUsedRaw = currentMetrics?.usage?.cpu
   const cpuUsedFmt = cpuUsedRaw ? formatCPUString(cpuUsedRaw) : undefined
-  const cpuAllocFmt = allocatable.cpu ? formatCPUString(allocatable.cpu) : (capacity.cpu ? formatCPUString(capacity.cpu) : '-')
+  const cpuAllocFmt = allocatable.cpu ? formatCPUString(allocatable.cpu) : '-'
   const cpuCapFmt = capacity.cpu ? formatCPUString(capacity.cpu) : '-'
   const cpuAllocNano = allocatable.cpu ? parseCPUToNanocores(allocatable.cpu) : 0
   const cpuPct = cpuUsedRaw && cpuAllocNano > 0 ? (parseCPUToNanocores(cpuUsedRaw) / cpuAllocNano) * 100 : null
@@ -709,8 +746,10 @@ export function NodeRenderer({
             </div>
             <NodeCapacityRequestedRow
               allocated={currentAllocated}
+              allocatedLoading={allocatedLoading}
               allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
               allocatedError={allocatedError}
+              allocatedUnsupported={allocatedUnsupported}
               resourceKey="cpu"
               allocValue={cpuAllocNano}
               parseValue={parseCPUToNanocores}
@@ -740,8 +779,10 @@ export function NodeRenderer({
             </div>
             <NodeCapacityRequestedRow
               allocated={currentAllocated}
+              allocatedLoading={allocatedLoading}
               allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
               allocatedError={allocatedError}
+              allocatedUnsupported={allocatedUnsupported}
               resourceKey="memory"
               allocValue={memAllocBytes}
               parseValue={parseMemoryToBytes}

@@ -78,10 +78,10 @@ non-terminal scheduled Pod requests on the Node using the same Kubernetes
 scheduler accounting as Capacity (`capacity.AccountNodeScheduledRequests`),
 ignoring the UI namespace picker so a view filter cannot make a Node look
 under-requested. Reads are backed by the Pod informer's `spec.nodeName` index
-(`k8score.PodNodeNameIndex` / `ResourceCache.ReadablePodsByNode`), keeping
-lookups O(pods-on-node) across cluster-wide, single-namespace, multi-namespace
-partitioned, and paged Pod informers while enforcing the same per-namespace
-readiness and RBAC boundaries. The response always binds `nodeUid`, includes
+(`k8score.PodNodeNameIndex` / `ResourceCache.ReadablePodsByNode`), avoiding
+full-cluster Pod scans (O(pods-on-node) per queried store) across cluster-wide,
+single-namespace, multi-namespace partitioned, and paged Pod informers while
+enforcing the same per-namespace readiness and RBAC boundaries. The response always binds `nodeUid`, includes
 `requestingPods` (per-resource count of non-terminal bound Pods requesting a
 positive quantity), and carries explicit `podCoverage` (`pkg/resourceapi`) plus
 `certainty` (`exact`, `lower_bound`, `unknown`):
@@ -100,11 +100,13 @@ advertises `nodeAllocatedResources`:
 - **CPU and Memory cards** show a `Requested` row alongside live metrics-server
   `In Use` usage (and still display `Requested` when metrics-server is
   unavailable). `exact` shows the formatted quantity and `%` of
-  `status.allocatable`; `lower_bound` renders a `≥` certainty glyph with
-  floor-rounded quantities (never rounding upward) and omits `%`; `unknown` or
-  fetch errors render `?` `Unavailable` with a coverage/error tooltip. On older
-  Radar servers without `nodeAllocatedResources`, the CPU and Memory
-  `Requested` rows are omitted cleanly rather than fabricating `0`.
+  `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
+  `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
+  (never rounding upward) and omits `%`; `unknown`, fetch errors, or failed
+  capability checks render `?` `Unavailable` with a coverage/error tooltip;
+  in-flight capability/request loads show a `–` placeholder to avoid layout
+  shift. On older Radar servers without `nodeAllocatedResources`, the CPU and
+  Memory `Requested` rows are omitted cleanly rather than fabricating `0`.
 - **Accelerators sub-group** renders accelerator rows labeled `Requested` on
   Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
   on older Radar agents under Hub.

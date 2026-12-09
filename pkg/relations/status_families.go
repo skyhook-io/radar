@@ -23,13 +23,13 @@ var (
 )
 
 // PodPlacement is the family of the Node a Pod runs on. A Pod that has
-// finished runs nowhere. A Node's Pods are found by reading every Pod the
-// caller may read: an index of Pods by Node would cost each Pod relist more
-// than the rare question costs (docs/loadtest.md).
+// finished runs nowhere. A Node's Pods are still found by reading every Pod the
+// caller may read until PodPlacement is wired to k8score.PodNodeNameIndex
+// (which Radar maintains for /api/nodes/{name}/allocated; see docs/loadtest.md).
 var PodPlacement = &Family{
 	Name:          "podPlacement",
 	Projection:    Disposition{DirectRead: "getRelationshipsWithObject reads Pod.Node and Node.Pods through the access-aware relationDirectProvider"},
-	ScanRationale: "An index of Pods by Node costs every Pod relist more than the rare Node question costs (docs/loadtest.md#relationship-cost-baselines).",
+	ScanRationale: "Not yet wired to k8score.PodNodeNameIndex; Node relationship reads remain rare compared to /api/nodes/{name}/allocated polling (docs/loadtest.md#relationship-cost-baselines).",
 	Sources:       []Source{{Kind: kindPod}},
 	Targets:       []resourceid.GroupKind{kindNode},
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {

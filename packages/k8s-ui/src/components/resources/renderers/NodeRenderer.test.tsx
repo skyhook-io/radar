@@ -262,6 +262,7 @@ describe('NodeRenderer allocated extended resources', () => {
       <NodeRenderer
         data={node}
         metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
+        allocatedLoading
         allocatedUnsupported
         allocatedUpgrade={{ feature: 'Node allocated resources', minimumVersion: 'v1.24.0' }}
       />,
@@ -271,6 +272,64 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).not.toContain('Needs newer Radar')
     expect(html).not.toContain('>0 cores')
     expect(html).not.toContain('>0 B')
+  })
+
+  it('shows a calm loading placeholder on CPU and Memory Requested rows while allocated data is in flight', () => {
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
+        allocatedLoading
+      />,
+    )
+
+    expect(html).toContain('Requested')
+    expect(html).toContain('aria-label="CPU requested: loading"')
+    expect(html).toContain('aria-label="Memory requested: loading"')
+    expect(html).toContain('>–<')
+    expect(html).not.toContain('>0 cores')
+    expect(html).not.toContain('Unavailable')
+  })
+
+  it('preserves 0%, <1%, <100%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
+    const renderReq = (cpu: string, memory: string, requestingPods?: Record<string, number>) => renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'exact',
+          requests: { cpu, memory },
+          requestingPods,
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    const zeroHtml = renderReq('0', '0')
+    expect(zeroHtml).toContain('0 cores')
+    expect(zeroHtml).toContain('(0%)')
+    expect(zeroHtml).toContain('aria-label="CPU requested: 0 cores (Scheduled non-terminal Pod requests · 0% of allocatable (0 Pods))"')
+    expect(zeroHtml).toContain('aria-label="Memory requested: 0 B (Scheduled non-terminal Pod requests · 0% of allocatable (0 Pods))"')
+
+    const tinyHtml = renderReq('1m', '1Mi', { cpu: 1, memory: 1 })
+    expect(tinyHtml).toContain('(&lt;1%)')
+    expect(tinyHtml).toContain('· &lt;1% of allocatable (1 Pod)')
+    expect(tinyHtml).not.toContain('(0%)')
+
+    const justUnderHtml = renderReq('3999m', '7167Mi', { cpu: 3, memory: 3 })
+    expect(justUnderHtml).toContain('(&lt;100%)')
+    expect(justUnderHtml).toContain('· &lt;100% of allocatable (3 Pods)')
+
+    const exactFullHtml = renderReq('4', '7Gi', { cpu: 4, memory: 4 })
+    expect(exactFullHtml).toContain('(100%)')
+    expect(exactFullHtml).not.toContain('&lt;100%')
+    expect(exactFullHtml).not.toContain('&gt;100%')
+
+    const justOverHtml = renderReq('4001m', '7169Mi', { cpu: 5, memory: 5 })
+    expect(justOverHtml).toContain('(&gt;100%)')
+    expect(justOverHtml).toContain('· &gt;100% of allocatable (5 Pods)')
   })
 
   it('renders CPU and Memory Requested as lower bound without exact percentage under partial Pod visibility', () => {
@@ -302,7 +361,8 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('2.00 GiB')
     expect(html).not.toContain('(25%)')
     expect(html).not.toContain('(29%)')
-    expect(html).toContain('Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(html).toContain('CPU requested: at least 1 cores. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(html).toContain('Memory requested: at least 2.00 GiB. Pods in 2 namespaces aren&#x27;t visible to you.')
 
     // Lower bounds must never round upward (1060m -> 1 cores, not 1.1; 11223Mi -> 10.9 GiB, not 11.0)
     // and tiny CPU lower bounds must not render "≥ <0.01 cores".
@@ -460,6 +520,9 @@ describe('NodeRenderer allocated extended resources', () => {
       />,
     )
 
+    expect(html).toContain('cap 4 cores')
+    expect(html).toContain('>- <span class="text-xs font-normal text-theme-text-tertiary">alloc</span>')
+    expect(html).not.toContain('4 cores <span class="text-xs font-normal text-theme-text-tertiary">alloc</span>')
     expect(html).toContain('1 cores')
     expect(html).toContain('2.00 GiB')
     expect(html).not.toContain('NaN')

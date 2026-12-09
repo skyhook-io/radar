@@ -2,16 +2,20 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/capacity"
@@ -680,5 +684,95 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkParity(t, &Server{}, nil, []string{"team-a", "team-b"}, capacityapi.CertaintyLowerBound)
+	})
+
+	t.Run("partitioned Pods with one unsynced partition returns lower_bound from synced partition and sync gap", func(t *testing.T) {
+		mixedClient := fake.NewClientset(
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+			&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-1", UID: "uid-cpu-1"},
+				Status: corev1.NodeStatus{
+					Capacity:    nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "16", corev1.ResourceMemory: "32Gi"}),
+					Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "16", corev1.ResourceMemory: "32Gi"}),
+				},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "web-a", Namespace: "team-a"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "web", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "500m", corev1.ResourceMemory: "1Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker-b", Namespace: "team-b"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "2", corev1.ResourceMemory: "4Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+		)
+		mixedClient.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, apiruntime.Object, error) {
+			if action.GetNamespace() == "team-b" {
+				return true, nil, errors.New("team-b initial list held")
+			}
+			return false, nil, nil
+		})
+
+		k8s.ResetResourceCache()
+		t.Cleanup(k8s.ResetResourceCache)
+		scopes := map[string]k8score.ResourceScope{
+			k8score.Nodes:      {Enabled: true},
+			k8score.Namespaces: {Enabled: true},
+			k8score.Pods:       {Enabled: true, Namespace: "team-a"},
+		}
+		scopeNamespaces := map[string][]string{k8score.Pods: {"team-a", "team-b"}}
+		if err := k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{
+			Client:                  mixedClient,
+			ResourceTypes:           map[string]bool{k8score.Nodes: true, k8score.Namespaces: true, k8score.Pods: true},
+			ResourceScopes:          scopes,
+			ResourceScopeNamespaces: scopeNamespaces,
+			DeferredTypes:           map[string]bool{k8score.Pods: true},
+			DeferredSyncTimeout:     time.Hour,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(k8s.SetTestPermissionResult(&k8s.PermissionCheckResult{
+			Perms:           &k8s.ResourcePermissions{},
+			Scopes:          scopes,
+			ScopeNamespaces: scopeNamespaces,
+		}))
+
+		deadline := time.Now().Add(5 * time.Second)
+		for !k8s.GetResourceCache().AssessKindRead(k8score.Pods, []string{"team-a"}).Complete {
+			if time.Now().After(deadline) {
+				t.Fatal("team-a Pods partition never synced")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		rr := httptest.NewRecorder()
+		mountNodeAllocatedRouter(&Server{}).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/nodes/cpu-node-1/allocated", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+		}
+		resp := decodeNodeAllocated(t, rr.Body.Bytes())
+		if resp.Certainty != capacityapi.CertaintyLowerBound || resp.Requests == nil {
+			t.Fatalf("got certainty=%q requests=%+v, want lower_bound with requests", resp.Certainty, resp.Requests)
+		}
+		if (*resp.Requests)["cpu"] != "500m" || (*resp.Requests)["memory"] != "1Gi" {
+			t.Fatalf("requests = %+v, want cpu=500m memory=1Gi from synced team-a", *resp.Requests)
+		}
+		if resp.RequestingPods["cpu"] != 1 || resp.RequestingPods["memory"] != 1 {
+			t.Fatalf("requestingPods = %+v, want cpu=1 memory=1", resp.RequestingPods)
+		}
+		hasPendingTeamB := slices.ContainsFunc(resp.PodCoverage.Gaps, func(g resourceapi.Gap) bool {
+			return g.Code == readreason.KindSyncPending && g.Namespaces != nil && slices.Contains(g.Namespaces.Names, "team-b")
+		})
+		if !hasPendingTeamB {
+			t.Fatalf("podCoverage.gaps = %+v, want kind_sync_pending naming team-b", resp.PodCoverage.Gaps)
+		}
 	})
 }

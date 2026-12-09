@@ -57,8 +57,9 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       metricsUnavailable={metricsUnavailable}
       hideMetricsServer={hideMetricsServer}
       allocated={allocatedQuery.data}
-      allocatedUnavailable={allocatedQuery.isError && !allocatedQuery.unsupported}
-      allocatedError={allocatedQuery.isError && !allocatedQuery.unsupported ? allocatedQuery.error?.message : undefined}
+      allocatedLoading={allocatedQuery.checking}
+      allocatedUnavailable={allocatedQuery.unavailable}
+      allocatedError={allocatedQuery.errorMessage}
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
     />
