@@ -254,9 +254,13 @@ var nodeClaimFailureReasons = map[string]bool{
 	"SKUNotAvailable":                       true,
 	"InvalidAvailabilityZone":               true,
 	"AllocationFailure":                     true,
+	"AllocationFailed":                      true,
 	"ZonalAllocationFailure":                true,
+	"ZonalAllocationFailed":                 true,
 	"OverconstrainedAllocationFailure":      true,
+	"OverconstrainedAllocationRequest":      true,
 	"OverconstrainedZonalAllocationFailure": true,
+	"OverconstrainedZonalAllocationRequest": true,
 	// GCP Karpenter provider CreateError reasons (CloudPilot karpenter-provider-gcp
 	// pkg/providers/instance/instance.go returns CreateError("ResourceNotReady") /
 	// CreateError("BootDiskTooSmall") written verbatim onto Launched=Unknown, plus

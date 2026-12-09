@@ -121,9 +121,13 @@ var knownFailureTokens = []struct {
 	{"skunotavailable", "SKUNotAvailable"},
 	{"invalidavailabilityzone", "InvalidAvailabilityZone"},
 	{"overconstrainedzonalallocationfailure", "OverconstrainedZonalAllocationFailure"},
+	{"overconstrainedzonalallocationrequest", "OverconstrainedZonalAllocationRequest"},
 	{"overconstrainedallocationfailure", "OverconstrainedAllocationFailure"},
+	{"overconstrainedallocationrequest", "OverconstrainedAllocationRequest"},
 	{"zonalallocationfailure", "ZonalAllocationFailure"},
+	{"zonalallocationfailed", "ZonalAllocationFailed"},
 	{"allocationfailure", "AllocationFailure"},
+	{"allocationfailed", "AllocationFailed"},
 	// GCP / karpenter-provider-gcp concrete capacity, IP, machine-type, and quota errors.
 	{"zone_resource_pool_exhausted", "ZONE_RESOURCE_POOL_EXHAUSTED"},
 	{"ip_space_exhausted", "IP_SPACE_EXHAUSTED"},

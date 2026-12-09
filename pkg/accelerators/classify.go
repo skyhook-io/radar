@@ -316,36 +316,55 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 		return 0, false, false
 	}
 	wholeGPUObserved := max(wholeGPUCap, wholeGPUAlloc)
+	nvidiaReplicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
+	gkeClients := parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
+	minCardsFor := func(factor int64) int64 {
+		var minCards int64
+		if wholeGPUObserved > 0 {
+			minWhole := int64(1)
+			if factor >= 1 {
+				minWhole = (wholeGPUObserved + factor - 1) / factor
+			}
+			minCards += minWhole
+		}
+		if hasMIGKeys {
+			minCards++
+		}
+		return minCards
+	}
+	singleMIG := IsSingleModeMIG(node)
+	gkeCount := parsePositiveInt64(node.Labels[labelGKEAcceleratorCount])
+	gpuCount := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount])
+
 	var nvidiaCount int64
 	if reg := strings.TrimSpace(node.Annotations[annotationHAMiNVIDIARegister]); reg != "" {
 		if n := countHAMiDevices(reg); n > 0 {
+			// Validate HAMi registration against explicit hardware counts and
+			// explicit NVIDIA/GKE sharing factors so a stale 1-card HAMi
+			// annotation on a multi-GPU node fails closed instead of triggering
+			// single-card co-residency shortcuts.
+			if gkeCount > 0 && gkeCount != n {
+				return 0, false, false
+			}
+			if !singleMIG && gpuCount > 0 && gpuCount != n {
+				return 0, false, false
+			}
+			if hasMIGKeys && wholeGPUObserved > 0 && n < 2 {
+				return 0, false, false
+			}
+			if explicitFactor := max(nvidiaReplicas, gkeClients); explicitFactor > 1 && n < minCardsFor(explicitFactor) {
+				return 0, false, false
+			}
 			nvidiaCount = n
 		}
 	}
 	if nvidiaCount == 0 {
-		nvidiaReplicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
-		gkeClients := parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
-		minCardsFor := func(factor int64) int64 {
-			var minCards int64
-			if wholeGPUObserved > 0 {
-				minWhole := int64(1)
-				if factor >= 1 {
-					minWhole = (wholeGPUObserved + factor - 1) / factor
-				}
-				minCards += minWhole
-			}
-			if hasMIGKeys {
-				minCards++
-			}
-			return minCards
-		}
-		singleMIG := IsSingleModeMIG(node)
 		// Prefer GKE's explicit physical accelerator count when present: validate
 		// it with GKE's managed sharing factor first (so a coexisting GFD
 		// replicas=1 never invalidates a GKE time-sharing node). If the explicit
 		// hardware count still conflicts with advertised resources, fail closed
 		// rather than falling through to slot-division.
-		if gkeCount := parsePositiveInt64(node.Labels[labelGKEAcceleratorCount]); gkeCount > 0 {
+		if gkeCount > 0 {
 			gkeFactor := gkeClients
 			if gkeFactor == 0 {
 				gkeFactor = nvidiaReplicas
@@ -364,9 +383,9 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 			if factor == 0 {
 				factor = gkeClients
 			}
-			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
-				if c >= minCardsFor(factor) {
-					nvidiaCount = c
+			if gpuCount > 0 {
+				if gpuCount >= minCardsFor(factor) {
+					nvidiaCount = gpuCount
 				}
 			} else if !hasMIGKeys && factor >= 1 {
 				// Use capacity (falling back to allocatable when capacity is absent)

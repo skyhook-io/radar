@@ -628,7 +628,7 @@ func partialSharedVGPUReason(target GPUTarget, omission sharedVGPUOmission) stri
 	default:
 		what = "Framebuffer-used series"
 	}
-	msg := fmt.Sprintf("%s carrying the vgpu label from dcgm-exporter's KubernetesVirtualGPUs mode were withheld on a shared physical GPU because per-Pod vs whole-device provenance is ambiguous; remaining readings are device-scoped.", what)
+	msg := fmt.Sprintf("%s carrying the vgpu label from dcgm-exporter's KubernetesVirtualGPUs mode were withheld on a shared physical GPU because per-Pod vs whole-device provenance is ambiguous; remaining readings on affected shared GPUs are device-scoped.", what)
 	if target.Scope == GPUTargetScopeWorkload {
 		msg += " Check Node GPU telemetry (requires get nodes) if unattributed whole-device metrics are exported."
 	}
@@ -1407,16 +1407,18 @@ func buildGPUDeviceTelemetry(
 		redactUnauthorizedPodAttribution(&dev, opts.canReadPod)
 	}
 
-	cov := deviceMetricCoverage{}
-	for _, sp := range samples {
-		if sp.ComputePercent != nil {
-			cov.computeTS = append(cov.computeTS, sp.Timestamp)
-		}
-		if sp.FBUsedBytes != nil {
-			cov.fbUsedTS = append(cov.fbUsedTS, sp.Timestamp)
-		}
-		if sp.FBFreeBytes != nil {
-			cov.fbFreeTS = append(cov.fbFreeTS, sp.Timestamp)
+	var cov deviceMetricCoverage
+	if obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != "" {
+		for _, sp := range samples {
+			if sp.ComputePercent != nil {
+				cov.computeTS = append(cov.computeTS, sp.Timestamp)
+			}
+			if sp.FBUsedBytes != nil {
+				cov.fbUsedTS = append(cov.fbUsedTS, sp.Timestamp)
+			}
+			if sp.FBFreeBytes != nil {
+				cov.fbFreeTS = append(cov.fbFreeTS, sp.Timestamp)
+			}
 		}
 	}
 	return dev, devSchemas, cov, omission, true

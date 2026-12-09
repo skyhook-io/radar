@@ -1370,6 +1370,31 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 			t.Fatalf("conflicting GKE hardware count (1 vs 16 slots / 8) must fail closed, got (%d, provable=%v)", c, ok)
 		}
 
+		// Stale 1-card HAMi registration must fail closed when explicit NVIDIA
+		// or GKE hardware counts / sharing replicas prove 2 physical cards, so
+		// DCGM never uses the single-card co-residency shortcut.
+		staleHAMi := makeNode("stale-hami", map[string]string{
+			"nvidia.com/gpu.count":    "2",
+			"nvidia.com/gpu.replicas": "4",
+		}, map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"GPU-stale-0","count":10}]`,
+		}, map[string]string{"nvidia.com/gpu": "8"}, true)
+		if c, _, ok := NodePhysicalGPUCount(staleHAMi); ok || c != 0 {
+			t.Fatalf("stale 1-card HAMi on 2-card node must fail closed, got (%d, provable=%v)", c, ok)
+		}
+
+		// Valid 1-card HAMi node with coexisting GFD gpu.count=1 and replicas=1
+		// (where capacity=10 reflects HAMi virtual slots) still proves 1 card.
+		validHAMi := makeNode("valid-hami", map[string]string{
+			"nvidia.com/gpu.count":    "1",
+			"nvidia.com/gpu.replicas": "1",
+		}, map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"GPU-live-0","count":10}]`,
+		}, map[string]string{"nvidia.com/gpu": "10"}, true)
+		if c, exact, ok := NodePhysicalGPUCount(validHAMi); !ok || !exact || c != 1 {
+			t.Fatalf("valid 1-card HAMi node = (%d, exact=%v, provable=%v), want (1, true, true)", c, exact, ok)
+		}
+
 		// Exclusive GKE GPU node with gke-accelerator-count and no sharing labels
 		// classifies as SharingExclusive (unifying sharing.go and classify.go).
 		gkeExclusive := makeNode("gke-excl", map[string]string{
