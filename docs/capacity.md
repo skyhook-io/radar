@@ -126,7 +126,7 @@ Beyond Karpenter, the Overview carries a logical-group inventory across every ca
 
 ## Scope
 
-Capacity is deliberately **cluster-wide**. Supply (NodePools, Nodes, NodeClaims) is cluster-scoped and unfilterable, so the header's namespace view filter does not apply here — scoping only the pod-derived numbers would show "my namespace's demand" against "everyone's supply". RBAC and the `--namespace-scope` deployment flag remain the primary scopers, and both are labeled in the coverage badges. Direct REST callers that pass `?namespaces=` narrow Pod-derived figures (surfaced as `explicit_namespaces` coverage), whereas Kueue `Workload` and `LocalQueue` reads always stay caller-visible cluster-wide (and `admittedWithPendingPods` downgrades its certainty to `lower_bound` when Pods are narrowed).
+Capacity is deliberately **cluster-wide**. Supply (NodePools, Nodes, NodeClaims) is cluster-scoped and unfilterable, so the header's namespace view filter does not apply here — scoping only the pod-derived numbers would show "my namespace's demand" against "everyone's supply". RBAC and the `--namespace-scope` deployment flag remain the primary scopers, and both are labeled in the coverage badges. Direct REST callers that pass `?namespaces=` narrow namespaced Pod and Kueue (`Workload` / `LocalQueue`) reads consistently (surfaced as narrowed coverage and `lower_bound` certainty).
 
 ## Endpoints
 

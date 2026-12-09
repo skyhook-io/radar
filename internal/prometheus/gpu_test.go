@@ -198,8 +198,8 @@ func TestGPU_DualSchema_V410OpenMetrics(t *testing.T) {
 	if resp.Schema != GPUSchemaOpenMetrics {
 		t.Fatalf("schema = %q, want %q", resp.Schema, GPUSchemaOpenMetrics)
 	}
-	if resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
-		t.Fatalf("counts observedPhys=%d len=%d, want 1", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
+	if resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
+		t.Fatalf("counts observedPhys=%v len=%d, want 1", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
 	}
 	d := resp.Devices[0]
 	if d.ComputePercent == nil || *d.ComputePercent != 64 {
@@ -283,8 +283,8 @@ func TestGPU_DualSchema_Legacy2xTo48(t *testing.T) {
 	if resp.Status != GPUTelemetryAvailable || resp.Schema != GPUSchemaLegacy {
 		t.Fatalf("status=%q schema=%q, want available/legacy", resp.Status, resp.Schema)
 	}
-	if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount != 2 {
-		t.Fatalf("devices=%d phys=%d, want 2", len(resp.Devices), resp.ObservedPhysicalDeviceCount)
+	if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
+		t.Fatalf("devices=%d phys=%v, want 2", len(resp.Devices), resp.ObservedPhysicalDeviceCount)
 	}
 	// GPU 0: DEV_GPU_UTIL (already 0-100%), MiB -> bytes, pod_label_only (no pod_uid).
 	d0 := resp.Devices[0]
@@ -380,8 +380,8 @@ func TestGPU_ZeroDoubleSumming_BothSchemasAndHAReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectGPUTelemetry: %v", err)
 	}
-	if resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
-		t.Fatalf("expected 1 deduplicated device, got observedPhys=%d len=%d", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
+	if resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
+		t.Fatalf("expected 1 deduplicated device, got observedPhys=%v len=%d", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
 	}
 	d := resp.Devices[0]
 	if d.ComputePercent == nil || *d.ComputePercent != 45 {
@@ -544,6 +544,20 @@ func TestGPU_FiveMissingDataAndScopeStates(t *testing.T) {
 		if resp.Status != GPUTelemetryScopeUnprovable {
 			t.Fatalf("got status=%q, want scope_unprovable", resp.Status)
 		}
+		if resp.ObservedPhysicalDeviceCount != nil {
+			t.Fatalf("scope_unprovable must omit ObservedPhysicalDeviceCount, got %v", *resp.ObservedPhysicalDeviceCount)
+		}
+		wire, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("marshal scope_unprovable: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatalf("unmarshal scope_unprovable: %v", err)
+		}
+		if _, exists := decoded["observedPhysicalDeviceCount"]; exists {
+			t.Fatalf("scope_unprovable wire JSON must omit observedPhysicalDeviceCount: %s", wire)
+		}
 		if resp.ClusterScope == nil || resp.ClusterScope.State != ViewScopeSeveralClusters {
 			t.Fatalf("clusterScope = %+v, want several_clusters", resp.ClusterScope)
 		}
@@ -566,6 +580,9 @@ func TestGPU_FiveMissingDataAndScopeStates(t *testing.T) {
 		}
 		if resp.Status != GPUTelemetryNoDCGMSeries || len(resp.Devices) != 0 {
 			t.Fatalf("got status=%q devices=%d, want no_dcgm_series/0", resp.Status, len(resp.Devices))
+		}
+		if resp.ObservedPhysicalDeviceCount != nil {
+			t.Fatalf("no_dcgm_series must omit ObservedPhysicalDeviceCount, got %v", *resp.ObservedPhysicalDeviceCount)
 		}
 		// Ensure presence probe honored the cluster scope filter.
 		for _, call := range q.instantCalls {
@@ -861,8 +878,8 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 2 {
-			t.Fatalf("counts observedPhys=%d len=%d, want 1/2", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
+		if resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 2 {
+			t.Fatalf("counts observedPhys=%v len=%d, want 1/2", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
 		}
 		for _, d := range resp.Devices {
 			if d.Sharing != accelerators.SharingMIG || d.MIGProfile != "1g.10gb" || d.Provenance != GPUProvenanceUIDVerified || d.ReadingScope != GPUReadingScopePod {
@@ -904,8 +921,8 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if resp.Status != GPUTelemetryAvailable || resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
-			t.Fatalf("status=%q phys=%d len=%d", resp.Status, resp.ObservedPhysicalDeviceCount, len(resp.Devices))
+		if resp.Status != GPUTelemetryAvailable || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 1 {
+			t.Fatalf("status=%q phys=%v len=%d", resp.Status, resp.ObservedPhysicalDeviceCount, len(resp.Devices))
 		}
 		d := resp.Devices[0]
 		if d.Sharing != accelerators.SharingTimeSliced || d.ReadingScope != GPUReadingScopeDevice {
@@ -941,8 +958,8 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
 		d := resp.Devices[0]
-		if d.Sharing != accelerators.SharingHAMi || d.ReadingScope != GPUReadingScopeDevice || resp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("hami device = %+v phys=%d", d, resp.ObservedPhysicalDeviceCount)
+		if d.Sharing != accelerators.SharingHAMi || d.ReadingScope != GPUReadingScopeDevice || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("hami device = %+v phys=%v", d, resp.ObservedPhysicalDeviceCount)
 		}
 	})
 
@@ -1171,8 +1188,8 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 1 || resp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("got status=%q len=%d phys=%d, want available/1/1", resp.Status, len(resp.Devices), resp.ObservedPhysicalDeviceCount)
+		if resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 1 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("got status=%q len=%d phys=%v, want available/1/1", resp.Status, len(resp.Devices), resp.ObservedPhysicalDeviceCount)
 		}
 		d := resp.Devices[0]
 		if d.UUID != "GPU-0" || d.ReadingScope != GPUReadingScopeDevice || d.Sharing != accelerators.SharingTimeSliced || d.Pod != nil {
@@ -1344,8 +1361,8 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 2 {
-			t.Fatalf("MIG CI counts observedPhys=%d len=%d, want 1/2", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
+		if resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 || len(resp.Devices) != 2 {
+			t.Fatalf("MIG CI counts observedPhys=%v len=%d, want 1/2", resp.ObservedPhysicalDeviceCount, len(resp.Devices))
 		}
 		if resp.Devices[0].MIGComputeInstanceID != "0" || resp.Devices[1].MIGComputeInstanceID != "1" {
 			t.Fatalf("MIG CI IDs = (%q, %q), want (0, 1)", resp.Devices[0].MIGComputeInstanceID, resp.Devices[1].MIGComputeInstanceID)
@@ -3085,8 +3102,8 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("phantom parent-GPU row leaked into devices: len=%d phys=%d devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
+		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("phantom parent-GPU row leaked into devices: len=%d phys=%v devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
 		for _, d := range resp.Devices {
 			if d.MIGInstanceID == "" {
@@ -3095,7 +3112,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 	})
 
-	t.Run("shared_gpu_virtual_gpus_prefers_unattributed_device_series_and_fb_capacity_fallback", func(t *testing.T) {
+	t.Run("shared_gpu_virtual_gpus_prefers_unattributed_device_series_and_withholds_vgpu_fb_used", func(t *testing.T) {
 		node := gpuNode("gpu-vgpus-1", "4", map[string]string{
 			"nvidia.com/gpu.count":            "1",
 			"nvidia.com/gpu.replicas":         "4",
@@ -3108,7 +3125,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		q := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
 				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes, dcgmMetricFBCapacityBytes), nil
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
 				}
 				switch {
 				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
@@ -3147,13 +3164,6 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 						},
 						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
 					}}}, nil
-				case strings.Contains(query, dcgmMetricFBCapacityBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 80_000_000_000}},
-					}}}, nil
 				default:
 					return &prom.QueryResult{ResultType: "vector"}, nil
 				}
@@ -3173,12 +3183,12 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			t.Fatalf("shared GPU compute = %v, want 85 (unattributed whole-device series over idle pod 0%%)", d.ComputePercent)
 		}
 		// Verify per-process vgpu FB_USED (2GB) is excluded from whole-device FBUsedBytes
-		// rather than misreported as total GPU VRAM used, and FB_CAPACITY_BYTES supplies FBTotalBytes.
+		// rather than misreported as total GPU VRAM used or paired with whole-GPU FB_FREE.
 		if d.FBUsedBytes != nil {
 			t.Fatalf("shared GPU fbUsedBytes = %v, want nil (per-process vgpu FB_USED must not be reported as whole-device)", *d.FBUsedBytes)
 		}
-		if d.FBTotalBytes == nil || *d.FBTotalBytes != 80_000_000_000 {
-			t.Fatalf("shared GPU fbTotalBytes = %v, want 80000000000 from FB_CAPACITY_BYTES (never per-pod 2GB + whole-GPU 40GB)", d.FBTotalBytes)
+		if d.FBTotalBytes != nil {
+			t.Fatalf("shared GPU fbTotalBytes = %v, want nil (never pair per-pod 2GB + whole-GPU 40GB)", *d.FBTotalBytes)
 		}
 		if !strings.Contains(resp.Reason, "Framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") {
 			t.Fatalf("partial vgpu omission must surface in available response reason, got %q", resp.Reason)
@@ -3469,8 +3479,8 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("want pre-MIG parent row + MIG slice row deduplicated to 1 physical GPU; got len=%d phys=%d devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
+		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("want pre-MIG parent row + MIG slice row deduplicated to 1 physical GPU; got len=%d phys=%v devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
 		var parentRow *GPUDeviceTelemetry
 		for i := range resp.Devices {
@@ -3490,13 +3500,13 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		cache := initGPUCache(t, node)
 		t1 := now.Unix() - 60
 
-		// Free-only MIG slice + parent GPU compute (81%), FB used, and FB capacity ->
-		// preserve parent compute, parent FB used, and parent FBTotalBytes capacity
-		// fallback while deduplicating physical count to 1.
+		// Free-only MIG slice + parent GPU compute (81%) and FB used ->
+		// preserve parent compute and parent FB used while deduplicating
+		// physical count to 1.
 		qFBOnly := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
 				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes, dcgmMetricFBCapacityBytes), nil
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
 				}
 				switch {
 				case strings.Contains(query, dcgmMetricFBFreeBytes):
@@ -3513,13 +3523,6 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
 						},
 						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 4_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBCapacityBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 80_000_000_000}},
 					}}}, nil
 				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
 					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
@@ -3539,18 +3542,18 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry fb-only: %v", err)
 		}
-		if len(fbOnlyResp.Devices) != 2 || fbOnlyResp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("expected parent compute/used + MIG FB-free slice deduplicated to 1 physical GPU: len=%d phys=%d devices=%+v",
+		if len(fbOnlyResp.Devices) != 2 || fbOnlyResp.ObservedPhysicalDeviceCount == nil || *fbOnlyResp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("expected parent compute/used + MIG FB-free slice deduplicated to 1 physical GPU: len=%d phys=%v devices=%+v",
 				len(fbOnlyResp.Devices), fbOnlyResp.ObservedPhysicalDeviceCount, fbOnlyResp.Devices)
 		}
 		foundParent := false
 		for _, d := range fbOnlyResp.Devices {
-			if d.MIGInstanceID == "" && d.ComputePercent != nil && *d.ComputePercent == 81 && d.FBUsedBytes != nil && *d.FBUsedBytes == 4_000_000_000 && d.FBTotalBytes != nil && *d.FBTotalBytes == 80_000_000_000 {
+			if d.MIGInstanceID == "" && d.ComputePercent != nil && *d.ComputePercent == 81 && d.FBUsedBytes != nil && *d.FBUsedBytes == 4_000_000_000 && d.FBTotalBytes == nil {
 				foundParent = true
 			}
 		}
 		if !foundParent {
-			t.Fatalf("expected parent 81%% compute, 4GB FB used, and 80GB FBTotalBytes capacity fallback to survive when MIG slice only reports FB free: %+v", fbOnlyResp.Devices)
+			t.Fatalf("expected parent 81%% compute and 4GB FB used to survive when MIG slice only reports FB free: %+v", fbOnlyResp.Devices)
 		}
 
 		// FE_GPU_I (no GPU_CI_ID) and FE_GPU_CI (GPU_CI_ID="0") stay distinct so
@@ -3584,7 +3587,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry distinct GI/CI: %v", err)
 		}
-		if len(giCiResp.Devices) != 2 || giCiResp.ObservedPhysicalDeviceCount != 1 {
+		if len(giCiResp.Devices) != 2 || giCiResp.ObservedPhysicalDeviceCount == nil || *giCiResp.ObservedPhysicalDeviceCount != 1 {
 			t.Fatalf("expected GI and CI rows to stay distinct (deduplicated to 1 physical card), got %+v", giCiResp.Devices)
 		}
 	})
@@ -3673,7 +3676,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 	})
 
-	t.Run("fb_capacity_fallback_does_not_fill_timeline_gaps_and_filtered_legacy_fb_does_not_report_mixed_schema", func(t *testing.T) {
+	t.Run("filtered_legacy_fb_does_not_report_mixed_schema", func(t *testing.T) {
 		node := gpuNode("gpu-cap-schema", "1", map[string]string{
 			"nvidia.com/gpu.count":    "1",
 			"nvidia.com/gpu.replicas": "1",
@@ -3682,75 +3685,6 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		podB := gpuPod("ml", "pod-b", "uid-b", "gpu-cap-schema", nil, nil)
 		cache := initGPUCache(t, node, podA, podB)
 		ts := now.Unix() - 10
-
-		// FB_CAPACITY_BYTES alone must not admit a device without compute/used/free.
-		qCapOnly := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricFBCapacityBytes), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels:     map[string]string{"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0"},
-					DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 80_000_000_000}},
-				}}}, nil
-			},
-		}
-		capOnlyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qCapOnly, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-cap-schema"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry cap-only: %v", err)
-		}
-		if capOnlyResp.Status != GPUTelemetryNoSeriesForTarget || len(capOnlyResp.Devices) != 0 {
-			t.Fatalf("FB_CAPACITY_BYTES alone must not synthesize an available device: %+v", capOnlyResp)
-		}
-
-		// On a range query where compute has a gap at tMid while FB_CAPACITY_BYTES
-		// is continuous, FB_CAPACITY_BYTES supplies FBTotalBytes without inserting
-		// an empty sample point at tMid or shrinking MaxSampleGapSeconds.
-		t0, tMid, t1 := now.Unix()-180, now.Unix()-120, now.Unix()-60
-		qCapGap := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBCapacityBytes), nil
-				}
-				return &prom.QueryResult{ResultType: "vector"}, nil
-			},
-			onRange: func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmMetricGREngineUtilRatio) {
-					return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
-						Labels: map[string]string{"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0"},
-						DataPoints: []prom.DataPoint{
-							{Timestamp: t0, Value: 0.50},
-							{Timestamp: t1, Value: 0.60},
-						},
-					}}}, nil
-				}
-				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
-					Labels: map[string]string{"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0"},
-					DataPoints: []prom.DataPoint{
-						{Timestamp: t0, Value: 80_000_000_000},
-						{Timestamp: tMid, Value: 80_000_000_000},
-						{Timestamp: t1, Value: 80_000_000_000},
-					},
-				}}}, nil
-			},
-		}
-		capGapResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qCapGap, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-cap-schema"}, gpuTelemetryOptions{
-			rangeName: "10m", useRange: true, start: time.Unix(t0, 0), end: time.Unix(t1, 0), step: time.Minute, now: now,
-		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry cap-gap: %v", err)
-		}
-		if len(capGapResp.Devices) != 1 || capGapResp.Devices[0].FBTotalBytes == nil || *capGapResp.Devices[0].FBTotalBytes != 80_000_000_000 {
-			t.Fatalf("expected FBTotalBytes from FB_CAPACITY_BYTES: %+v", capGapResp.Devices)
-		}
-		if capGapResp.Devices[0].SampleCount != 2 || len(capGapResp.Devices[0].Samples) != 2 || capGapResp.Devices[0].MaxSampleGapSeconds != 120 {
-			t.Fatalf("FB_CAPACITY_BYTES must not fill timeline gaps or emit empty points: sampleCount=%d samples=%+v maxGap=%v",
-				capGapResp.Devices[0].SampleCount, capGapResp.Devices[0].Samples, capGapResp.Devices[0].MaxSampleGapSeconds)
-		}
 
 		// Pod A has OpenMetrics compute; Pod B has incompatible Legacy FB_USED -> filtered out, schema must remain openmetrics (not mixed).
 		qSchema := &fakeGPUQuerier{
@@ -3856,8 +3790,8 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry stale count shared: %v", err)
 		}
-		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount != 2 {
-			t.Fatalf("devices = %d phys = %d, want 2/2", len(resp.Devices), resp.ObservedPhysicalDeviceCount)
+		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
+			t.Fatalf("devices = %d phys = %v, want 2/2", len(resp.Devices), resp.ObservedPhysicalDeviceCount)
 		}
 		if len(resp.Devices[0].CoResidentPods) != 1 || resp.Devices[0].CoResidentPods[0].Name != "pod-a" {
 			t.Fatalf("GPU-0 must not pull pod-b via single-card node-wide shortcut when DCGM sees 2 UUIDs: %+v", resp.Devices[0].CoResidentPods)
@@ -3930,8 +3864,8 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry mixed fb-only: %v", err)
 		}
-		if len(resp.Devices) != 3 || resp.ObservedPhysicalDeviceCount != 2 {
-			t.Fatalf("expected whole GPU-0 + parent GPU-1 + MIG slice GPU-1 (2 physical cards), got len=%d phys=%d devices=%+v",
+		if len(resp.Devices) != 3 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
+			t.Fatalf("expected whole GPU-0 + parent GPU-1 + MIG slice GPU-1 (2 physical cards), got len=%d phys=%v devices=%+v",
 				len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
 		var wholeRow, migParentRow, migSliceRow *GPUDeviceTelemetry

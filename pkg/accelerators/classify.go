@@ -47,7 +47,7 @@ type NodeAcceleratorEntry struct {
 }
 
 // ClassID returns an opaque grouping identifier derived from
-// (family, vendor, product, sharing, resourceKey, optional migProfile,
+// (family, vendor, product, sharing, resourceKey, unit, optional migProfile,
 // optional sharingFactor > 1). Because product comes from mutable node/DRA
 // labels, callers should treat ClassID as opaque within a cluster observation
 // rather than a permanently stable cross-version or cross-cluster join key.
@@ -71,6 +71,7 @@ func (e NodeAcceleratorEntry) ClassID() string {
 		e.Product,
 		string(e.Sharing),
 		e.ResourceKey,
+		string(e.Unit),
 		e.MIGProfile,
 		strconv.Itoa(e.SharingFactor),
 	}, "\x00")
@@ -382,10 +383,16 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 			// a physical card count from it. Also withhold gpu.count when it cannot
 			// account for the minimum physical cards implied by advertised whole
 			// GPUs and MIG partitions (e.g. GFD's per-model gpu.count=1 on a
-			// heterogeneous L4 + A100-MIG node).
-			factor := nvidiaReplicas
+			// heterogeneous L4 + A100-MIG node). When both GKE and NVIDIA sharing
+			// factors are present without an explicit GKE hardware count and they
+			// disagree (e.g. GKE max-shared-clients=8 vs GFD replicas=1), fail closed
+			// rather than dividing by 1 and overstating physical GPUs.
+			if gkeClients > 0 && nvidiaReplicas > 0 && gkeClients != nvidiaReplicas {
+				return 0, false, false
+			}
+			factor := gkeClients
 			if factor == 0 {
-				factor = gkeClients
+				factor = nvidiaReplicas
 			}
 			if gpuCount > 0 {
 				if gpuCount >= minCardsFor(factor) {

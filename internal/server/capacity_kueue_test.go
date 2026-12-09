@@ -565,7 +565,7 @@ func TestCapacityKueueSkipsOwnerAuthWhenNoAdmittedWorkloads(t *testing.T) {
 	}
 }
 
-func TestCapacityKueueIgnoresNamespacesQueryFilter(t *testing.T) {
+func TestCapacityKueueHonorsNamespacesQueryFilter(t *testing.T) {
 	wlA := capacityKueueWorkload("team-a", "waiting-a", "lq-a", "2", func(u *unstructured.Unstructured) {
 		_ = unstructured.SetNestedSlice(u.Object, []any{
 			map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
@@ -590,13 +590,35 @@ func TestCapacityKueueIgnoresNamespacesQueryFilter(t *testing.T) {
 		},
 	)
 
+	// Omitted ?namespaces= stays cluster-wide and exact.
+	var fullOverview capacityapi.OverviewResponse
+	assertOK(t, get(t, "/api/capacity"), &fullOverview)
+	if fullOverview.KueueAdmission == nil || fullOverview.KueueAdmission.Awaiting == nil {
+		t.Fatalf("expected kueueAdmission awaiting summary on cluster-wide Overview, got %+v", fullOverview.KueueAdmission)
+	}
+	if fullOverview.KueueAdmission.Awaiting.Count != 2 || fullOverview.KueueAdmission.Awaiting.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("Overview without ?namespaces= must stay cluster-wide: count=%d certainty=%q, want 2/exact",
+			fullOverview.KueueAdmission.Awaiting.Count, fullOverview.KueueAdmission.Awaiting.Certainty)
+	}
+
+	var fullDemand capacityapi.DemandResponse
+	assertOK(t, get(t, "/api/capacity/demand"), &fullDemand)
+	if fullDemand.KueueAdmission == nil || fullDemand.KueueAdmission.AwaitingCount == nil {
+		t.Fatalf("expected kueueAdmission awaitingCount on cluster-wide Demand, got %+v", fullDemand.KueueAdmission)
+	}
+	if *fullDemand.KueueAdmission.AwaitingCount != 2 || fullDemand.KueueAdmission.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("Demand without ?namespaces= must stay cluster-wide: count=%d certainty=%q, want 2/exact",
+			*fullDemand.KueueAdmission.AwaitingCount, fullDemand.KueueAdmission.Certainty)
+	}
+
+	// Explicit ?namespaces=team-a scopes Kueue consistently with Pods and marks lower_bound.
 	var overview capacityapi.OverviewResponse
 	assertOK(t, get(t, "/api/capacity?namespaces=team-a"), &overview)
 	if overview.KueueAdmission == nil || overview.KueueAdmission.Awaiting == nil {
 		t.Fatalf("expected kueueAdmission awaiting summary on Overview, got %+v", overview.KueueAdmission)
 	}
-	if overview.KueueAdmission.Awaiting.Count != 2 || overview.KueueAdmission.Awaiting.Certainty != capacityapi.CertaintyExact {
-		t.Fatalf("Overview ?namespaces=team-a must not narrow kueueAdmission: count=%d certainty=%q, want 2/exact",
+	if overview.KueueAdmission.Awaiting.Count != 1 || overview.KueueAdmission.Awaiting.Certainty != capacityapi.CertaintyLowerBound {
+		t.Fatalf("Overview ?namespaces=team-a must scope kueueAdmission consistently: count=%d certainty=%q, want 1/lower_bound",
 			overview.KueueAdmission.Awaiting.Count, overview.KueueAdmission.Awaiting.Certainty)
 	}
 
@@ -605,8 +627,8 @@ func TestCapacityKueueIgnoresNamespacesQueryFilter(t *testing.T) {
 	if demand.KueueAdmission == nil || demand.KueueAdmission.AwaitingCount == nil {
 		t.Fatalf("expected kueueAdmission awaitingCount on Demand, got %+v", demand.KueueAdmission)
 	}
-	if *demand.KueueAdmission.AwaitingCount != 2 || demand.KueueAdmission.Certainty != capacityapi.CertaintyExact {
-		t.Fatalf("Demand ?namespaces=team-a must not narrow kueueAdmission: count=%d certainty=%q, want 2/exact",
+	if *demand.KueueAdmission.AwaitingCount != 1 || demand.KueueAdmission.Certainty != capacityapi.CertaintyLowerBound {
+		t.Fatalf("Demand ?namespaces=team-a must scope kueueAdmission consistently: count=%d certainty=%q, want 1/lower_bound",
 			*demand.KueueAdmission.AwaitingCount, demand.KueueAdmission.Certainty)
 	}
 }

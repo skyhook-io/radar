@@ -1180,11 +1180,16 @@ func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
 }
 
 func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
-	t.Run("ClassID avoids slug collisions for distinct raw resource keys", func(t *testing.T) {
+	t.Run("ClassID avoids slug collisions for distinct raw resource keys and units", func(t *testing.T) {
 		a := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "lab", Product: "GPU", Sharing: SharingUnknown, ResourceKey: "lab-east.example/gpu"}
 		b := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "lab", Product: "GPU", Sharing: SharingUnknown, ResourceKey: "lab--east.example/gpu"}
 		if a.ClassID() == b.ClassID() {
 			t.Fatalf("distinct resource keys must not produce identical ClassID: %q", a.ClassID())
+		}
+		share := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "NVIDIA", Product: "NVIDIA A100", Sharing: SharingUnknown, ResourceKey: "nvidia.com/mig-1g.10gb", Unit: UnitShare}
+		migSlice := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "NVIDIA", Product: "NVIDIA A100", Sharing: SharingUnknown, ResourceKey: "nvidia.com/mig-1g.10gb", Unit: UnitMIGSlice}
+		if share.ClassID() == migSlice.ClassID() {
+			t.Fatalf("distinct units (share vs mig_slice) must not produce identical ClassID: %q", share.ClassID())
 		}
 	})
 
@@ -1357,6 +1362,17 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 		count, exact, provable = NodePhysicalGPUCount(gkeWithGFD)
 		if !provable || !exact || count != 1 {
 			t.Fatalf("GKE 1-GPU time-sharing with GFD replicas=1 = (%d, exact=%v, provable=%v), want (1, true, true)", count, exact, provable)
+		}
+
+		// Without gke-accelerator-count, disagreeing gke-max-shared-clients-per-gpu=8
+		// and nvidia.com/gpu.replicas=1 must fail closed rather than dividing 8/1 = 8.
+		gkeDisagreeingFactors := makeNode("gke-ts-gfd-no-count", map[string]string{
+			"cloud.google.com/gke-gpu-sharing-strategy":       "time-sharing",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "8",
+			"nvidia.com/gpu.replicas":                         "1",
+		}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+		if c, exact, ok := NodePhysicalGPUCount(gkeDisagreeingFactors); ok || exact || c != 0 {
+			t.Fatalf("GKE node with disagreeing max-shared-clients=8 and gpu.replicas=1 without gke-accelerator-count must fail closed, got (%d, exact=%v, provable=%v)", c, exact, ok)
 		}
 
 		// Explicit conflicting GKE hardware count must fail closed rather than

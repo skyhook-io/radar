@@ -263,22 +263,13 @@ var nodeClaimFailureReasons = map[string]bool{
 	"OverconstrainedZonalAllocationRequest": true,
 	// GCP Karpenter provider CreateError reasons (CloudPilot karpenter-provider-gcp
 	// pkg/providers/instance/instance.go returns CreateError("BootDiskTooSmall")
-	// written verbatim onto Launched=Unknown, plus GCE API error codes;
-	// ResourceNotReady is scoped to the Launched condition below so other
-	// providers' normal in-progress transitions cannot false-positive).
+	// written verbatim onto Launched=Unknown, plus GCE API error codes).
 	"BootDiskTooSmall":             true,
 	"ZONE_RESOURCE_POOL_EXHAUSTED": true,
 	"IP_SPACE_EXHAUSTED":           true,
 	"MACHINE_TYPE_UNSUPPORTED":     true,
 	"QUOTA_EXCEEDED":               true,
 	"QuotaExceeded":                true,
-}
-
-func isConditionFailureReason(condition metav1.Condition) bool {
-	if condition.Type == "Launched" && condition.Reason == "ResourceNotReady" {
-		return true
-	}
-	return IsFailureReason(condition.Reason)
 }
 
 // IsFailedLifecycleCondition reports whether a NodeClaim lifecycle condition
@@ -290,7 +281,7 @@ func IsFailedLifecycleCondition(condition metav1.Condition) bool {
 	case metav1.ConditionFalse:
 		return true
 	case metav1.ConditionUnknown:
-		return isConditionFailureReason(condition)
+		return IsFailureReason(condition.Reason)
 	default:
 		return false
 	}
@@ -303,7 +294,7 @@ func IsFailedLifecycleCondition(condition metav1.Condition) bool {
 // its reason carries failure vocabulary.
 func IsFailedLifecycleConditionForVersion(apiVersion string, condition metav1.Condition) bool {
 	if condition.Status == metav1.ConditionFalse && apiVersion == APIVersionV1Beta1 {
-		return isConditionFailureReason(condition)
+		return IsFailureReason(condition.Reason)
 	}
 	return IsFailedLifecycleCondition(condition)
 }

@@ -26,7 +26,7 @@ Callers must inspect `status` before interpreting `devices` or device counts. Mi
 
 | `status` | HTTP | `schema` | Key fields | Meaning |
 |----------|------|----------|------------|---------|
-| `available` | `200` | `openmetrics` \| `legacy` \| `mixed` | `devices[]`, `observedPhysicalDeviceCount`, optional `reason` | At least one usable curated compute or framebuffer reading matched the target. `reason` is populated when ambiguous `vgpu`-labeled compute or framebuffer-used series were withheld without an unattributed whole-device substitute while other readings survived. |
+| `available` | `200` | `openmetrics` \| `legacy` \| `mixed` | `devices[]`, `observedPhysicalDeviceCount`, optional `reason` | At least one usable curated compute or framebuffer reading matched the target. `observedPhysicalDeviceCount` is omitted on all non-available states so unavailable responses never serialize as `0`. `reason` is populated when ambiguous `vgpu`-labeled compute or framebuffer-used series were withheld without an unattributed whole-device substitute while other readings survived. |
 | `prometheus_unavailable` | `200` | `none` | `reason` | No Prometheus backend is configured or reachable. |
 | `query_failed` | `200` / `502` / `503` | `none` | `reason` | Upstream query failed, timed out, returned partial/warning data, or cluster cache could not resolve workload Pods. Upstream URLs and raw error bodies are sanitized from `reason` and recorded via `internal/errorlog`. |
 | `access_denied` | `403` | `none` | `reason`, `error` | Caller lacks Kubernetes RBAC permission or the cluster cache is namespace-pinned away from the target. Zero Prometheus queries are issued. |
@@ -47,7 +47,7 @@ DCGM Exporter v4.9+/v4.10+ switched to OpenMetrics suffixes (`_RATIO`, `_BYTES`)
   4. `DCGM_FI_DEV_GPU_UTIL` (`legacy`, `0–100`)
 - **Framebuffer preference per timestamp (all output in bytes):**
   - `DCGM_FI_DEV_FB_USED_BYTES` / `DCGM_FI_DEV_FB_FREE_BYTES` (`openmetrics`) over `DCGM_FI_DEV_FB_USED` / `DCGM_FI_DEV_FB_FREE` (`legacy`, `MiB × 1048576`).
-  - `fbTotalBytes` is observed `used + free` from the latest timestamp where both were present for compatible attributions (never pairing pod-attributed `FB_USED` with unattributed whole-GPU `FB_FREE` on a shared GPU), falling back to `DCGM_FI_DEV_FB_CAPACITY_BYTES` (v4.9.0+) when no compatible `used + free` pair is available.
+  - `fbTotalBytes` is observed `used + free` from the latest timestamp where both were present for compatible attributions (never pairing pod-attributed `FB_USED` with unattributed whole-GPU `FB_FREE` on a shared GPU).
 - **Node & device identity:** Matches `hostname`, `Hostname`, `node`, and `kubernetes_node` (preferring live cached Kubernetes Nodes), and accepts both uppercase `UUID` and lowercase `uuid` alongside `gpu`, `device`, `GPU_I_ID`, `GPU_CI_ID`, and `GPU_I_PROFILE`. When MIG slice series exist for a physical GPU at a given timestamp, parent-GPU-only compute, framebuffer-used, and framebuffer-free samples at those timestamps are suppressed metric-by-metric so phantom parent rows drop while preserving pre-MIG history and parent-scope readings when the corresponding slice metric is unavailable.
 - **Schema summary:** Top-level `schema` reports `openmetrics`, `legacy`, `mixed` (both contributed winning points across devices or a mid-range exporter upgrade), or `none`.
 

@@ -500,7 +500,6 @@ var karpenterEventClassifications = map[string]activityClassification{
 	"OverconstrainedAllocationRequest":            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"OverconstrainedZonalAllocationFailure":       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"OverconstrainedZonalAllocationRequest":       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"ResourceNotReady":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
 	"BootDiskTooSmall":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
 	"ZONE_RESOURCE_POOL_EXHAUSTED":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"IP_SPACE_EXHAUSTED":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),

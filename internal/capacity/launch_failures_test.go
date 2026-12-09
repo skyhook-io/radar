@@ -579,7 +579,7 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			{"ReservationCapacityExceeded: capacity reservation full", "ReservationCapacityExceeded"},
 			{"InvalidCapacityReservationState.Unavailable: reservation unavailable", "InvalidCapacityReservationState.Unavailable"},
 			{"Not enough free addresses in subnet subnet-123", "InsufficientFreeAddressesInSubnet"},
-			{"There aren't sufficient free IPv4 addresses or prefixes in subnet", "InsufficientFreeAddressesInSubnet"},
+			{"Subnet subnet-123 does not have sufficient free IPv4 addresses or prefixes", "InsufficientFreeAddressesInSubnet"},
 			{"UserDataSizeLimitExceeded: user data exceeds 16KB", "UserDataSizeLimitExceeded"},
 			{"SubnetResolutionFailed: no matching subnets", "SubnetResolutionFailed"},
 			{"SpotSLRCreationFailed: cannot create service-linked role", "SpotSLRCreationFailed"},
@@ -617,6 +617,9 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			if !ok || summary.LatestReason != tc.want {
 				t.Errorf("message %q => reason %q (ok=%v), want %q", tc.message, summary.LatestReason, ok, tc.want)
 			}
+		}
+		if got := matchKnownFailureToken("", "subnet has sufficient free IPv4 addresses or prefixes"); got != "" {
+			t.Fatalf("positive IPv4 availability prose must not match failure token, got %q", got)
 		}
 	})
 
@@ -683,8 +686,8 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			t.Fatalf("aws-gpu summary = %+v, want 1 launch failure (UserDataSizeLimitExceeded)", aws)
 		}
 		gcp, ok := got["gcp-gpu"]
-		if !ok || gcp.LaunchFailures != 2 || !gcp.Repeated() || gcp.LatestReason != "BootDiskTooSmall" {
-			t.Fatalf("gcp-gpu summary = %+v, want 2 launch failures (ResourceNotReady + BootDiskTooSmall)", gcp)
+		if !ok || gcp.LaunchFailures != 1 || gcp.Repeated() || gcp.LatestReason != "BootDiskTooSmall" {
+			t.Fatalf("gcp-gpu summary = %+v, want 1 launch failure (BootDiskTooSmall only; ResourceNotReady must not classify as launch failure)", gcp)
 		}
 	})
 

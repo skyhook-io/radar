@@ -38,7 +38,7 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 	}
 	if _, found := discovery.GetGVRWithGroup("Workload", kueueGroup); !found {
 		if discovery.GroupHadPartialDiscovery(kueueGroup) {
-			target, _ := s.namespaceListTarget(r, cache, nil)
+			target, _ := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 			body, _ := readErrorBody("workloads", dynamicPlanFailure("workloads", readreason.KindSyncPending), &target)
 			return &capacityapi.KueueAdmissionOverview{WorkloadsError: &body}
 		}
@@ -52,9 +52,7 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 		dynamic:   dynamic,
 		discovery: discovery,
 	}
-	// Capacity Kueue admission is always cluster-wide (scoped only by caller
-	// RBAC and --namespace-scope), independent of caller query filters.
-	target, code := s.namespaceListTarget(r, cache, nil)
+	target, code := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 
 	workloads, wlFailure := s.readKueueAll(r, h, newKueueAccessBudget(3), target, code, "Workload", "workloads")
 	localQueues, lqFailure := s.readKueueAll(r, h, newKueueAccessBudget(3), target, code, "LocalQueue", "localqueues")
@@ -106,7 +104,7 @@ func (s *Server) loadCapacityKueueDemandSummary(r *http.Request, result capacity
 	}
 	if _, found := discovery.GetGVRWithGroup("Workload", kueueGroup); !found {
 		if discovery.GroupHadPartialDiscovery(kueueGroup) {
-			target, _ := s.namespaceListTarget(r, cache, nil)
+			target, _ := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 			body, _ := readErrorBody("workloads", dynamicPlanFailure("workloads", readreason.KindSyncPending), &target)
 			return &capacityapi.KueueAdmissionDemandSummary{
 				Certainty:      capacityapi.CertaintyUnknown,
@@ -123,9 +121,7 @@ func (s *Server) loadCapacityKueueDemandSummary(r *http.Request, result capacity
 		dynamic:   dynamic,
 		discovery: discovery,
 	}
-	// Capacity Kueue admission is always cluster-wide (scoped only by caller
-	// RBAC and --namespace-scope), independent of caller query filters.
-	target, code := s.namespaceListTarget(r, cache, nil)
+	target, code := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 	workloads, wlFailure := s.readKueueAll(r, h, newKueueAccessBudget(2), target, code, "Workload", "workloads")
 
 	input := capacitymodel.KueueAdmissionInput{

@@ -132,7 +132,6 @@ const (
 	dcgmMetricDevGPUUtil        = "DCGM_FI_DEV_GPU_UTIL"
 	dcgmMetricFBUsedBytes       = "DCGM_FI_DEV_FB_USED_BYTES"
 	dcgmMetricFBFreeBytes       = "DCGM_FI_DEV_FB_FREE_BYTES"
-	dcgmMetricFBCapacityBytes   = "DCGM_FI_DEV_FB_CAPACITY_BYTES"
 	dcgmMetricFBUsedMiB         = "DCGM_FI_DEV_FB_USED"
 	dcgmMetricFBFreeMiB         = "DCGM_FI_DEV_FB_FREE"
 
@@ -168,7 +167,6 @@ var dcgmMetrics = []dcgmMetricSpec{
 	{name: dcgmMetricDevGPUUtil, schema: GPUSchemaLegacy, kind: dcgmKindCompute, family: GPUMetricDevGPUUtil, scale: 1},
 	{name: dcgmMetricFBUsedBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
 	{name: dcgmMetricFBFreeBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
-	{name: dcgmMetricFBCapacityBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
 	{name: dcgmMetricFBUsedMiB, schema: GPUSchemaLegacy, kind: dcgmKindFB, scale: mibToBytes},
 	{name: dcgmMetricFBFreeMiB, schema: GPUSchemaLegacy, kind: dcgmKindFB, scale: mibToBytes},
 }
@@ -260,8 +258,7 @@ type GPUDeviceTelemetry struct {
 	FBUsedBytes *int64 `json:"fbUsedBytes,omitempty"`
 	FBFreeBytes *int64 `json:"fbFreeBytes,omitempty"`
 	// FBTotalBytes is observed used + free from the latest compatible timestamp
-	// where both were present, falling back to DCGM_FI_DEV_FB_CAPACITY_BYTES
-	// (v4.9.0+) when no compatible used+free pair is available.
+	// where both were present.
 	FBTotalBytes *int64 `json:"fbTotalBytes,omitempty"`
 
 	// LastSampleTimestamp and FirstSampleTimestamp are Unix-second bounds of the
@@ -313,8 +310,9 @@ type GPUTelemetryResponse struct {
 	StepSeconds int64  `json:"stepSeconds,omitempty"`
 
 	// ObservedPhysicalDeviceCount counts distinct observed physical GPUs in
-	// Devices (meaningful only when Status=="available").
-	ObservedPhysicalDeviceCount int `json:"observedPhysicalDeviceCount"`
+	// Devices. Populated only when Status=="available" (omitted on non-available
+	// responses so unavailable states never serialize as 0).
+	ObservedPhysicalDeviceCount *int `json:"observedPhysicalDeviceCount,omitempty"`
 
 	// Workload routes carry the pods selected for the target, established by
 	// controller ownership: Pods counts the selected pods (up to the cap,
@@ -593,7 +591,8 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 	resp.Status = GPUTelemetryAvailable
 	resp.Schema = schema
 	resp.Devices = devices
-	resp.ObservedPhysicalDeviceCount = countDistinctPhysicalGPUs(devices)
+	physCount := countDistinctPhysicalGPUs(devices)
+	resp.ObservedPhysicalDeviceCount = &physCount
 	if vgpuOmission.any() {
 		resp.Reason = partialSharedVGPUReason(target, vgpuOmission)
 	}
@@ -1104,9 +1103,6 @@ func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppr
 		case dcgmMetricFBFreeBytes, dcgmMetricFBFreeMiB:
 			suppress = suppressFBFree
 		}
-		// Never suppress DCGM_FI_DEV_FB_CAPACITY_BYTES: buildGPUDeviceTelemetry
-		// refuses to admit a device on capacity alone, so phantom parent rows
-		// still drop while surviving parent compute rows keep their capacity fallback.
 		if len(suppress) == 0 {
 			cp.byMetric[metric] = seriesList
 			continue
@@ -1166,7 +1162,7 @@ func buildGPUDeviceTelemetry(
 	}
 
 	computePts, computeWithheld := selectWinningCompute(effectiveObs, exportedTargets, cache, sharedPhysical)
-	fbUsedPts, fbFreePts, fbCapPts, fbUsedWithheld := selectWinningFB(effectiveObs, exportedTargets, cache, sharedPhysical)
+	fbUsedPts, fbFreePts, fbUsedWithheld := selectWinningFB(effectiveObs, exportedTargets, cache, sharedPhysical)
 	omission := sharedVGPUOmission{
 		computeWithheld: computeWithheld,
 		fbUsedWithheld:  fbUsedWithheld,
@@ -1191,8 +1187,7 @@ func buildGPUDeviceTelemetry(
 	}
 
 	// Merge timeline across winning compute + FB used/free metrics without
-	// double-summing. Keep fbCapPts strictly as a summary FBTotalBytes fallback
-	// so static capacity gauges never fill utilization gaps or emit empty points.
+	// double-summing.
 	tsSet := map[int64]bool{}
 	for ts := range computePts {
 		tsSet[ts] = true
@@ -1290,11 +1285,9 @@ func buildGPUDeviceTelemetry(
 	// reading cannot be reported under the summarized Pod's identity.
 	summaryFBUsedPts := fbUsedPts
 	summaryFBFreePts := fbFreePts
-	summaryFBCapPts := fbCapPts
 	if !sharedPhysical && hasLatestAttr && latestAttr.pod != "" {
 		summaryFBUsedPts = filterCompatiblePoints(fbUsedPts, latestAttr)
 		summaryFBFreePts = filterCompatiblePoints(fbFreePts, latestAttr)
-		summaryFBCapPts = filterCompatiblePoints(fbCapPts, latestAttr)
 	}
 	if len(summaryFBUsedPts) > 0 {
 		latestTS := maxMapKey(summaryFBUsedPts)
@@ -1337,13 +1330,6 @@ func buildGPUDeviceTelemetry(
 			devSchemas[summaryFBUsedPts[bestTS].schema] = true
 			devSchemas[summaryFBFreePts[bestTS].schema] = true
 		}
-	}
-	if dev.FBTotalBytes == nil && len(summaryFBCapPts) > 0 {
-		latestTS := maxMapKey(summaryFBCapPts)
-		pt := summaryFBCapPts[latestTS]
-		v := pt.value
-		dev.FBTotalBytes = &v
-		devSchemas[pt.schema] = true
 	}
 
 	// Attribution & sharing honesty on latest device summary.
@@ -1659,10 +1645,9 @@ func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]
 // filling only timestamps absent from OpenMetrics (e.g., mid-range exporter upgrades).
 // The returned bool reports whether any dropped vgpu-labeled FB_USED* timestamp
 // had no surviving whole-device FB_USED substitute.
-func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, bool) {
+func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, bool) {
 	used := map[int64]normalizedIntPoint{}
 	free := map[int64]normalizedIntPoint{}
-	capPts := map[int64]normalizedIntPoint{}
 	droppedUsedTS := map[int64]bool{}
 
 	mergeFB := func(dst map[int64]normalizedIntPoint, pts map[int64]normalizedIntPoint, dropped map[int64]bool, schema GPUTelemetrySchema) {
@@ -1693,9 +1678,6 @@ func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool,
 		case dcgmMetricFBFreeBytes, dcgmMetricFBFreeMiB:
 			pts, _ := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, false)
 			mergeFB(free, pts, nil, spec.schema)
-		case dcgmMetricFBCapacityBytes:
-			pts, _ := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, false)
-			mergeFB(capPts, pts, nil, spec.schema)
 		}
 	}
 
@@ -1706,7 +1688,7 @@ func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool,
 			break
 		}
 	}
-	return used, free, capPts, withheld
+	return used, free, withheld
 }
 
 func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, map[int64]bool) {
@@ -2139,6 +2121,7 @@ func redactUnauthorizedPodAttribution(dev *GPUDeviceTelemetry, canReadPod func(s
 	if dev.Pod != nil && !canReadPod(dev.Pod.Namespace) {
 		dev.Pod = nil
 		dev.PodAccessWithheld = true
+		dev.AttributionMismatch = false
 		dev.Provenance = GPUProvenanceDeviceOnly
 		dev.ReadingScope = GPUReadingScopeDevice
 		dev.DistinctPodUIDs = nil
