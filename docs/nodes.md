@@ -71,16 +71,20 @@ node is drained. REST outcomes distinguish `complete`, `incomplete`,
 `unconfirmed` and `started`; `waitForDeletion: false` returns after evictions
 are accepted. Review the per-Pod results before proceeding with node removal.
 
-## Scheduled accelerator requests
+## Scheduled resource requests
 
 `GET /api/nodes/{name}/allocated` (capability `nodeAllocatedResources`) sums
 non-terminal scheduled Pod requests on the Node using the same Kubernetes
 scheduler accounting as Capacity (`capacity.AccountNodeScheduledRequests`),
 ignoring the UI namespace picker so a view filter cannot make a Node look
-under-requested. The response always binds `nodeUid`, includes `requestingPods`
-(per-resource count of non-terminal bound Pods requesting a positive quantity),
-and carries explicit `podCoverage` (`pkg/resourceapi`) plus `certainty`
-(`exact`, `lower_bound`, `unknown`):
+under-requested. Reads are backed by the Pod informer's `spec.nodeName` index
+(`k8score.PodNodeNameIndex` / `ResourceCache.ReadablePodsByNode`), avoiding
+full-cluster Pod scans (O(pods-on-node) per queried store) across cluster-wide,
+single-namespace, multi-namespace partitioned, and paged Pod informers while
+enforcing the same per-namespace readiness and RBAC boundaries. The response always binds `nodeUid`, includes
+`requestingPods` (per-resource count of non-terminal bound Pods requesting a
+positive quantity), and carries explicit `podCoverage` (`pkg/resourceapi`) plus
+`certainty` (`exact`, `lower_bound`, `unknown`):
 
 - `exact` holds only when Pods were read across `all_namespaces` with no
   narrowing or gaps.
@@ -90,7 +94,21 @@ and carries explicit `podCoverage` (`pkg/resourceapi`) plus `certainty`
 - `unknown` omits `requests` and `requestingPods` so denied or uncollected Pods
   never display as `0`.
 
-The Node detail drawer fetches this endpoint only for Nodes advertising
-accelerator resources, renders accelerator rows in an `Accelerators` sub-group
-labeled `Requested` (distinct from metrics-server `In Use`), and degrades to
-`Needs newer Radar` on older Radar agents under Hub.
+The Node detail drawer fetches this endpoint for every Node when the server
+advertises `nodeAllocatedResources`:
+
+- **CPU and Memory cards** show a `Requested` row alongside live metrics-server
+  `In Use` usage (and still display `Requested` when metrics-server is
+  unavailable). `exact` shows the formatted quantity and `%` of
+  `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
+  `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
+  (never rounding upward) and omits `%`, or `None in scope` when zero visible
+  requests were observed so a partial read never looks like an idle Node;
+  `unknown`, fetch errors, or failed capability checks render `?` `Unavailable`
+  with a coverage/error tooltip; in-flight capability/request loads show a `–`
+  placeholder to avoid layout shift. On older Radar servers without
+  `nodeAllocatedResources`, the CPU and Memory `Requested` rows are omitted
+  cleanly rather than fabricating `0`.
+- **Accelerators sub-group** renders accelerator rows labeled `Requested` on
+  Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
+  on older Radar agents under Hub.

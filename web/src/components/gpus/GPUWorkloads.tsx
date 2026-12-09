@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Cpu, Search, X } from 'lucide-react'
+import { Cpu } from 'lucide-react'
 import {
   Badge,
   StatusDot,
+  SearchBox,
   TruncatedText,
   formatUpdatedAgo,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
+import { getApiBase } from '../../api/config'
 import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
 import {
@@ -22,6 +24,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
+import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText, useRetriableLoadError } from './shared'
 
 const PAGE_SIZE = 50
 
@@ -51,12 +54,16 @@ export function GPUWorkloads({
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
+  const [offsetState, setOffset] = useState(0)
 
-  const nsKey = namespaces.join(',')
-  useEffect(() => {
+  const scopeKey = `${[...namespaces].sort().join(',')}\0${classFilter}`
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey)
+  let offset = offsetState
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey)
     setOffset(0)
-  }, [nsKey, classFilter])
+    offset = 0
+  }
 
   const query = useGPUWorkloads({
     namespaces,
@@ -78,28 +85,7 @@ export function GPUWorkloads({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
-  if (query.isError && !data) {
-    return (
-      <ScreenEmptyState
-        icon={Cpu}
-        title="Could not load GPU workloads"
-        detail={
-          query.error instanceof Error
-            ? query.error.message
-            : 'Unexpected error while reading GPU workloads.'
-        }
-        action={
-          <button
-            type="button"
-            onClick={() => query.refetch()}
-            className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
-          >
-            Retry
-          </button>
-        }
-      />
-    )
-  }
+  const loadError = useRetriableLoadError(query, `${getApiBase()}\0${scopeKey}\0${search}\0${offset}`)
   const singleNamespacePicked = namespaces.length === 1
 
   const chips = [
@@ -301,47 +287,37 @@ export function GPUWorkloads({
       )}
 
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative w-full max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-theme-text-tertiary" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value)
-              setOffset(0)
-            }}
-            placeholder="Filter workloads, namespaces, or nodes…"
-            aria-label="Filter GPU workloads"
-            className="w-full rounded-lg border border-theme-border bg-theme-surface py-1.5 pl-8 pr-7 text-sm text-theme-text-primary placeholder:text-theme-text-disabled focus:border-accent focus:outline-none"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearch('')
-                setOffset(0)
-              }}
-              aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-theme-text-tertiary hover:bg-theme-hover"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+        <SearchBox
+          value={search}
+          onChange={(value) => {
+            setSearch(value)
+            setOffset(0)
+          }}
+          scope="resources"
+          shortcutId="gpu-workloads-search"
+          placeholder="Filter workloads, namespaces, or nodes…"
+          ariaLabel="Filter GPU workloads"
+          className="w-full max-w-xs"
+        />
         <FilterChips chips={chips} />
-        {data && data.total > 0 && (
+        {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
-            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
+            {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
           </span>
         )}
       </div>
 
-      {query.isPending && !data ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface" />
-          ))}
-        </div>
+      {loadError.showError ? (
+        <LoadErrorState
+          title="Could not load GPU workloads"
+          error={loadError.error}
+          fallback="Unexpected error while reading GPU workloads."
+          retrying={loadError.retrying}
+          paused={loadError.paused}
+          onRetry={loadError.retry}
+        />
+      ) : query.isPending && !data ? (
+        <ListSkeleton label="Loading GPU workloads" />
       ) : (
         <SectionTable
           columns={columns}
@@ -355,35 +331,25 @@ export function GPUWorkloads({
           })}
           onInspect={onInspect}
           inspected={inspected}
-          empty="No active GPU workloads match this filter."
+          empty={
+            data && data.offset > 0 && data.total > 0
+              ? 'No GPU workloads on this page.'
+              : 'No active GPU workloads match this filter.'
+          }
           minWidth={780}
         />
       )}
 
-      {data && (data.offset > 0 || data.hasMore) && (
-        <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
-          <span>
-            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={data.offset === 0}
-              onClick={() => setOffset(Math.max(0, data.offset - PAGE_SIZE))}
-              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={!data.hasMore}
-              onClick={() => setOffset(data.offset + PAGE_SIZE)}
-              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
-        </div>
+      {(data || offset > 0) && (
+        <OffsetPager
+          offset={data?.offset ?? offset}
+          count={data?.items.length}
+          total={data?.total}
+          hasMore={data?.hasMore ?? false}
+          loading={query.isPending && !data}
+          pageSize={PAGE_SIZE}
+          onOffset={setOffset}
+        />
       )}
     </ScreenBody>
   )

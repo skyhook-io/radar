@@ -65,7 +65,16 @@
 {{- if and .Values.disableSelfUpgrade .Values.rbac.selfUpgrade }}
 {{- fail "rbac.selfUpgrade=true conflicts with disableSelfUpgrade=true: rbac.selfUpgrade grants what upgrading Radar from Radar Cloud needs. Set rbac.selfUpgrade=false and upgrade Radar with Helm." }}
 {{- end }}
+{{- if .Values.rbacOnly }}
+{{- include "radar.validateRbacNamespaces" . }}
+{{- if or .Values.cloud.token .Values.cloud.enrollment.key }}
+{{- fail "rbacOnly=true runs no Radar here, so it needs no Radar Cloud token or enrollment key, and Helm would keep an inline one in this cluster's release record. Remove cloud.token and cloud.enrollment.key from this install. Give them only to the install where the Radar pod runs, ideally through existingSecret." }}
+{{- end }}
+{{- end }}
 {{- if not .Values.rbac.create }}
+{{- if .Values.rbacOnly }}
+{{- fail "rbacOnly=true installs only Radar's RBAC, but rbac.create=false renders none of it. Set rbac.create=true." }}
+{{- end }}
 {{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create }}
 {{- fail "rbac.create=false renders no RBAC, but cloud.defaultRbac.create=true asks for the Radar Cloud role bindings. Bind the radar:owner, radar:member and radar:viewer groups yourself first, then set cloud.defaultRbac.create=false: an upgrade that drops the chart's bindings removes people's access at once." }}
 {{- end }}

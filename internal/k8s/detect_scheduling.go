@@ -409,8 +409,13 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
+			var karpenterPinned *KarpenterPinnedPoolDiagnosis
+			var karpenterPinnedCheckedNodes bool
 			if vol == nil && len(pools) > 0 {
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
+				if karpenterProv == nil {
+					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, nodes, pools)
+				}
 			}
 			detection := Detection{
 				Kind:                       "Pod",
@@ -444,6 +449,21 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPoolProvisioning = karpenterProv
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
+				detection.Degraded = &issuesapi.DegradedFinding{
+					Message:          schedMessage,
+					Action:           schedAction,
+					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
+				}
+			} else if karpenterPinned != nil {
+				kMsg, kCause, kAction := formatKarpenterPinnedPoolDiagnosis(karpenterPinned, total)
+				detection.Message = kMsg
+				detection.RawMessage = strings.TrimSpace(cond.Message)
+				detection.Cause = kCause
+				detection.Action = kAction
+				detection.KarpenterPinnedPool = karpenterPinned
+				detection.SuppressSchedulingBlockerWhenVerified = true
+				detection.RequiredReads = karpenterPinnedPoolRequiredReads(karpenterPinnedCheckedNodes)
 				detection.Degraded = &issuesapi.DegradedFinding{
 					Message:          schedMessage,
 					Action:           schedAction,
