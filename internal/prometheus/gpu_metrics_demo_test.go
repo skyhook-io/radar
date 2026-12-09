@@ -243,7 +243,7 @@ func TestGPUMetricsDemoFixture(t *testing.T) {
 	cache := initGPUCache(t, objs...)
 	deps := gpuDeps{q: st.querier(t, now), resolve: singleClusterScopeResolver(), cache: cache}
 	allow := func(string) bool { return true }
-	collect := func(target GPUTarget, opts gpuTelemetryOptions) GPUTelemetryResponse {
+	collect := func(t *testing.T, target GPUTarget, opts gpuTelemetryOptions) GPUTelemetryResponse {
 		t.Helper()
 		opts.now = now
 		opts.canReadNode = true
@@ -254,65 +254,86 @@ func TestGPUMetricsDemoFixture(t *testing.T) {
 		}
 		return resp
 	}
-	pod := func(name string) GPUTelemetryResponse {
+	pod := func(t *testing.T, name string) GPUTelemetryResponse {
 		t.Helper()
 		p := podsByName[name]
-		scope := PodScopeFromPods("Pod", p.Namespace, p.Name, []*corev1.Pod{p}, 1)
-		return collect(GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: p.Namespace, Name: p.Name}, gpuTelemetryOptions{podScope: &scope})
-	}
-	summary := func(r GPUTelemetryResponse) string {
-		if r.Status != GPUTelemetryAvailable || len(r.Devices) != 1 {
-			return fmt.Sprintf("%s with %d devices", r.Status, len(r.Devices))
+		if p == nil {
+			t.Fatalf("Pod %s is not in pods.yaml", name)
 		}
-		d := r.Devices[0]
-		return fmt.Sprintf("%s %s %s %s", r.Status, d.SharingMode, d.Provenance, d.ReadingScope)
+		scope := PodScopeFromPods("Pod", p.Namespace, p.Name, []*corev1.Pod{p}, 1)
+		return collect(t, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: p.Namespace, Name: p.Name}, gpuTelemetryOptions{podScope: &scope})
+	}
+	num := func(p *float64) string {
+		if p == nil {
+			return "-"
+		}
+		return strconv.FormatFloat(*p, 'g', 4, 64)
+	}
+	bytes := func(p *int64) string {
+		if p == nil {
+			return "-"
+		}
+		return strconv.FormatInt(*p, 10)
 	}
 	const w = "radar-gpu-metrics-demo-worker"
+	const mib = 1 << 20
 
-	cluster := collect(GPUTarget{Scope: GPUTargetScopeCluster}, gpuTelemetryOptions{})
+	cluster := collect(t, GPUTarget{Scope: GPUTargetScopeCluster}, gpuTelemetryOptions{})
 	if cluster.Status != GPUTelemetryAvailable || cluster.Schema != GPUSchemaMixed || cluster.LogicalDeviceCount != 6 {
 		t.Errorf("cluster: %s %s %d devices, want available mixed 6", cluster.Status, cluster.Schema, cluster.LogicalDeviceCount)
 	}
 
+	// Compute is the preferred family's reading; framebuffer is used/free/total
+	// in bytes, legacy MiB converted.
 	cases := []struct{ pod, want string }{
-		{"train-uid", "available exclusive uid_verified pod"},
-		{"infer-name", "available exclusive name_matched pod"},
-		{"idle-zero", "available exclusive name_matched pod"},
-		{"ts-a", "available time_sliced device_only device"},
-		{"ts-b", "available time_sliced device_only device"},
-		{"mig-slice", "available mig name_matched pod"},
-		{"hami-vgpu", "available hami device_only device"},
-		{"no-exporter", "no_series_for_target with 0 devices"},
+		{"train-uid", fmt.Sprintf("v4.10 exclusive uid_verified pod 83 gr_engine_util_ratio fb %d/%d/%d", 64424509440, 21096300544, 64424509440+21096300544)},
+		{"infer-name", fmt.Sprintf("v4.10 exclusive name_matched pod 42 gr_engine_util_ratio fb %d/%d/%d", 17179869184, 68340940800, 17179869184+68340940800)},
+		{"idle-zero", fmt.Sprintf("v4.10 exclusive name_matched pod 0 gr_engine_util_ratio fb %d/%d/%d", 524288000, 84996521984, 524288000+84996521984)},
+		{"ts-a", fmt.Sprintf("legacy time_sliced device_only device 57 gr_engine_active fb %d/%d/%d", 9216*mib, 13812*mib, (9216+13812)*mib)},
+		{"ts-b", fmt.Sprintf("legacy time_sliced device_only device 57 gr_engine_active fb %d/%d/%d", 9216*mib, 13812*mib, (9216+13812)*mib)},
+		{"mig-slice", fmt.Sprintf("v4.10 mig name_matched pod 35 gr_engine_util_ratio fb %d/%d/%d", 2147483648, 2952790016, 2147483648+2952790016)},
+		{"hami-vgpu", fmt.Sprintf("legacy hami device_only device 24 gr_engine_active fb %d/%d/%d", 4000*mib, 19028*mib, (4000+19028)*mib)},
 	}
-	responses := map[string]GPUTelemetryResponse{}
 	for _, c := range cases {
-		responses[c.pod] = pod(c.pod)
-		if got := summary(responses[c.pod]); got != c.want {
-			t.Errorf("Pod %s: got %q, want %q", c.pod, got, c.want)
-		}
+		t.Run(c.pod, func(t *testing.T) {
+			r := pod(t, c.pod)
+			if r.Status != GPUTelemetryAvailable || len(r.Devices) != 1 {
+				t.Fatalf("got %s with %d devices, want available with 1", r.Status, len(r.Devices))
+			}
+			d := r.Devices[0]
+			got := fmt.Sprintf("%s %s %s %s %s %s fb %s/%s/%s", r.Schema, d.SharingMode, d.Provenance, d.ReadingScope,
+				num(d.ComputePercent), d.ComputeMetricFamily, bytes(d.FBUsedBytes), bytes(d.FBFreeBytes), bytes(d.FBTotalBytes))
+			if got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+			if !d.Fresh {
+				t.Errorf("reading is not fresh (age %vs)", d.SampleAgeSeconds)
+			}
+			switch c.pod {
+			case "train-uid":
+				if d.Pod == nil || d.Pod.UID != "uid-train-uid" {
+					t.Errorf("pod %+v, want UID uid-train-uid", d.Pod)
+				}
+			case "ts-a", "ts-b":
+				var co []string
+				for _, ref := range d.CoResidentPods {
+					co = append(co, ref.Name)
+				}
+				if strings.Join(co, ",") != "ts-a,ts-b" || d.Pod != nil {
+					t.Errorf("coResident %v pod %+v, want ts-a,ts-b and no Pod", co, d.Pod)
+				}
+			case "mig-slice":
+				if d.MIGProfile != "1g.5gb" || d.MIGInstanceID != "9" {
+					t.Errorf("profile %q instance %q", d.MIGProfile, d.MIGInstanceID)
+				}
+			}
+		})
 	}
-	if r := responses["train-uid"]; r.Schema != GPUSchemaV410 || r.Devices[0].Pod == nil || r.Devices[0].Pod.UID != "uid-train-uid" {
-		t.Errorf("train-uid: schema %s, pod %+v", r.Schema, r.Devices[0].Pod)
-	}
-	if d := responses["idle-zero"].Devices[0]; d.ComputePercent == nil || *d.ComputePercent != 0 || !d.Fresh {
-		t.Errorf("idle-zero: want a fresh measured 0%%, got compute %v fresh %v", d.ComputePercent, d.Fresh)
-	}
-	for _, name := range []string{"ts-a", "ts-b"} {
-		r := responses[name]
-		d := r.Devices[0]
-		var co []string
-		for _, ref := range d.CoResidentPods {
-			co = append(co, ref.Name)
-		}
-		if r.Schema != GPUSchemaLegacy || d.ComputePercent == nil || *d.ComputePercent != 57 || strings.Join(co, ",") != "ts-a,ts-b" || d.Pod != nil {
-			t.Errorf("%s: schema %s compute %v coResident %v pod %+v", name, r.Schema, d.ComputePercent, co, d.Pod)
-		}
-	}
-	if d := responses["mig-slice"].Devices[0]; d.MIGProfile != "1g.5gb" || d.MIGInstanceID != "9" {
-		t.Errorf("mig-slice: profile %q instance %q", d.MIGProfile, d.MIGInstanceID)
+	if r := pod(t, "no-exporter"); r.Status != GPUTelemetryNoSeriesForTarget || len(r.Devices) != 0 {
+		t.Errorf("Pod no-exporter: %s with %d devices, want no_series_for_target with 0", r.Status, len(r.Devices))
 	}
 
-	if r := collect(GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w + "5"}, gpuTelemetryOptions{}); r.Status != GPUTelemetryNoSeriesForTarget {
+	if r := collect(t, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w + "5"}, gpuTelemetryOptions{}); r.Status != GPUTelemetryNoSeriesForTarget {
 		t.Errorf("node %s5 (no exporter): %s", w, r.Status)
 	}
 
@@ -323,11 +344,11 @@ func TestGPUMetricsDemoFixture(t *testing.T) {
 		}
 		return out
 	}
-	instant := gpus(collect(GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w}, gpuTelemetryOptions{}))
+	instant := gpus(collect(t, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w}, gpuTelemetryOptions{}))
 	if _, ok := instant["3"]; ok || len(instant) != 3 {
 		t.Errorf("node %s instant: want GPUs 0-2 without the stale GPU 3, got %d devices", w, len(instant))
 	}
-	ranged := gpus(collect(GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w}, gpuTelemetryOptions{
+	ranged := gpus(collect(t, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: w}, gpuTelemetryOptions{
 		useRange: true, rangeName: "1h", start: now.Add(-time.Hour), end: now, step: time.Minute,
 	}))
 	if d, ok := ranged["3"]; !ok || d.Fresh || d.Provenance != GPUProvenanceDeviceOnly || d.SampleAgeSeconds < 600 {
