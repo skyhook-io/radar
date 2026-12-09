@@ -1069,6 +1069,7 @@ describe('GPUView coverage-aware empty states', () => {
         nodes: { state: 'full' },
         pods: { state: 'denied' },
         kueueWorkloads: { state: 'partial' },
+        resourceSlices: { state: 'denied' },
       },
       waiting: {
         unscheduledGpuPods: { value: null, certainty: 'unknown' },
@@ -1089,6 +1090,8 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
+    expect(deniedHtml).toContain('readable cluster scope')
+    expect(deniedHtml).toContain('DRA ResourceSlices visibility is limited')
     expect(deniedHtml).toContain('requests unavailable')
     expect(deniedHtml).toContain('Pending demand unavailable')
     expect(deniedHtml).toContain('≥0 GPU workloads awaiting Kueue')

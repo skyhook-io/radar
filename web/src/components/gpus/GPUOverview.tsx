@@ -278,6 +278,12 @@ function ClassAllocationRow({
         ? 'GPU unit'
         : 'GPU units'
       : row.unitLabel
+  const notAllocUnitLabel =
+    row.unit === 'gpu' && row.sharing !== 'exclusive'
+      ? row.notAllocatable === 1
+        ? 'GPU unit'
+        : 'GPU units'
+      : row.unitLabel
 
   const reqDisplay =
     req === null
@@ -436,7 +442,7 @@ function ClassAllocationRow({
             <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
               <span>
                 <Badge tone="note" size="sm">
-                  {row.notAllocatable} {displayUnitLabel} not allocatable
+                  {row.notAllocatable} {notAllocUnitLabel} not allocatable
                 </Badge>
               </span>
             </Tooltip>
@@ -588,6 +594,8 @@ export function GPUOverview({
   }
 
   const nodesDenied = data.coverage.nodes?.state === 'denied'
+  const nodesIncomplete =
+    data.coverage.nodes?.state !== undefined && data.coverage.nodes.state !== 'full'
   const canOpenCapacity = !nodesDenied && !capacityDisabled
   const podsIncomplete =
     data.coverage.pods?.state !== undefined && data.coverage.pods.state !== 'full'
@@ -750,8 +758,10 @@ export function GPUOverview({
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-tertiary">
             <span>
               Supply &amp; Attention:{' '}
-              {nodesDenied || podsIncomplete ? 'readable cluster scope' : 'whole cluster'} ·
-              Holders &amp; Workloads:{' '}
+              {nodesIncomplete || podsIncomplete || slicesIncomplete
+                ? 'readable cluster scope'
+                : 'whole cluster'}{' '}
+              · Holders &amp; Workloads:{' '}
               <span className="text-theme-text-secondary">{workloadScopeLabel}</span>
             </span>
             {data.forcedNamespace && <span>· Pinned to namespace {data.forcedNamespace}</span>}
@@ -779,6 +789,13 @@ export function GPUOverview({
         <Notice>
           Pod visibility is limited ({podsCoverageText}), so Requested counts are lower bounds or
           unavailable.
+        </Notice>
+      )}
+
+      {!nodesDenied && slicesIncomplete && gpuClasses.length > 0 && (
+        <Notice>
+          DRA ResourceSlices visibility is limited ({coverageLabel(data.coverage.resourceSlices)}),
+          so DRA GPU supply may be incomplete.
         </Notice>
       )}
 

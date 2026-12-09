@@ -1600,4 +1600,39 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if len(draExtHolders.ByWorkload) != 1 || draExtHolders.ByWorkload[0].GPUs != 0 || len(draExtHolders.ByWorkload[0].OtherUnits) != 1 || draExtHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitDRAClaim {
 		t.Errorf("DRA-backed extended-resource Pod must report 1 DRA claim in OtherUnits with GPUs=0, got %+v", draExtHolders.ByWorkload)
 	}
+
+	// Regression: an unrelated visible explicit DRA claim on the same Pod must
+	// NOT suppress a DRA-backed extended request whose implicit claim is absent.
+	explicitClaim := "explicit-dra-claim"
+	mixedDRAPod := draExtPod.DeepCopy()
+	mixedDRAPod.Name = "dra-mixed-pod"
+	mixedDRAPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+		{Name: "explicit", ResourceClaimName: &explicitClaim},
+	}
+	mixedDRAPod.Status.ExtendedResourceClaimStatus.ResourceClaimName = "missing-implicit-claim"
+	mixedDRASnap := &gpuClusterSnapshot{
+		nodes:           []*corev1.Node{draExtNode},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{mixedDRAPod},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"ml/explicit-dra-claim": "gpu.nvidia.com"},
+	}
+	mixedDRASnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      mixedDRASnap.nodes,
+		NodesState: accelerators.SourceFull,
+		Pods:       mixedDRASnap.pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	mixedHolders := computeGPUOverviewHolders(mixedDRASnap, map[string]GPUWorkloadRef{
+		"ml/dra-mixed-pod": {Kind: "Pod", Namespace: "ml", Name: "dra-mixed-pod"},
+	}, nil, false)
+	if len(mixedHolders.ByWorkload) != 1 || len(mixedHolders.ByWorkload[0].OtherUnits) != 2 {
+		t.Errorf("unrelated explicit DRA claim must not suppress DRA-backed extended request when implicit claim is absent; got %+v", mixedHolders.ByWorkload)
+	}
+	mixedWLs := aggregateGPUWorkloads(mixedDRASnap, map[string]GPUWorkloadRef{
+		"ml/dra-mixed-pod": {Kind: "Pod", Namespace: "ml", Name: "dra-mixed-pod"},
+	}, nil)
+	if len(mixedWLs) != 1 || len(mixedWLs[0].Requests) != 2 {
+		t.Errorf("workloads must keep both explicit DRA claim and unresolved DRA-backed extended request; got %+v", mixedWLs)
+	}
 }

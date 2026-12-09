@@ -871,10 +871,19 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		classIssueCounts[cid]++
 	}
 	// Group matched issues by canonical or rebound Radar Issue ID scoped by
-	// GroupKey so sibling Pods sharing one Radar Issue (even when scheduler
-	// messages differ in live node counts during autoscaling) fold into a single
-	// actionable row matching /issues 1:1 before capping at 5.
+	// GroupKey so sibling Pods sharing one Radar Issue fold into a single row
+	// matching /issues 1:1 before capping at 5. Preserve a member's diagnosis
+	// only when every folded Pod agrees (mirroring internal/issues/grouping.go),
+	// and pick a deterministic representative Pod so output never depends on
+	// input ordering.
+	type attentionGroupMeta struct {
+		repPod       string
+		titleAgreed  bool
+		msgAgreed    bool
+		reasonAgreed bool
+	}
 	matchedByID := map[string]AttentionItem{}
+	matchedMetaByID := map[string]*attentionGroupMeta{}
 	matchedPodsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
 	attentionRowKey := func(inp AttentionInput) string {
@@ -890,6 +899,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		key := attentionRowKey(inp)
 		if prev, exists := matchedByID[key]; exists {
+			meta := matchedMetaByID[key]
 			if isPod {
 				seenPods := matchedPodsByID[key]
 				if _, dupPod := seenPods[sub]; !dupPod {
@@ -898,6 +908,25 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					prev.RequestedGPUs += iss.RequestedGPUs
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
+					}
+					if strings.TrimSpace(iss.Title) != strings.TrimSpace(prev.Title) {
+						meta.titleAgreed = false
+					}
+					if strings.TrimSpace(iss.Message) != strings.TrimSpace(prev.Message) {
+						meta.msgAgreed = false
+					}
+					if iss.Reason != prev.Reason {
+						meta.reasonAgreed = false
+						if iss.Reason != "" && (prev.Reason == "" || iss.Reason < prev.Reason) {
+							prev.Reason = iss.Reason
+						}
+					}
+					if meta.repPod == "" || sub < meta.repPod {
+						meta.repPod = sub
+						if inp.IssueTarget != nil {
+							target := *inp.IssueTarget
+							prev.IssueTarget = &target
+						}
 					}
 				}
 			}
@@ -921,11 +950,19 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 		}
 		seenPods := map[string]struct{}{}
+		repPod := ""
 		if isPod {
 			seenPods[sub] = struct{}{}
 			iss.AffectedCount = 1
+			repPod = sub
 		}
 		matchedByID[key] = iss
+		matchedMetaByID[key] = &attentionGroupMeta{
+			repPod:       repPod,
+			titleAgreed:  true,
+			msgAgreed:    true,
+			reasonAgreed: true,
+		}
 		matchedPodsByID[key] = seenPods
 		matchedOrder = append(matchedOrder, key)
 	}
@@ -968,6 +1005,19 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	matchedAttention := make([]AttentionItem, 0, len(matchedOrder))
 	for _, key := range matchedOrder {
 		iss := matchedByID[key]
+		meta := matchedMetaByID[key]
+		if meta != nil && iss.AffectedCount > 1 {
+			if !meta.titleAgreed {
+				if meta.reasonAgreed && iss.Reason != "" {
+					iss.Title = fmt.Sprintf("%s across %d pods — inspect individual pods for details", iss.Reason, iss.AffectedCount)
+				} else {
+					iss.Title = fmt.Sprintf("Multiple issues across %d pods — inspect individual pods for details", iss.AffectedCount)
+				}
+				iss.Message = ""
+			} else if !meta.msgAgreed {
+				iss.Message = ""
+			}
+		}
 		if iss.Category == AttentionDevice {
 			model.DeviceAttentionCount++
 		} else {

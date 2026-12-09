@@ -1150,9 +1150,10 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 
 		draBacked := accelerators.DRABackedExtendedKeys(pod)
+		draExtVisible := draExtendedClaimVisible(pod, draClaimKeys)
 		for k, qty := range reqs {
 			if draBacked[k] {
-				if len(draClaimKeys) > 0 {
+				if draExtVisible {
 					continue
 				}
 				rk := reqKey{classID: "", resourceKey: k}
@@ -1460,6 +1461,19 @@ func scopedSourceComplete(state accelerators.SourceState, cov integration.KindCo
 	return true
 }
 
+// draExtendedClaimVisible reports whether the exact implicit ResourceClaim
+// backing pod's DRA-satisfied extended resource requests is present in
+// draClaimKeys. Checking the exact claim name ensures an unrelated explicit DRA
+// claim on the same Pod never suppresses a DRA-backed extended request whose
+// implicit claim is absent or unreadable.
+func draExtendedClaimVisible(pod *corev1.Pod, draClaimKeys map[string]string) bool {
+	if pod == nil || pod.Status.ExtendedResourceClaimStatus == nil || pod.Status.ExtendedResourceClaimStatus.ResourceClaimName == "" {
+		return false
+	}
+	_, ok := draClaimKeys[pod.Namespace+"/"+pod.Status.ExtendedResourceClaimStatus.ResourceClaimName]
+	return ok
+}
+
 func formatShareHolderLabel(migProfile string, sharing accelerators.SharingMode, factor int) string {
 	switch {
 	case migProfile != "" && sharing == accelerators.SharingMPS && factor > 1:
@@ -1592,13 +1606,14 @@ func computeGPUOverviewHolders(
 		hasGPUHolding := false
 
 		draBacked := accelerators.DRABackedExtendedKeys(pod)
+		draExtVisible := draExtendedClaimVisible(pod, draClaimKeys)
 		for k, qty := range reqs {
 			if !accelerators.IsGPUCountKey(k) {
 				continue
 			}
 			hasGPUHolding = true
 			if draBacked[k] {
-				if len(draClaimKeys) > 0 {
+				if draExtVisible {
 					continue
 				}
 				uk := holderUnitKey{

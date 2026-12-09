@@ -1,6 +1,7 @@
 package accelerators
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -1179,34 +1180,40 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 
 		// Sibling Pods sharing one canonical Radar Issue ID under the same authorized
-		// owner must fold into ONE row even when live scheduler node counts differ
-		// during autoscaling (matching /issues 1:1 and never flooding the 5-row preview).
-		autoscalingSiblings := BuildWorkspace(WorkspaceInput{
-			Nodes:      []*corev1.Node{healthy},
-			NodesState: SourceFull,
-			Pods:       []*corev1.Pod{pFault, pHealthy},
-			PodsState:  SourceFull,
-			Issues: []AttentionInput{
-				{
-					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "2 node(s) insufficient nvidia.com/gpu (0/20 nodes available)", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
-					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
-					OwnerKind:      "Deployment",
-					OwnerGroup:     "apps",
-					OwnerNamespace: "ml",
-					OwnerName:      "train",
-				},
-				{
-					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "2 node(s) insufficient nvidia.com/gpu (0/21 nodes available)", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
-					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
-					OwnerKind:      "Deployment",
-					OwnerGroup:     "apps",
-					OwnerNamespace: "ml",
-					OwnerName:      "train",
-				},
-			},
-		})
-		if len(autoscalingSiblings.Attention) != 1 || autoscalingSiblings.Attention[0].AffectedCount != 2 {
-			t.Fatalf("autoscaling sibling Pods sharing canonical ID must fold into 1 row with AffectedCount=2, got %+v", autoscalingSiblings.Attention)
+		// owner must fold into ONE row with a deterministic, input-order-independent
+		// neutral summary whenever member causes diverge (never pinning Pod 1's
+		// diagnosis onto all affected Pods or flipping with input order).
+		divergeA := AttentionInput{
+			Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Message: "0/20 nodes: Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+			GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
+			OwnerKind:      "Deployment",
+			OwnerGroup:     "apps",
+			OwnerNamespace: "ml",
+			OwnerName:      "train",
+			IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+		}
+		divergeB := AttentionInput{
+			Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Node affinity mismatch", Message: "0/21 nodes: didn't match node affinity", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+			GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
+			OwnerKind:      "Deployment",
+			OwnerGroup:     "apps",
+			OwnerNamespace: "ml",
+			OwnerName:      "train",
+			IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+		}
+		foldFwd := BuildWorkspace(WorkspaceInput{Nodes: []*corev1.Node{healthy}, NodesState: SourceFull, Pods: []*corev1.Pod{pFault, pHealthy}, PodsState: SourceFull, Issues: []AttentionInput{divergeA, divergeB}})
+		foldRev := BuildWorkspace(WorkspaceInput{Nodes: []*corev1.Node{healthy}, NodesState: SourceFull, Pods: []*corev1.Pod{pFault, pHealthy}, PodsState: SourceFull, Issues: []AttentionInput{divergeB, divergeA}})
+		if len(foldFwd.Attention) != 1 || len(foldRev.Attention) != 1 || foldFwd.Attention[0].AffectedCount != 2 {
+			t.Fatalf("diverging sibling Pods sharing canonical ID must fold into 1 row with AffectedCount=2: fwd=%+v rev=%+v", foldFwd.Attention, foldRev.Attention)
+		}
+		if foldFwd.Attention[0].Title != foldRev.Attention[0].Title ||
+			!strings.Contains(foldFwd.Attention[0].Title, "Unschedulable across 2 pods") ||
+			foldFwd.Attention[0].Message != "" || foldRev.Attention[0].Message != "" {
+			t.Errorf("diverging folded group must emit identical neutral summary regardless of order: fwd=%+v rev=%+v", foldFwd.Attention[0], foldRev.Attention[0])
+		}
+		if foldFwd.Attention[0].IssueTarget == nil || foldRev.Attention[0].IssueTarget == nil ||
+			foldFwd.Attention[0].IssueTarget.Name != foldRev.Attention[0].IssueTarget.Name {
+			t.Errorf("diverging folded group must pick deterministic IssueTarget regardless of order: fwd=%+v rev=%+v", foldFwd.Attention[0].IssueTarget, foldRev.Attention[0].IssueTarget)
 		}
 
 		// Unclassifiable finished Kueue Workload (e.g. non-v1beta API version with
