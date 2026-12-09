@@ -34,6 +34,33 @@ const (
 	sveltosWebhookSecret   = "sk-liveSecretToken1234567890abcd"
 )
 
+func makeSveltosReportClusterSummary(profile *unstructured.Unstructured, namespace, clusterName string) *unstructured.Unstructured {
+	summary := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"clusterName":        clusterName,
+			"clusterNamespace":   namespace,
+			"clusterType":        "Sveltos",
+			"clusterProfileSpec": runtime.DeepCopyJSONValue(profile.Object["spec"]),
+		},
+	}}
+	summary.SetAPIVersion(profile.GetAPIVersion())
+	summary.SetKind("ClusterSummary")
+	summary.SetName(profile.GetName() + "-sveltos-" + clusterName)
+	summary.SetNamespace(namespace)
+	summary.SetLabels(map[string]string{
+		"projectsveltos.io/cluster-name":         clusterName,
+		"projectsveltos.io/cluster-profile-name": profile.GetName(),
+		"projectsveltos.io/cluster-type":         "Sveltos",
+	})
+	summary.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: profile.GetAPIVersion(),
+		Kind:       profile.GetKind(),
+		Name:       profile.GetName(),
+		UID:        profile.GetUID(),
+	}})
+	return summary
+}
+
 func setupSveltosClusterReport(t *testing.T) {
 	t.Helper()
 	addPackageNamespaces(t, "fleet")
@@ -90,13 +117,15 @@ func setupSveltosClusterReport(t *testing.T) {
 
 	repA := makeReport("spoke-a", sveltosConfigMapValueA)
 	repB := makeReport("spoke-b", sveltosConfigMapValueB)
+	sumA := makeSveltosReportClusterSummary(cp, "fleet", "spoke-a")
+	sumB := makeSveltosReportClusterSummary(cp, "fleet", "spoke-b")
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		cpGVR:  "ClusterProfileList",
 		sumGVR: "ClusterSummaryList",
 		repGVR: "ClusterReportList",
 		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
-	}, cp, repA, repB)
+	}, cp, repA, repB, sumA, sumB)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
 		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
@@ -370,13 +399,16 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 	secretRepA := makeReport("secret-prof", secretUID, "spoke-a", secretDiffA, secretErrMsg)
 	secretRepB := makeReport("secret-prof", secretUID, "spoke-b", secretDiffB, "admission webhook rejected plain-hint-beta")
 	orphanRep := makeReport("missing-prof", types.UID("missing-uid"), "spoke-a", orphanDiff, "orphan webhook error")
+	plainSum := makeSveltosReportClusterSummary(plainCP, "fleet", "spoke-a")
+	secretSumA := makeSveltosReportClusterSummary(secretCP, "fleet", "spoke-a")
+	secretSumB := makeSveltosReportClusterSummary(secretCP, "fleet", "spoke-b")
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		cpGVR:  "ClusterProfileList",
 		sumGVR: "ClusterSummaryList",
 		repGVR: "ClusterReportList",
 		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
-	}, plainCP, secretCP, plainRep, secretRepA, secretRepB, orphanRep)
+	}, plainCP, secretCP, plainRep, secretRepA, secretRepB, orphanRep, plainSum, secretSumA, secretSumB)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
 		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},

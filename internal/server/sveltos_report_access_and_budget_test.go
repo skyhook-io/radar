@@ -126,12 +126,14 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 	cpSecret := mkClusterProfile("secret-prof", "uid-secret", true)
 	repPlain := mkReport("plain-prof", "uid-plain")
 	repSecret := mkReport("secret-prof", "uid-secret")
+	sumPlain := makeSveltosReportClusterSummary(cpPlain, "fleet", "prod-eks")
+	sumSecret := makeSveltosReportClusterSummary(cpSecret, "fleet", "prod-eks")
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		cpGVR:  "ClusterProfileList",
 		sumGVR: "ClusterSummaryList",
 		repGVR: "ClusterReportList",
-	}, cpPlain, cpSecret, repPlain, repSecret)
+	}, cpPlain, cpSecret, repPlain, repSecret, sumPlain, sumSecret)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
 		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},

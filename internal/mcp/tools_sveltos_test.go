@@ -172,6 +172,32 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 			},
 		},
 	}}
+	makeSummary := func(profile *unstructured.Unstructured, clusterName string) *unstructured.Unstructured {
+		summary := &unstructured.Unstructured{Object: map[string]any{
+			"spec": map[string]any{
+				"clusterName":        clusterName,
+				"clusterNamespace":   "fleet",
+				"clusterType":        "Sveltos",
+				"clusterProfileSpec": runtime.DeepCopyJSONValue(profile.Object["spec"]),
+			},
+		}}
+		summary.SetAPIVersion(profile.GetAPIVersion())
+		summary.SetKind("ClusterSummary")
+		summary.SetName(profile.GetName() + "-sveltos-" + clusterName)
+		summary.SetNamespace("fleet")
+		summary.SetLabels(map[string]string{
+			"projectsveltos.io/cluster-name":         clusterName,
+			"projectsveltos.io/cluster-profile-name": profile.GetName(),
+			"projectsveltos.io/cluster-type":         "Sveltos",
+		})
+		summary.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: profile.GetAPIVersion(),
+			Kind:       profile.GetKind(),
+			Name:       profile.GetName(),
+			UID:        profile.GetUID(),
+		}})
+		return summary
+	}
 	makeRep := func(clusterName, cmDiff string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
@@ -205,7 +231,11 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 		}}
 	}
 
-	setupMCPSveltosClusterBudgetCluster(t, cp, makeRep("spoke-a", diffA), makeRep("spoke-b", diffB))
+	plainObjects := []runtime.Object{
+		cp, makeRep("spoke-a", diffA), makeRep("spoke-b", diffB),
+		makeSummary(cp, "spoke-a"), makeSummary(cp, "spoke-b"),
+	}
+	setupMCPSveltosClusterBudgetCluster(t, plainObjects...)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 
 	callText := func(t *testing.T, res any) string {
@@ -379,7 +409,10 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 				},
 			},
 		}}
-		setupMCPSveltosClusterBudgetCluster(t, secCP, makeSecRep("spoke-a", secSrcDiffA, secSrcMsgA), makeSecRep("spoke-b", secSrcDiffB, "webhook rejected plain-secret-hint-beta"), orphanRep)
+		setupMCPSveltosClusterBudgetCluster(t, secCP, orphanRep,
+			makeSecRep("spoke-a", secSrcDiffA, secSrcMsgA), makeSecRep("spoke-b", secSrcDiffB, "webhook rejected plain-secret-hint-beta"),
+			makeSummary(secCP, "spoke-a"), makeSummary(secCP, "spoke-b"),
+		)
 		t.Cleanup(func() { getPermCache().Invalidate() })
 
 		ctx := withRestrictedUser(t, "summary-secret-viewer", []string{"fleet"})
@@ -464,7 +497,7 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 		}
 
 		// Restore original plain cluster for subsequent subtests.
-		setupMCPSveltosClusterBudgetCluster(t, cp, makeRep("spoke-a", diffA), makeRep("spoke-b", diffB))
+		setupMCPSveltosClusterBudgetCluster(t, plainObjects...)
 	})
 
 	t.Run("exact clusterreports caller gets full secret-redacted plans and diffs", func(t *testing.T) {
