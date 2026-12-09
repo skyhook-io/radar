@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -351,6 +352,28 @@ func TestNodeDrainRefusedCordonIsNotDispatched(t *testing.T) {
 	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
 	if actErr == nil || actErr.Code != pkgactions.ErrCodeForbidden || actErr.Dispatch != pkgactions.DispatchNotDispatched {
 		t.Fatalf("execute err = %+v, want forbidden not_dispatched", actErr)
+	}
+}
+
+func TestNodeDrainCordonIsGuardedByTheApprovedUID(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patch string
+	client.PrependReactor("patch", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		patch = string(a.(k8stesting.PatchAction).GetPatch())
+		return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Node").GroupKind(), "worker-1", field.ErrorList{
+			field.Invalid(field.NewPath("metadata", "uid"), "node-uid-1", "field is immutable"),
+		})
+	})
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if !strings.Contains(patch, `"uid":"node-uid-1"`) {
+		t.Fatalf("cordon patch %s does not carry the approved UID", patch)
+	}
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeTargetReplaced || actErr.Dispatch != pkgactions.DispatchNotDispatched || len(*evicted) != 0 {
+		t.Fatalf("execute err = %+v evicted=%v, want target_replaced not_dispatched", actErr, *evicted)
 	}
 }
 

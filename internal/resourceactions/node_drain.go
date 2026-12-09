@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -129,9 +130,11 @@ func registerNodeDrainAction(e *Engine) error {
 		opts := prepared.State.(k8score.DrainOptions)
 		opts.WaitForDeletion = true
 		opts.Timeout = nodeDrainTimeout
-		// Cordoning here first lets a refused cordon report not_dispatched, while any
-		// failure after it is known to leave the node cordoned.
-		if err := k8score.CordonNode(ctx, call.TypedClient, call.Target.Name); err != nil {
+		// Cordoning here first, guarded by the approved Node UID, lets a refused
+		// cordon report not_dispatched, while any failure after it is known to
+		// leave the node cordoned.
+		patch := fmt.Sprintf(`{"metadata":{"uid":%q},"spec":{"unschedulable":true}}`, pres[0].UID)
+		if _, err := call.TypedClient.CoreV1().Nodes().Patch(ctx, call.Target.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 			return nil, ClassifyPreconditionedWriteError(err, "Node "+call.Target.Name)
 		}
 		result, err := k8score.DrainNode(ctx, call.TypedClient, call.Target.Name, opts)
