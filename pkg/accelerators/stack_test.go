@@ -87,3 +87,55 @@ func TestSummarizeGPUStackMultiVendorAndOrder(t *testing.T) {
 		t.Fatalf("helmAndGKE = %+v, want [driver, devicePlugin, dcgmExporter]", helmAndGKE)
 	}
 }
+
+func TestSummarizeGPUStackFiltersZeroDesiredVariantsWhenActiveExists(t *testing.T) {
+	// GKE Autopilot pre-installs 6 size/OS NVIDIA device-plugin DaemonSets where
+	// only the variant matching the cluster's nodes has DesiredNumberScheduled > 0.
+	got := SummarizeGPUStack([]*appsv1.DaemonSet{
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-large-cos", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-large-ubuntu", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-medium-cos", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-medium-ubuntu", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-small-cos", 1, 1),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-small-ubuntu", 0, 0),
+	})
+	if len(got) != 1 || got[0].Key != "devicePlugin" {
+		t.Fatalf("got = %+v, want single devicePlugin component", got)
+	}
+	dp := got[0]
+	if dp.Desired != 1 || dp.Ready != 1 {
+		t.Errorf("devicePlugin desired/ready = %d/%d, want 1/1", dp.Desired, dp.Ready)
+	}
+	wantRef := StackComponentRef{Namespace: "kube-system", Name: "nvidia-gpu-device-plugin-small-cos"}
+	if len(dp.DaemonSets) != 1 || dp.DaemonSets[0] != wantRef {
+		t.Errorf("devicePlugin DaemonSets = %+v, want [%+v]", dp.DaemonSets, wantRef)
+	}
+}
+
+func TestSummarizeGPUStackKeepsZeroDesiredDaemonSetsWhenAllZero(t *testing.T) {
+	got := SummarizeGPUStack([]*appsv1.DaemonSet{
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-small-ubuntu", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-large-cos", 0, 0),
+		makeStackDS("kube-system", "nvidia-gpu-device-plugin-small-cos", 0, 0),
+	})
+	if len(got) != 1 || got[0].Key != "devicePlugin" {
+		t.Fatalf("got = %+v, want single devicePlugin component", got)
+	}
+	dp := got[0]
+	if dp.Desired != 0 || dp.Ready != 0 {
+		t.Errorf("devicePlugin desired/ready = %d/%d, want 0/0", dp.Desired, dp.Ready)
+	}
+	wantNames := []string{
+		"nvidia-gpu-device-plugin-large-cos",
+		"nvidia-gpu-device-plugin-small-cos",
+		"nvidia-gpu-device-plugin-small-ubuntu",
+	}
+	if len(dp.DaemonSets) != len(wantNames) {
+		t.Fatalf("devicePlugin DaemonSets = %+v, want %d refs", dp.DaemonSets, len(wantNames))
+	}
+	for i, name := range wantNames {
+		if dp.DaemonSets[i].Namespace != "kube-system" || dp.DaemonSets[i].Name != name {
+			t.Errorf("DaemonSets[%d] = %+v, want kube-system/%s", i, dp.DaemonSets[i], name)
+		}
+	}
+}

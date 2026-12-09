@@ -90,6 +90,7 @@ var stackRules = []stackRule{
 func SummarizeGPUStack(daemonSets []*appsv1.DaemonSet) []StackComponent {
 	type dsEntry struct {
 		ref     StackComponentRef
+		desired int32
 		unready bool
 	}
 	type agg struct {
@@ -119,6 +120,7 @@ func SummarizeGPUStack(daemonSets []*appsv1.DaemonSet) []StackComponent {
 			a.comp.Ready += ds.Status.NumberReady
 			a.entries = append(a.entries, dsEntry{
 				ref:     StackComponentRef{Namespace: ds.Namespace, Name: ds.Name},
+				desired: ds.Status.DesiredNumberScheduled,
 				unready: ds.Status.NumberReady < ds.Status.DesiredNumberScheduled,
 			})
 			break
@@ -130,19 +132,34 @@ func SummarizeGPUStack(daemonSets []*appsv1.DaemonSet) []StackComponent {
 		if a == nil {
 			continue
 		}
+		entries := a.entries
+		if a.comp.Desired > 0 {
+			// When at least one matching DaemonSet schedules pods (e.g. GKE's
+			// per-size/OS nvidia-gpu-device-plugin variants where only one
+			// matches the cluster's nodes), expose only active DaemonSets so
+			// clicking the component opens an active DaemonSet rather than an
+			// empty 0/0 variant.
+			active := make([]dsEntry, 0, len(a.entries))
+			for _, e := range a.entries {
+				if e.desired > 0 {
+					active = append(active, e)
+				}
+			}
+			entries = active
+		}
 		// Order unready DaemonSets first so clicking a degraded component opens
 		// an unready DaemonSet directly, then deterministically by namespace/name.
-		sort.Slice(a.entries, func(i, j int) bool {
-			if a.entries[i].unready != a.entries[j].unready {
-				return a.entries[i].unready
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].unready != entries[j].unready {
+				return entries[i].unready
 			}
-			if a.entries[i].ref.Namespace != a.entries[j].ref.Namespace {
-				return a.entries[i].ref.Namespace < a.entries[j].ref.Namespace
+			if entries[i].ref.Namespace != entries[j].ref.Namespace {
+				return entries[i].ref.Namespace < entries[j].ref.Namespace
 			}
-			return a.entries[i].ref.Name < a.entries[j].ref.Name
+			return entries[i].ref.Name < entries[j].ref.Name
 		})
-		a.comp.DaemonSets = make([]StackComponentRef, len(a.entries))
-		for i, e := range a.entries {
+		a.comp.DaemonSets = make([]StackComponentRef, len(entries))
+		for i, e := range entries {
 			a.comp.DaemonSets[i] = e.ref
 		}
 		out = append(out, a.comp)
