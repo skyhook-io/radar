@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { getAcceleratorResourceSummary, hasNvidiaGpuNodeLabels } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { hasNvidiaGpuNodeLabels, isGpuResourceKey } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { parseQuantityToNumber } from '@skyhook-io/k8s-ui/utils/format'
 import { CopyableCommand } from '../ConnectionErrorView'
 
 // The debug Pod mounts the node's root at /host. Where nvidia-smi lives depends
@@ -19,11 +20,12 @@ export type GpuDebugHintState = 'hidden' | 'unavailable' | 'commands'
 // vGPU) or NVIDIA node labels qualify; AMD, Intel and non-GPU accelerators get
 // no hints.
 export function gpuDebugHintState(node: any, canExec: boolean): GpuDebugHintState {
-  const keys = [
-    ...getAcceleratorResourceSummary(node?.status?.capacity),
-    ...getAcceleratorResourceSummary(node?.status?.allocatable),
+  const resources = [
+    ...Object.entries(node?.status?.capacity ?? {}),
+    ...Object.entries(node?.status?.allocatable ?? {}),
   ]
-  const hasNvidiaGpu = keys.some((entry) => entry.isGpu && entry.key.startsWith('nvidia.com/')) ||
+  const hasNvidiaGpu = resources.some(([key, value]) =>
+    key.startsWith('nvidia.com/') && isGpuResourceKey(key) && parseQuantityToNumber(String(value)) > 0) ||
     hasNvidiaGpuNodeLabels(node?.metadata?.labels)
   if (!hasNvidiaGpu) return 'hidden'
   return canExec ? 'commands' : 'unavailable'

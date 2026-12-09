@@ -9,12 +9,21 @@ describe('gpuDebugHintState', () => {
   it('shows commands on an NVIDIA GPU node', () => {
     expect(gpuDebugHintState(node({ 'nvidia.com/gpu': '1' }), true)).toBe('commands')
     expect(gpuDebugHintState(node({ 'nvidia.com/mig-1g.5gb': '7' }), true)).toBe('commands')
+    expect(gpuDebugHintState(node({ 'nvidia.com/gpu.shared': '4' }), true)).toBe('commands')
+    expect(gpuDebugHintState(node({ 'nvidia.com/gpumem': '81920' }), true)).toBe('commands')
   })
 
   it('shows commands on NVIDIA-labelled nodes that advertise no GPUs', () => {
     expect(gpuDebugHintState(node({ 'nvidia.com/gpu': '0' }, { 'nvidia.com/gpu.product': 'NVIDIA-A100-SXM4-80GB' }), true)).toBe('commands')
     expect(gpuDebugHintState(node({}, { 'nvidia.com/gpu.present': 'true' }), true)).toBe('commands')
     expect(gpuDebugHintState(node({}, { 'cloud.google.com/gke-accelerator': 'nvidia-tesla-t4' }), true)).toBe('commands')
+    expect(gpuDebugHintState(node({}, { 'nvidia.com/gpu.count': '8' }), true)).toBe('commands')
+  })
+
+  it('ignores NVIDIA GPU count labels that are not positive integers', () => {
+    for (const count of ['0', '0.5', '500m', '1k', '-1', '']) {
+      expect(gpuDebugHintState(node({}, { 'nvidia.com/gpu.count': count }), true)).toBe('hidden')
+    }
   })
 
   it('says debug is unavailable on a GPU node when exec is disabled', () => {

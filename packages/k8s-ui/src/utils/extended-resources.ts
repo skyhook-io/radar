@@ -266,7 +266,7 @@ export function hasNvidiaGpuNodeLabels(labels: Record<string, string> | undefine
   return (
     labels['nvidia.com/gpu.present']?.toLowerCase() === 'true' ||
     !!labels['nvidia.com/gpu.product']?.trim() ||
-    parseQuantityToNumber(labels['nvidia.com/gpu.count'] ?? '') > 0 ||
+    Number(labels['nvidia.com/gpu.count']?.trim().match(/^\+?\d+$/)?.[0]) > 0 ||
     !!labels['cloud.google.com/gke-accelerator']?.toLowerCase().startsWith('nvidia-')
   )
 }
