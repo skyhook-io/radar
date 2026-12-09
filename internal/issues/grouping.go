@@ -209,7 +209,7 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		// pods disagree ("inspect individual pods for details"), drilling into
 		// a specific Pod returns that Pod's own authorized diagnosis rather
 		// than repeating the neutral workload summary.
-		if directPodMembers != nil && isMixedSchedulingGroup(g) {
+		if directPodMembers != nil && g.MixedSchedulingGroup {
 			if member, ok := directPodMembers[g.ID]; ok {
 				if g.IncidentParent != nil && member.IncidentParent == nil {
 					member.IncidentParent = g.IncidentParent
@@ -347,9 +347,10 @@ func foldGroup(members []Issue) Issue {
 				g.DiagnosticContext = &copyCtx
 			}
 		}
-		neutralHeadline := fmt.Sprintf("%d%s", len(members), mixedSchedulingBlockersSuffix)
+		neutralHeadline := fmt.Sprintf("%d unschedulable pods have mixed scheduling blockers — inspect individual pods for details", len(members))
 		g.Message = neutralHeadline
 		g.RawMessage = ""
+		g.MixedSchedulingGroup = true
 		if g.Degraded != nil {
 			d := *g.Degraded
 			d.Message = neutralHeadline
@@ -460,12 +461,6 @@ func foldGroup(members []Issue) Issue {
 	return g
 }
 
-const mixedSchedulingBlockersSuffix = " unschedulable pods have mixed scheduling blockers — inspect individual pods for details"
-
-func isMixedSchedulingGroup(issue Issue) bool {
-	return issue.Category == issuesapi.CategoryUnschedulable && strings.HasSuffix(issue.Message, mixedSchedulingBlockersSuffix)
-}
-
 func karpenterSchedulingFact(issue Issue) *issuesapi.DiagnosticFact {
 	if issue.DiagnosticContext == nil {
 		return nil
@@ -509,9 +504,10 @@ func membersAgreeOnKarpenterScheduling(members []Issue) bool {
 		if firstFact != nil && (firstFact.Type != otherFact.Type || firstFact.Message != otherFact.Message || !slices.Equal(firstFact.Refs, otherFact.Refs)) {
 			return false
 		}
-		// Compare Cause and Action (not Message, which carries the per-attempt
-		// "(0/N nodes available)" denominator that drifts as nodes scale).
-		if firstHas && (m.Cause != members[0].Cause || m.Action != members[0].Action) {
+		// Compare the untruncated structured key plus Cause and Action (not
+		// Message, which carries the per-attempt "(0/N nodes available)"
+		// denominator that drifts as nodes scale).
+		if firstHas && (m.KarpenterSchedulingKey != members[0].KarpenterSchedulingKey || m.Cause != members[0].Cause || m.Action != members[0].Action) {
 			return false
 		}
 	}

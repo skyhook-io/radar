@@ -730,6 +730,52 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 		t.Errorf("scheduler-enforced affinity must not trigger provisioning override, got %+v", prov)
 	}
 
+	// Live node in the pinned pool during drift whose labels do NOT match the
+	// Pod's full nodeSelector (tier=v1 vs tier=v2) must not mask the pinned pool
+	// diagnosis, while a cordoned node matching tier=v2 still fails closed.
+	driftPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1,
+		"kind":       karpenter.NodePoolKind,
+		"metadata":   map[string]any{"name": "gpu-drift", "generation": int64(1)},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"tier": "v2"}},
+				"spec": map[string]any{
+					"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "gpu-nc"},
+				},
+			},
+		},
+		"status": map[string]any{
+			"conditions": []any{
+				map[string]any{"type": "ValidationSucceeded", "status": "False", "observedGeneration": int64(1), "reason": "ValidationFailed", "message": "invalid spec"},
+				map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(1), "reason": "UnhealthyDependents", "message": "ValidationSucceeded=False"},
+			},
+		},
+	}}
+	driftPod := mkPod("drift-pod", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-drift", "tier": "v2"},
+	})
+	staleDriftNodes := []NodeFacts{
+		{Name: "gpu-old", Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-drift", "tier": "v1"}},
+		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},
+	}
+	matchingDriftNodes := []NodeFacts{
+		{Name: "gpu-v2", Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-drift", "tier": "v2"}},
+		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},
+	}
+	driftInputs := []capacitymodel.DemandPoolInput{{NodePool: driftPool}}
+	driftDiag, driftChecked := matchKarpenterPinnedPoolBlocker(driftPod, totalCordoned, cordonedReasons, staleDriftNodes, driftInputs)
+	if driftDiag == nil || driftDiag.Kind != capacitymodel.PinnedNodePoolNotReady || !driftChecked {
+		t.Fatalf("stale cordoned drift node (tier=v1) should not mask tier=v2 pinned pool: diag=%+v checked=%v", driftDiag, driftChecked)
+	}
+	_, _, driftAction := formatKarpenterPinnedPoolDiagnosis(driftDiag, totalCordoned)
+	if !strings.Contains(driftAction, "spec validation error") || strings.Contains(driftAction, "NodeClass") {
+		t.Errorf("ValidationSucceeded NotReady action should direct to spec validation error, not NodeClass: %q", driftAction)
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(driftPod, totalCordoned, cordonedReasons, matchingDriftNodes, driftInputs); got != nil {
+		t.Errorf("cordoned drift node matching pod's full placement (tier=v2) must fail closed, got %+v", got)
+	}
+
 	// Zero-node cluster ("no nodes available to schedule pods") diagnoses pinned NotReady / untolerated pools without node reads.
 	zeroTotal, zeroReasons := parseSchedulerMessage("no nodes available to schedule pods")
 	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, zeroTotal, zeroReasons, nil, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || checkedNodes {

@@ -485,6 +485,48 @@ func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
 			t.Errorf("grouped issue lost karpenter_pinned_pool fact: %+v", got[0].DiagnosticContext)
 		}
 	})
+
+	t.Run("siblings sharing first 3 taints but differing on 4th taint neutralize rollup and return per-pod diagnosis on drilldown", func(t *testing.T) {
+		shared3 := []corev1.Taint{
+			{Key: "a", Effect: corev1.TaintEffectNoSchedule},
+			{Key: "b", Effect: corev1.TaintEffectNoSchedule},
+			{Key: "c", Effect: corev1.TaintEffectNoSchedule},
+		}
+		podD := notReadyDet
+		podD.Name = "train-d"
+		podD.Message = `Pod targets Karpenter NodePool "gpu-ready" but does not tolerate taints a:NoSchedule, b:NoSchedule, c:NoSchedule (+1 more) (0/12 nodes available)`
+		podD.Cause = `Karpenter NodePool "gpu-ready" is Ready and matches the pod's declared selector/affinity, but declares permanent taints a:NoSchedule, b:NoSchedule, c:NoSchedule (+1 more) that the pod does not tolerate.`
+		podD.Action = `Add matching tolerations for a:NoSchedule, b:NoSchedule, c:NoSchedule (+1 more) to the pod spec (or workload template) if this workload is intended for Karpenter NodePool "gpu-ready"; otherwise update its placement to target another pool.`
+		podD.KarpenterPinnedPool = &k8s.KarpenterPinnedPoolDiagnosis{
+			Kind: capacitymodel.PinnedNodePoolUntoleratedTaint,
+			Pools: []capacitymodel.PinnedNodePoolBlocker{{
+				PoolName:          "gpu-ready",
+				UntoleratedTaints: append(append([]corev1.Taint(nil), shared3...), corev1.Taint{Key: "d", Effect: corev1.TaintEffectNoSchedule}),
+			}},
+		}
+		podE := podD
+		podE.Name = "train-e"
+		podE.KarpenterPinnedPool = &k8s.KarpenterPinnedPoolDiagnosis{
+			Kind: capacitymodel.PinnedNodePoolUntoleratedTaint,
+			Pools: []capacitymodel.PinnedNodePoolBlocker{{
+				PoolName:          "gpu-ready",
+				UntoleratedTaints: append(append([]corev1.Taint(nil), shared3...), corev1.Taint{Key: "e", Effect: corev1.TaintEffectNoSchedule}),
+			}},
+		}
+
+		allowAll := RelatedIssueOptions{
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+			CanReadRelated:  func(Ref) bool { return true },
+		}
+		depRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{podD, podE}}, allowAll, "apps", "Deployment", "ml", "train")
+		if len(depRelated) != 1 || !strings.Contains(depRelated[0].Message, "mixed scheduling blockers") {
+			t.Fatalf("Deployment RelatedIssues = %+v, want neutralized mixed scheduling blockers", depRelated)
+		}
+		podDRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{podD, podE}}, allowAll, "", "Pod", "ml", "train-d")
+		if len(podDRelated) != 1 || podDRelated[0].Name != "train-d" || strings.Contains(podDRelated[0].Message, "mixed scheduling blockers") {
+			t.Fatalf("Pod drilldown = %+v, want train-d's own diagnosis", podDRelated)
+		}
+	})
 }
 
 func TestForEvidence_AllowUnfilteredPreservesSchedulingBlockerForMemoProjection(t *testing.T) {

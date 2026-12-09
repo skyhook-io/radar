@@ -525,22 +525,54 @@ func matchKarpenterPinnedPoolBlocker(
 		return nil, false
 	}
 	// Taint and unschedulable filters run before NodeAffinity, so a live node
-	// belonging to a pinned pool may have failed one of those early filters.
+	// matching the pod's placement may have failed one of those early filters.
 	// Only override when the live node inventory matches the scheduler's node
-	// count and affirmatively proves no live node belongs to any pinned pool;
-	// fail closed if node facts are absent or partial.
+	// count and affirmatively proves no live node matches the pod's declared
+	// nodeSelector/required nodeAffinity; fail closed if node facts are absent
+	// or partial.
 	if hasEarlyFilter {
 		if len(nodes) == 0 || len(nodes) != total {
 			return nil, false
 		}
-		for _, p := range diag.Pools {
-			if countNodesWithLabel(nodes, karpenter.NodePoolLabelKey, p.PoolName) > 0 {
-				return nil, false
-			}
+		if anyLiveNodeMatchesPodPlacement(nodes, pod) {
+			return nil, false
 		}
 		checkedLiveNodes = true
 	}
 	return diag, checkedLiveNodes
+}
+
+func anyLiveNodeMatchesPodPlacement(nodes []NodeFacts, pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	placement := extractPodPlacement(pod)
+	hasReqAffinity := pod.Spec.Affinity != nil &&
+		pod.Spec.Affinity.NodeAffinity != nil &&
+		pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil
+	for _, n := range nodes {
+		if nodeMatchesPodPlacement(n, placement, hasReqAffinity) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeMatchesPodPlacement(n NodeFacts, placement PodPlacement, hasReqAffinity bool) bool {
+	for k, v := range placement.NodeSelector {
+		if got, ok := n.Labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	if !hasReqAffinity {
+		return true
+	}
+	for _, term := range placement.RequiredNodeAffinity {
+		if nodeMatchesTerm(n, term) {
+			return true
+		}
+	}
+	return false
 }
 
 func isZeroNodesAvailableVerdict(total int, reasons []SchedulingReason) bool {
@@ -580,13 +612,14 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 			} else {
 				cause = fmt.Sprintf("Pod targets Karpenter NodePool %q, which exists but is NotReady, so Karpenter cannot provision nodes for it.", p.PoolName)
 			}
+			inspectTarget := notReadyInspectTarget(p)
 			if len(p.UntoleratedTaints) > 0 {
 				taintWord, tolPhrase := taintPhrasing(len(p.UntoleratedTaints))
 				taintsText := FormatOperatorTaints(p.UntoleratedTaints, 3)
 				cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on this pool.", taintWord, taintsText)
-				action = fmt.Sprintf("First inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", p.PoolName, tolPhrase, taintsText)
+				action = fmt.Sprintf("First %s, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", inspectTarget, tolPhrase, taintsText)
 			} else {
-				action = fmt.Sprintf("Inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady; keep the pod's placement unless you intend to move it to another pool.", p.PoolName)
+				action = fmt.Sprintf("%s; keep the pod's placement unless you intend to move it to another pool.", capitalizeFirst(inspectTarget))
 			}
 			return message, cause, action
 		}
@@ -663,6 +696,23 @@ func pinnedPoolHeadlineReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string
 		return reason
 	}
 	return compactSingleLine(p.ReadyMessage, 100)
+}
+
+func notReadyInspectTarget(p capacitymodel.PinnedNodePoolBlocker) string {
+	if p.ReadyConditionType == "ValidationSucceeded" {
+		return fmt.Sprintf("inspect NodePool %q and fix its spec validation error to resolve why the pool is NotReady", p.PoolName)
+	}
+	if p.NodeClassRef != nil && p.NodeClassRef.Kind != "" && p.NodeClassRef.Name != "" {
+		return fmt.Sprintf("inspect NodePool %q and its referenced %s %q to resolve why the pool is NotReady", p.PoolName, p.NodeClassRef.Kind, p.NodeClassRef.Name)
+	}
+	return fmt.Sprintf("inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady", p.PoolName)
+}
+
+func capitalizeFirst(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func pinnedPoolCauseReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {

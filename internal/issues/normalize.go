@@ -244,11 +244,13 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		if ctx := karpenterPoolProvisioningContext(p.KarpenterPoolProvisioning); ctx != nil {
 			iss.DiagnosticContext = ctx
 		}
+		iss.KarpenterSchedulingKey = karpenterPoolProvisioningKey(p.KarpenterPoolProvisioning)
 	}
 	if p.KarpenterPinnedPool != nil && reason == p.Reason {
 		if ctx := karpenterPinnedPoolContext(p.KarpenterPinnedPool); ctx != nil {
 			iss.DiagnosticContext = ctx
 		}
+		iss.KarpenterSchedulingKey = karpenterPinnedPoolKey(p.KarpenterPinnedPool)
 	}
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
@@ -429,6 +431,49 @@ func karpenterPinnedPoolContext(diag *k8s.KarpenterPinnedPoolDiagnosis) *issuesa
 			Refs:    refs,
 		}},
 	}
+}
+
+func karpenterPoolProvisioningKey(prov *k8s.KarpenterPoolProvisioning) string {
+	if prov == nil || len(prov.Pools) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("prov:")
+	for _, pool := range prov.Pools {
+		b.WriteString(pool)
+		b.WriteByte('\x1f')
+	}
+	for _, f := range prov.LaunchFailures {
+		fmt.Fprintf(&b, "|%s:%d:%d:%s:%s", f.PoolName, f.LaunchFailures, f.BlockedProvisions, f.FormatReasons(0), f.LatestMessage)
+	}
+	return b.String()
+}
+
+func karpenterPinnedPoolKey(diag *k8s.KarpenterPinnedPoolDiagnosis) string {
+	if diag == nil || len(diag.Pools) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("pinned:")
+	b.WriteString(string(diag.Kind))
+	for _, p := range diag.Pools {
+		b.WriteByte('\x1e')
+		b.WriteString(p.PoolName)
+		b.WriteByte('\x1f')
+		b.WriteString(p.ReadyConditionType)
+		b.WriteByte('\x1f')
+		b.WriteString(p.ReadyReason)
+		b.WriteByte('\x1f')
+		b.WriteString(p.ReadyMessage)
+		if p.NodeClassRef != nil {
+			fmt.Fprintf(&b, "\x1f%s/%s/%s", p.NodeClassRef.Group, p.NodeClassRef.Kind, p.NodeClassRef.Name)
+		}
+		for _, t := range p.UntoleratedTaints {
+			b.WriteByte('\x1d')
+			b.WriteString(t.ToString())
+		}
+	}
+	return b.String()
 }
 
 // TimingSummary recomputes an issue's timing_summary from its current timing

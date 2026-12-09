@@ -108,6 +108,8 @@ func degradeIssue(issue Issue) Issue {
 	}
 	issue.RequiredReads, issue.Degraded = nil, nil
 	issue.SuppressSchedulingBlockerWhenVerified = false
+	issue.KarpenterSchedulingKey = ""
+	issue.MixedSchedulingGroup = false
 	return issue
 }
 

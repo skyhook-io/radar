@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/scheduling"
 	"github.com/skyhook-io/radar/pkg/subject"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 )
@@ -390,10 +391,12 @@ const (
 // PinnedNodePoolBlocker captures the NodePool-owned facts for a single pinned
 // pool that cannot provision for a pod.
 type PinnedNodePoolBlocker struct {
-	PoolName          string
-	ReadyReason       string
-	ReadyMessage      string
-	UntoleratedTaints []corev1.Taint
+	PoolName           string
+	ReadyConditionType string
+	ReadyReason        string
+	ReadyMessage       string
+	NodeClassRef       *karpenter.NodeClassRef
+	UntoleratedTaints  []corev1.Taint
 }
 
 // PinnedNodePoolDiagnosis holds a verified pinned-pool blocker across all
@@ -464,20 +467,18 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) {
 				return nil
 			}
-			var readyReason, readyMessage string
-			if cond := karpenter.NodePoolReadyCondition(pool); cond != nil {
-				readyReason = cond.Reason
-				readyMessage = cond.Message
-			}
+			condType, readyReason, readyMessage := extractNodePoolNotReadyDetail(pool)
 			var missingTaints []corev1.Taint
 			if !hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
 				missingTaints = untoleratedPermanentTaints(model.Tolerations, spec.Taints)
 			}
 			notReadyPools = append(notReadyPools, PinnedNodePoolBlocker{
-				PoolName:          name,
-				ReadyReason:       readyReason,
-				ReadyMessage:      readyMessage,
-				UntoleratedTaints: missingTaints,
+				PoolName:           name,
+				ReadyConditionType: condType,
+				ReadyReason:        readyReason,
+				ReadyMessage:       readyMessage,
+				NodeClassRef:       spec.NodeClassRef,
+				UntoleratedTaints:  missingTaints,
 			})
 		case karpenter.ReadinessReady:
 			if selectorEvidence.total > 0 || len(selectorUnknown) > 0 {
@@ -688,19 +689,93 @@ func hasSaturatedLimitUnknown(unknown []string) bool {
 	return false
 }
 
+// extractNodePoolNotReadyDetail extracts the most actionable current-generation
+// failure condition from a NotReady NodePool object. Karpenter v1 aggregates
+// dependent failures under Ready=False/UnhealthyDependents (e.g.
+// "NodeClassReady=False" or "ValidationSucceeded=False"), while the concrete
+// reason and message sit on the failing dependent condition on the same object.
+func extractNodePoolNotReadyDetail(pool *unstructured.Unstructured) (condType, reason, message string) {
+	ready := karpenter.NodePoolReadyCondition(pool)
+	if ready != nil {
+		condType = ready.Type
+		reason = ready.Reason
+		message = ready.Message
+	}
+	if !isGenericAggregateReadyReason(reason) {
+		return condType, reason, message
+	}
+	gen := pool.GetGeneration()
+	var failed []metav1.Condition
+	for _, c := range karpenter.NodePoolConditions(pool) {
+		if c.Type == "Ready" || c.Status != metav1.ConditionFalse {
+			continue
+		}
+		if gen > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < gen {
+			continue
+		}
+		failed = append(failed, c)
+	}
+	if len(failed) == 0 {
+		return condType, reason, message
+	}
+	sort.Slice(failed, func(i, j int) bool {
+		pi, pj := notReadyDependentPriority(failed[i].Type), notReadyDependentPriority(failed[j].Type)
+		if pi != pj {
+			return pi < pj
+		}
+		return failed[i].Type < failed[j].Type
+	})
+	best := failed[0]
+	return best.Type, best.Reason, best.Message
+}
+
+func isGenericAggregateReadyReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "", "unhealthydependents", "notready", "false":
+		return true
+	default:
+		return false
+	}
+}
+
+func notReadyDependentPriority(condType string) int {
+	switch condType {
+	case "NodeClassReady":
+		return 0
+	case "ValidationSucceeded":
+		return 1
+	default:
+		return 2
+	}
+}
+
 // exceedsAbsolutePoolLimits reports whether a NodePool's configured spec.limits
-// provably blocks provisioning even at zero current usage: any zero/negative
-// limit (paused pool) or a limit smaller than the Pod's own minimum request.
+// provably blocks provisioning even at zero current usage: any negative limit,
+// any limit smaller than the Pod's own minimum request, or a zero limit on a
+// universal node resource (cpu, memory, pods, ephemeral-storage, nodes) that
+// every launched node necessarily consumes.
 func exceedsAbsolutePoolLimits(limits, requests corev1.ResourceList) bool {
 	for name, limit := range limits {
-		if limit.Sign() <= 0 {
+		if limit.Sign() < 0 {
 			return true
 		}
 		if requested := requests[name]; requested.Sign() > 0 && requested.Cmp(limit) > 0 {
 			return true
 		}
+		if limit.Sign() == 0 && isUniversalNodeResource(name) {
+			return true
+		}
 	}
 	return false
+}
+
+func isUniversalNodeResource(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourcePods, corev1.ResourceEphemeralStorage, corev1.ResourceName("nodes"):
+		return true
+	default:
+		return false
+	}
 }
 
 func untoleratedPermanentTaints(tolerations []corev1.Toleration, taints []corev1.Taint) []corev1.Taint {
@@ -1196,6 +1271,14 @@ func evaluateDemandSelectors(model demandSchedulingModel, spec karpenter.NodePoo
 		Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{poolName}, SourcePath: "metadata.name",
 	})
 	fixedLabels[karpenter.NodePoolLabelKey] = true
+	// Karpenter stamps every launched node with <nodeClassRef.group>/<lowercase(kind)>=<name>.
+	if spec.NodeClassRef != nil && spec.NodeClassRef.Group != "" && spec.NodeClassRef.Kind != "" && spec.NodeClassRef.Name != "" {
+		classLabel := strings.ToLower(spec.NodeClassRef.Group + "/" + spec.NodeClassRef.Kind)
+		poolRequirements[classLabel] = append(poolRequirements[classLabel], demandRequirement{
+			Key: classLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{spec.NodeClassRef.Name}, SourcePath: "spec.template.spec.nodeClassRef",
+		})
+		fixedLabels[classLabel] = true
+	}
 	for key, value := range spec.TemplateLabels {
 		poolRequirements[key] = append(poolRequirements[key], demandRequirement{
 			Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{value}, SourcePath: "spec.template.metadata.labels." + key,

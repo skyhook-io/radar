@@ -840,6 +840,158 @@ func TestDiagnosePinnedNodePools(t *testing.T) {
 		if got := DiagnosePinnedNodePools(pausedPod, []DemandPoolInput{{NodePool: zeroLimitPool, ProvisionedKnown: false}}); got != nil {
 			t.Fatalf("zero-limit paused pool got %+v, want nil", got)
 		}
+
+		// Non-universal zero limit (limits.nvidia.com/gpu=0 on a CPU pool): CPU-only
+		// pod still diagnoses untolerated taint, while a GPU pod fails closed.
+		noGPULimitPool := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "cpu-no-gpu", "generation": int64(1)},
+			"spec": map[string]any{
+				"limits": map[string]any{"cpu": "100", "nvidia.com/gpu": "0"},
+				"template": map[string]any{
+					"spec": map[string]any{
+						"taints": []any{map[string]any{"key": "dedicated", "value": "cpu", "effect": "NoSchedule"}},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+			},
+		}}
+		cpuOnlyPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "cpu-no-gpu"},
+			Containers: []corev1.Container{{
+				Name: "cpu",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+				},
+			}},
+		}}
+		if got := DiagnosePinnedNodePools(cpuOnlyPod, []DemandPoolInput{{NodePool: noGPULimitPool, ProvisionedKnown: false}}); got == nil || got.Kind != PinnedNodePoolUntoleratedTaint {
+			t.Fatalf("CPU-only pod on limits.nvidia.com/gpu=0 pool got %+v, want UntoleratedTaint", got)
+		}
+		gpuReqPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "cpu-no-gpu"},
+			Containers: []corev1.Container{{
+				Name: "gpu",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+				},
+			}},
+		}}
+		if got := DiagnosePinnedNodePools(gpuReqPod, []DemandPoolInput{{NodePool: noGPULimitPool, ProvisionedKnown: false}}); got != nil {
+			t.Fatalf("GPU pod on limits.nvidia.com/gpu=0 pool got %+v, want nil", got)
+		}
+	})
+
+	t.Run("real Karpenter v1 UnhealthyDependents extracts current-gen failing dependent condition and NodeClassRef", func(t *testing.T) {
+		unhealthyNodeClassPool := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "v1-missing-nc", "generation": int64(2)},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "gpu-nc"},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "ValidationSucceeded", "status": "False", "observedGeneration": int64(1), "reason": "StaleError", "message": "old gen error"},
+					map[string]any{"type": "NodeClassReady", "status": "False", "observedGeneration": int64(2), "reason": "NodeClassNotFound", "message": "NodeClass not found on cluster"},
+					map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(2), "reason": "UnhealthyDependents", "message": "NodeClassReady=False"},
+				},
+			},
+		}}
+		pod := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "v1-missing-nc"}}}
+		got := DiagnosePinnedNodePools(pod, []DemandPoolInput{{NodePool: unhealthyNodeClassPool}})
+		if got == nil || got.Kind != PinnedNodePoolNotReady || len(got.Pools) != 1 {
+			t.Fatalf("got %+v, want NotReady", got)
+		}
+		p := got.Pools[0]
+		if p.ReadyConditionType != "NodeClassReady" || p.ReadyReason != "NodeClassNotFound" || p.ReadyMessage != "NodeClass not found on cluster" {
+			t.Errorf("condition detail = (%q, %q, %q), want (NodeClassReady, NodeClassNotFound, NodeClass not found on cluster)", p.ReadyConditionType, p.ReadyReason, p.ReadyMessage)
+		}
+		if p.NodeClassRef == nil || p.NodeClassRef.Kind != "EC2NodeClass" || p.NodeClassRef.Name != "gpu-nc" {
+			t.Errorf("NodeClassRef = %+v, want EC2NodeClass/gpu-nc", p.NodeClassRef)
+		}
+
+		// ValidationSucceeded=False surfaces the spec validation error instead of NodeClass.
+		invalidSpecPool := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "v1-invalid", "generation": int64(1)},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "ValidationSucceeded", "status": "False", "observedGeneration": int64(1), "reason": "ValidationFailed", "message": "spec.template.spec.requirements invalid"},
+					map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(1), "reason": "UnhealthyDependents", "message": "ValidationSucceeded=False"},
+				},
+			},
+		}}
+		invalidPod := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "v1-invalid"}}}
+		gotInvalid := DiagnosePinnedNodePools(invalidPod, []DemandPoolInput{{NodePool: invalidSpecPool}})
+		if gotInvalid == nil || gotInvalid.Pools[0].ReadyConditionType != "ValidationSucceeded" || gotInvalid.Pools[0].ReadyReason != "ValidationFailed" {
+			t.Fatalf("invalidSpecPool got %+v, want ValidationSucceeded/ValidationFailed", gotInvalid)
+		}
+	})
+
+	t.Run("implicit NodeClass label from nodeClassRef participates in selector evaluation", func(t *testing.T) {
+		greenNotReady := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "gpu-green-nr", "generation": int64(1)},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "green"},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(1), "reason": "NodeClassNotReady"}},
+			},
+		}}
+		greenTainted := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "gpu-green-tainted", "generation": int64(1)},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "green"},
+						"taints":       []any{map[string]any{"key": "nvidia.com/gpu", "value": "true", "effect": "NoSchedule"}},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+			},
+		}}
+		inputs := []DemandPoolInput{{NodePool: greenNotReady}, {NodePool: greenTainted}}
+
+		// Mismatching NodeClass label (blue != green) must fail closed even on a NotReady pool.
+		wrongClassPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{
+				karpenter.NodePoolLabelKey:       "gpu-green-nr",
+				"karpenter.k8s.aws/ec2nodeclass": "blue",
+			},
+		}}
+		if got := DiagnosePinnedNodePools(wrongClassPod, inputs); got != nil {
+			t.Fatalf("mismatching implicit ec2nodeclass label got %+v, want nil", got)
+		}
+
+		// Matching NodeClass label (green == green) on Ready tainted pool diagnoses the taint cleanly.
+		rightClassPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{
+				karpenter.NodePoolLabelKey:       "gpu-green-tainted",
+				"karpenter.k8s.aws/ec2nodeclass": "green",
+			},
+		}}
+		if got := DiagnosePinnedNodePools(rightClassPod, inputs); got == nil || got.Kind != PinnedNodePoolUntoleratedTaint {
+			t.Fatalf("matching implicit ec2nodeclass label got %+v, want UntoleratedTaint", got)
+		}
 	})
 
 	t.Run("selector typo, undeclared offering label, saturated limit, deleting, or stale generation refuse taint override", func(t *testing.T) {
