@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -17,3 +18,4 @@ spec:
       name: http
   selector:
     {{- include "radar.selectorLabels" . | nindent 4 }}
+{{- end }}
