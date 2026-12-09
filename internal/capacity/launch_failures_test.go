@@ -647,10 +647,25 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00ResourceNotReady"}}},
 			},
 		}
-		got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
+		records := BuildActivityRecords(events)
+		got := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, nil)
 		aks, ok := got["aks-gpu"]
 		if !ok || aks.LaunchFailures != 2 || !aks.Repeated() || aks.LatestReason != "SKUNotAvailable" {
 			t.Fatalf("aks-gpu summary = %+v, want 2 launch failures (SubscriptionQuotaReached + SKUNotAvailable)", aks)
+		}
+		// Condition transition Launched=Unknown/SubscriptionQuotaReached must
+		// emit the same specific PrimaryReasonCode ("quota_exceeded") as an Event.
+		foundQuotaCond := false
+		for _, rec := range records {
+			if rec.Episode.Claim != nil && rec.Episode.Claim.Ref.Name == "aks-claim-1" {
+				foundQuotaCond = true
+				if rec.Episode.PrimaryReasonCode != "quota_exceeded" {
+					t.Fatalf("Launched=Unknown/SubscriptionQuotaReached PrimaryReasonCode = %q, want quota_exceeded", rec.Episode.PrimaryReasonCode)
+				}
+			}
+		}
+		if !foundQuotaCond {
+			t.Fatalf("expected Activity record for aks-claim-1")
 		}
 		aws, ok := got["aws-gpu"]
 		if !ok || aws.LaunchFailures != 1 || aws.LatestReason != "UserDataSizeLimitExceeded" {

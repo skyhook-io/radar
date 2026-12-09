@@ -3436,7 +3436,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 	})
 
-	t.Run("fb_capacity_only_admits_device_and_filtered_legacy_fb_does_not_report_mixed_schema", func(t *testing.T) {
+	t.Run("fb_capacity_fallback_does_not_fill_timeline_gaps_and_filtered_legacy_fb_does_not_report_mixed_schema", func(t *testing.T) {
 		node := gpuNode("gpu-cap-schema", "1", map[string]string{
 			"nvidia.com/gpu.count":    "1",
 			"nvidia.com/gpu.replicas": "1",
@@ -3446,6 +3446,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		cache := initGPUCache(t, node, podA, podB)
 		ts := now.Unix() - 10
 
+		// FB_CAPACITY_BYTES alone must not admit a device without compute/used/free.
 		qCapOnly := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
 				if strings.Contains(query, dcgmPresenceTagLabel) {
@@ -3457,14 +3458,61 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 				}}}, nil
 			},
 		}
-		capResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+		capOnlyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
 			q: qCapOnly, resolve: singleClusterScopeResolver(), cache: cache,
 		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-cap-schema"}, gpuTelemetryOptions{now: now})
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry cap-only: %v", err)
 		}
-		if capResp.Status != GPUTelemetryAvailable || capResp.Schema != GPUSchemaOpenMetrics || len(capResp.Devices) != 1 || capResp.Devices[0].FBTotalBytes == nil || *capResp.Devices[0].FBTotalBytes != 80_000_000_000 {
-			t.Fatalf("FB_CAPACITY_BYTES-only device must be admitted with openmetrics schema: %+v", capResp)
+		if capOnlyResp.Status != GPUTelemetryNoSeriesForTarget || len(capOnlyResp.Devices) != 0 {
+			t.Fatalf("FB_CAPACITY_BYTES alone must not synthesize an available device: %+v", capOnlyResp)
+		}
+
+		// On a range query where compute has a gap at tMid while FB_CAPACITY_BYTES
+		// is continuous, FB_CAPACITY_BYTES supplies FBTotalBytes without inserting
+		// an empty sample point at tMid or shrinking MaxSampleGapSeconds.
+		t0, tMid, t1 := now.Unix()-180, now.Unix()-120, now.Unix()-60
+		qCapGap := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBCapacityBytes), nil
+				}
+				return &prom.QueryResult{ResultType: "vector"}, nil
+			},
+			onRange: func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmMetricGREngineUtilRatio) {
+					return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
+						Labels: map[string]string{"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0"},
+						DataPoints: []prom.DataPoint{
+							{Timestamp: t0, Value: 0.50},
+							{Timestamp: t1, Value: 0.60},
+						},
+					}}}, nil
+				}
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
+					Labels: map[string]string{"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0"},
+					DataPoints: []prom.DataPoint{
+						{Timestamp: t0, Value: 80_000_000_000},
+						{Timestamp: tMid, Value: 80_000_000_000},
+						{Timestamp: t1, Value: 80_000_000_000},
+					},
+				}}}, nil
+			},
+		}
+		capGapResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qCapGap, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-cap-schema"}, gpuTelemetryOptions{
+			rangeName: "10m", useRange: true, start: time.Unix(t0, 0), end: time.Unix(t1, 0), step: time.Minute, now: now,
+		})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry cap-gap: %v", err)
+		}
+		if len(capGapResp.Devices) != 1 || capGapResp.Devices[0].FBTotalBytes == nil || *capGapResp.Devices[0].FBTotalBytes != 80_000_000_000 {
+			t.Fatalf("expected FBTotalBytes from FB_CAPACITY_BYTES: %+v", capGapResp.Devices)
+		}
+		if capGapResp.Devices[0].SampleCount != 2 || len(capGapResp.Devices[0].Samples) != 2 || capGapResp.Devices[0].MaxSampleGapSeconds != 120 {
+			t.Fatalf("FB_CAPACITY_BYTES must not fill timeline gaps or emit empty points: sampleCount=%d samples=%+v maxGap=%v",
+				capGapResp.Devices[0].SampleCount, capGapResp.Devices[0].Samples, capGapResp.Devices[0].MaxSampleGapSeconds)
 		}
 
 		// Pod A has OpenMetrics compute; Pod B has incompatible Legacy FB_USED -> filtered out, schema must remain openmetrics (not mixed).

@@ -9472,8 +9472,9 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
     }
     case 'gpu': {
       const count = getPodGpuCount(resource)
-      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
       const shared = getPodSharedGpuLabel(resource)
+      if (count && shared) return <span className="text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span>
+      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
       if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
       return <span className="text-sm text-theme-text-tertiary">-</span>
     }
@@ -10305,8 +10306,9 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
     }
     case 'gpu': {
       const count = getNodeGpuCount(resource)
-      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
       const shared = getNodeSharedGpuLabel(resource)
+      if (count && shared) return <span className="text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span>
+      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
       if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
       return <span className="text-sm text-theme-text-tertiary">-</span>
     }

@@ -147,9 +147,7 @@ type dcgmMetricKind int
 
 const (
 	dcgmKindCompute dcgmMetricKind = iota
-	dcgmKindFBUsed
-	dcgmKindFBFree
-	dcgmKindFBCapacity
+	dcgmKindFB
 )
 
 type dcgmMetricSpec struct {
@@ -168,11 +166,11 @@ var dcgmMetrics = []dcgmMetricSpec{
 	{name: dcgmMetricGREngineActive, schema: GPUSchemaLegacy, kind: dcgmKindCompute, family: GPUMetricGREngineActive, scale: 100},
 	{name: dcgmMetricDevGPUUtilRatio, schema: GPUSchemaOpenMetrics, kind: dcgmKindCompute, family: GPUMetricDevGPUUtilRatio, scale: 100},
 	{name: dcgmMetricDevGPUUtil, schema: GPUSchemaLegacy, kind: dcgmKindCompute, family: GPUMetricDevGPUUtil, scale: 1},
-	{name: dcgmMetricFBUsedBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFBUsed, scale: 1},
-	{name: dcgmMetricFBFreeBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFBFree, scale: 1},
-	{name: dcgmMetricFBCapacityBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFBCapacity, scale: 1},
-	{name: dcgmMetricFBUsedMiB, schema: GPUSchemaLegacy, kind: dcgmKindFBUsed, scale: mibToBytes},
-	{name: dcgmMetricFBFreeMiB, schema: GPUSchemaLegacy, kind: dcgmKindFBFree, scale: mibToBytes},
+	{name: dcgmMetricFBUsedBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
+	{name: dcgmMetricFBFreeBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
+	{name: dcgmMetricFBCapacityBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFB, scale: 1},
+	{name: dcgmMetricFBUsedMiB, schema: GPUSchemaLegacy, kind: dcgmKindFB, scale: mibToBytes},
+	{name: dcgmMetricFBFreeMiB, schema: GPUSchemaLegacy, kind: dcgmKindFB, scale: mibToBytes},
 }
 
 // GPUTarget names the scope of a GPU telemetry response.
@@ -609,6 +607,9 @@ func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, droppedSharedPerPro
 		subject = "the cluster"
 	}
 	if droppedSharedPerProcess {
+		if target.Scope == GPUTargetScopeWorkload {
+			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-process vGPU readings were present on a shared physical GPU; whole-device compute or memory series are required (check the Node GPU view for whole-device metrics).", subject)
+		}
 		return fmt.Sprintf("Matching DCGM series were found for %s, but only per-process vGPU readings were present on a shared physical GPU; whole-device compute or memory series are required.", subject)
 	}
 	if hadRawSeries {
@@ -1070,7 +1071,7 @@ func buildGPUDeviceTelemetry(
 	fbUsedPts, fbFreePts, fbCapPts, droppedFBVGPU := selectWinningFB(effectiveObs, exportedTargets, cache, sharedPhysical)
 	droppedSharedPerProcess := droppedComputeVGPU || droppedFBVGPU
 
-	if len(computePts) == 0 && len(fbUsedPts) == 0 && len(fbFreePts) == 0 && len(fbCapPts) == 0 {
+	if len(computePts) == 0 && len(fbUsedPts) == 0 && len(fbFreePts) == 0 {
 		return GPUDeviceTelemetry{}, nil, nil, droppedSharedPerProcess, false
 	}
 
@@ -1088,7 +1089,9 @@ func buildGPUDeviceTelemetry(
 		ReadingScope:         GPUReadingScopeDevice,
 	}
 
-	// Merge timeline across winning compute + FB metrics without double-summing.
+	// Merge timeline across winning compute + FB used/free metrics without
+	// double-summing. Keep fbCapPts strictly as a summary FBTotalBytes fallback
+	// so static capacity gauges never fill utilization gaps or emit empty points.
 	tsSet := map[int64]bool{}
 	for ts := range computePts {
 		tsSet[ts] = true
@@ -1097,9 +1100,6 @@ func buildGPUDeviceTelemetry(
 		tsSet[ts] = true
 	}
 	for ts := range fbFreePts {
-		tsSet[ts] = true
-	}
-	for ts := range fbCapPts {
 		tsSet[ts] = true
 	}
 	timestamps := make([]int64, 0, len(tsSet))
@@ -1152,9 +1152,6 @@ func buildGPUDeviceTelemetry(
 					attr, hasAttr = fp.attr, true
 				}
 			}
-		}
-		if capPt, ok := fbCapPts[ts]; ok && !hasAttr {
-			attr, hasAttr = capPt.attr, true
 		}
 
 		if hasAttr {

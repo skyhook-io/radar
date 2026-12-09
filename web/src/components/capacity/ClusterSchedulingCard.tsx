@@ -298,30 +298,23 @@ export function ClusterSchedulingCard({
   const overflowDisclosure = useDisclosure(expanded);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
-  // Never collapse rows with active pending demand (they are the card's
-  // headline signal), and never collapse for a single orphan row ("+1 more
-  // resource" takes as much space as the row itself): only fold when at least
-  // 2 non-pending rows would be hidden.
+  // Always show the top VISIBLE_ROW_LIMIT rows, plus any lower-ranked row with
+  // active pending demand (never hide the card's headline signal). Never fold
+  // for a single orphan row ("+1 more resource" takes as much space as the row
+  // itself); only fold when at least 2 non-pending rows remain past the limit.
   const hasPendingDemand = (row: SchedulingBarRow) =>
     row.pending !== null && (quantityToNumber(row.resource, row.pending) ?? 0) > 0;
-  const nonPendingOverflow: SchedulingBarRow[] = [];
-  let nonPendingKept = 0;
-  for (const row of rows) {
-    if (hasPendingDemand(row)) continue;
-    if (nonPendingKept < VISIBLE_ROW_LIMIT) {
-      nonPendingKept++;
-    } else {
-      nonPendingOverflow.push(row);
-    }
-  }
-  const collapsible = nonPendingOverflow.length >= 2;
+  const overflowCandidates = rows
+    .slice(VISIBLE_ROW_LIMIT)
+    .filter((row) => !hasPendingDemand(row));
+  const collapsible = overflowCandidates.length >= 2;
   const overflowSet = collapsible
-    ? new Set(nonPendingOverflow.map((r) => r.resource))
+    ? new Set(overflowCandidates.map((r) => r.resource))
     : undefined;
   const primaryRows = overflowSet
     ? rows.filter((row) => !overflowSet.has(row.resource))
     : rows;
-  const overflowRows = collapsible ? nonPendingOverflow : [];
+  const overflowRows = collapsible ? overflowCandidates : [];
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
   // self-describing, so the swatch would describe nothing.

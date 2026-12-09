@@ -257,7 +257,8 @@ var nodeClaimFailureReasons = map[string]bool{
 	"OverconstrainedAllocationFailure":      true,
 	"OverconstrainedZonalAllocationFailure": true,
 	// GCP Karpenter provider CreateError reasons (CloudPilot karpenter-provider-gcp
-	// emits ResourceNotReady via CreateError onto Launched=Unknown, plus GCE API codes).
+	// pkg/providers/instance/instance.go returns CreateError("ResourceNotReady")
+	// written verbatim onto Launched=Unknown, plus GCE API error codes).
 	"ResourceNotReady":             true,
 	"ZONE_RESOURCE_POOL_EXHAUSTED": true,
 	"IP_SPACE_EXHAUSTED":           true,

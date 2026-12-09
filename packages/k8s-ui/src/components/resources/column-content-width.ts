@@ -325,8 +325,9 @@ const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
   },
   'pods:gpu': (r, measure) => {
     const count = getPodGpuCount(r)
-    if (count) return measure(String(count), 'monoSm')
     const shared = getPodSharedGpuLabel(r)
+    if (count && shared) return measure(`${count} + ${shared}`, 'body')
+    if (count) return measure(String(count), 'monoSm')
     return shared ? measure(shared, 'body') : measure('-', 'body')
   },
   'events:type': badge(r => r.type || 'Normal'),

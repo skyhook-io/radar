@@ -1380,4 +1380,17 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 			t.Fatalf("exclusive GKE GPU node = %+v, want SharingExclusive/Shared=false/factor=1", res)
 		}
 	})
+
+	t.Run("all_mig_node_with_stale_hami_hint_stays_mig_in_telemetry", func(t *testing.T) {
+		allMIGStaleHAMi := makeNode("mig-stale-hami", map[string]string{
+			"nvidia.com/gpu.count": "1",
+		}, map[string]string{
+			"hami.io/node-handshake": "2026-01-01",
+		}, map[string]string{
+			"nvidia.com/mig-1g.10gb": "7",
+		}, true)
+		if res := ClassifyNodeGPUSharing(allMIGStaleHAMi, "", false); res.Mode != SharingMIG || res.Shared || !res.MIG {
+			t.Fatalf("all-MIG node with stale hami.io/node-handshake = %+v, want SharingMIG/Shared=false/MIG=true", res)
+		}
+	})
 }

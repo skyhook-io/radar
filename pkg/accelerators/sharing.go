@@ -239,11 +239,14 @@ func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabe
 	if nodeHasPositiveResource(node, "nvidia.com/gpu") {
 		return classifyNodeResourceSharing(node, "nvidia.com/gpu")
 	}
+	if nodeIsAllMIG(node) {
+		if nodeHasStrongHAMi(node) {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, Unit: UnitMIGSlice}
+		}
+		return classifyAllMIGNodeSharing(node)
+	}
 	if nodeHasHAMi(node) {
 		return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
-	}
-	if nodeIsAllMIG(node) {
-		return classifyAllMIGNodeSharing(node)
 	}
 	return classifyNodeResourceSharing(node, "nvidia.com/gpu")
 }

@@ -2909,16 +2909,17 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       vi.unstubAllGlobals();
     }
 
-    // A resource with active pending demand (e.g. a MIG profile ranked past
-    // VISIBLE_ROW_LIMIT) must stay visible above the fold while non-pending
-    // overflow rows fold behind "+N more resources".
+    // A resource with active pending demand ranked past VISIBLE_ROW_LIMIT (here
+    // nvidia.com/mig-1g.5gb at index 5 after cpu, memory, gpu, and two earlier
+    // extended resources) stays visible above the fold while the 2 non-pending
+    // overflow rows (ephemeral-storage, hugepages-2Mi) fold behind "+2 more resources".
     const pendingBelowFoldData = overview({
       summary: {
         ...overview().summary,
         aggregateDemand: quantity({ "nvidia.com/mig-1g.5gb": "3" }),
         clusterScheduling: makeScheduling({
           ...sixResources,
-          "z.example.com/extra": "4",
+          "a.example.com/nic": "4",
           "nvidia.com/mig-1g.5gb": "0",
         }),
       },

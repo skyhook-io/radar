@@ -396,7 +396,11 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		}
 		switch conditionType {
 		case "Launched":
-			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed")
+			reasonCode := "launch_failed"
+			if cls, ok := karpenterEventClassifications[reason]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
+				reasonCode = cls.reasonCode
+			}
+			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, reasonCode)
 			c.rawReason = reason
 			return c, true
 		case "Registered":
