@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"time"
 
@@ -196,6 +197,23 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 		return canRead(r, "", "pods", namespace, "get")
 	}
 	h.serveGPUTelemetry(w, r, target, opts)
+}
+
+// GPUTelemetryFor answers the Node route (empty namespace) or the workload
+// route for one target as an instant read, through the same handler and gate,
+// for the caller on ctx, and returns the route's JSON body.
+func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name string) []byte {
+	rctx := chi.NewRouteContext()
+	handler := h.handleNodeGPUTelemetry
+	if namespace != "" {
+		rctx.URLParams.Add("kind", kind)
+		rctx.URLParams.Add("namespace", namespace)
+		handler = h.handleWorkloadGPUTelemetry
+	}
+	rctx.URLParams.Add("name", name)
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequestWithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx), http.MethodGet, "/", nil))
+	return rec.Body.Bytes()
 }
 
 func (h Routes) serveGPUTelemetry(w http.ResponseWriter, r *http.Request, target GPUTarget, opts gpuTelemetryOptions) {
