@@ -501,4 +501,46 @@ describe('SveltosTargetList', () => {
     expect(dryRunHtml).not.toContain('Removing what this profile deployed')
     expect(dryRunHtml).not.toContain('Leaving deployed objects in place')
   })
+
+  it('passes explicit isOpen state to renderTargetEvidence on toggle without a MutationObserver and reports waiting count on halted rollout', async () => {
+    const observedOpenStates: Array<{ name: string; isOpen: boolean }> = []
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          <SveltosTargetList
+            paused={false}
+            targets={[spokeB, spokeA]}
+            counts={{ total: 3, failed: 1, delivered: 1, waiting: 1, attention: 2 }}
+            rolloutHaltedBy={[spokeB.ref]}
+            renderTarget={ref => <span>{ref.name}</span>}
+            renderTargetEvidence={(target, { isOpen }) => {
+              observedOpenStates.push({ name: target.ref.name, isOpen })
+              return <div data-testid={`ev-${target.ref.name}`} data-open={String(isOpen)} />
+            }}
+          />,
+        )
+      })
+
+      expect(host.textContent).toContain('1 cluster is waiting for a rollout slot.')
+      expect(observedOpenStates.filter(e => e.name === 'spoke-b').at(-1)?.isOpen).toBe(true)
+
+      const toggleBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Hide details for fleet/spoke-b"]')
+      expect(toggleBtn).not.toBeNull()
+      await act(async () => {
+        toggleBtn!.click()
+      })
+      expect(observedOpenStates.filter(e => e.name === 'spoke-b').at(-1)?.isOpen).toBe(false)
+      expect(host.querySelector('[data-testid="ev-spoke-b"]')?.getAttribute('data-open')).toBe('false')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
 })

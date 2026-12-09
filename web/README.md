@@ -97,3 +97,9 @@ Hosts making their own requests can call `normalizeResourceList(body)` from this
 Embedded hosts can pass `navSlots.crossClusterManagers` to look up Sveltos delivery evidence for a resource the user is viewing. The callback accepts `CrossClusterManagerRef` and returns `CrossClusterManager[]`. A native release is requested as `helm.sh/HelmRelease`. A resource can also be requested by its Kubernetes group and kind with its Sveltos ownership annotations. The host supplies profile URLs and limits answers to evidence the caller can view. Radar renders the result in the release or resource header and passes profile links to `navSlots.onHostNavigate` when supplied.
 
 `CrossClusterManager.match` accepts `exact`, `inferred` (matched by cluster name), and `annotated` (matched by the object's Sveltos annotation).
+
+### GitOps detail route resolution
+
+Embedded hosts that own fleet-scoped GitOps detail routes (such as Radar Hub's `/gitops/detail/<clusterId>/...`) can pass an optional `navSlots.resolveGitOpsDetailRoute?: (target: GitOpsDetailRouteTarget) => string` callback. `GitOpsDetailRouteTarget` carries `{ kind, group?, namespace?, name, target?, tab?, hash? }`.
+
+When provided, every Sveltos "Open in GitOps" / drawer CTA, profile ↔ cluster cross-link, Sveltos issue → GitOps link, and ManagedBy owner jump resolves its destination through `resolveGitOpsDetailRoute` and hands the returned URL to `navSlots.onHostNavigate` (or `window.location.assign` if `onHostNavigate` is omitted). When omitted, standalone Radar falls back to its built-in GitOps detail routes.

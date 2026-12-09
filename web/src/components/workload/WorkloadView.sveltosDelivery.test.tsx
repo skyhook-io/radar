@@ -188,4 +188,49 @@ describe('WorkloadView thin Sveltos drawers and host-aware GitOps navigation', (
       '/gitops/detail/cl_mgmt_us/clusterprofiles/_/guardrails-next?apiGroup=config.projectsveltos.io&target=fleet%2Fprod-eks',
     )
   })
+
+  it('routes Sveltos resource drawers without sveltos facts through resolveGitOpsDetailRoute + onHostNavigate via fallback target', async () => {
+    client.setQueryData(['resource', 'clusterprofiles', '', 'podinfo', SVELTOS_CONFIG_GROUP], {
+      resource: CLUSTER_PROFILE,
+    })
+
+    const onHostNavigate = vi.fn()
+    const resolveGitOpsDetailRoute = vi.fn(({ kind, name }) => `/gitops/detail/cl_mgmt_us/${kind}/_/${name}`)
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <NavCustomizationProvider value={{ embedded: true, resolveGitOpsDetailRoute, onHostNavigate }}>
+            <ToastProvider>
+              <DockProvider>
+                <MemoryRouter initialEntries={['/resources/clusterprofiles']}>
+                  <WorkloadView
+                    kind="clusterprofiles"
+                    group={SVELTOS_CONFIG_GROUP}
+                    namespace=""
+                    name="podinfo"
+                    expanded={false}
+                    onBack={() => {}}
+                  />
+                </MemoryRouter>
+              </DockProvider>
+            </ToastProvider>
+          </NavCustomizationProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    const btn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Open in GitOps'))!
+    expect(btn).toBeDefined()
+    await act(async () => btn.click())
+
+    expect(resolveGitOpsDetailRoute).toHaveBeenCalledWith({
+      kind: 'ClusterProfile',
+      group: SVELTOS_CONFIG_GROUP,
+      namespace: undefined,
+      name: 'podinfo',
+      target: undefined,
+    })
+    expect(onHostNavigate).toHaveBeenCalledWith('/gitops/detail/cl_mgmt_us/ClusterProfile/_/podinfo')
+  })
 })

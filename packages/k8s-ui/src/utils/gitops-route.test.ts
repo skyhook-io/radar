@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { gitOpsRouteForKind, gitOpsRouteForOwner, gitOpsRouteForResource, sveltosIssueGitOpsPath } from './gitops-route'
+import {
+  gitOpsDetailTargetForOwner,
+  gitOpsDetailTargetForResource,
+  gitOpsRouteForKind,
+  gitOpsRouteForOwner,
+  gitOpsRouteForResource,
+  sveltosDrawerTargetForResource,
+  sveltosIssueGitOpsPath,
+  sveltosIssueGitOpsTarget,
+} from './gitops-route'
 
 describe('gitOpsRouteForOwner', () => {
   it('routes to detail URL for Argo with known namespace', () => {
@@ -158,6 +167,59 @@ describe('sveltosIssueGitOpsPath', () => {
         },
       },
     )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-1')
+  })
+
+  it('produces structured targets via sveltosIssueGitOpsTarget, sveltosDrawerTargetForResource, and gitOpsDetailTargetForOwner', () => {
+    expect(sveltosIssueGitOpsTarget(
+      { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' },
+      profileIssue,
+    )).toEqual({
+      group: 'config.projectsveltos.io',
+      kind: 'ClusterProfile',
+      namespace: undefined,
+      name: 'baseline',
+      target: 'fleet/spoke-1',
+    })
+
+    expect(sveltosDrawerTargetForResource({
+      apiVersion: 'config.projectsveltos.io/v1beta1',
+      kind: 'ClusterProfile',
+      metadata: { name: 'baseline' },
+    })).toEqual({
+      group: 'config.projectsveltos.io',
+      kind: 'ClusterProfile',
+      namespace: undefined,
+      name: 'baseline',
+    })
+
+    expect(gitOpsDetailTargetForResource({
+      apiVersion: 'lib.projectsveltos.io/v1beta1',
+      kind: 'SveltosCluster',
+      metadata: { namespace: 'fleet', name: 'spoke-1' },
+    })).toEqual({
+      group: 'lib.projectsveltos.io',
+      kind: 'SveltosCluster',
+      namespace: 'fleet',
+      name: 'spoke-1',
+    })
+
+    expect(gitOpsDetailTargetForOwner({
+      tool: 'argocd',
+      kind: 'applications',
+      namespace: 'argocd',
+      name: 'guestbook',
+    })).toEqual({
+      group: 'argoproj.io',
+      kind: 'applications',
+      namespace: 'argocd',
+      name: 'guestbook',
+    })
+    expect(gitOpsDetailTargetForOwner({
+      tool: 'argocd',
+      kind: 'applications',
+      namespace: '',
+      name: 'guestbook',
+    })).toBeNull()
   })
 
   it('pins ?target= when clicking an affected profile inside a SveltosCluster issue, and opens cluster detail for the cluster itself', () => {

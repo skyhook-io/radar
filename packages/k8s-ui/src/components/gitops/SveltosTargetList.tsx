@@ -90,7 +90,7 @@ export interface SveltosTargetListProps {
   /** Extra per-target context shown when the row is expanded, e.g. how the host matched it. */
   renderTargetDetails?: (target: SveltosTargetDetail) => ReactNode
   /** Rollout, plan and applied-object evidence shown when a target row is expanded. */
-  renderTargetEvidence?: (target: SveltosTargetDetail) => ReactNode
+  renderTargetEvidence?: (target: SveltosTargetDetail, state: { isOpen: boolean }) => ReactNode
   /** Optional link/renderer for an active target's ClusterSummary (when summaryRef is present). */
   renderTargetSummary?: (target: SveltosTargetDetail) => ReactNode
   /** Optional link/renderer for a cleanup record's ClusterSummary. */
@@ -350,7 +350,7 @@ export function SveltosTargetList({
         <AlertBanner
           variant="alert"
           title="Rollout halted"
-          message={`Updates are failing on ${rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. ${sveltosRolloutWaitingSentence(undefined)}`}
+          message={`Updates are failing on ${rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. ${sveltosRolloutWaitingSentence(counts?.waiting)}`}
         />
       )}
       {showMissingSelected && (
@@ -515,7 +515,7 @@ export function SveltosTargetList({
                               )}
                             </>
                           )}
-                          {renderTargetEvidence?.(row)}
+                          {renderTargetEvidence?.(row, { isOpen })}
                         </div>
                       </Collapse>
                     </div>
@@ -622,7 +622,7 @@ export function SveltosTargetList({
                           )}
                         </div>
                         {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
-                        {renderTargetEvidence?.(row)}
+                        {renderTargetEvidence?.(row, { isOpen: removalPreviewsOpen })}
                       </li>
                     )
                   })}

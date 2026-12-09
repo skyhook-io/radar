@@ -7,6 +7,7 @@ import {
   SVELTOS_PAUSE_ANNOTATION,
   Tooltip,
   canConfirmGitOpsWrite,
+  gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
   type GitOpsWrite,
@@ -22,6 +23,7 @@ import {
   type SveltosProfilePauseResult,
 } from '../../api/resourceActions'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
+import { useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 export type { SveltosProfilePauseResult }
@@ -222,6 +224,17 @@ function SveltosProfilePauseDialogInner({
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten })
   const navigate = useWorkspaceNavigate()
+  const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
+  const openDefaultOwner = (owner: SveltosPauseOwnerRef) => {
+    const target = gitOpsDetailTargetForOwner(owner)
+    if (target && resolveGitOpsDetailRoute) {
+      const url = resolveGitOpsDetailRoute(target)
+      if (onHostNavigate) onHostNavigate(url)
+      else window.location.assign(url)
+      return
+    }
+    navigate(gitOpsRouteForOwner(owner))
+  }
   const [ackedKey, setAckedKey] = useState('')
 
   const guardResource = useMemo(() => ({
@@ -252,7 +265,7 @@ function SveltosProfilePauseDialogInner({
   const acked = Boolean(guardKey) && ackedKey === guardKey
   const guardOwner = guard?.owner
   const openGuardOwner = guardOwner
-    ? () => (onOpenOwner ? onOpenOwner(guardOwner) : navigate(gitOpsRouteForOwner(guardOwner)))
+    ? () => (onOpenOwner ? onOpenOwner(guardOwner) : openDefaultOwner(guardOwner))
     : undefined
 
   const notes: string[] = []
@@ -314,7 +327,7 @@ function SveltosProfilePauseDialogInner({
           acknowledged={acked}
           onAcknowledgedChange={value => setAckedKey(value ? guardKey : '')}
           onOpenOwner={openGuardOwner}
-          onOpenManager={owner => (onOpenOwner ? onOpenOwner(owner) : navigate(gitOpsRouteForOwner(owner)))}
+          onOpenManager={owner => (onOpenOwner ? onOpenOwner(owner) : openDefaultOwner(owner))}
         />
       ) : null}
       guardSatisfied={canConfirmGitOpsWrite(guard, acked)}

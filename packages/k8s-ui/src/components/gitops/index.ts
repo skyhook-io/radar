@@ -41,7 +41,20 @@ export type {
   FleetDestinationStamp,
   FleetDestinationMatch,
 } from './GitOpsTableView'
-export type { GitOpsWorkloadHealth, GitOpsHealthFacetBucket } from './workload-health'
+export {
+  WorkloadHealthCell,
+  gitOpsWorkloadHealthBucket,
+  workloadHealthSortRank,
+  formatWorkloadHealthBadgeLabel,
+  formatWorkloadHealthObservedLine,
+  workloadHealthUnknownReasonLabel,
+  type GitOpsWorkloadHealth,
+  type GitOpsWorkloadHealthLevel,
+  type GitOpsWorkloadHealthCoverageStatus,
+  type GitOpsWorkloadHealthApplyAlignment,
+  type GitOpsWorkloadHealthUnverified,
+  type GitOpsHealthFacetBucket,
+} from './workload-health'
 export { GitOpsGraphFilterRail, buildTreeFacets, toggleSet } from './GitOpsGraphFilterRail'
 export {
   formatGitOpsSourceUrl,
@@ -251,3 +264,32 @@ export {
 } from './SveltosClusterTable'
 export { SveltosStateFilter } from './SveltosStateFilter'
 export { SveltosTargetingEvidence, type SveltosTargetingEvidenceProps } from './SveltosTargetingEvidence'
+export {
+  SveltosProfileDetailView,
+  type SveltosProfileDetailTab,
+  type SveltosProfileDetailViewProps,
+} from './SveltosProfileDetailView'
+export {
+  SveltosClusterDetailView,
+  type SveltosClusterDetailTab,
+  type SveltosClusterDetailViewProps,
+} from './SveltosClusterDetailView'
+export {
+  SveltosHostLinkElement,
+  activateHostLink,
+  createHostAppliedResourceRenderer,
+  createHostAppliedChartRenderer,
+  type SveltosDetailRouteTarget,
+  type SveltosHostAdapter,
+  type SveltosHostLink,
+  type SveltosHostPauseAction,
+  type SveltosHostTargetMeta,
+  type SveltosHostYamlState,
+  type SveltosHostTargetingAdapter,
+  type SveltosHostTargetingCandidatesState,
+  type SveltosHostTargetingExplainState,
+  type SveltosHostNonTargetingState,
+  type SveltosHostTargetEvidenceState,
+  type SveltosHostPlanOverviewState,
+  type SveltosHostClusterAppliedState,
+} from './sveltos-host-adapter'
