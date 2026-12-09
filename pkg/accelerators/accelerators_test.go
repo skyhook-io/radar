@@ -458,6 +458,78 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 			t.Fatalf("ClassifyNodeGPUSharing single-mode MIG gpu.shared = %+v, want SharingTimeSliced 3g.40gb", gpuRes)
 		}
 	})
+
+	t.Run("unmatched DCGM MIG profile falls back to node MIG candidates and stays shared", func(t *testing.T) {
+		node := makeNode("mig-profile-mismatch", nil, nil, map[string]string{
+			"nvidia.com/mig-7g.80gb.shared": "4",
+		}, true)
+		res := ClassifyNodeGPUSharing(node, "7g.79gb", true)
+		if res.Mode != SharingTimeSliced || !res.Shared || !res.MIG {
+			t.Fatalf("unmatched DCGM profile against shared 7g.80gb = %+v, want SharingTimeSliced + Shared=true + MIG=true", res)
+		}
+
+		// With disagreeing candidates, unmatched DCGM profile fails closed to unknown+shared.
+		mixed := makeNode("mig-profile-mismatch-mixed", nil, nil, map[string]string{
+			"nvidia.com/mig-7g.80gb.shared": "4",
+			"nvidia.com/mig-1g.10gb":        "2",
+		}, true)
+		mixedRes := ClassifyNodeGPUSharing(mixed, "7g.79gb", true)
+		if mixedRes.Mode != SharingUnknown || !mixedRes.Shared || !mixedRes.MIG {
+			t.Fatalf("unmatched DCGM profile against mixed MIG candidates = %+v, want SharingUnknown + Shared=true + MIG=true", mixedRes)
+		}
+	})
+
+	t.Run("heterogeneous node with gpu.replicas=1 and capacity > gpu.count stays unknown and withholds physical count", func(t *testing.T) {
+		node := makeNode("hetero-node", map[string]string{
+			"nvidia.com/gpu.count":    "1",
+			"nvidia.com/gpu.replicas": "1",
+		}, nil, map[string]string{"nvidia.com/gpu": "2"}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 1 || entries[0].Sharing != SharingUnknown || entries[0].Unit != UnitGPU {
+			t.Fatalf("heterogeneous node = %+v, want SharingUnknown/UnitGPU", entries)
+		}
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if provable || exact || phys != 0 {
+			t.Fatalf("nodePhysicalGPUs on heterogeneous node = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+		}
+	})
+
+	t.Run("HAMi JSON registration format counts unique physical GPUs and skips MIG partitions", func(t *testing.T) {
+		node := makeNode("hami-json", nil, map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"GPU-aaa","count":10,"devmem":16384},{"id":"GPU-bbb","count":10,"devmem":16384},{"id":"GPU-aaa","count":10,"devmem":16384},{"id":"MIG-ccc","count":5,"devmem":4096}]`,
+		}, map[string]string{"nvidia.com/gpu": "20"}, true)
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if !provable || !exact || phys != 2 {
+			t.Fatalf("HAMi JSON nodePhysicalGPUs = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
+		}
+
+		migOnly := makeNode("hami-json-mig-only", nil, map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"MIG-aaa","count":5,"devmem":4096}]`,
+		}, map[string]string{"nvidia.com/gpu": "5"}, true)
+		phys, exact, provable = nodePhysicalGPUs(migOnly)
+		if provable || exact || phys != 0 {
+			t.Fatalf("HAMi JSON MIG-only nodePhysicalGPUs = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+		}
+	})
+
+	t.Run("single-mode MIG gpu.shared with invalid replicas fails closed with UnitShare", func(t *testing.T) {
+		node := makeNode("mig-single-bad-replicas", map[string]string{
+			"nvidia.com/mig.strategy": "single",
+			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-3g.40gb",
+			"nvidia.com/gpu.replicas": "bogus",
+		}, nil, map[string]string{"nvidia.com/gpu.shared": "16"}, true)
+		res := ClassifyNodeResourceSharing(node, "nvidia.com/gpu.shared", 16)
+		if res.Mode != SharingUnknown || !res.Shared || !res.MIG || res.Unit != UnitShare {
+			t.Fatalf("single-mode MIG bad replicas = %+v, want SharingUnknown + Shared=true + MIG=true + UnitShare", res)
+		}
+	})
+
+	t.Run("nil node with MIG labels stays unknown", func(t *testing.T) {
+		res := ClassifyNodeGPUSharing(nil, "1g.10gb", true)
+		if res.Mode != SharingUnknown || res.Shared || !res.MIG || res.MIGProfile != "1g.10gb" {
+			t.Fatalf("nil node MIG = %+v, want SharingUnknown + Shared=false + MIG=true", res)
+		}
+	})
 }
 
 func TestDRADiscoveryAndKueue(t *testing.T) {

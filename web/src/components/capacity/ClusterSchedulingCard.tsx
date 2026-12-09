@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   type CapacityCertainty,
   type CapacityQuantityObservation,
@@ -288,6 +288,7 @@ export function ClusterSchedulingCard({
     [scheduling, pending],
   );
   const [expanded, setExpanded] = useState(false);
+  const rowsId = useId();
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
   // Never collapse for a single orphan row ("+1 more resource" takes as much
@@ -323,16 +324,19 @@ export function ClusterSchedulingCard({
       actions={<LinkButton onClick={onExplain}>How to read →</LinkButton>}
       bodyClassName="flex flex-col gap-3 px-4 py-3"
     >
-      {visible.map((row) => (
-        <SchedulingBarRowView key={row.resource} row={row} />
-      ))}
-      {hidden > 0 && (
-        <LinkButton onClick={() => setExpanded(true)}>
-          {`+${hidden} more resources ▾`}
+      <div id={rowsId} className="flex flex-col gap-3">
+        {visible.map((row) => (
+          <SchedulingBarRowView key={row.resource} row={row} />
+        ))}
+      </div>
+      {collapsible && (
+        <LinkButton
+          ariaExpanded={expanded}
+          ariaControls={rowsId}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded ? "Show less ▴" : `+${hidden} more resources ▾`}
         </LinkButton>
-      )}
-      {expanded && collapsible && (
-        <LinkButton onClick={() => setExpanded(false)}>Show less ▴</LinkButton>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-theme-border-subtle pt-2 text-[11px] text-theme-text-tertiary">
         <span className="flex items-center gap-1.5">

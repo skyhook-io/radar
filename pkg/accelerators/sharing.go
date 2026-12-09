@@ -123,19 +123,15 @@ func ClassifyNodeResourceSharing(node *corev1.Node, key string, refCount int64) 
 		}
 
 		physicalCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
-		var virtualCap, virtualAlloc int64
-		if node != nil {
-			virtualCap = nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
-			virtualAlloc = nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu")
-		}
-		virtualCount := virtualCap
-		if virtualCount == 0 {
-			virtualCount = virtualAlloc
-		}
-		if virtualCount == 0 {
-			virtualCount = refCount
-		}
+		virtualCount := effectiveVirtualGPUCount(node, refCount)
+		// When gpu.replicas=1 explicitly claims 1:1 scheduling while advertised
+		// nvidia.com/gpu exceeds gpu.count (e.g. GFD's per-model gpu.count on a
+		// heterogeneous multi-GPU node or stale labels), the signals disagree:
+		// treat as unresolved rather than fabricating time-slicing or exclusive.
 		if physicalCount > 0 && virtualCount > physicalCount {
+			if hasReplicas && replicas == 1 {
+				return NodeSharingResult{Mode: SharingUnknown, Unit: UnitGPU}
+			}
 			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, Unit: UnitShare}
 		}
 
@@ -165,7 +161,7 @@ func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabe
 	isMIG := hasDCGMMIGLabel || profile != ""
 	if node == nil {
 		if isMIG {
-			return NodeSharingResult{Mode: SharingMIG, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+			return NodeSharingResult{Mode: SharingUnknown, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
 		}
 		return NodeSharingResult{Mode: SharingUnknown, Unit: UnitGPU}
 	}
@@ -173,8 +169,19 @@ func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabe
 		if IsSingleModeMIG(node) {
 			return classifySingleModeMIG(node, profile, 0, false)
 		}
-		keyIsShared := nodeHasPositiveResource(node, corev1.ResourceName("nvidia.com/mig-"+profile+".shared"))
-		return classifyMIGProfileSharing(node, profile, keyIsShared)
+		if nodeHasMIGProfileEvidence(node, profile) {
+			keyIsShared := nodeHasPositiveResource(node, corev1.ResourceName("nvidia.com/mig-"+profile+".shared"))
+			return classifyMIGProfileSharing(node, profile, keyIsShared)
+		}
+		// DCGM's GPU_I_PROFILE can differ from Kubernetes/GFD resource profile
+		// names (e.g. DCGM "7g.79gb" vs advertised "nvidia.com/mig-7g.80gb.shared").
+		// Fall back to evaluating the node's advertised/labeled MIG profiles so
+		// shared or disagreeing profiles fail closed instead of looking unshared.
+		res := classifyAllMIGNodeSharing(node)
+		if res.MIGProfile == "" {
+			res.MIGProfile = profile
+		}
+		return res
 	}
 	if hasDCGMMIGLabel {
 		if IsSingleModeMIG(node) {
@@ -295,8 +302,13 @@ func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount i
 	nodeStrategy := labels[labelNVIDIAGPUSharingStrategy]
 	nodeReplicas, hasNodeReplicas, nodeReplicasValid := parseReplicasLabel(labels[labelNVIDIAGPUReplicas])
 
+	defaultUnit := UnitMIGSlice
+	if keyIsShared {
+		defaultUnit = UnitShare
+	}
+
 	if hasMigReplicas && !migReplicasValid {
-		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: defaultUnit}
 	}
 
 	effStrategy := migStrategy
@@ -310,35 +322,24 @@ func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount i
 
 	mode, stratRec, stratActive := classifySharingStrategy(effStrategy)
 	if !stratRec {
-		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: defaultUnit}
 	}
 	if stratActive {
 		return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
 	}
 
+	if !hasMigReplicas && hasNodeReplicas && !nodeReplicasValid {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: defaultUnit}
+	}
 	if keyIsShared || nodeHasSharedProductSuffix(node) || migProductShared || nodeHasPositiveResource(node, "nvidia.com/gpu.shared") {
 		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
-	}
-	if !hasMigReplicas && hasNodeReplicas && !nodeReplicasValid {
-		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
 	}
 	if effReplicas > 1 {
 		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
 	}
 
 	gpuCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
-	var virtualCap, virtualAlloc int64
-	if node != nil {
-		virtualCap = nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
-		virtualAlloc = nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu")
-	}
-	virtualCount := virtualCap
-	if virtualCount == 0 {
-		virtualCount = virtualAlloc
-	}
-	if virtualCount == 0 {
-		virtualCount = refCount
-	}
+	virtualCount := effectiveVirtualGPUCount(node, refCount)
 	if gpuCount > 0 && virtualCount > gpuCount {
 		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitShare}
 	}
@@ -500,6 +501,38 @@ func nodeHasSharedProductSuffix(node *corev1.Node) bool {
 	return strings.HasSuffix(strings.ToUpper(strings.TrimSpace(node.Labels[labelNVIDIAGPUProduct])), "-SHARED")
 }
 
+func effectiveVirtualGPUCount(node *corev1.Node, refCount int64) int64 {
+	var virtualCap, virtualAlloc int64
+	if node != nil {
+		virtualCap = nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
+		virtualAlloc = nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu")
+	}
+	if virtualCap > 0 {
+		return virtualCap
+	}
+	if virtualAlloc > 0 {
+		return virtualAlloc
+	}
+	return refCount
+}
+
+func nodeHasMIGProfileEvidence(node *corev1.Node, profile string) bool {
+	if node == nil || profile == "" {
+		return false
+	}
+	prefix := "nvidia.com/mig-" + profile
+	if nodeHasPositiveResource(node, corev1.ResourceName(prefix)) ||
+		nodeHasPositiveResource(node, corev1.ResourceName(prefix+".shared")) {
+		return true
+	}
+	if node.Labels[prefix+".sharing-strategy"] != "" ||
+		node.Labels[prefix+".replicas"] != "" ||
+		node.Labels[prefix+".product"] != "" {
+		return true
+	}
+	return false
+}
+
 func nodeHasPositiveResource(node *corev1.Node, name corev1.ResourceName) bool {
 	if node == nil {
 		return false
@@ -555,6 +588,8 @@ func labeledMIGProfiles(node *corev1.Node) []string {
 		if p, ok := strings.CutSuffix(rest, ".replicas"); ok && p != "" {
 			seen[p] = struct{}{}
 		} else if p, ok := strings.CutSuffix(rest, ".sharing-strategy"); ok && p != "" {
+			seen[p] = struct{}{}
+		} else if p, ok := strings.CutSuffix(rest, ".product"); ok && p != "" {
 			seen[p] = struct{}{}
 		}
 	}

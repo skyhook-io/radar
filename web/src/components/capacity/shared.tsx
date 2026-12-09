@@ -1241,17 +1241,23 @@ export function LinkButton({
   onClick,
   title,
   className,
+  ariaExpanded,
+  ariaControls,
 }: {
   children: ReactNode;
   onClick: () => void;
   title?: string;
   className?: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
 }) {
   return (
     <WithTooltip tip={title}>
       <button
         type="button"
         onClick={onClick}
+        aria-expanded={ariaExpanded}
+        aria-controls={ariaControls}
         className={`text-left text-xs font-medium text-accent-text hover:underline ${className ?? ""}`}
       >
         {children}

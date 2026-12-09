@@ -241,8 +241,8 @@ type GPUDeviceTelemetry struct {
 	// PodAccessWithheld is true when any Pod identity or UID on this device was
 	// redacted due to caller RBAC or cache namespace pin.
 	PodAccessWithheld bool `json:"podAccessWithheld,omitempty"`
-	// AttributionMismatch is true when the latest sample's pod_uid disagreed
-	// with the live cached Pod UID or live Node placement.
+	// AttributionMismatch is true when the latest sample's pod_uid or live Node
+	// placement disagreed with the live cached Pod.
 	AttributionMismatch bool `json:"attributionMismatch,omitempty"`
 	// CoResidentPods lists visible co-resident GPU Pods on shared physical GPUs:
 	// Running GPU Pods on confirmed 1-GPU nodes, or series-observed Pods on multi-GPU nodes.
@@ -545,7 +545,7 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 	}
 	if len(presentMetrics) == 0 {
 		resp.Status = GPUTelemetryNoSeriesForTarget
-		resp.Reason = "DCGM exporter is active in this cluster, but none of the curated GPU utilization or framebuffer metrics are exported."
+		resp.Reason = "DCGM_FI_* series exist in Prometheus for the queried window, but none of the curated GPU utilization or framebuffer metrics were found."
 		return resp, nil
 	}
 
@@ -583,11 +583,11 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 func noSeriesReasonForTarget(target GPUTarget) string {
 	switch target.Scope {
 	case GPUTargetScopeNode:
-		return fmt.Sprintf("DCGM exporter is active in this cluster, but no recent GPU series matched node %q.", target.Name)
+		return fmt.Sprintf("DCGM_FI_* series exist in Prometheus for the queried window, but no curated GPU series matched node %q.", target.Name)
 	case GPUTargetScopeWorkload:
-		return fmt.Sprintf("DCGM exporter is active in this cluster, but no recent GPU series matched %s %s/%s.", target.Kind, target.Namespace, target.Name)
+		return fmt.Sprintf("DCGM_FI_* series exist in Prometheus for the queried window, but no curated GPU series matched %s %s/%s.", target.Kind, target.Namespace, target.Name)
 	default:
-		return "DCGM exporter is active, but no recent GPU utilization or framebuffer series were returned."
+		return "DCGM_FI_* series exist in Prometheus for the queried window, but no curated GPU utilization or framebuffer series were returned."
 	}
 }
 
@@ -940,7 +940,7 @@ func buildGPUDeviceTelemetry(
 	// and a workload request can never return another tenant's GPU on a shared node.
 	effectiveObs := obs
 	if target.Scope == "workload" {
-		effectiveObs = filterObservationForWorkload(obs, target, opts.podScope, targetPodUIDs, exportedTargets, cache)
+		effectiveObs = filterObservationForWorkload(obs, target, opts.podScope, targetPodUIDs, exportedTargets, liveNodes, cache)
 	}
 
 	computePts, computeSchemas := selectWinningCompute(effectiveObs, exportedTargets, cache)
@@ -1259,6 +1259,7 @@ func filterObservationForWorkload(
 	podScope *PodScope,
 	targetPodUIDs map[string]string,
 	exportedTargets map[string]bool,
+	liveNodes map[string]bool,
 	cache *k8s.ResourceCache,
 ) *rawDeviceObservation {
 	allowedPods := map[string]bool{}
@@ -1288,14 +1289,23 @@ func filterObservationForWorkload(
 			if attr.namespace != target.Namespace || !allowedPods[attr.pod] {
 				continue
 			}
-			// Reject stale Pod incarnations before selecting/merging points.
-			expectedUID := targetPodUIDs[attr.pod]
-			if expectedUID == "" && cache != nil && cache.Pods() != nil {
+			// Reject stale Pod incarnations and known live Node placement
+			// conflicts before selecting/merging points (covers shared and
+			// unshared devices alike).
+			var livePod *corev1.Pod
+			if cache != nil && cache.Pods() != nil {
 				if p, err := cache.Pods().Pods(attr.namespace).Get(attr.pod); err == nil && p != nil {
-					expectedUID = string(p.UID)
+					livePod = p
 				}
 			}
+			expectedUID := targetPodUIDs[attr.pod]
+			if expectedUID == "" && livePod != nil {
+				expectedUID = string(livePod.UID)
+			}
 			if attr.podUID != "" && expectedUID != "" && attr.podUID != expectedUID {
+				continue
+			}
+			if livePod != nil && obs.node != "" && liveNodes[obs.node] && livePod.Spec.NodeName != "" && livePod.Spec.NodeName != obs.node {
 				continue
 			}
 			// For UID-less series, drop samples strictly before the current Pod's
@@ -1562,24 +1572,26 @@ func classifyAttribution(attr sampleAttribution, deviceNode string, liveNodes ma
 	if attr.pod == "" || attr.namespace == "" {
 		return GPUProvenanceDeviceOnly, false
 	}
-	if attr.podUID == "" {
-		return GPUProvenancePodLabelOnly, false
-	}
 	if cache == nil || cache.Pods() == nil {
-		// Without a live K8s Pod to verify pod_uid against, never promote to uid_verified.
+		// Without a live K8s Pod to verify pod_uid or placement against, stay label-only.
 		return GPUProvenancePodLabelOnly, false
 	}
 	livePod, err := cache.Pods().Pods(attr.namespace).Get(attr.pod)
 	if err != nil || livePod == nil {
 		return GPUProvenancePodLabelOnly, false
 	}
-	if string(livePod.UID) != attr.podUID {
+	if attr.podUID != "" && string(livePod.UID) != attr.podUID {
 		return GPUProvenanceDeviceOnly, true
 	}
 	// Only enforce node agreement when deviceNode is a known live cluster Node;
 	// legacy 2.x exporters without NODE_NAME emit the exporter Pod's hostname.
+	// Checked even when pod_uid is absent so a known placement conflict never
+	// degrades silently into pod_label_only.
 	if deviceNode != "" && liveNodes[deviceNode] && livePod.Spec.NodeName != "" && livePod.Spec.NodeName != deviceNode {
 		return GPUProvenanceDeviceOnly, true
+	}
+	if attr.podUID == "" {
+		return GPUProvenancePodLabelOnly, false
 	}
 	return GPUProvenanceUIDVerified, false
 }
@@ -1600,12 +1612,9 @@ func detectDeviceSharingMode(
 	}
 	if node == nil {
 		if multiPodSameTS {
-			return accelerators.SharingTimeSliced, 0, true, hasDCGMMIGLabel
+			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel
 		}
-		if hasDCGMMIGLabel {
-			return accelerators.SharingMIG, 0, false, true
-		}
-		return accelerators.SharingUnknown, 0, false, false
+		return accelerators.SharingUnknown, 0, false, hasDCGMMIGLabel
 	}
 
 	physicalCount = physicalGPUCountForNode(node)
@@ -1626,9 +1635,10 @@ func detectDeviceSharingMode(
 		}
 	}
 	// 2. Multiple Pods observed on the same device at the same timestamp proves
-	// active sharing even if node labels did not declare it.
+	// active sharing even if node labels did not declare it, without asserting
+	// whether the underlying mechanism is time-slicing, MPS, or something else.
 	if multiPodSameTS && !sharedPhysical {
-		return accelerators.SharingTimeSliced, physicalCount, true, isMIGSlice
+		return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 	}
 	// 3. Unsynced or namespace-pinned Pod informer prevents verifying absence of
 	// Pod-only sharing (e.g. HAMi), so do not assert SharingExclusive.
@@ -1663,6 +1673,22 @@ func physicalGPUCountForNode(node *corev1.Node) int {
 	}
 	if raw := strings.TrimSpace(node.Labels["nvidia.com/gpu.count"]); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if repRaw := strings.TrimSpace(node.Labels["nvidia.com/gpu.replicas"]); repRaw != "" {
+				if replicas, rerr := strconv.Atoi(repRaw); rerr == nil && replicas >= 1 {
+					var wholeCap, wholeAlloc int64
+					for _, k := range []corev1.ResourceName{"nvidia.com/gpu", "nvidia.com/gpu.shared"} {
+						if q, ok := node.Status.Capacity[k]; ok && q.Value() > 0 {
+							wholeCap += q.Value()
+						}
+						if q, ok := node.Status.Allocatable[k]; ok && q.Value() > 0 {
+							wholeAlloc += q.Value()
+						}
+					}
+					if max(wholeCap, wholeAlloc) > int64(n)*int64(replicas) {
+						return 0
+					}
+				}
+			}
 			return n
 		}
 	}

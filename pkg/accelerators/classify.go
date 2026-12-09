@@ -3,6 +3,7 @@ package accelerators
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -283,7 +284,7 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	}
 	hasNVIDIAGPU := false
 	hasOtherVendorGPU := false
-	var wholeGPUAlloc int64
+	var wholeGPUAlloc, wholeGPUCap int64
 	inspectMap := func(rl corev1.ResourceList, sumAlloc bool) {
 		for name, qty := range rl {
 			k := string(name)
@@ -292,8 +293,12 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 			}
 			if strings.HasPrefix(k, "nvidia.com/") {
 				hasNVIDIAGPU = true
-				if sumAlloc && (k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared") {
-					wholeGPUAlloc += qty.Value()
+				if k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared" {
+					if sumAlloc {
+						wholeGPUAlloc += qty.Value()
+					} else {
+						wholeGPUCap += qty.Value()
+					}
 				}
 			} else {
 				hasOtherVendorGPU = true
@@ -305,6 +310,7 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	if !hasNVIDIAGPU {
 		return 0, false, false
 	}
+	wholeGPUObserved := max(wholeGPUCap, wholeGPUAlloc)
 	var nvidiaCount int64
 	if reg := strings.TrimSpace(node.Annotations[annotationHAMiNVIDIARegister]); reg != "" {
 		if n := countHAMiDevices(reg); n > 0 {
@@ -314,12 +320,17 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	if nvidiaCount == 0 {
 		// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
 		// the number of MIG instances rather than physical cards, so do not claim
-		// a physical card count from it.
+		// a physical card count from it. Also withhold gpu.count when an explicit
+		// nvidia.com/gpu.replicas label cannot account for all advertised whole
+		// GPUs (e.g. GFD's per-model gpu.count on a heterogeneous node).
 		if !IsSingleModeMIG(node) {
+			replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
 			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
-				nvidiaCount = c
+				if replicas == 0 || wholeGPUObserved <= c*replicas {
+					nvidiaCount = c
+				}
 			} else if wholeGPUAlloc > 0 {
-				if replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas]); replicas >= 1 && wholeGPUAlloc%replicas == 0 {
+				if replicas >= 1 && wholeGPUAlloc%replicas == 0 {
 					nvidiaCount = wholeGPUAlloc / replicas
 				}
 			}
@@ -331,14 +342,33 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	return nvidiaCount, !hasOtherVendorGPU, true
 }
 
-// countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation
-// (entries separated by ":" with comma-separated fields starting with a
-// physical GPU UUID such as "GPU-..."). Partition-only "MIG-..." entries and
-// unrecognized formats are ignored so they stay unprovable rather than
-// overcounting physical cards.
+// countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation in
+// either its documented JSON array format ([{"id":"GPU-...",...}]) or its
+// delimiter format (entries separated by ":" with comma-separated fields
+// starting with a physical GPU UUID such as "GPU-..."). Partition-only "MIG-..."
+// entries and unrecognized formats are ignored so they stay unprovable rather
+// than overcounting physical cards.
 func countHAMiDevices(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
 	seen := map[string]struct{}{}
-	for _, entry := range strings.Split(raw, ":") {
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &entries); err == nil {
+			for _, e := range entries {
+				id := strings.TrimSpace(e.ID)
+				if strings.HasPrefix(id, "GPU-") {
+					seen[id] = struct{}{}
+				}
+			}
+			return int64(len(seen))
+		}
+	}
+	for _, entry := range strings.Split(trimmed, ":") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue

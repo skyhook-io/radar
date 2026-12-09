@@ -2846,5 +2846,57 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
     );
     expect(sevenHtml).toContain("+2 more resources ▾");
     expect(sevenHtml).not.toContain("hugepages-2Mi");
+
+    // Interactive expand/collapse keeps the same disclosure button mounted so
+    // keyboard focus is preserved and aria-expanded/aria-controls stay wired.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(["capacity", "overview"], sevenData);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      const toggle = Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.includes("+2 more resources"),
+      );
+      expect(toggle).toBeDefined();
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      const controlsId = toggle?.getAttribute("aria-controls");
+      expect(controlsId).toBeTruthy();
+      expect(container.querySelector(`[id="${controlsId}"]`)).not.toBeNull();
+
+      toggle?.focus();
+      expect(document.activeElement).toBe(toggle);
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle?.textContent).toContain("Show less");
+      expect(container.textContent).toContain("hugepages-2Mi");
+
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle?.textContent).toContain("+2 more resources");
+      expect(container.textContent).not.toContain("hugepages-2Mi");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });
