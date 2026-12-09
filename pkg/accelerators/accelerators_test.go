@@ -2038,5 +2038,107 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			noReadyModel.Classes[0].UnavailableUnallocated != 4 {
 			t.Errorf("node without Ready condition must report Unallocated=0 and UnavailableUnallocated=4, got %+v", noReadyModel.Classes)
 		}
+
+		// Dynamic (unquantified) DRA MIG slice with NoSchedule taint must keep
+		// Allocatable unknown while preserving TaintedCount on both Class and DeviceRow.
+		taintedDynamicMIGSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "dra-dyn-mig-tainted"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dyn-mig-1",
+				"pool":     map[string]any{"name": "gpu-dyn-mig-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{
+						"name": "mig-dyn-0",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "mig"},
+							"productName": map[string]any{"string": "NVIDIA H100"},
+						},
+						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0"}},
+						"taints":           []any{map[string]any{"key": "gpu.nvidia.com/xid", "effect": "NoSchedule"}},
+					},
+					map[string]any{
+						"name": "mig-dyn-1",
+						"attributes": map[string]any{
+							"type":        map[string]any{"string": "mig"},
+							"productName": map[string]any{"string": "NVIDIA H100"},
+						},
+						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0"}},
+					},
+				},
+			},
+		}}
+		taintedDynMIGModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-dyn-mig-1", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{taintedDynamicMIGSlice},
+			ResourceSlicesState: SourceFull,
+		})
+		if len(taintedDynMIGModel.Classes) != 1 ||
+			taintedDynMIGModel.Classes[0].Allocatable.Certainty != CertaintyUnknown ||
+			taintedDynMIGModel.Classes[0].NotAllocatable != 1 ||
+			len(taintedDynMIGModel.Devices) != 1 || taintedDynMIGModel.Devices[0].NotAllocatable != 1 {
+			t.Errorf("tainted dynamic DRA MIG must keep Allocatable=unknown and preserve NotAllocatable=1 on class+device, got classes=%+v devices=%+v",
+				taintedDynMIGModel.Classes, taintedDynMIGModel.Devices)
+		}
+
+		// Bound Pod referencing a deleted/absent Node must keep unsuffixed MIG
+		// requests neutral (UnitUnknown + resource key), keep Allocatable=unknown,
+		// and stay separate from observed Node supply.
+		missingNodeMIGPod := makePod("ml", "orphan-mig", "deleted-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.5gb": "1"})
+		missingNodeModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{missingNodeMIGPod},
+			PodsState:  SourceFull,
+		})
+		if len(missingNodeModel.Classes) != 1 ||
+			missingNodeModel.Classes[0].Unit != UnitUnknown ||
+			missingNodeModel.Classes[0].UnitLabel != "nvidia.com/mig-1g.5gb" ||
+			missingNodeModel.Classes[0].Allocatable.Certainty != CertaintyUnknown ||
+			len(missingNodeModel.Devices) != 1 ||
+			missingNodeModel.Devices[0].UnitLabel != "nvidia.com/mig-1g.5gb" {
+			t.Errorf("missing-node unsuffixed MIG Pod must stay neutral UnitUnknown with resource-key label and unknown allocatable, got classes=%+v devices=%+v",
+				missingNodeModel.Classes, missingNodeModel.Devices)
+		}
+
+		// Folded attention promoted to a cluster-scoped owner must still count
+		// in source Pod namespaces (WorkloadAttentionByNS + WorkloadAttentionKeysByNS).
+		clusterOwnerPodA := makePod("ml", "ray-a", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"})
+		clusterOwnerPodB := makePod("research", "ray-b", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"})
+		clusterOwnerModel := BuildWorkspace(WorkspaceInput{
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{clusterOwnerPodA, clusterOwnerPodB},
+			PodsState:  SourceFull,
+			Issues: []AttentionInput{
+				{
+					Item:           AttentionItem{ID: "iss-cluster-1", Kind: "Pod", Namespace: "ml", Name: "ray-a", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Insufficient GPUs"},
+					OwnerGroup:     "example.io",
+					OwnerKind:      "ClusterTrainingJob",
+					OwnerNamespace: "",
+					OwnerName:      "global-train",
+					GroupKey:       "example.io/ClusterTrainingJob//global-train",
+				},
+				{
+					Item:           AttentionItem{ID: "iss-cluster-1", Kind: "Pod", Namespace: "research", Name: "ray-b", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Insufficient GPUs"},
+					OwnerGroup:     "example.io",
+					OwnerKind:      "ClusterTrainingJob",
+					OwnerNamespace: "",
+					OwnerName:      "global-train",
+					GroupKey:       "example.io/ClusterTrainingJob//global-train",
+				},
+			},
+		})
+		if clusterOwnerModel.WorkloadAttentionCount != 1 ||
+			clusterOwnerModel.WorkloadAttentionByNS["ml"] != 1 ||
+			clusterOwnerModel.WorkloadAttentionByNS["research"] != 1 ||
+			len(clusterOwnerModel.WorkloadAttentionKeysByNS["ml"]) != 1 ||
+			len(clusterOwnerModel.WorkloadAttentionKeysByNS["research"]) != 1 ||
+			clusterOwnerModel.WorkloadAttentionKeysByNS["ml"][0] != clusterOwnerModel.WorkloadAttentionKeysByNS["research"][0] {
+			t.Errorf("cluster-scoped owner promoted from namespaced Pods must count in both source namespaces with identical dedup key, got count=%d byNS=%+v keysByNS=%+v",
+				clusterOwnerModel.WorkloadAttentionCount, clusterOwnerModel.WorkloadAttentionByNS, clusterOwnerModel.WorkloadAttentionKeysByNS)
+		}
 	})
 }

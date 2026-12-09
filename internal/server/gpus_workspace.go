@@ -843,11 +843,16 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		unresolvedDRA := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces)
 		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope || unresolvedDRA
 		scopeAttention := snap.model.WorkloadAttentionCount
-		if len(selectedNamespaces) > 0 {
-			scopeAttention = 0
+		if len(selectedNamespaces) == 1 {
+			scopeAttention = snap.model.WorkloadAttentionByNS[selectedNamespaces[0]]
+		} else if len(selectedNamespaces) > 1 {
+			seen := make(map[string]struct{})
 			for _, ns := range selectedNamespaces {
-				scopeAttention += snap.model.WorkloadAttentionByNS[ns]
+				for _, key := range snap.model.WorkloadAttentionKeysByNS[ns] {
+					seen[key] = struct{}{}
+				}
 			}
+			scopeAttention = len(seen)
 		}
 		scopeSummary = &GPUWorkloadsScopeSummary{
 			Total:              countResolvedWorkloadsInNamespaces(snap.resolvedRoots, selectedNamespaces),
@@ -934,10 +939,6 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 
 	total := len(filtered)
 	page, hasMore := slicePage(filtered, offset, limit)
-	if !snap.stillCurrent(r.Context()) {
-		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
-		return
-	}
 	classesCatalog := make([]accelerators.AcceleratorClass, len(snap.model.Classes))
 	for i, c := range snap.model.Classes {
 		c.AttentionCount = 0
@@ -945,6 +946,10 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	nodesReadable := snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial
 	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
+	if !snap.stillCurrent(r.Context()) {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
 	s.writeJSON(w, GPUDevicesResponse{
 		Context:      snap.clusterContext,
 		GeneratedAt:  time.Now().UTC(),

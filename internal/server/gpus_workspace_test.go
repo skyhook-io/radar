@@ -2030,4 +2030,36 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	if !seenLabels["GPU units"] || !seenLabels["nvidia.com/mig-1g.5gb"] {
 		t.Errorf("expected neutral 'GPU units' and 'nvidia.com/mig-1g.5gb' labels in Workloads, got %+v", neutralRows[0].Requests)
 	}
+
+	// 5. Bound Pod referencing a deleted/absent Node must keep identical neutral
+	// resource-key units across Overview classes, Devices, Workloads, and Holders.
+	orphanMIGPod := gpuTestPod("ml", "orphan-mig", "deleted-node-1", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
+	orphanModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      []*corev1.Node{},
+		NodesState: accelerators.SourceFull,
+		Pods:       []*corev1.Pod{orphanMIGPod},
+		PodsState:  accelerators.SourceFull,
+	})
+	orphanSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{orphanMIGPod},
+		podsState:  accelerators.SourceFull,
+		model:      orphanModel,
+	}
+	orphanRoots := map[string]GPUWorkloadRef{
+		"ml/orphan-mig": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "orphan-app"},
+	}
+	orphanWorkloads := aggregateGPUWorkloads(orphanSnap, orphanRoots, nil)
+	orphanHolders := computeGPUOverviewHolders(orphanSnap, orphanRoots, nil, false)
+	if len(orphanWorkloads) != 1 || len(orphanWorkloads[0].Requests) != 1 ||
+		orphanWorkloads[0].Requests[0].Unit != accelerators.UnitUnknown ||
+		orphanWorkloads[0].Requests[0].UnitLabel != "nvidia.com/mig-1g.5gb" {
+		t.Errorf("missing-node unsuffixed MIG Workloads entry must stay neutral, got %+v", orphanWorkloads)
+	}
+	if orphanHolders == nil || len(orphanHolders.ByWorkload) != 1 || len(orphanHolders.ByWorkload[0].OtherUnits) != 1 ||
+		orphanHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown ||
+		orphanHolders.ByWorkload[0].OtherUnits[0].UnitLabel != "nvidia.com/mig-1g.5gb" {
+		t.Errorf("missing-node unsuffixed MIG Holders entry must match Workloads neutral unit, got %+v", orphanHolders)
+	}
 }

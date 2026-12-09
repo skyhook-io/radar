@@ -311,6 +311,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			}
 		}
 		if len(unquantifiedMIG) > 0 {
+			_, tainted := countDRAAvailableAndTainted(unquantifiedMIG)
 			product := extractDRAProduct(unquantifiedMIG, s.driver)
 			if !strings.Contains(strings.ToLower(product), "mig") {
 				product = product + " (DRA MIG)"
@@ -322,6 +323,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				Driver:       s.driver,
 				Product:      product,
 				DeviceCount:  0,
+				TaintedCount: tainted,
 				DeviceNames:  extractDRADeviceNames(unquantifiedMIG),
 				Unquantified: true,
 			})

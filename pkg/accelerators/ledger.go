@@ -199,9 +199,15 @@ type WorkspaceModel struct {
 	DeviceAttentionCount   int
 	WorkloadAttentionCount int
 	// WorkloadAttentionByNS counts folded workload attention items per namespace
-	// so namespace-scoped tab badges match the filtered Workloads destination.
+	// (including items whose displayed owner is cluster-scoped, attributed via
+	// their source Pod namespaces) so namespace-scoped tab badges match the
+	// filtered Workloads destination.
 	WorkloadAttentionByNS map[string]int
-	Waiting               WaitingSummary
+	// WorkloadAttentionKeysByNS maps each namespace to the distinct folded
+	// workload attention keys touching that namespace so multi-namespace
+	// selections can deduplicate cross-namespace cluster-scoped owners.
+	WorkloadAttentionKeysByNS map[string][]string
+	Waiting                   WaitingSummary
 	// NodeClassByKey maps (nodeName + "\x00" + resourceKey) -> classID from
 	// readable Node classification (or Pod-inferred fallback when Nodes are
 	// unreadable) so workload aggregation can tag pod requests with their class.
@@ -342,6 +348,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		Devices:                    []DeviceRow{},
 		Attention:                  []AttentionItem{},
 		WorkloadAttentionByNS:      map[string]int{},
+		WorkloadAttentionKeysByNS:  map[string][]string{},
 		NodeClassByKey:             map[string]string{},
 		ClaimClassesByKey:          map[string][]string{},
 		UnresolvedDRAPodNamespaces: map[string]bool{},
@@ -370,6 +377,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		notAllocTotal               int64
 		draIncomplete               bool
 		unquantified                bool
+		hasObservedNode             bool
 		hasMissingNode              bool
 		hasPoolScopedSlice          bool
 	}
@@ -439,6 +447,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				classesByID[cid] = agg
 			}
 			agg.nodeNames[node.Name] = struct{}{}
+			agg.hasObservedNode = true
 			agg.allocTotal += e.Allocatable
 			if e.Capacity > e.Allocatable {
 				agg.notAllocTotal += e.Capacity - e.Allocatable
@@ -560,8 +569,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 		if !unquantified {
 			agg.allocTotal += info.DeviceCount
-			agg.notAllocTotal += info.TaintedCount
 		}
+		agg.notAllocTotal += info.TaintedCount
 		if !in.SkipDevices {
 			draRecords = append(draRecords, draSliceRecord{info: info, entry: entry, unquantified: unquantified})
 		}
@@ -672,7 +681,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	deniedDeviceMap := map[nodeKeyPair]*deniedNodeKeyAgg{}
 
-	ensureDeniedClass := func(k string) (*classAgg, string) {
+	buildPodInferredEntry := func(k, product string) (NodeAcceleratorEntry, string) {
 		family, _ := FamilyForKey(k)
 		vendor := VendorForKey(k)
 		unit := DefaultUnitForKey(k)
@@ -684,7 +693,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if strings.HasSuffix(k, ".shared") {
 				sharing = SharingTimeSliced
 			} else {
-				// Without Node labels, an unsuffixed MIG key may still be
+				// Without an observed Node, an unsuffixed MIG key may still be
 				// time-sliced/MPS shared; keep unit and sharing neutral.
 				unit = UnitUnknown
 				unitLabel = k
@@ -693,29 +702,38 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			sharing = SharingTimeSliced
 		} else if k == "nvidia.com/vgpu" {
 			sharing = SharingHAMi
+		} else if unit == UnitGPU {
+			// Without an observed Node, */gpu may be time-sliced, MPS, or
+			// single-mode MIG; keep unit and sharing neutral using the key.
+			unit = UnitUnknown
+			unitLabel = k
 		}
-		entry := NodeAcceleratorEntry{
+		return NodeAcceleratorEntry{
 			Family:      family,
 			Vendor:      vendor,
-			Product:     "Unknown (no Node access)",
+			Product:     product,
 			Sharing:     sharing,
 			MIGProfile:  migProfile,
 			ResourceKey: k,
 			Unit:        unit,
-		}
+		}, unitLabel
+	}
+
+	ensureDeniedClass := func(k string) (*classAgg, string) {
+		entry, unitLabel := buildPodInferredEntry(k, "Unknown (no Node access)")
 		cid := entry.ClassID()
 		agg, exists := classesByID[cid]
 		if !exists {
 			agg = &classAgg{
 				class: AcceleratorClass{
 					ID:          cid,
-					Family:      family,
-					Vendor:      vendor,
+					Family:      entry.Family,
+					Vendor:      entry.Vendor,
 					Product:     entry.Product,
-					Sharing:     sharing,
-					MIGProfile:  migProfile,
+					Sharing:     entry.Sharing,
+					MIGProfile:  entry.MIGProfile,
 					ResourceKey: k,
-					Unit:        unit,
+					Unit:        entry.Unit,
 					UnitLabel:   unitLabel,
 				},
 				nodeNames: map[string]struct{}{},
@@ -826,8 +844,20 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
 				if cid == "" {
 					// Preserve bound Pod requests even when a node's device
-					// plugin stopped advertising the resource (allocatable: 0).
-					entry := classifyNodeKey(nodeByName[pod.Spec.NodeName], k)
+					// plugin stopped advertising the resource (allocatable: 0)
+					// or when the named Node object is absent from the snapshot.
+					nodeObj := nodeByName[pod.Spec.NodeName]
+					var entry NodeAcceleratorEntry
+					var unitLabel string
+					if nodeObj != nil {
+						entry = classifyNodeKey(nodeObj, k)
+						unitLabel = UnitPlural(entry.Unit)
+					} else {
+						// Missing/deleted Node: keep unit neutral using the
+						// resource key and keep Pod placement evidence distinct
+						// from observed Node supply.
+						entry, unitLabel = buildPodInferredEntry(k, "Unknown (Node not found)")
+					}
 					entry.NodeName = pod.Spec.NodeName
 					cid = entry.ClassID()
 					model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k] = cid
@@ -850,13 +880,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 								MIGProfile:    entry.MIGProfile,
 								ResourceKey:   entry.ResourceKey,
 								Unit:          entry.Unit,
-								UnitLabel:     UnitPlural(entry.Unit),
+								UnitLabel:     unitLabel,
 							},
 							nodeNames: map[string]struct{}{},
 						}
 					}
 					classesByID[cid].nodeNames[pod.Spec.NodeName] = struct{}{}
-					if nodeByName[pod.Spec.NodeName] == nil {
+					if nodeObj != nil {
+						classesByID[cid].hasObservedNode = true
+					} else {
 						classesByID[cid].hasMissingNode = true
 					}
 				}
@@ -949,10 +981,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	// and pick a deterministic representative Pod so output never depends on
 	// input ordering.
 	type attentionGroupMeta struct {
-		repPod       string
-		titleAgreed  bool
-		msgAgreed    bool
-		reasonAgreed bool
+		repPod           string
+		titleAgreed      bool
+		msgAgreed        bool
+		reasonAgreed     bool
+		sourceNamespaces map[string]struct{}
 	}
 	matchedByID := map[string]AttentionItem{}
 	matchedMetaByID := map[string]*attentionGroupMeta{}
@@ -967,11 +1000,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
+		sourceNS := iss.Namespace
 		isPod := iss.Group == "" && iss.Kind == "Pod"
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		key := attentionRowKey(inp)
 		if prev, exists := matchedByID[key]; exists {
 			meta := matchedMetaByID[key]
+			if sourceNS != "" {
+				meta.sourceNamespaces[sourceNS] = struct{}{}
+			}
 			if isPod {
 				seenPods := matchedPodsByID[key]
 				if _, dupPod := seenPods[sub]; !dupPod {
@@ -1028,12 +1065,20 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			iss.AffectedCount = 1
 			repPod = sub
 		}
+		sourceNamespaces := map[string]struct{}{}
+		if sourceNS != "" {
+			sourceNamespaces[sourceNS] = struct{}{}
+		}
+		if iss.Namespace != "" {
+			sourceNamespaces[iss.Namespace] = struct{}{}
+		}
 		matchedByID[key] = iss
 		matchedMetaByID[key] = &attentionGroupMeta{
-			repPod:       repPod,
-			titleAgreed:  true,
-			msgAgreed:    true,
-			reasonAgreed: true,
+			repPod:           repPod,
+			titleAgreed:      true,
+			msgAgreed:        true,
+			reasonAgreed:     true,
+			sourceNamespaces: sourceNamespaces,
 		}
 		matchedPodsByID[key] = seenPods
 		matchedOrder = append(matchedOrder, key)
@@ -1094,8 +1139,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			model.DeviceAttentionCount++
 		} else {
 			model.WorkloadAttentionCount++
-			if iss.Namespace != "" {
+			if meta != nil && len(meta.sourceNamespaces) > 0 {
+				for ns := range meta.sourceNamespaces {
+					model.WorkloadAttentionByNS[ns]++
+					model.WorkloadAttentionKeysByNS[ns] = append(model.WorkloadAttentionKeysByNS[ns], key)
+				}
+			} else if iss.Namespace != "" {
 				model.WorkloadAttentionByNS[iss.Namespace]++
+				model.WorkloadAttentionKeysByNS[iss.Namespace] = append(model.WorkloadAttentionKeysByNS[iss.Namespace], key)
 			}
 		}
 		matchedAttention = append(matchedAttention, iss)
@@ -1256,9 +1307,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				nc = CertaintyLowerBound
 			}
 			c.Nodes = CountFact{Value: &nCount, Certainty: nc}
-			alloc := agg.allocTotal
-			c.Allocatable = CountFact{Value: &alloc, Certainty: nc}
-			if nc == CertaintyExact && nCount == 1 {
+			if agg.hasObservedNode {
+				alloc := agg.allocTotal
+				c.Allocatable = CountFact{Value: &alloc, Certainty: nc}
+			} else {
+				// Purely Pod-inferred class from missing/unobserved Node(s):
+				// keep Node supply unknown rather than asserting 0 allocatable.
+				c.Allocatable = UnknownCount()
+			}
+			if agg.hasObservedNode && nc == CertaintyExact && nCount == 1 {
 				for name := range agg.nodeNames {
 					if nodeByName[name] != nil {
 						c.SingleNodeName = name
@@ -1269,7 +1326,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				req := agg.reqTotal
 				rc := reqCertainty()
 				c.Requested = CountFact{Value: &req, Certainty: rc}
-				if nc == CertaintyExact && rc == CertaintyExact {
+				if agg.hasObservedNode && nc == CertaintyExact && rc == CertaintyExact {
 					unalloc := agg.unallocatedTotal
 					c.Unallocated = ExactCount(unalloc)
 					if agg.unavailableUnallocatedTotal > 0 {
@@ -1372,6 +1429,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					unitLabel := UnitPlural(e.Unit)
 					if e.Unit == UnitGPU && e.Sharing != SharingExclusive {
 						unitLabel = "GPU units"
+					} else if e.Unit == UnitUnknown && e.ResourceKey != "" {
+						unitLabel = e.ResourceKey
 					}
 					var notAlloc int64
 					if node != nil && e.Capacity > e.Allocatable {

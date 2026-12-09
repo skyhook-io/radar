@@ -60,7 +60,25 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   }
 
   const data = query.data
-  const nodesDenied = data?.coverage.nodes?.state === 'denied'
+  const nodesState = data?.coverage.nodes?.state
+  const slicesState = data?.coverage.resourceSlices?.state
+  const podsState = data?.coverage.pods?.state
+  const nodesDenied = nodesState === 'denied'
+  const slicesReadable = slicesState === 'full' || slicesState === 'partial'
+  const inventorySyncing =
+    nodesState === 'syncing' ||
+    slicesState === 'syncing' ||
+    (nodesDenied && podsState === 'syncing')
+  const inventoryIncomplete =
+    nodesState === 'denied' ||
+    nodesState === 'error' ||
+    nodesState === 'partial' ||
+    slicesState === 'denied' ||
+    slicesState === 'error' ||
+    slicesState === 'partial' ||
+    (nodesDenied &&
+      (podsState === 'denied' || podsState === 'error' || podsState === 'partial'))
+  const hasFilters = Boolean(classFilter || search)
 
   const activeClass = useMemo(
     () => data?.classes.find((c) => c.id === classFilter),
@@ -167,6 +185,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       width: '22%',
       cell: (row) => {
         const draTainted = row.sharing === 'dra' && (row.notAllocatable ?? 0) > 0
+        const draDynamicMIG =
+          row.sharing === 'dra' && row.unit === 'mig_slice' && row.allocatable.certainty === 'unknown'
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <DeviceHealthDot
@@ -178,7 +198,9 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             />
             {draTainted && (
               <Badge severity="warning" size="sm">
-                {row.notAllocatable} tainted
+                {draDynamicMIG
+                  ? `${row.notAllocatable} tainted ${row.notAllocatable === 1 ? 'placement' : 'placements'}`
+                  : `${row.notAllocatable} tainted`}
               </Badge>
             )}
             {row.issues.length > 0 && (
@@ -216,8 +238,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
       {nodesDenied && (
         <Notice>
-          You can&apos;t list Nodes, so supply is unknown. Showing nodes your readable GPU Pods run
-          on from Pod placement.
+          {slicesReadable
+            ? "You can't list Nodes, so Node extended-resource supply is unknown. Showing readable DRA ResourceSlices and nodes your readable GPU Pods run on."
+            : "You can't list Nodes, so supply is unknown. Showing nodes your readable GPU Pods run on from Pod placement."}
+        </Notice>
+      )}
+
+      {inventorySyncing && grouped.length > 0 && (
+        <Notice>
+          GPU device inventory is still syncing — some Nodes or DRA ResourceSlices may not appear yet.
         </Notice>
       )}
 
@@ -265,7 +294,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         </div>
       ) : grouped.length === 0 ? (
         <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-6 text-sm text-theme-text-tertiary">
-          No GPU devices match this filter.
+          {inventorySyncing
+            ? 'GPU device inventory is still syncing — Nodes or DRA ResourceSlices are still being loaded or published.'
+            : inventoryIncomplete
+              ? hasFilters
+                ? 'No visible GPU devices match this filter; device inventory is incomplete with your current access.'
+                : 'GPU device inventory is unavailable or incomplete with your current access.'
+              : hasFilters
+                ? 'No GPU devices match this filter.'
+                : 'No GPU devices detected in this cluster.'}
         </div>
       ) : (
         <div className="space-y-5">

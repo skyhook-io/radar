@@ -7,11 +7,14 @@ import { RadarApp } from './RadarApp'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
-it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workloads without reverting to Overview', async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
+it.each(['memory', 'browser', 'browser-back'] as const)(
+  '%s router namespace drill-down from GPUs Overview settles on Workloads and survives Back during pending switch',
+  async (mode) => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
 
   const workspacePayload = {
     context: 'demo-cluster',
@@ -69,6 +72,7 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
     generatedAt: '2026-12-09T00:00:00Z',
     items: [
       {
+        id: 'apps/Deployment/ml/trainer',
         ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'trainer' },
         requests: [
           {
@@ -103,6 +107,24 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
   }
 
   const namespacePosts: string[][] = []
+  let actives: string[] = []
+  let allowOlderResponse = () => {}
+  const pendingDrillDown = new Promise<void>((resolve) => {
+    allowOlderResponse = resolve
+  })
+  const scopeResponse = () => ({
+    actives,
+    accessibleNamespaces: ['default', 'ml'],
+    deniedNamespaces: [],
+    authoritative: true,
+    mode: actives.length > 0 ? 'namespace' : 'cluster-wide',
+    cacheScoped: false,
+    namespaceRescope: false,
+    canClearNamespace: true,
+    context: `demo-cluster-${mode}`,
+    accessChecked: true,
+    kubeconfigNamespace: '',
+  })
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     if (url.includes('/api/capabilities')) {
@@ -114,13 +136,13 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
       })
     }
     if (url.includes('/api/health')) {
-      return Response.json({ status: 'ok', connected: true, context: 'demo-cluster' })
+      return Response.json({ status: 'ok', connected: true, context: `demo-cluster-${mode}` })
     }
     if (url.includes('/api/connection')) {
-      return Response.json({ state: 'connected', context: 'demo-cluster' })
+      return Response.json({ state: 'connected', context: `demo-cluster-${mode}` })
     }
     if (url.includes('/api/contexts')) {
-      return Response.json([{ name: 'demo-cluster', isCurrent: true }])
+      return Response.json([{ name: `demo-cluster-${mode}`, isCurrent: true }])
     }
     if (url.includes('/api/api-resources')) {
       return Response.json([])
@@ -129,19 +151,13 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
       if (init?.method === 'POST') {
         const body = JSON.parse(String(init.body ?? '{}')) as { namespaces?: string[] }
         namespacePosts.push(body.namespaces ?? [])
-        return Response.json({
-          actives: body.namespaces ?? [],
-          available: ['default', 'ml'],
-          cacheScoped: false,
-          namespaceRescope: false,
-        })
+        if (mode === 'browser-back' && body.namespaces?.includes('ml')) {
+          await pendingDrillDown
+        }
+        actives = body.namespaces ?? []
+        return Response.json(scopeResponse())
       }
-      return Response.json({
-        actives: [],
-        available: ['default', 'ml'],
-        cacheScoped: false,
-        namespaceRescope: false,
-      })
+      return Response.json(scopeResponse())
     }
     if (url.includes('/api/namespaces')) {
       return Response.json([{ name: 'default' }, { name: 'ml' }])
@@ -163,13 +179,16 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('fetch', fetchMock)
 
+  if (mode !== 'memory') {
+    window.history.replaceState({}, '', '/gpus?ai-run=abc')
+  }
   try {
     await act(async () => {
       root.render(
         <RadarApp
-          router="memory"
+          router={mode === 'memory' ? 'memory' : 'browser'}
           initialPath="/gpus?ai-run=abc"
-          navSlots={{ embedded: true }}
+          navSlots={{ embedded: mode === 'memory' }}
           queryClient={client}
         />,
       )
@@ -214,10 +233,34 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
       String(url).includes('/api/gpus/workloads') && String(url).includes('namespaces=ml'),
     )
     expect(workloadsReq).toBeTruthy()
+
+    if (mode !== 'memory') {
+      expect(window.location.pathname).toBe('/gpus/workloads')
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('ml')
+      expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
+    }
+    if (mode === 'browser-back') {
+      await act(async () => {
+        window.history.back()
+        await new Promise((r) => setTimeout(r, 40))
+      })
+      expect(namespacePosts).toContainEqual([])
+      await act(async () => {
+        allowOlderResponse()
+        await new Promise((r) => setTimeout(r, 40))
+      })
+      expect(window.location.pathname).toBe('/gpus')
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
+      expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual([])
+    } else {
+      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['ml'])
+    }
   } finally {
     act(() => root.unmount())
     host.remove()
     client.clear()
+    sessionStorage.clear()
     vi.unstubAllGlobals()
   }
 })

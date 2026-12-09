@@ -1508,7 +1508,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(cordonedAndOverflowHtml).toContain('8 cordoned/NotReady')
     expect(cordonedAndOverflowHtml).toContain('Show all 7 GPU issues')
     expect(cordonedAndOverflowHtml).toContain('aria-expanded="false"')
-    expect(cordonedAndOverflowHtml).toContain('aria-controls="gpu-needs-attention-list"')
+    expect(cordonedAndOverflowHtml).toContain('aria-controls="gpu-needs-attention-more"')
     expect(cordonedAndOverflowHtml).toContain('aria-valuenow="8"')
     expect(cordonedAndOverflowHtml).toContain('width:50%')
 
@@ -1679,5 +1679,133 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(unresolvedEmptyHtml).toContain('Could not verify GPU inventory')
     expect(unresolvedEmptyHtml).not.toContain('No GPUs detected')
+
+    // Dynamic (unquantified) DRA MIG class with blocking taints keeps allocatable
+    // unknown and labels the taint badge honestly as tainted advertised placements.
+    const taintedDynMIGOverviewHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu/nvidia/nvidia-h100-dra-mig/dra/dra-gpu.nvidia.com/99999999',
+                product: 'NVIDIA H100 (DRA MIG)',
+                sharing: 'dra',
+                resourceKey: 'dra:gpu.nvidia.com',
+                unit: 'mig_slice',
+                unitLabel: 'DRA MIG slices',
+                allocatable: { value: null, certainty: 'unknown' },
+                requested: { value: null, certainty: 'unknown' },
+                unallocated: { value: null, certainty: 'unknown' },
+                notAllocatable: 2,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(taintedDynMIGOverviewHtml).toContain('2 tainted advertised placements')
+
+    // Direct GPUDevices visit during DRA pool sync must NOT render "No GPU devices match this filter."
+    const syncingDevicesClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    syncingDevicesClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        resourceSlices: { state: 'syncing' },
+      },
+    } satisfies GPUDevicesResponse)
+    const syncingDevicesHtml = renderToStaticMarkup(
+      <QueryClientProvider client={syncingDevicesClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(syncingDevicesHtml).toContain('inventory is still syncing')
+    expect(syncingDevicesHtml).not.toContain('No GPU devices match this filter')
+  })
+
+  it('routes readable pool-scoped DRA class to Devices even when list nodes is denied', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const visited: string[] = []
+    function RouteProbe() {
+      const loc = useLocation()
+      visited.push(loc.pathname + loc.search)
+      return null
+    }
+    const draClassId = 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/pool-1'
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus']}>
+            <RouteProbe />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                coverage: {
+                  nodes: { state: 'denied' },
+                  pods: { state: 'full' },
+                  resourceSlices: { state: 'full' },
+                },
+                classes: [
+                  {
+                    ...sampleWorkspace.classes[0],
+                    id: draClassId,
+                    product: 'NVIDIA H100',
+                    sharing: 'dra',
+                    resourceKey: 'dra:gpu.nvidia.com',
+                    unit: 'dra_device',
+                    unitLabel: 'DRA devices',
+                    nodes: { value: null, certainty: 'unknown' },
+                    singleNodeName: undefined,
+                    allocatable: { value: 4, certainty: 'exact' },
+                    requested: { value: null, certainty: 'unknown' },
+                    unallocated: { value: null, certainty: 'unknown' },
+                  },
+                ],
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const classBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('NVIDIA H100'),
+      )
+      expect(classBtn).toBeTruthy()
+      await act(async () => {
+        classBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe(
+        `/gpus/devices?class=${encodeURIComponent(draClassId)}`,
+      )
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
   })
 })
