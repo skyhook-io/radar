@@ -104,7 +104,7 @@ func registerNodeDrainAction(e *Engine) error {
 			})
 		}
 		evictions := plan.Summary.Evict + plan.Summary.MayBlock
-		noop := node.Spec.Unschedulable && evictions == 0
+		noop := node.Spec.Unschedulable && evictions == 0 && leftBehind == 0
 		inputs := map[string]any{
 			"unschedulable": node.Spec.Unschedulable,
 			"skippedPods":   skipped,
@@ -113,7 +113,7 @@ func registerNodeDrainAction(e *Engine) error {
 
 		return &PreparedAction{
 			Target:        target,
-			Summary:       fmt.Sprintf("Drain Node %s: cordon it, evict %d pods and leave %d in place", node.Name, evictions, plan.Summary.Skip),
+			Summary:       fmt.Sprintf("Drain Node %s: cordon it, evict %s and leave %d in place", node.Name, podCount(evictions), plan.Summary.Skip),
 			Changes:       changes,
 			Warnings:      nodeDrainWarnings(plan, mayBlock, leftBehind),
 			Detail:        plan,
@@ -129,9 +129,14 @@ func registerNodeDrainAction(e *Engine) error {
 		opts := prepared.State.(k8score.DrainOptions)
 		opts.WaitForDeletion = true
 		opts.Timeout = nodeDrainTimeout
+		// Cordoning here first lets a refused cordon report not_dispatched, while any
+		// failure after it is known to leave the node cordoned.
+		if err := k8score.CordonNode(ctx, call.TypedClient, call.Target.Name); err != nil {
+			return nil, ClassifyPreconditionedWriteError(err, "Node "+call.Target.Name)
+		}
 		result, err := k8score.DrainNode(ctx, call.TypedClient, call.Target.Name, opts)
 		if err != nil {
-			return nil, ClassifyPreconditionedWriteError(err, "Node "+call.Target.Name)
+			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but the drain failed before evicting its pods; inspect them before retrying", err)
 		}
 		switch result.Outcome {
 		case k8score.DrainComplete:
@@ -153,7 +158,7 @@ func nodeDrainWarnings(plan *k8score.DrainPlan, mayBlock, leftBehind int) []pkga
 	var out []pkgactions.Warning
 	if mayBlock > 0 {
 		out = append(out, pkgactions.Warning{Code: "pdb_may_block", Severity: pkgactions.WarningSeverityWarn,
-			Message: fmt.Sprintf("PodDisruptionBudgets may block evicting %d pods; the drain retries them until its deadline", mayBlock)})
+			Message: fmt.Sprintf("PodDisruptionBudgets may block evicting %s; the drain retries them until its deadline", podCount(mayBlock))})
 	}
 	if !plan.PDBsEvaluated {
 		out = append(out, pkgactions.Warning{Code: "pdb_unchecked", Severity: pkgactions.WarningSeverityWarn,
@@ -161,18 +166,28 @@ func nodeDrainWarnings(plan *k8score.DrainPlan, mayBlock, leftBehind int) []pkga
 	}
 	if leftBehind > 0 {
 		out = append(out, pkgactions.Warning{Code: "pods_left_on_node", Severity: pkgactions.WarningSeverityWarn,
-			Message: fmt.Sprintf("%d pods would stay on the node with these options, so the drain would end incomplete", leftBehind)})
+			Message: fmt.Sprintf("%s would stay on the node with these options, so the drain would end incomplete", podCount(leftBehind))})
 	}
 	return out
 }
 
 func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
-	parts := []string{fmt.Sprintf("drain of Node %s is incomplete: the node is cordoned and %d evictions were accepted", node, len(r.EvictedPods))}
+	accepted := fmt.Sprintf("%d evictions were", len(r.EvictedPods))
+	if len(r.EvictedPods) == 1 {
+		accepted = "1 eviction was"
+	}
+	parts := []string{fmt.Sprintf("drain of Node %s is incomplete: the node is cordoned and %s accepted", node, accepted)}
 	if len(r.PendingPods) > 0 {
 		parts = append(parts, "still on the node: "+cappedList(r.PendingPods))
 	}
 	if len(r.Errors) > 0 {
-		parts = append(parts, "evictions that failed: "+cappedList(r.Errors))
+		// Each entry is "namespace/name: <Kubernetes error>"; only the pod is
+		// returned, since the error text can carry admission or policy details.
+		failed := make([]string, len(r.Errors))
+		for i, e := range r.Errors {
+			failed[i], _, _ = strings.Cut(e, ": ")
+		}
+		parts = append(parts, "evictions that failed: "+cappedList(failed))
 	}
 	var left []string
 	for _, d := range r.SkippedPods {
@@ -184,6 +199,13 @@ func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
 		parts = append(parts, "left in place: "+cappedList(left))
 	}
 	return strings.Join(parts, "; ")
+}
+
+func podCount(n int) string {
+	if n == 1 {
+		return "1 pod"
+	}
+	return fmt.Sprintf("%d pods", n)
 }
 
 func cappedList(items []string) string {

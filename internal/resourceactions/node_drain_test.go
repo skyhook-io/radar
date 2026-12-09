@@ -279,13 +279,78 @@ func TestNodeDrainReportsAnIncompleteDrain(t *testing.T) {
 	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown {
 		t.Fatalf("execute err = %+v, want dispatch_unknown", actErr)
 	}
-	for _, want := range []string{"incomplete", "1 evictions were accepted", "data/db-0", "shop/bare (not managed by a controller"} {
+	for _, want := range []string{"incomplete", "1 eviction was accepted", "evictions that failed: data/db-0", "shop/bare (not managed by a controller"} {
 		if !strings.Contains(actErr.Message, want) {
 			t.Errorf("message %q lacks %q", actErr.Message, want)
 		}
 	}
+	if strings.Contains(actErr.Message, "etcd unavailable") {
+		t.Errorf("message %q exposes the Kubernetes error", actErr.Message)
+	}
 	if !nodeUnschedulable(t, client) {
 		t.Fatal("node should stay cordoned after a partial drain")
+	}
+}
+
+func TestNodeDrainCordonedNodeWithPodsLeftIsNotANoop(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-1")
+	_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "data", "db-0")
+	_, _ = client.CoreV1().Nodes().Patch(context.Background(), "worker-1", types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prev.Changes) != 0 {
+		t.Fatalf("changes = %+v, want none", prev.Changes)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || !strings.Contains(actErr.Message, "left in place: shop/bare") {
+		t.Fatalf("execute err = %+v, want dispatch_unknown naming shop/bare", actErr)
+	}
+	if len(*evicted) != 0 {
+		t.Fatalf("evicted = %v", *evicted)
+	}
+}
+
+func TestNodeDrainFailureAfterCordonIsNotUndispatched(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cordoned bool
+	client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		cordoned = true
+		return false, nil, nil
+	})
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if cordoned {
+			return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), "", errors.New("denied"))
+		}
+		return false, nil, nil
+	})
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || !strings.Contains(actErr.Message, "is cordoned") {
+		t.Fatalf("execute err = %+v, want dispatch_unknown saying the node is cordoned", actErr)
+	}
+	if !nodeUnschedulable(t, client) || len(*evicted) != 0 {
+		t.Fatalf("cordoned=%v evicted=%v", nodeUnschedulable(t, client), *evicted)
+	}
+}
+
+func TestNodeDrainRefusedCordonIsNotDispatched(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("nodes"), "worker-1", errors.New("denied"))
+	})
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeForbidden || actErr.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("execute err = %+v, want forbidden not_dispatched", actErr)
 	}
 }
 
