@@ -48,7 +48,7 @@ regen() {
   stale_ms=$(( ($(date +%s) - STALE_AGE_SECONDS) * 1000 ))
   out="$(mktemp -d)"
   # shellcheck disable=SC2064
-  trap "rm -rf '$out'" EXIT
+  trap "rm -rf $(printf %q "$out")" EXIT
   for f in dcgm-v4.prom dcgm-legacy.prom; do
     local text pod uid
     text="$(sed "s/__STALE_TS_MS__/$stale_ms/g" "$FIXTURES/$f")"
