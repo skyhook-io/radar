@@ -437,14 +437,14 @@ func TestMCPSveltosOwnerRebindFollowsProfileDetailGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
-	if _, err := k8s.GetDynamicResourceCache().List(sumGVR, "team-a"); err != nil {
-		t.Fatal(err)
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(sumGVR) != nil || !dc.WaitForSync(sumGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", sumGVR.Resource)
 	}
-	if _, err := k8s.GetDynamicResourceCache().List(profGVR, "team-a"); err != nil {
-		t.Fatal(err)
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(profGVR) != nil || !dc.WaitForSync(profGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", profGVR.Resource)
 	}
-	if _, err := k8s.GetDynamicResourceCache().List(cpGVR, ""); err != nil {
-		t.Fatal(err)
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(cpGVR) != nil || !dc.WaitForSync(cpGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", cpGVR.Resource)
 	}
 
 	compose := func(ctx context.Context) map[string]issues.Issue {
