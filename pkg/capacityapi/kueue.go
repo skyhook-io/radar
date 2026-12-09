@@ -102,9 +102,12 @@ type KueueAwaitingSummary struct {
 	// QuotaReservedCount is the subset of Count that already holds reserved
 	// quota (waiting on AdmissionChecks or topology).
 	QuotaReservedCount int `json:"quotaReservedCount"`
-	// DeclaredDemand sums spec.podSets template requests across unreserved
-	// awaiting Workloads only. Omitted (nil) when there are no unreserved
-	// awaiting Workloads or none declare requests (with complete parsing).
+	// DeclaredDemand sums effective unreserved demand across unreserved awaiting
+	// Workloads only, preferring fresh scheduler-evaluated status.resourceRequests
+	// (capturing overhead, LimitRange defaults, transformations, DRA logical
+	// resources, and reclaimablePods) and falling back to spec.podSets when absent
+	// or stale. Omitted (nil) when there are no unreserved awaiting Workloads or
+	// none declare requests (with complete parsing).
 	DeclaredDemand *QuantityObservation `json:"declaredDemand,omitempty"`
 	// ReservedQuota sums effective status.admission.podSetAssignments usage
 	// across quota-reserved awaiting Workloads only. Omitted (nil) when
@@ -157,8 +160,10 @@ type KueueReasonBucket struct {
 	// SampleMessage is a deterministic representative controller message from
 	// the bucket. Omitted when no Workload in the bucket reported a message.
 	SampleMessage string `json:"sampleMessage,omitempty"`
-	// DeclaredDemand sums spec.podSets requests for unreserved Workloads in
-	// this bucket. Omitted when no unreserved Workloads contribute demand.
+	// DeclaredDemand sums effective unreserved demand (preferring fresh
+	// scheduler-evaluated status.resourceRequests, falling back to spec.podSets)
+	// for unreserved Workloads in this bucket. Omitted when no unreserved
+	// Workloads contribute demand.
 	DeclaredDemand *QuantityObservation `json:"declaredDemand,omitempty"`
 	// ReservedQuota sums effective reserved quota for quota-reserved Workloads
 	// in this bucket. Omitted when no quota-reserved Workloads contribute quota.
@@ -191,10 +196,10 @@ type KueueAdmissionWorkload struct {
 	ClusterQueueUnresolved bool `json:"clusterQueueUnresolved,omitempty"`
 	// Owner is the Workload's controller OwnerReference, when present.
 	Owner *ResourceIdentity `json:"owner,omitempty"`
-	// DeclaredDemand is set for unreserved awaiting Workloads from
-	// spec.podSets (including an empty lower_bound observation when podSets
-	// were incomplete or unparseable). Omitted for quota-reserved or separated
-	// Workloads.
+	// DeclaredDemand is set for unreserved awaiting Workloads from fresh
+	// scheduler-evaluated status.resourceRequests when available, otherwise from
+	// spec.podSets (including an empty lower_bound observation when parsing was
+	// incomplete). Omitted for quota-reserved or separated Workloads.
 	DeclaredDemand *QuantityObservation `json:"declaredDemand,omitempty"`
 	// ReservedQuota is set for quota-reserved awaiting Workloads from
 	// status.admission.podSetAssignments (including an empty lower_bound

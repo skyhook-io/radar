@@ -56,6 +56,29 @@ func (c KueueClassification) ActivelyAwaitingAdmission() bool {
 	return c.AwaitingAdmission() && !c.AdmissionCheckRejected()
 }
 
+// KueueStateFromSchedulerEvaluation reports whether state comes from a Kueue
+// scheduler cycle (which runs PropagateResourceRequests before writing
+// QuotaReserved=False), as opposed to controller-reconciled states like stopped
+// or missing queues that update QuotaReserved without refreshing
+// status.resourceRequests.
+func KueueStateFromSchedulerEvaluation(state rc.KueueAdmissionCode) bool {
+	switch state {
+	case rc.KueueAdmissionInsufficientQuota,
+		rc.KueueAdmissionExceedsQuota,
+		rc.KueueAdmissionNoMatchingFlavor,
+		rc.KueueAdmissionResourceUnavailable,
+		rc.KueueAdmissionTopologyPlacementFailed,
+		rc.KueueAdmissionWaitingForPreemption,
+		rc.KueueAdmissionPreemptionGated,
+		rc.KueueAdmissionWaitingForPodsReady,
+		rc.KueueAdmissionAssignmentError,
+		rc.KueueAdmissionSchedulingSimulationFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // ClassifyKueueWorkload classifies one Workload from its own object, as an
 // *unstructured.Unstructured of kueue.x-k8s.io/v1beta2 or v1beta1 kind
 // Workload (how Radar's dynamic cache holds it). ok is false, with a zero
@@ -366,7 +389,31 @@ func (c classifier) reservedBlocker(checks []checkState) *rc.KueueAdmissionFact 
 	if hasAdmitted && admitted.Status == "False" && !strings.HasPrefix(admitted.Reason, "NoReservation") {
 		return c.conditionFact(rc.KueueAdmissionUnrecognized, admitted)
 	}
+	// On pre-v0.20 clusters or when UnadmittedWorkloadsObservability is disabled,
+	// Kueue omits Admitted=False/PendingDelayedTopologyRequests while TAS waits
+	// for delayed topology assignment; inspect podSetAssignments directly without
+	// fabricating a controller condition reason or transition timestamp.
+	if c.hasPendingDelayedTopologyRequest() {
+		return &rc.KueueAdmissionFact{
+			Code:  rc.KueueAdmissionTopologyAssignmentPending,
+			Stale: c.staleCondition("QuotaReserved"),
+		}
+	}
 	return nil
+}
+
+func (c classifier) hasPendingDelayedTopologyRequest() bool {
+	assignments, _, _ := unstructured.NestedSlice(c.u.Object, "status", "admission", "podSetAssignments")
+	for _, item := range assignments {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if state, _ := entry["delayedTopologyRequest"].(string); state == "Pending" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c classifier) quotaBlockerCode(quota workloadCondition) rc.KueueAdmissionCode {
@@ -405,6 +452,10 @@ func (c classifier) quotaBlockerCode(quota workloadCondition) rc.KueueAdmissionC
 		return rc.KueueAdmissionDRAResourcesUnresolved
 	case "UnrecordableResourceUsage":
 		return rc.KueueAdmissionInvalidWorkload
+	case "AssignmentError": // Kueue v0.21 WorkloadQuotaReservedReasonAssignmentError
+		return rc.KueueAdmissionAssignmentError
+	case "SchedulingSimulationFailed": // Kueue v0.21 WorkloadQuotaReservedReasonSimulationFailed
+		return rc.KueueAdmissionSchedulingSimulationFailed
 	case "AdmissionGated":
 		if c.u.GetAnnotations()[admissionGatedByAnnotation] != "" {
 			return rc.KueueAdmissionAdmissionGated

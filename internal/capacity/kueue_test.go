@@ -1139,4 +1139,198 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 			t.Fatalf("scaled 64Ti memory = %s, want 32Ti", gotBig.String())
 		}
 	})
+
+	t.Run("unreserved DeclaredDemand prefers fresh status.resourceRequests and falls back to spec.podSets when stale", func(t *testing.T) {
+		fresh := testKueueWorkload("ml", "dra-fresh", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(2)
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"type":               "QuotaReserved",
+					"status":             "False",
+					"reason":             "WaitingForQuota",
+					"message":            "insufficient unused quota",
+					"observedGeneration": int64(2),
+				},
+			}, "status", "conditions")
+			// Kueue propagated status.resourceRequests includes overhead + DRA logical GPU resource.
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"name": "workers",
+					"resources": map[string]any{
+						"cpu":            "9",
+						"nvidia.com/gpu": "8",
+					},
+				},
+			}, "status", "resourceRequests")
+		})
+		stale := testKueueWorkload("ml", "edited-stale", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(3)
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"type":               "QuotaReserved",
+					"status":             "False",
+					"reason":             "WaitingForQuota",
+					"message":            "insufficient unused quota",
+					"observedGeneration": int64(2),
+				},
+			}, "status", "conditions")
+			// Outdated pre-edit status.resourceRequests (99 GPUs) must be ignored in favor of spec.podSets.
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"name": "workers",
+					"resources": map[string]any{
+						"nvidia.com/gpu": "99",
+					},
+				},
+			}, "status", "resourceRequests")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"name":  "workers",
+					"count": int64(2),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{
+								map[string]any{
+									"name": "train",
+									"resources": map[string]any{
+										"limits": map[string]any{"nvidia.com/gpu": "2"},
+									},
+								},
+							},
+						},
+					},
+				},
+			}, "spec", "podSets")
+		})
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{fresh, stale},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+		})
+		if got.Awaiting == nil || got.Awaiting.DeclaredDemand == nil {
+			t.Fatalf("expected DeclaredDemand, got %+v", got.Awaiting)
+		}
+		// 8 GPUs from fresh status.resourceRequests + 4 GPUs from stale fallback spec.podSets = 12 GPUs.
+		if gpu := got.Awaiting.DeclaredDemand.Resources["nvidia.com/gpu"]; gpu != "12" {
+			t.Fatalf("total DeclaredDemand GPUs = %q, want 12 (8 fresh status + 4 stale spec fallback)", gpu)
+		}
+		if len(got.Awaiting.DeclaredDemand.Sources) != 2 ||
+			got.Awaiting.DeclaredDemand.Sources[0] != "kueue.workloads.status.resourceRequests" ||
+			got.Awaiting.DeclaredDemand.Sources[1] != "kueue.workloads.spec.podSets" {
+			t.Errorf("unexpected DeclaredDemand sources: %v", got.Awaiting.DeclaredDemand.Sources)
+		}
+		byName := map[string]capacityapi.KueueAdmissionWorkload{}
+		for _, r := range got.Awaiting.Workloads {
+			byName[r.Workload.Ref.Name] = r
+		}
+		if byName["dra-fresh"].DeclaredDemand == nil ||
+			byName["dra-fresh"].DeclaredDemand.Resources["nvidia.com/gpu"] != "8" ||
+			len(byName["dra-fresh"].DeclaredDemand.Sources) != 1 ||
+			byName["dra-fresh"].DeclaredDemand.Sources[0] != "kueue.workloads.status.resourceRequests" {
+			t.Errorf("fresh row = %+v, want 8 GPUs from status.resourceRequests", byName["dra-fresh"].DeclaredDemand)
+		}
+		if byName["edited-stale"].DeclaredDemand == nil ||
+			byName["edited-stale"].DeclaredDemand.Resources["nvidia.com/gpu"] != "4" ||
+			len(byName["edited-stale"].DeclaredDemand.Sources) != 1 ||
+			byName["edited-stale"].DeclaredDemand.Sources[0] != "kueue.workloads.spec.podSets" {
+			t.Errorf("stale row = %+v, want 4 GPUs from spec.podSets fallback", byName["edited-stale"].DeclaredDemand)
+		}
+
+		// Controller-reconciled stopped-queue verdict with current observedGeneration
+		// does not refresh status.resourceRequests; must fall back to spec.podSets.
+		stoppedQueue := testKueueWorkload("ml", "stopped-lq-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(3)
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"type":               "QuotaReserved",
+					"status":             "False",
+					"reason":             "Inadmissible",
+					"message":            "LocalQueue gpu-lq is stopped",
+					"observedGeneration": int64(3),
+				},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "resources": map[string]any{"nvidia.com/gpu": "64"}},
+			}, "status", "resourceRequests")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"name":  "workers",
+					"count": int64(1),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{
+								map[string]any{
+									"name":      "train",
+									"resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "2"}},
+								},
+							},
+						},
+					},
+				},
+			}, "spec", "podSets")
+		})
+		stoppedGot := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{stoppedQueue},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+		})
+		if stoppedGot.Awaiting == nil || stoppedGot.Awaiting.DeclaredDemand == nil ||
+			stoppedGot.Awaiting.DeclaredDemand.Resources["nvidia.com/gpu"] != "2" ||
+			stoppedGot.Awaiting.DeclaredDemand.Sources[0] != "kueue.workloads.spec.podSets" {
+			t.Fatalf("stopped-queue Workload must ignore pre-edit status.resourceRequests and read spec.podSets (2 GPUs), got %+v", stoppedGot.Awaiting)
+		}
+	})
+
+	t.Run("spec.podSets fallback defaults KEP-2837 pod-level limits and guards malformed pod-level requests", func(t *testing.T) {
+		w := testKueueWorkload("ml", "pod-level-res", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"name":  "pod-limit-only",
+					"count": int64(2),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"resources": map[string]any{
+								"limits": map[string]any{"cpu": "4", "memory": "8Gi"},
+							},
+							"overhead": map[string]any{"cpu": "500m"},
+							"containers": []any{
+								map[string]any{"name": "app"},
+							},
+						},
+					},
+				},
+				map[string]any{
+					"name":  "malformed-smaller-pod-level",
+					"count": int64(1),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"resources": map[string]any{
+								"requests": map[string]any{"cpu": "1"},
+							},
+							"containers": []any{
+								map[string]any{
+									"name":      "app",
+									"resources": map[string]any{"requests": map[string]any{"cpu": "3"}},
+								},
+							},
+						},
+					},
+				},
+			}, "spec", "podSets")
+		})
+		res, complete := workloadDeclaredRequests(w)
+		if !complete {
+			t.Fatalf("expected complete=true, got res=%+v", res)
+		}
+		// pod-limit-only: (4 CPU + 500m overhead) * 2 = 9 CPU; 8Gi * 2 = 16Gi.
+		// malformed-smaller-pod-level: max(1, 3) = 3 CPU. Total CPU = 12, Memory = 16Gi.
+		if gotCPU := res[corev1.ResourceCPU]; gotCPU.Cmp(resource.MustParse("12")) != 0 {
+			t.Fatalf("CPU = %s, want 12", gotCPU.String())
+		}
+		if gotMem := res[corev1.ResourceMemory]; gotMem.Cmp(resource.MustParse("16Gi")) != 0 {
+			t.Fatalf("Memory = %s, want 16Gi", gotMem.String())
+		}
+	})
 }

@@ -72,11 +72,13 @@ export interface AcceleratorClass {
   allocatable: CountFact
   requested: CountFact
   unallocated: CountFact
+  maxNodeUnallocated?: number
   unavailableUnallocated?: number
   excessRequested?: CountFact
   notAllocatable?: number
   taintedCount?: number
   poolIncomplete?: boolean
+  poolDuplicate?: boolean
   unquantified?: boolean
   attentionCount: number
 }
@@ -131,6 +133,7 @@ export interface GPUDeviceRow {
   notAllocatable?: number
   taintedCount?: number
   poolIncomplete?: boolean
+  poolDuplicate?: boolean
   unquantified?: boolean
   requested: CountFact
   pods: CountFact

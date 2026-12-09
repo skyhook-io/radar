@@ -193,6 +193,7 @@ export function DeviceHealthDot({
   nodeAccessible,
   isPool,
   poolIncomplete,
+  poolDuplicate,
 }: {
   ready?: boolean
   unschedulable?: boolean
@@ -200,6 +201,7 @@ export function DeviceHealthDot({
   nodeAccessible: boolean
   isPool?: boolean
   poolIncomplete?: boolean
+  poolDuplicate?: boolean
 }) {
   if (isPool) {
     if (hasIssues) {
@@ -207,6 +209,14 @@ export function DeviceHealthDot({
         <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-primary">
           <StatusDot tone="degraded" size="sm" />
           <span>Attention</span>
+        </span>
+      )
+    }
+    if (poolDuplicate) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
+          <StatusDot tone="degraded" size="sm" />
+          <span>Duplicate device names</span>
         </span>
       )
     }

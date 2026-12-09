@@ -10,10 +10,10 @@ Radar shows the top-level **GPUs** rail item (and `Go to GPUs` in the command pa
 2. **GPU Pods:** a non-terminal `Pod` in a readable namespace requesting a recognized GPU count key.
 3. **Kueue GPU Workloads:** a non-finished Kueue `Workload` (`kueue.x-k8s.io`) requesting a recognized GPU count key.
 4. **GPU DRA inventory or claims:**
-   - A populated `ResourceSlice` (`resource.k8s.io`) in the winning pool generation from a known GPU driver with whole-GPU or `type: "mig"` devices.
-   - Static DRA MIG devices with explicit profiles and no shared/consumed counters are counted per profile; dynamic/overlapping MIG placements stay `unquantified`.
+   - A populated `ResourceSlice` (`resource.k8s.io`) in the winning pool generation from a known GPU driver with whole-GPU (`""`, `"gpu"`, `"amdgpu"`), `"mig"`, or AMD partition (`"amdgpu-partition"`, `"amdgpu-synthetic-partition"`) devices.
+   - Static DRA MIG and AMD partition devices without shared/consumed counters are counted per profile; counter-backed/overlapping dynamic placements stay `unquantified`.
    - Devices carrying `NoSchedule`/`NoExecute` taints remain in advertised `allocatable` supply and are surfaced separately in `taintedCount` (claims with matching tolerations can still schedule onto them).
-   - An allocated GPU `ResourceClaim` whose `status.allocation.devices.results[].driver` names a known GPU driver.
+   - An allocated GPU `ResourceClaim` whose non-`adminAccess` `status.allocation.devices.results[].driver` names a known GPU driver (`adminAccess: true` diagnostic attachments are excluded so monitoring pods do not appear as GPU holders or trigger discovery).
    - While a known GPU DRA driver's winning pool generation is still publishing (`observedSlices < spec.pool.resourceSliceCount`), `?view=sidebar` keeps discovery open and `/api/gpus/workspace` reports `coverage.resourceSlices.state = "syncing"`.
 
 Operator CRDs alone (`ClusterPolicy`, `NVIDIADriver`, `DeviceConfig`), zero-node Karpenter `NodePool`s, terminal Pods, finished Kueue Workloads, and non-GPU-only clusters (Neuron/TPU/Gaudi without GPUs) never trigger `/gpus` discovery.
@@ -42,7 +42,7 @@ Operator CRDs alone (`ClusterPolicy`, `NVIDIADriver`, `DeviceConfig`), zero-node
 
 - `GET /api/gpus/workspace?namespaces=` (`GPUWorkspaceResponse`):
   - **Discovery & coverage:** `discovered`, `discoverySources` (`nodes | pods | kueueWorkloads | resourceSlices | resourceClaims`), `coverage` (all 5 source keys), `forcedNamespace`, and `unresolvedBoundDemand` (when a bound Pod references an unresolved DRA claim).
-  - **Supply ledger:** `physicalInventory` and `classes` (`[]`, carrying `allocatable`, `requested`, `unallocated`, optional `unavailableUnallocated`, optional `excessRequested`, extended-resource `notAllocatable`, DRA `taintedCount` scoped to the same pool set as `allocatable`, `poolIncomplete`, and `unquantified`).
+  - **Supply ledger:** `physicalInventory` and `classes` (`[]`, carrying `allocatable`, `requested`, `unallocated`, optional `maxNodeUnallocated` when fragmented across multi-node schedulable GPUs, optional `unavailableUnallocated`, optional `excessRequested`, extended-resource `notAllocatable`, DRA `taintedCount` scoped to the same pool set as `allocatable`, `poolIncomplete`, `poolDuplicate`, and `unquantified`).
   - **Attention & waiting:** `attention` (up to 50 folded items in one snapshot, previewing 5 locally), `attentionTotal`, `deviceAttentionCount`, `workloadAttentionCount`, `attentionLowerBound`, and `waiting` (`unscheduledGpuPods`, `unscheduledGpuRequests`, optional `kueueAwaitingWorkloads`).
   - **Holders & links (when discovered):** `prometheus` (`connected | configured_failed | absent | unknown`), `workloadsInScope`, `holders` (top-8 bound-Pod `byWorkload` and `byNamespace` rankings with `gpus`, `otherUnits`, `lowerBound`, and `omittedNonExclusive*`), `capacityDemandAccessible`, and optional `nodeReadOnly`.
 - `GET /api/gpus/workspace?view=sidebar` (`GPUWorkspaceSidebarResponse`): minimal discovery-only DTO (`context`, `discovered`) with early positive exit and without issue composition, ownership walks, or telemetry probes.

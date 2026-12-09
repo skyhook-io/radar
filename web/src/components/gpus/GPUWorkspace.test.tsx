@@ -2725,4 +2725,226 @@ describe('GPUView coverage-aware empty states', () => {
     expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe')
     expect(mixedPendingHtml).toContain('2 nvidia.com/gpu')
   })
+
+  it('renders 3-segment cordoned/NotReady bar, fragmented maxNodeUnallocated hint, multi-key headline suppression, duplicate DRA pool copy, and /capacity Kueue link', async () => {
+    // 1. 3-segment bar (occupied + cordoned/NotReady + free) and fragmented maxNodeUnallocated badge.
+    const segmentedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                nodes: { value: 3, certainty: 'exact' },
+                allocatable: { value: 24, certainty: 'exact' },
+                requested: { value: 10, certainty: 'exact' },
+                unallocated: { value: 6, certainty: 'exact' },
+                maxNodeUnallocated: 4,
+                unavailableUnallocated: 8,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(segmentedHtml).toContain('data-segment="occupied"')
+    expect(segmentedHtml).toContain('data-segment="unavailable"')
+    expect(segmentedHtml).toContain('up to 4 free/node')
+    expect(segmentedHtml).toContain('8 on cordoned/NotReady nodes')
+    expect(segmentedHtml).toContain('aria-valuetext="10 occupied, 8 on cordoned/NotReady nodes, 6 free of 24 allocatable GPUs (up to 4 per node)"')
+
+    // 2. Suppress combined "N GPU units" headline when unconfirmed-sharing classes span >1 distinct resourceKey.
+    const multiKeyUnconfirmedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:nvidia:unknown:nvidia.com/gpu',
+                sharing: 'unknown',
+                resourceKey: 'nvidia.com/gpu',
+                allocatable: { value: 4, certainty: 'exact' },
+                requested: { value: 2, certainty: 'exact' },
+                unallocated: { value: 2, certainty: 'exact' },
+              },
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:amd:unknown:amd.com/gpu',
+                vendor: 'AMD',
+                product: 'AMD Instinct MI300X',
+                sharing: 'unknown',
+                resourceKey: 'amd.com/gpu',
+                allocatable: { value: 4, certainty: 'exact' },
+                requested: { value: 1, certainty: 'exact' },
+                unallocated: { value: 3, certainty: 'exact' },
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(multiKeyUnconfirmedHtml).toContain('Accelerator inventory')
+    expect(multiKeyUnconfirmedHtml).not.toContain('8 GPU units')
+
+    // 3. Duplicate-device DRA pools show "Duplicate device names" instead of "Pool publishing" / "Publishing".
+    const dupPoolOverviewHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:dra:dup',
+                sharing: 'dra',
+                resourceKey: 'dra:gpu.nvidia.com',
+                unit: 'dra_device',
+                unitLabel: 'DRA devices',
+                allocatable: { value: null, certainty: 'unknown' },
+                requested: { value: null, certainty: 'unknown' },
+                unallocated: { value: null, certainty: 'unknown' },
+                poolDuplicate: true,
+                poolIncomplete: true,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(dupPoolOverviewHtml).toContain('Duplicate device names')
+    expect(dupPoolOverviewHtml).not.toContain('Pool publishing')
+
+    const dupDevicesClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    dupDevicesClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'dra-dup-test',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      items: [
+        {
+          id: 'dra/slice-dup-pool',
+          nodeName: '',
+          poolName: 'pool-dup',
+          sliceName: 'slice-dup-pool',
+          nodeAccessible: false,
+          classId: 'gpu:dra:dup',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: null, certainty: 'unknown' },
+          poolDuplicate: true,
+          poolIncomplete: true,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, resourceSlices: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const dupPoolDevicesHtml = renderToStaticMarkup(
+      <QueryClientProvider client={dupDevicesClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(dupPoolDevicesHtml.match(/Duplicate device names/g)?.length).toBe(1)
+    expect(dupPoolDevicesHtml).not.toContain('Pool publishing')
+
+    const dupDotHtml = renderToStaticMarkup(
+      <DeviceHealthDot
+        isPool
+        poolDuplicate
+        poolIncomplete={false}
+        hasIssues={false}
+        nodeAccessible={false}
+      />,
+    )
+    expect(dupDotHtml).toContain('Duplicate device names')
+    expect(dupDotHtml).not.toContain('Publishing')
+
+    // 4. Empty-attention Kueue text link navigates to /capacity (not /capacity/demand) even when Karpenter is accessible.
+    const visited: string[] = []
+    function RouteCapture() {
+      const loc = useLocation()
+      visited.push(loc.pathname)
+      return null
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus']}>
+            <RouteCapture />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                capacityDemandAccessible: true,
+                attention: [],
+                attentionTotal: 0,
+                coverage: {
+                  nodes: { state: 'full' },
+                  pods: { state: 'full' },
+                  kueueWorkloads: { state: 'full' },
+                },
+                waiting: {
+                  unscheduledGpuPods: { value: 0, certainty: 'exact' },
+                  unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+                  kueueAwaitingWorkloads: { value: 0, certainty: 'exact' },
+                },
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const inlineCapacityBtn = [
+        ...host.querySelectorAll<HTMLButtonElement>('#gpu-needs-attention-list button'),
+      ].find((b) => b.textContent?.trim() === 'Capacity')
+      expect(inlineCapacityBtn).toBeTruthy()
+      await act(async () => {
+        inlineCapacityBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe('/capacity')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
 })

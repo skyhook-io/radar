@@ -205,13 +205,17 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           fact={row.allocatable}
           unitLabel={row.unitLabel}
           title={
-            row.poolIncomplete
-              ? 'DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.'
-              : row.unquantified
-                ? 'Dynamic DRA MIG placements can overlap on one physical GPU, so total allocatable MIG slices is not fixed.'
-                : row.sharing === 'dra'
-                  ? 'Total advertised DRA devices in this published ResourceSlice; claim eligibility depends on device taints and tolerations.'
-                  : undefined
+            row.poolDuplicate
+              ? 'DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool.'
+              : row.poolIncomplete
+                ? 'DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.'
+                : row.unquantified
+                  ? row.unit === 'mig_slice'
+                    ? 'Dynamic DRA MIG placements can overlap on one physical GPU, so total allocatable MIG slices is not fixed.'
+                    : 'Dynamic DRA partition placements can overlap on one physical GPU, so total allocatable devices is not fixed.'
+                  : row.sharing === 'dra'
+                    ? 'Total advertised DRA devices in this published ResourceSlice; claim eligibility depends on device taints and tolerations.'
+                    : undefined
           }
         />
       ),
@@ -232,6 +236,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       cell: (row) => {
         const draTainted = (row.taintedCount ?? 0) > 0
         const reducedCapacity = (row.notAllocatable ?? 0) > 0
+        const isPoolRow = !row.nodeName && Boolean(row.poolName)
+        const dotShowsPoolState = isPoolRow && !(row.issues.length > 0 || draTainted)
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <DeviceHealthDot
@@ -239,8 +245,9 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               unschedulable={row.unschedulable}
               hasIssues={row.issues.length > 0 || draTainted}
               nodeAccessible={row.nodeAccessible}
-              isPool={!row.nodeName && Boolean(row.poolName)}
+              isPool={isPoolRow}
               poolIncomplete={row.poolIncomplete}
+              poolDuplicate={row.poolDuplicate}
             />
             {draTainted && (
               <Badge severity="warning" size="sm">
@@ -258,7 +265,16 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
                 </span>
               </Tooltip>
             )}
-            {row.poolIncomplete && (
+            {row.poolDuplicate && !dotShowsPoolState && (
+              <Tooltip content="DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool until the duplicate names are resolved.">
+                <span>
+                  <Badge severity="warning" size="sm">
+                    Duplicate device names
+                  </Badge>
+                </span>
+              </Tooltip>
+            )}
+            {row.poolIncomplete && !row.poolDuplicate && !dotShowsPoolState && (
               <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.">
                 <span>
                   <Badge tone="note" size="sm">
