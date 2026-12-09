@@ -32,6 +32,10 @@ make build
 RADAR_URL=http://localhost:9384 bash scripts/gpu-metrics-demo.sh check
 ```
 
+The demo context lives only in that kubeconfig, so `kubectl config use-context`
+cannot select it. For a visual test, hand the file to the launcher instead:
+`KUBECONFIG="${RADAR_GPU_DEMO_STATE:-${TMPDIR:-/tmp}/radar-gpu-metrics-demo}/kubeconfig" ./scripts/visual-test-start.sh`.
+
 No Prometheus flag is needed: Prometheus is the Service
 `monitoring/prometheus-server`, one of the locations Radar auto-discovers, and
 Radar reaches it by port-forward. To point at it by hand, run `port-forward`
