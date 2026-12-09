@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/capacityapi"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 )
 
 const (
@@ -76,72 +77,6 @@ func (s PoolLaunchFailureSummary) FormatReasons(maxReasons int) string {
 		}
 	}
 	return strings.Join(parts, " · ")
-}
-
-// knownFailureTokens lists concrete provider/Karpenter failure codes ahead of
-// generic wrapper reasons (InsufficientCapacityError) so a specific cloud error
-// inside the message always wins over the wrapper.
-var knownFailureTokens = []struct {
-	needle    string
-	canonical string
-}{
-	// AWS EC2 / karpenter-provider-aws concrete quota, capacity, networking, and config errors.
-	{"vcpulimitexceeded", "VcpuLimitExceeded"},
-	{"insufficientinstancecapacity", "InsufficientInstanceCapacity"},
-	{"unfulfillablecapacity", "UnfulfillableCapacity"},
-	{"fleetquotaexceeded", "FleetQuotaExceeded"},
-	{"maxfleetcountexceeded", "MaxFleetCountExceeded"},
-	{"spotquotaexceeded", "SpotQuotaExceeded"},
-	{"maxspotinstancecountexceeded", "MaxSpotInstanceCountExceeded"},
-	{"spotmaxpricetoolow", "SpotMaxPriceTooLow"},
-	{"reservationcapacityexceeded", "ReservationCapacityExceeded"},
-	{"invalidcapacityreservationstate.unavailable", "InvalidCapacityReservationState.Unavailable"},
-	{"requestlimitexceeded", "RequestLimitExceeded"},
-	{"insufficientfreeaddressesinsubnet", "InsufficientFreeAddressesInSubnet"},
-	{"not enough free addresses in subnet", "InsufficientFreeAddressesInSubnet"},
-	{"not have sufficient free ipv4 addresses or prefixes", "InsufficientFreeAddressesInSubnet"},
-	{"insufficient free ipv4 addresses", "InsufficientFreeAddressesInSubnet"},
-	{"subnetresolutionfailed", "SubnetResolutionFailed"},
-	{"userdatasizelimitexceeded", "UserDataSizeLimitExceeded"},
-	{"spotslrcreationfailed", "SpotSLRCreationFailed"},
-	{"amiauthorizationfailure", "AMIAuthorizationFailure"},
-	{"nodeclassnotready", "NodeClassNotReady"},
-	{"launchtemplatenotfound", "LaunchTemplateNotFound"},
-	{"securitygroupsubnetvpcmismatch", "SecurityGroupSubnetVPCMismatch"},
-	{"instanceprofilenameinvalid", "InstanceProfileNameInvalid"},
-	{"aminotfound", "AMINotFound"},
-	{"invalidamiid", "InvalidAMIID"},
-	{"freetierineligible", "FreeTierIneligible"},
-	{"accountpendingverification", "AccountPendingVerification"},
-	{"unauthorizedoperation", "UnauthorizedOperation"},
-	// Azure AKS / karpenter-provider-azure concrete quota, SKU, zone, and allocation errors.
-	{"subscriptionquotareached", "SubscriptionQuotaReached"},
-	{"regionalquotareached", "RegionalQuotaReached"},
-	{"regional on-demand vcpu quota", "RegionalQuotaReached"},
-	{"regional spot vcpu quota", "RegionalQuotaReached"},
-	{"skunotavailable", "SKUNotAvailable"},
-	{"invalidavailabilityzone", "InvalidAvailabilityZone"},
-	{"overconstrainedzonalallocationfailure", "OverconstrainedZonalAllocationFailure"},
-	{"overconstrainedzonalallocationrequest", "OverconstrainedZonalAllocationRequest"},
-	{"overconstrainedallocationfailure", "OverconstrainedAllocationFailure"},
-	{"overconstrainedallocationrequest", "OverconstrainedAllocationRequest"},
-	{"zonalallocationfailure", "ZonalAllocationFailure"},
-	{"zonalallocationfailed", "ZonalAllocationFailure"},
-	{"allocationfailure", "AllocationFailure"},
-	{"allocationfailed", "AllocationFailure"},
-	// GCP / karpenter-provider-gcp concrete capacity, IP, machine-type, and quota errors.
-	{"zone_resource_pool_exhausted", "ZONE_RESOURCE_POOL_EXHAUSTED"},
-	{"ip_space_exhausted", "IP_SPACE_EXHAUSTED"},
-	{"machine_type_unsupported", "MACHINE_TYPE_UNSUPPORTED"},
-	{"bootdisktoosmall", "BootDiskTooSmall"},
-	// Unify GCE zone-operation QUOTA_EXCEEDED and synchronous quotaExceeded
-	// (plus Azure ARM QuotaExceeded and humanizeReasonCode("quota_exceeded"))
-	// into one aggregation bucket while raw evidence keeps provider text.
-	{"quota_exceeded", "QuotaExceeded"},
-	{"quotaexceeded", "QuotaExceeded"},
-	// Generic Karpenter wrapper/block reasons last so concrete cloud errors above always win.
-	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
-	{"insufficientcapacityerror", "InsufficientCapacityError"},
 }
 
 // SummarizePoolLaunchFailuresForPools groups recent failed launch and blocked
@@ -420,14 +355,15 @@ func nameOrSubject(name string, ep capacityapi.ActivityEpisode) string {
 // or UnfulfillableCapacity) wins over a generic Karpenter wrapper reason
 // (InsufficientCapacityError / LaunchFailed).
 func matchKnownFailureToken(rawReason, rawMessage string) string {
-	if strings.EqualFold(strings.TrimSpace(rawReason), "Unauthorized") {
-		return "Unauthorized"
+	if entry, ok := karpenter.MatchLaunchFailureReason(rawReason, rawMessage); ok {
+		return entry.Canonical
 	}
 	combined := strings.ToLower(rawReason + " " + rawMessage)
-	for _, entry := range knownFailureTokens {
-		if strings.Contains(combined, entry.needle) {
-			return entry.canonical
-		}
+	switch {
+	case strings.Contains(combined, "nocompatibleinstancetypes"):
+		return "NoCompatibleInstanceTypes"
+	case strings.Contains(combined, "insufficientcapacityerror"):
+		return "InsufficientCapacityError"
 	}
 	return ""
 }

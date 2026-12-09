@@ -200,14 +200,9 @@ function asCount(value: unknown): number {
 }
 
 function containerGpuCount(container: any): number {
-  const resources = container?.resources
-  const keys = new Set([
-    ...Object.keys(resources?.requests || {}),
-    ...Object.keys(resources?.limits || {}),
-  ])
   let total = 0
-  for (const key of keys) {
-    if (isWholeOrMigGpuKey(key)) total += asCount(getEffectiveResourceValue(resources, key))
+  for (const [key, value] of Object.entries(getEffectiveResources(container?.resources))) {
+    if (isWholeOrMigGpuKey(key)) total += asCount(value)
   }
   return total
 }
@@ -231,12 +226,12 @@ export function getNodeGpuCount(node: any): number {
   return total
 }
 
-function classifySharedGpuKeys(keys: Iterable<string>): string | undefined {
+function classifySharedGpuEntries(entries: Iterable<[string, unknown]>): string | undefined {
   let hasSharedMig = false
   let hasSharedWhole = false
   let hasVgpu = false
-  for (const key of keys) {
-    if (!isGpuPresenceKey(key) || isWholeOrMigGpuKey(key)) continue
+  for (const [key, value] of entries) {
+    if (!isGpuPresenceKey(key) || isWholeOrMigGpuKey(key) || asCount(value) <= 0) continue
     if (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared')) hasSharedMig = true
     else if (key === 'nvidia.com/vgpu') hasVgpu = true
     else hasSharedWhole = true
@@ -254,27 +249,14 @@ export function getPodSharedGpuLabel(pod: any): string | undefined {
     ...(pod?.spec?.containers || []),
     ...(pod?.spec?.initContainers || []),
   ]
-  const sharedKeys = new Set<string>()
-  for (const container of allContainers) {
-    for (const [key, value] of Object.entries(getEffectiveResources(container?.resources))) {
-      if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(value) > 0) {
-        sharedKeys.add(key)
-      }
-    }
-  }
-  return classifySharedGpuKeys(sharedKeys)
+  return classifySharedGpuEntries(
+    allContainers.flatMap((c) => Object.entries(getEffectiveResources(c?.resources))),
+  )
 }
 
 // Label for Nodes advertising only shared/virtual GPU keys excluded from scalar GPU totals.
 export function getNodeSharedGpuLabel(node: any): string | undefined {
-  const allocatable = node?.status?.allocatable || {}
-  const sharedKeys: string[] = []
-  for (const [key, value] of Object.entries(allocatable)) {
-    if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(value) > 0) {
-      sharedKeys.push(key)
-    }
-  }
-  return classifySharedGpuKeys(sharedKeys)
+  return classifySharedGpuEntries(Object.entries(node?.status?.allocatable || {}))
 }
 
 export function hasPodGpuPresence(pod: any): boolean {

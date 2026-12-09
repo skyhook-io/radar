@@ -12,11 +12,9 @@ import {
 import { LinkButton, SectionCard, formatQuantity, quantityResourceRank, resourceLabel } from "./shared";
 import {
   CertaintyGlyph,
-  Collapse,
-  CollapseChevron,
+  Disclosure,
   certaintyGlyph,
   certaintyValueLabel,
-  useDisclosure,
 } from "@skyhook-io/k8s-ui";
 
 // Karpenter scheduling capacity — the fleet-level "how full is Karpenter, and
@@ -295,25 +293,18 @@ export function ClusterSchedulingCard({
     [scheduling, pending],
   );
   const [expanded, setExpanded] = useState(false);
-  const overflowDisclosure = useDisclosure(expanded);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
   // Always show the top VISIBLE_ROW_LIMIT rows, plus any lower-ranked row with
   // active pending demand (never hide the card's headline signal). Never fold
   // for a single orphan row ("+1 more resource" takes as much space as the row
   // itself); only fold when at least 2 non-pending rows remain past the limit.
-  const hasPendingDemand = (row: SchedulingBarRow) =>
-    row.pending !== null && (quantityToNumber(row.resource, row.pending) ?? 0) > 0;
   const overflowCandidates = rows
     .slice(VISIBLE_ROW_LIMIT)
-    .filter((row) => !hasPendingDemand(row));
+    .filter((row) => !(row.pending !== null && (quantityToNumber(row.resource, row.pending) ?? 0) > 0));
   const collapsible = overflowCandidates.length >= 2;
-  const overflowSet = collapsible
-    ? new Set(overflowCandidates.map((r) => r.resource))
-    : undefined;
-  const primaryRows = overflowSet
-    ? rows.filter((row) => !overflowSet.has(row.resource))
-    : rows;
+  const overflowSet = collapsible ? new Set(overflowCandidates.map((r) => r.resource)) : undefined;
+  const primaryRows = overflowSet ? rows.filter((row) => !overflowSet.has(row.resource)) : rows;
   const overflowRows = collapsible ? overflowCandidates : [];
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
@@ -346,26 +337,22 @@ export function ClusterSchedulingCard({
         <SchedulingBarRowView key={row.resource} row={row} />
       ))}
       {collapsible && (
-        <div className="flex flex-col">
-          <LinkButton
-            ariaExpanded={overflowDisclosure.buttonProps["aria-expanded"]}
-            ariaControls={overflowDisclosure.buttonProps["aria-controls"]}
-            onClick={() => setExpanded((open) => !open)}
-            className="inline-flex w-fit items-center gap-1"
-          >
-            <CollapseChevron open={expanded} inheritColor className="h-3.5 w-3.5" />
-            {expanded
+        <Disclosure
+          open={expanded}
+          onOpenChange={setExpanded}
+          summary={
+            expanded
               ? `Hide ${overflowRows.length} resources`
-              : `+${overflowRows.length} more resources`}
-          </LinkButton>
-          <Collapse id={overflowDisclosure.panelId} open={expanded} mountLazily>
-            <div className="flex flex-col gap-3 pt-3">
-              {overflowRows.map((row) => (
-                <SchedulingBarRowView key={row.resource} row={row} />
-              ))}
-            </div>
-          </Collapse>
-        </div>
+              : `+${overflowRows.length} more resources`
+          }
+          summaryClassName="!w-fit gap-1 text-xs font-medium text-accent-text hover:underline"
+        >
+          <div className="flex flex-col gap-3 pt-3">
+            {overflowRows.map((row) => (
+              <SchedulingBarRowView key={row.resource} row={row} />
+            ))}
+          </div>
+        </Disclosure>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-theme-border-subtle pt-2 text-[11px] text-theme-text-tertiary">
         <span className="flex items-center gap-1.5">

@@ -124,7 +124,7 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if entries[0].Product != "Unidentified NVIDIA GPU" {
 			t.Errorf("Product = %q", entries[0].Product)
 		}
-		if _, _, provable := nodePhysicalGPUs(node); provable {
+		if _, _, provable := NodePhysicalGPUCount(node); provable {
 			t.Errorf("expected unprovable physical GPUs for unlabeled node")
 		}
 	})
@@ -138,9 +138,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingExclusive || entries[0].Unit != UnitGPU {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, exact, provable := nodePhysicalGPUs(node)
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if !provable || !exact || phys != 8 {
-			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (8, true, true)", phys, exact, provable)
+			t.Errorf("NodePhysicalGPUCount = (%d, %v, %v), want (8, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -153,9 +153,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].Unit != UnitShare || entries[0].SharingFactor != 4 {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, exact, provable := nodePhysicalGPUs(node)
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if !provable || !exact || phys != 4 {
-			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (4, true, true)", phys, exact, provable)
+			t.Errorf("NodePhysicalGPUCount = (%d, %v, %v), want (4, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -201,7 +201,7 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if entries[0].Product != "NVIDIA A100 SXM4 80GB" {
 			t.Errorf("Product = %q, want cleaned base product", entries[0].Product)
 		}
-		if _, _, provable := nodePhysicalGPUs(node); provable {
+		if _, _, provable := NodePhysicalGPUCount(node); provable {
 			t.Errorf("single-mode MIG nvidia.com/gpu.count counts slices, not physical cards; must be unprovable")
 		}
 	})
@@ -251,9 +251,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingHAMi || entries[0].Unit != UnitVGPU {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, exact, provable := nodePhysicalGPUs(node)
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if !provable || !exact || phys != 2 {
-			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
+			t.Errorf("NodePhysicalGPUCount = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -406,9 +406,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingExclusive || entries[0].Unit != UnitGPU {
 			t.Fatalf("unpartitioned GPU with default mig.strategy=single misclassified: %+v", entries)
 		}
-		phys, exact, provable := nodePhysicalGPUs(node)
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if !provable || !exact || phys != 1 {
-			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (1, true, true)", phys, exact, provable)
+			t.Errorf("NodePhysicalGPUCount = (%d, %v, %v), want (1, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -555,17 +555,17 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		node := makeNode("hami-json", nil, map[string]string{
 			"hami.io/node-nvidia-register": `[{"id":"GPU-aaa","count":10,"devmem":16384},{"id":"GPU-bbb","count":10,"devmem":16384},{"id":"GPU-aaa","count":10,"devmem":16384},{"id":"MIG-ccc","count":5,"devmem":4096}]`,
 		}, map[string]string{"nvidia.com/gpu": "20"}, true)
-		phys, exact, provable := nodePhysicalGPUs(node)
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if !provable || !exact || phys != 2 {
-			t.Fatalf("HAMi JSON nodePhysicalGPUs = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
+			t.Fatalf("HAMi JSON NodePhysicalGPUCount = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
 		}
 
 		migOnly := makeNode("hami-json-mig-only", nil, map[string]string{
 			"hami.io/node-nvidia-register": `[{"id":"MIG-aaa","count":5,"devmem":4096}]`,
 		}, map[string]string{"nvidia.com/gpu": "5"}, true)
-		phys, exact, provable = nodePhysicalGPUs(migOnly)
+		phys, exact, provable = NodePhysicalGPUCount(migOnly)
 		if provable || exact || phys != 0 {
-			t.Fatalf("HAMi JSON MIG-only nodePhysicalGPUs = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+			t.Fatalf("HAMi JSON MIG-only NodePhysicalGPUCount = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
 		}
 	})
 
@@ -1090,8 +1090,8 @@ func TestPhysicalInventoryMixedVendorsAndDRACompleteness(t *testing.T) {
 			map[string]string{"nvidia.com/gpu": "4", "amd.com/gpu": "2"},
 			true,
 		)
-		if count, exact, provable := nodePhysicalGPUs(mixed); !provable || exact || count != 4 {
-			t.Fatalf("nodePhysicalGPUs must return lower-bound subtotal (4, false, true) on mixed NVIDIA+AMD node, got count=%d exact=%v provable=%v", count, exact, provable)
+		if count, exact, provable := NodePhysicalGPUCount(mixed); !provable || exact || count != 4 {
+			t.Fatalf("NodePhysicalGPUCount must return lower-bound subtotal (4, false, true) on mixed NVIDIA+AMD node, got count=%d exact=%v provable=%v", count, exact, provable)
 		}
 		model := BuildWorkspace(WorkspaceInput{
 			Nodes:      []*corev1.Node{mixed},

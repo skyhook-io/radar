@@ -396,15 +396,7 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		}
 		switch conditionType {
 		case "Launched":
-			reasonCode := "launch_failed"
-			if cls, ok := karpenterEventClassifications[reason]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
-				reasonCode = cls.reasonCode
-			} else if canonical := matchKnownFailureToken(reason, ""); canonical != "" {
-				if cls, ok := karpenterEventClassifications[canonical]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
-					reasonCode = cls.reasonCode
-				}
-			}
-			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, reasonCode)
+			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, launchFailureReasonCode(reason, "", "launch_failed"))
 			c.rawReason = reason
 			return c, true
 		case "Registered":
@@ -469,102 +461,84 @@ func splitConditionSignal(signal string) (string, string) {
 // DisruptionBlocked and Unconsolidatable read as disruption *happening* — the
 // opposite of what they mean — and launch failures like
 // InsufficientCapacityError disappear into generic termination.
-var karpenterEventClassifications = map[string]activityClassification{
-	"InsufficientCapacityError":                   directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"InsufficientInstanceCapacity":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"UnfulfillableCapacity":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "unfulfillable_capacity"),
-	"VcpuLimitExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
-	"VCPULimitExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
-	"FleetQuotaExceeded":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"MaxFleetCountExceeded":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SpotQuotaExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"MaxSpotInstanceCountExceeded":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SpotMaxPriceTooLow":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"ReservationCapacityExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"InvalidCapacityReservationState.Unavailable": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"RequestLimitExceeded":                        directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"InsufficientFreeAddressesInSubnet":           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
-	"SubnetResolutionFailed":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"UserDataSizeLimitExceeded":                   directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"SpotSLRCreationFailed":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"AMIAuthorizationFailure":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"SubscriptionQuotaReached":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"RegionalQuotaReached":                        directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SKUNotAvailable":                             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"InvalidAvailabilityZone":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"AllocationFailure":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"AllocationFailed":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"ZonalAllocationFailure":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"ZonalAllocationFailed":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedAllocationFailure":            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedAllocationRequest":            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedZonalAllocationFailure":       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedZonalAllocationRequest":       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"BootDiskTooSmall":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"ZONE_RESOURCE_POOL_EXHAUSTED":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"IP_SPACE_EXHAUSTED":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
-	"MACHINE_TYPE_UNSUPPORTED":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"QUOTA_EXCEEDED":                              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"QuotaExceeded":                               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"LaunchFailed":                                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"CreateError":                                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"NodeClassNotReady":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
-	// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
-	// create one. Blocked, not failed — and never folded into a claim's
-	// provisioning lifecycle, which has not started.
-	"NoCompatibleInstanceTypes": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityBlocked, "no_compatible_instance_types"),
-	"UnregisteredTaintMissing":  directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"),
+var karpenterEventClassifications = func() map[string]activityClassification {
+	m := map[string]activityClassification{
+		"InsufficientCapacityError": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+		"LaunchFailed":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+		"CreateError":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+		// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
+		// create one. Blocked, not failed — and never folded into a claim's
+		// provisioning lifecycle, which has not started.
+		"NoCompatibleInstanceTypes": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityBlocked, "no_compatible_instance_types"),
+		"UnregisteredTaintMissing":  directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"),
 
-	"DisruptionBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "disruption_blocked"),
-	"Unconsolidatable":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "unconsolidatable"),
-	"ConsolidationRejected": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "consolidation_rejected"),
-	"NodeRepairBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "node_repair_blocked"),
+		"DisruptionBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "disruption_blocked"),
+		"Unconsolidatable":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "unconsolidatable"),
+		"ConsolidationRejected": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "consolidation_rejected"),
+		"NodeRepairBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "node_repair_blocked"),
 
-	"Disrupted":                  directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "disrupted"),
-	"DisruptionLaunching":        directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_launching"),
-	"DisruptionWaitingReadiness": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_waiting_readiness"),
-	"DisruptionTerminating":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_terminating"),
-	"ConsolidationCandidate":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "consolidation_candidate"),
+		"Disrupted":                  directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "disrupted"),
+		"DisruptionLaunching":        directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_launching"),
+		"DisruptionWaitingReadiness": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_waiting_readiness"),
+		"DisruptionTerminating":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_terminating"),
+		"ConsolidationCandidate":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "consolidation_candidate"),
 
-	"SpotInterrupted":             directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "spot_interrupted"),
-	"SpotRebalanceRecommendation": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "rebalance_recommendation"),
-	"InstanceStopping":            directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_stopping"),
-	"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
-	"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
+		"SpotInterrupted":             directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "spot_interrupted"),
+		"SpotRebalanceRecommendation": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "rebalance_recommendation"),
+		"InstanceStopping":            directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_stopping"),
+		"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
+		"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
 
-	"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "draining_failed"),
-	"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
-	"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
-	// An open termination wait — the node cannot finish terminating until its
-	// volumes detach. Waiting, not failed.
-	"AwaitingVolumeDetachment": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "awaiting_volume_detachment"),
+		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "draining_failed"),
+		"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
+		"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
+		// An open termination wait — the node cannot finish terminating until its
+		// volumes detach. Waiting, not failed.
+		"AwaitingVolumeDetachment": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "awaiting_volume_detachment"),
 
-	// The consolidation decision itself — disruption is proceeding, distinct
-	// from the blocked/rejected family above.
-	"ConsolidationApproved": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "consolidation_approved"),
-	// A claim whose node no longer matches what was requested — claim-lifecycle
-	// evidence, folded onto the claim's provision episode without changing a
-	// terminal state.
-	"FailedConsistencyCheck": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityObserved, "consistency_check_failed"),
+		// The consolidation decision itself — disruption is proceeding, distinct
+		// from the blocked/rejected family above.
+		"ConsolidationApproved": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "consolidation_approved"),
+		// A claim whose node no longer matches what was requested — claim-lifecycle
+		// evidence, folded onto the claim's provision episode without changing a
+		// terminal state.
+		"FailedConsistencyCheck": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityObserved, "consistency_check_failed"),
 
-	"TerminatingOnInterruption":              directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "terminating_on_interruption"),
-	"CapacityReservationInstanceInterrupted": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "capacity_reservation_interrupted"),
-	"ZonalShiftActive":                       directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_active"),
-	"ZonalShiftCleared":                      directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_cleared"),
+		"TerminatingOnInterruption":              directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "terminating_on_interruption"),
+		"CapacityReservationInstanceInterrupted": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "capacity_reservation_interrupted"),
+		"ZonalShiftActive":                       directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_active"),
+		"ZonalShiftCleared":                      directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_cleared"),
+	}
+	for _, entry := range karpenter.LaunchFailureReasons {
+		if entry.ActivityCode == "" {
+			continue
+		}
+		cls := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, entry.ActivityCode)
+		m[entry.Canonical] = cls
+		for _, alias := range entry.Aliases {
+			m[alias] = cls
+		}
+	}
+	return m
+}()
+
+// launchFailureReasonCode resolves the concrete Activity reason code for a
+// launch failure, promoting generic wrappers (InsufficientCapacityError,
+// LaunchFailed) when the reason/message carries a specific provider error.
+func launchFailureReasonCode(reason, message, fallback string) string {
+	if entry, ok := karpenter.MatchLaunchFailureReason(reason, message); ok && entry.ActivityCode != "" {
+		return entry.ActivityCode
+	}
+	if cls, ok := karpenterEventClassifications[reason]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
+		return cls.reasonCode
+	}
+	return fallback
 }
 
 func classifyKarpenterReason(event timeline.TimelineEvent) (activityClassification, bool) {
 	if classification, ok := karpenterEventClassifications[event.Reason]; ok {
-		// When Karpenter emits a generic launch-failure wrapper (such as
-		// InsufficientCapacityError or LaunchFailed) whose message carries a
-		// concrete cloud provider error (e.g. QUOTA_EXCEEDED or VcpuLimitExceeded),
-		// promote Activity's reason code to match Overview and pool summaries.
 		if classification.activityType == capacityapi.ActivityLaunchFailure {
-			if concrete := matchKnownFailureToken(event.Reason, event.Message); concrete != "" && concrete != event.Reason {
-				if specific, ok := karpenterEventClassifications[concrete]; ok && specific.activityType == capacityapi.ActivityLaunchFailure {
-					return specific, true
-				}
-			}
+			classification.reasonCode = launchFailureReasonCode(event.Reason, event.Message, classification.reasonCode)
 		}
 		return classification, true
 	}

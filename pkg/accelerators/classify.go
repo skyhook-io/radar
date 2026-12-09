@@ -278,10 +278,6 @@ func humanizeProductName(raw string) string {
 //     another GPU vendor (e.g. AMD or Intel) is also advertised on the same node,
 //     so the proven NVIDIA subtotal is a valid lower bound rather than exact.
 func NodePhysicalGPUCount(node *corev1.Node) (count int64, exact bool, provable bool) {
-	return nodePhysicalGPUs(node)
-}
-
-func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool) {
 	if node == nil {
 		return 0, false, false
 	}

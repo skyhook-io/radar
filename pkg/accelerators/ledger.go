@@ -425,7 +425,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if nodeHasGPU {
 			gpuNodeNames[node.Name] = true
 			observedGPUNodes++
-			if phys, exact, provable := nodePhysicalGPUs(node); provable {
+			if phys, exact, provable := NodePhysicalGPUCount(node); provable {
 				provablePhysical += phys
 				if exact {
 					provableNodes++

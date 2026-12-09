@@ -2845,9 +2845,11 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       client.setQueryData(["capacity", "overview"], sevenData),
     );
     expect(sevenHtml).toContain("+2 more resources");
-    expect(sevenHtml).not.toContain("hugepages-2Mi");
+    expect(sevenHtml.indexOf("+2 more resources")).toBeLessThan(
+      sevenHtml.indexOf("hugepages-2Mi"),
+    );
 
-    // Interactive expand/collapse keeps the same disclosure button mounted so
+    // Interactive expand/collapse keeps the same Disclosure button mounted so
     // keyboard focus is preserved and aria-expanded/aria-controls stay wired.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -2881,7 +2883,8 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(
         toggle!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).not.toBe(0);
-      expect(panel?.textContent).not.toContain("hugepages-2Mi");
+      expect(panel?.textContent).toContain("hugepages-2Mi");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
 
       toggle?.focus();
       expect(document.activeElement).toBe(toggle);
@@ -2891,8 +2894,6 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(document.activeElement).toBe(toggle);
       expect(toggle?.getAttribute("aria-expanded")).toBe("true");
       expect(toggle?.textContent).toContain("Hide 2 resources");
-      expect(panel?.textContent).toContain("hugepages-2Mi");
-      expect(panel?.style.gridTemplateRows).toBe("1fr");
       expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(false);
 
       act(() => {
@@ -2901,7 +2902,6 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(document.activeElement).toBe(toggle);
       expect(toggle?.getAttribute("aria-expanded")).toBe("false");
       expect(toggle?.textContent).toContain("+2 more resources");
-      expect(panel?.style.gridTemplateRows).toBe("0fr");
       expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
     } finally {
       act(() => root.unmount());
@@ -2927,9 +2927,10 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
     const pendingHtml = renderCapacity("/capacity", (client) =>
       client.setQueryData(["capacity", "overview"], pendingBelowFoldData),
     );
-    expect(pendingHtml).toContain("nvidia.com/mig-1g.5gb");
+    const toggleIdx = pendingHtml.indexOf("+2 more resources");
+    expect(toggleIdx).toBeGreaterThan(-1);
     expect(pendingHtml).toContain("pending demand");
-    expect(pendingHtml).toContain("+2 more resources");
-    expect(pendingHtml).not.toContain("hugepages-2Mi");
+    expect(pendingHtml.indexOf("nvidia.com/mig-1g.5gb")).toBeLessThan(toggleIdx);
+    expect(pendingHtml.indexOf("hugepages-2Mi")).toBeGreaterThan(toggleIdx);
   });
 });

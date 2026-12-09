@@ -2444,8 +2444,86 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 	})
 }
 
+func dcgmQuerier(byMetric map[string][]prom.Series) *fakeGPUQuerier {
+	present := make([]string, 0, len(byMetric))
+	for _, spec := range dcgmMetrics {
+		if _, ok := byMetric[spec.name]; ok {
+			present = append(present, spec.name)
+		}
+	}
+	lookup := func(query, resultType string) *prom.QueryResult {
+		for _, spec := range dcgmMetrics {
+			if strings.Contains(query, spec.name) {
+				return &prom.QueryResult{ResultType: resultType, Series: byMetric[spec.name]}
+			}
+		}
+		return &prom.QueryResult{ResultType: resultType}
+	}
+	return &fakeGPUQuerier{
+		onInstant: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, dcgmPresenceTagLabel) {
+				return gpuPresenceResult(present...), nil
+			}
+			return lookup(query, "vector"), nil
+		},
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			return lookup(query, "matrix"), nil
+		},
+	}
+}
+
+func dcgmPoint(ts int64, val float64, kv ...string) prom.Series {
+	lbls := make(map[string]string, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		lbls[kv[i]] = kv[i+1]
+	}
+	return prom.Series{Labels: lbls, DataPoints: []prom.DataPoint{{Timestamp: ts, Value: val}}}
+}
+
+func resList(kv ...string) corev1.ResourceList {
+	out := make(corev1.ResourceList, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		out[corev1.ResourceName(kv[i])] = resource.MustParse(kv[i+1])
+	}
+	return out
+}
+
+func collectNodeGPU(t *testing.T, cache *k8s.ResourceCache, nodeName string, q gpuQuerier, now time.Time, opts ...func(*gpuTelemetryOptions)) GPUTelemetryResponse {
+	t.Helper()
+	o := gpuTelemetryOptions{now: now}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+		q: q, resolve: singleClusterScopeResolver(), cache: cache,
+	}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}, o)
+	if err != nil {
+		t.Fatalf("collectGPUTelemetry(node=%s): %v", nodeName, err)
+	}
+	return resp
+}
+
+func collectWorkloadGPU(t *testing.T, cache *k8s.ResourceCache, pod *corev1.Pod, q gpuQuerier, now time.Time, opts ...func(*gpuTelemetryOptions)) GPUTelemetryResponse {
+	t.Helper()
+	ps := PodScopeFromPods("Pod", pod.Namespace, pod.Name, []*corev1.Pod{pod}, 1)
+	o := gpuTelemetryOptions{now: now, podScope: &ps}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+		q: q, resolve: singleClusterScopeResolver(), cache: cache,
+	}, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}, o)
+	if err != nil {
+		t.Fatalf("collectGPUTelemetry(pod=%s/%s): %v", pod.Namespace, pod.Name, err)
+	}
+	return resp
+}
+
 func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	now := time.Unix(1700000100, 0)
+	ts := now.Unix() - 10
+	migDCGM := map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"}
+
 	cases := []struct {
 		name             string
 		labels           map[string]string
@@ -2455,248 +2533,58 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		wantSharing      accelerators.SharingMode
 		wantReadingScope GPUReadingScope
 	}{
-		{
-			name:   "exclusive",
-			labels: map[string]string{"nvidia.com/gpu.count": "2"},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("2"),
-			},
-			wantSharing:      accelerators.SharingExclusive,
-			wantReadingScope: GPUReadingScopePod,
-		},
-		{
-			name: "exclusive_default_mig_strategy_single_unpartitioned_t4",
-			labels: map[string]string{
-				"nvidia.com/mig.strategy": "single",
-				"nvidia.com/gpu.product":  "Tesla-T4",
-				"nvidia.com/gpu.count":    "1",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
-			},
-			wantSharing:      accelerators.SharingExclusive,
-			wantReadingScope: GPUReadingScopePod,
-		},
-		{
-			name: "unlabeled",
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingUnknown,
-			wantReadingScope: GPUReadingScopePod,
-		},
-		{
-			name: "replicas_4_with_mps_capable_true",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":    "1",
-				"nvidia.com/gpu.replicas": "4",
-				"nvidia.com/mps.capable":  "true",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "sharing_strategy_mps",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":            "1",
-				"nvidia.com/gpu.sharing-strategy": "mps",
-				"nvidia.com/gpu.replicas":         "4",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingMPS,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "gpu_shared",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":   "1",
-				"nvidia.com/mps.capable": "true",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "product_shared_suffix",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":   "1",
-				"nvidia.com/gpu.product": "NVIDIA-A100-SXM4-80GB-SHARED",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "virtual_cap_exceeds_physical_count",
-			labels: map[string]string{
-				"nvidia.com/gpu.count": "2",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
-			},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "custom_sharing_strategy",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":            "1",
-				"nvidia.com/gpu.sharing-strategy": "custom-scheduler",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
-			},
-			wantSharing:      accelerators.SharingUnknown,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "invalid_replicas",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":    "2",
-				"nvidia.com/gpu.replicas": "0",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("2"),
-			},
-			wantSharing:      accelerators.SharingUnknown,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name:   "mig_unshared",
-			labels: map[string]string{"nvidia.com/gpu.count": "1"},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("2"),
-			},
-			dcgmLabels:       map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"},
-			wantSharing:      accelerators.SharingMIG,
-			wantReadingScope: GPUReadingScopePod,
-		},
-		{
-			name: "mig_time_sliced",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":            "1",
-				"nvidia.com/mig-1g.10gb.replicas": "2",
-				"nvidia.com/mps.capable":          "true",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("4"),
-			},
-			dcgmLabels:       map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "mig_mps",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":                    "1",
-				"nvidia.com/mig-1g.10gb.sharing-strategy": "mps",
-				"nvidia.com/mig-1g.10gb.replicas":         "2",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("4"),
-			},
-			dcgmLabels:       map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"},
-			wantSharing:      accelerators.SharingMPS,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name: "mig_product_shared_suffix",
-			labels: map[string]string{
-				"nvidia.com/gpu.count":           "1",
-				"nvidia.com/mig-1g.10gb.product": "NVIDIA-A100-SXM4-80GB-MIG-1g.10gb-SHARED",
-			},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("4"),
-			},
-			dcgmLabels:       map[string]string{"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb"},
-			wantSharing:      accelerators.SharingTimeSliced,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
-		{
-			name:        "hami",
-			annotations: map[string]string{"hami.io/node-nvidia-register": "GPU-hami-0,10,46068,100,NVIDIA-L40S,0,true"},
-			capacity: corev1.ResourceList{
-				corev1.ResourceName("nvidia.com/vgpu"): resource.MustParse("10"),
-			},
-			wantSharing:      accelerators.SharingHAMi,
-			wantReadingScope: GPUReadingScopeDevice,
-		},
+		{"exclusive", map[string]string{"nvidia.com/gpu.count": "2"}, nil, resList("nvidia.com/gpu", "2"), nil, accelerators.SharingExclusive, GPUReadingScopePod},
+		{"exclusive_default_mig_strategy_single_unpartitioned_t4", map[string]string{"nvidia.com/mig.strategy": "single", "nvidia.com/gpu.product": "Tesla-T4", "nvidia.com/gpu.count": "1"}, nil, resList("nvidia.com/gpu", "1"), nil, accelerators.SharingExclusive, GPUReadingScopePod},
+		{"unlabeled", nil, nil, resList("nvidia.com/gpu", "4"), nil, accelerators.SharingUnknown, GPUReadingScopePod},
+		{"replicas_4_with_mps_capable_true", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "4", "nvidia.com/mps.capable": "true"}, nil, resList("nvidia.com/gpu", "4"), nil, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"sharing_strategy_mps", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.sharing-strategy": "mps", "nvidia.com/gpu.replicas": "4"}, nil, resList("nvidia.com/gpu", "4"), nil, accelerators.SharingMPS, GPUReadingScopeDevice},
+		{"gpu_shared", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/mps.capable": "true"}, nil, resList("nvidia.com/gpu.shared", "4"), nil, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"product_shared_suffix", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.product": "NVIDIA-A100-SXM4-80GB-SHARED"}, nil, resList("nvidia.com/gpu", "4"), nil, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"virtual_cap_exceeds_physical_count", map[string]string{"nvidia.com/gpu.count": "2"}, nil, resList("nvidia.com/gpu", "8"), nil, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"custom_sharing_strategy", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.sharing-strategy": "custom-scheduler"}, nil, resList("nvidia.com/gpu", "4"), nil, accelerators.SharingUnknown, GPUReadingScopeDevice},
+		{"invalid_replicas", map[string]string{"nvidia.com/gpu.count": "2", "nvidia.com/gpu.replicas": "0"}, nil, resList("nvidia.com/gpu", "2"), nil, accelerators.SharingUnknown, GPUReadingScopeDevice},
+		{"mig_unshared", map[string]string{"nvidia.com/gpu.count": "1"}, nil, resList("nvidia.com/mig-1g.10gb", "2"), migDCGM, accelerators.SharingMIG, GPUReadingScopePod},
+		{"mig_time_sliced", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/mig-1g.10gb.replicas": "2", "nvidia.com/mps.capable": "true"}, nil, resList("nvidia.com/mig-1g.10gb", "4"), migDCGM, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"mig_mps", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/mig-1g.10gb.sharing-strategy": "mps", "nvidia.com/mig-1g.10gb.replicas": "2"}, nil, resList("nvidia.com/mig-1g.10gb", "4"), migDCGM, accelerators.SharingMPS, GPUReadingScopeDevice},
+		{"mig_product_shared_suffix", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/mig-1g.10gb.product": "NVIDIA-A100-SXM4-80GB-MIG-1g.10gb-SHARED"}, nil, resList("nvidia.com/mig-1g.10gb", "4"), migDCGM, accelerators.SharingTimeSliced, GPUReadingScopeDevice},
+		{"hami", nil, map[string]string{"hami.io/node-nvidia-register": "GPU-hami-0,10,46068,100,NVIDIA-L40S,0,true"}, resList("nvidia.com/vgpu", "10"), nil, accelerators.SharingHAMi, GPUReadingScopeDevice},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			nodeName := "parity-" + strings.ReplaceAll(tc.name, "_", "-")
 			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        nodeName,
-					Labels:      tc.labels,
-					Annotations: tc.annotations,
-				},
-				Status: corev1.NodeStatus{
-					Capacity:    tc.capacity,
-					Allocatable: tc.capacity,
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: tc.labels, Annotations: tc.annotations},
+				Status:     corev1.NodeStatus{Capacity: tc.capacity, Allocatable: tc.capacity},
 			}
 			pod := gpuPod("ml", "worker-0", "uid-worker-0", nodeName, nil, nil)
 
 			accelEntries := accelerators.ClassifyNode(node)
-			if len(accelEntries) != 1 {
-				t.Fatalf("accelerators.ClassifyNode = %d entries (%+v), want 1", len(accelEntries), accelEntries)
-			}
-			if accelEntries[0].Sharing != tc.wantSharing {
-				t.Fatalf("accelerators.ClassifyNode sharing = %q, want %q", accelEntries[0].Sharing, tc.wantSharing)
+			if len(accelEntries) != 1 || accelEntries[0].Sharing != tc.wantSharing {
+				t.Fatalf("accelerators.ClassifyNode = %+v, want 1 entry with sharing=%q", accelEntries, tc.wantSharing)
 			}
 
 			cache := initGPUCache(t, node, pod)
 			lbls := map[string]string{
-				"hostname":  nodeName,
-				"gpu":       "0",
-				"UUID":      "GPU-parity-0",
-				"namespace": "ml",
-				"pod":       "worker-0",
-				"pod_uid":   "uid-worker-0",
+				"hostname": nodeName, "gpu": "0", "UUID": "GPU-parity-0",
+				"namespace": "ml", "pod": "worker-0", "pod_uid": "uid-worker-0",
 			}
 			for k, v := range tc.dcgmLabels {
 				lbls[k] = v
 			}
-			q := &fakeGPUQuerier{
-				onInstant: func(query string) (*prom.QueryResult, error) {
-					if strings.Contains(query, dcgmPresenceTagLabel) {
-						return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-					}
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels:     lbls,
-						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.50}},
-					}}}, nil
-				},
-			}
-			resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-				q: q, resolve: singleClusterScopeResolver(), cache: cache,
-			}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}, gpuTelemetryOptions{now: now})
-			if err != nil {
-				t.Fatalf("collectGPUTelemetry: %v", err)
-			}
+			q := dcgmQuerier(map[string][]prom.Series{
+				dcgmMetricGREngineUtilRatio: {{Labels: lbls, DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.50}}}},
+			})
+			resp := collectNodeGPU(t, cache, nodeName, q, now)
 			if len(resp.Devices) != 1 {
 				t.Fatalf("telemetry devices = %d, want 1", len(resp.Devices))
 			}
 			dev := resp.Devices[0]
-			if dev.Sharing != accelEntries[0].Sharing {
-				t.Fatalf("surface drift: telemetry sharing=%q vs accelerators sharing=%q", dev.Sharing, accelEntries[0].Sharing)
-			}
-			if dev.ReadingScope != tc.wantReadingScope {
-				t.Fatalf("readingScope = %q, want %q", dev.ReadingScope, tc.wantReadingScope)
+			if dev.Sharing != accelEntries[0].Sharing || dev.ReadingScope != tc.wantReadingScope {
+				t.Fatalf("telemetry = (sharing=%q scope=%q), want (%q, %q)", dev.Sharing, dev.ReadingScope, accelEntries[0].Sharing, tc.wantReadingScope)
 			}
 
-			// Verify wire JSON uses expected field names and does not emit logicalDeviceCount.
+			// Verify wire JSON uses expected field names and omits legacy keys.
 			raw, err := json.Marshal(resp)
 			if err != nil {
 				t.Fatalf("marshal response: %v", err)
@@ -2711,8 +2599,7 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			if _, ok := decoded["logicalDeviceCount"]; ok {
 				t.Fatalf("wire JSON must not emit logicalDeviceCount: %s", raw)
 			}
-			devs := decoded["devices"].([]any)
-			devMap := devs[0].(map[string]any)
+			devMap := decoded["devices"].([]any)[0].(map[string]any)
 			if devMap["sharing"] != string(tc.wantSharing) {
 				t.Fatalf("wire JSON device.sharing = %v, want %q", devMap["sharing"], tc.wantSharing)
 			}
@@ -2723,40 +2610,18 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	}
 
 	t.Run("hami_pod_on_mixed_node_does_not_override_identified_mig_slice", func(t *testing.T) {
-		node := gpuNode("gpu-mig-hami-mixed", "2", map[string]string{
-			"nvidia.com/gpu.count": "2",
-		}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("2"),
-			corev1.ResourceName("nvidia.com/gpu"):         resource.MustParse("1"),
-		})
-		migPod := gpuPod("ml", "mig-worker", "uid-mig-1", "gpu-mig-hami-mixed", corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
-		}, nil)
-		hamiPod := gpuPod("ml", "hami-worker", "uid-hami-1", "gpu-mig-hami-mixed", corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/gpumem"): resource.MustParse("16384"),
-		}, nil)
+		node := gpuNode("gpu-mig-hami-mixed", "2", map[string]string{"nvidia.com/gpu.count": "2"}, nil, resList("nvidia.com/mig-1g.10gb", "2", "nvidia.com/gpu", "1"))
+		migPod := gpuPod("ml", "mig-worker", "uid-mig-1", "gpu-mig-hami-mixed", resList("nvidia.com/mig-1g.10gb", "1"), nil)
+		hamiPod := gpuPod("ml", "hami-worker", "uid-hami-1", "gpu-mig-hami-mixed", resList("nvidia.com/gpumem", "16384"), nil)
 		cache := initGPUCache(t, node, migPod, hamiPod)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-mig-hami-mixed", "gpu": "0", "UUID": "GPU-mh-0",
-						"GPU_I_ID": "3", "GPU_I_PROFILE": "1g.10gb",
-						"namespace": "ml", "pod": "mig-worker", "pod_uid": "uid-mig-1",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.40}},
-				}}}, nil
-			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-hami-mixed"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.40,
+				"hostname", "gpu-mig-hami-mixed", "gpu", "0", "UUID", "GPU-mh-0",
+				"GPU_I_ID", "3", "GPU_I_PROFILE", "1g.10gb",
+				"namespace", "ml", "pod", "mig-worker", "pod_uid", "uid-mig-1",
+			)},
+		})
+		resp := collectNodeGPU(t, cache, "gpu-mig-hami-mixed", q, now)
 		if len(resp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
@@ -2767,34 +2632,17 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("unmatched_dcgm_mig_profile_fails_closed_to_device_scope", func(t *testing.T) {
-		node := gpuNode("gpu-mig-79gb", "1", nil, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-7g.80gb.shared"): resource.MustParse("4"),
-		})
-		pod := gpuPod("ml", "train-mig", "uid-mig-79", "gpu-mig-79gb", corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-7g.80gb.shared"): resource.MustParse("1"),
-		}, nil)
+		node := gpuNode("gpu-mig-79gb", "1", nil, nil, resList("nvidia.com/mig-7g.80gb.shared", "4"))
+		pod := gpuPod("ml", "train-mig", "uid-mig-79", "gpu-mig-79gb", resList("nvidia.com/mig-7g.80gb.shared", "1"), nil)
 		cache := initGPUCache(t, node, pod)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-mig-79gb", "gpu": "0", "UUID": "GPU-mig-79",
-						"GPU_I_ID": "0", "GPU_I_PROFILE": "7g.79gb",
-						"namespace": "ml", "pod": "train-mig", "pod_uid": "uid-mig-79",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.55}},
-				}}}, nil
-			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-79gb"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.55,
+				"hostname", "gpu-mig-79gb", "gpu", "0", "UUID", "GPU-mig-79",
+				"GPU_I_ID", "0", "GPU_I_PROFILE", "7g.79gb",
+				"namespace", "ml", "pod", "train-mig", "pod_uid", "uid-mig-79",
+			)},
+		})
+		resp := collectNodeGPU(t, cache, "gpu-mig-79gb", q, now)
 		if len(resp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
@@ -2805,44 +2653,18 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("uidless_placement_mismatch_sets_attribution_mismatch_and_filters_shared_workload", func(t *testing.T) {
-		nodeA := gpuNode("gpu-place-a", "1", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
-		nodeAShared := gpuNode("gpu-place-shared-a", "4", map[string]string{
-			"nvidia.com/gpu.count":            "1",
-			"nvidia.com/gpu.replicas":         "4",
-			"nvidia.com/gpu.sharing-strategy": "time-slicing",
-		}, nil, nil)
-		nodeB := gpuNode("gpu-place-b", "1", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
+		nodeA := gpuNode("gpu-place-a", "1", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+		nodeAShared := gpuNode("gpu-place-shared-a", "4", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "4", "nvidia.com/gpu.sharing-strategy": "time-slicing"}, nil, nil)
+		nodeB := gpuNode("gpu-place-b", "1", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 		// Live Pod is scheduled on gpu-place-b, NOT gpu-place-a / gpu-place-shared-a.
 		pod := gpuPod("ml", "moved-pod", "uid-moved", "gpu-place-b", nil, nil)
 		cache := initGPUCache(t, nodeA, nodeAShared, nodeB, pod)
 
 		// Node route: UID-less series on gpu-place-a must flag AttributionMismatch.
-		qNode := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtil), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"Hostname": "gpu-place-a", "gpu": "0", "UUID": "GPU-pa-0",
-						"namespace": "ml", "pod": "moved-pod",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 42}},
-				}}}, nil
-			},
-		}
-		nodeResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qNode, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-place-a"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry node: %v", err)
-		}
+		qNode := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtil: {dcgmPoint(ts, 42, "Hostname", "gpu-place-a", "gpu", "0", "UUID", "GPU-pa-0", "namespace", "ml", "pod", "moved-pod")},
+		})
+		nodeResp := collectNodeGPU(t, cache, "gpu-place-a", qNode, now)
 		if len(nodeResp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(nodeResp.Devices))
 		}
@@ -2852,29 +2674,10 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 
 		// Workload route on a shared device: series from gpu-place-shared-a must be dropped when live Pod is on gpu-place-b.
-		podScope := PodScopeFromPods("Pod", "ml", "moved-pod", []*corev1.Pod{pod}, 1)
-		qWorkload := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtil), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"Hostname": "gpu-place-shared-a", "gpu": "0", "UUID": "GPU-psa-0",
-						"namespace": "ml", "pod": "moved-pod",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 75}},
-				}}}, nil
-			},
-		}
-		wlResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qWorkload, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "moved-pod"}, gpuTelemetryOptions{
-			now: now, podScope: &podScope,
+		qWorkload := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtil: {dcgmPoint(ts, 75, "Hostname", "gpu-place-shared-a", "gpu", "0", "UUID", "GPU-psa-0", "namespace", "ml", "pod", "moved-pod")},
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry workload: %v", err)
-		}
+		wlResp := collectWorkloadGPU(t, cache, pod, qWorkload, now)
 		if wlResp.Status != GPUTelemetryNoSeriesForTarget || len(wlResp.Devices) != 0 {
 			t.Fatalf("shared device on wrong live node must be filtered out on workload route: status=%q devices=%+v", wlResp.Status, wlResp.Devices)
 		}
@@ -2884,43 +2687,17 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("runtime_coresidency_without_labels_reports_unknown_with_device_scope", func(t *testing.T) {
-		node := gpuNode("gpu-coresident-unlabeled", "1", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
+		node := gpuNode("gpu-coresident-unlabeled", "1", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 		podA := gpuPod("ml", "worker-a", "uid-a", "gpu-coresident-unlabeled", nil, nil)
 		podB := gpuPod("ml", "worker-b", "uid-b", "gpu-coresident-unlabeled", nil, nil)
 		cache := initGPUCache(t, node, podA, podB)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				ts := now.Unix() - 10
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-coresident-unlabeled", "gpu": "0", "UUID": "GPU-cr-0",
-							"namespace": "ml", "pod": "worker-a", "pod_uid": "uid-a",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.40}},
-					},
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-coresident-unlabeled", "gpu": "0", "UUID": "GPU-cr-0",
-							"namespace": "ml", "pod": "worker-b", "pod_uid": "uid-b",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.60}},
-					},
-				}}, nil
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {
+				dcgmPoint(ts, 0.40, "hostname", "gpu-coresident-unlabeled", "gpu", "0", "UUID", "GPU-cr-0", "namespace", "ml", "pod", "worker-a", "pod_uid", "uid-a"),
+				dcgmPoint(ts, 0.60, "hostname", "gpu-coresident-unlabeled", "gpu", "0", "UUID", "GPU-cr-0", "namespace", "ml", "pod", "worker-b", "pod_uid", "uid-b"),
 			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-coresident-unlabeled"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+		})
+		resp := collectNodeGPU(t, cache, "gpu-coresident-unlabeled", q, now)
 		if len(resp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
@@ -2931,98 +2708,39 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("conflicting_count_and_replicas_fails_closed_to_device_scope_on_node_and_workload", func(t *testing.T) {
-		node := gpuNode("gpu-conflict-1", "4", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
+		node := gpuNode("gpu-conflict-1", "4", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 		pod := gpuPod("ml", "worker-conflict", "uid-c1", "gpu-conflict-1", nil, nil)
 		cache := initGPUCache(t, node, pod)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-conflict-1", "gpu": "0", "UUID": "GPU-conf-0",
-						"namespace": "ml", "pod": "worker-conflict", "pod_uid": "uid-c1",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.50}},
-				}}}, nil
-			},
-		}
-		nodeResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-conflict-1"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry node: %v", err)
-		}
-		if len(nodeResp.Devices) != 1 {
-			t.Fatalf("node devices = %d, want 1", len(nodeResp.Devices))
-		}
-		d := nodeResp.Devices[0]
-		if d.Sharing != accelerators.SharingUnknown || d.ReadingScope != GPUReadingScopeDevice || d.Provenance != GPUProvenanceDeviceOnly || d.Pod != nil {
-			t.Fatalf("node conflicting count/replicas must fail closed to device scope: %+v", d)
-		}
-
-		podScope := PodScopeFromPods("Pod", "ml", "worker-conflict", []*corev1.Pod{pod}, 1)
-		wlResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "worker-conflict"}, gpuTelemetryOptions{
-			now: now, podScope: &podScope,
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.50, "hostname", "gpu-conflict-1", "gpu", "0", "UUID", "GPU-conf-0", "namespace", "ml", "pod", "worker-conflict", "pod_uid", "uid-c1")},
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry workload: %v", err)
-		}
-		if len(wlResp.Devices) != 1 {
-			t.Fatalf("workload devices = %d, want 1", len(wlResp.Devices))
-		}
-		wd := wlResp.Devices[0]
-		if wd.Sharing != accelerators.SharingUnknown || wd.ReadingScope != GPUReadingScopeDevice || wd.Provenance != GPUProvenanceDeviceOnly || wd.Pod != nil {
-			t.Fatalf("workload conflicting count/replicas must fail closed to device scope: %+v", wd)
+		for _, resp := range []GPUTelemetryResponse{
+			collectNodeGPU(t, cache, "gpu-conflict-1", q, now),
+			collectWorkloadGPU(t, cache, pod, q, now),
+		} {
+			if len(resp.Devices) != 1 {
+				t.Fatalf("devices = %d, want 1", len(resp.Devices))
+			}
+			d := resp.Devices[0]
+			if d.Sharing != accelerators.SharingUnknown || d.ReadingScope != GPUReadingScopeDevice || d.Provenance != GPUProvenanceDeviceOnly || d.Pod != nil {
+				t.Fatalf("conflicting count/replicas must fail closed to device scope: %+v", d)
+			}
 		}
 	})
 
 	t.Run("heterogeneous_l4_and_a100_mig_does_not_conflate_coresident_pods", func(t *testing.T) {
 		node := gpuNode("gpu-hetero-mixed", "4", map[string]string{
-			"nvidia.com/gpu.count":            "1",
-			"nvidia.com/gpu.replicas":         "4",
-			"nvidia.com/gpu.sharing-strategy": "time-slicing",
-		}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/gpu"):         resource.MustParse("4"),
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("7"),
-		})
+			"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "4", "nvidia.com/gpu.sharing-strategy": "time-slicing",
+		}, nil, resList("nvidia.com/gpu", "4", "nvidia.com/mig-1g.10gb", "7"))
 		l4Pod := gpuPod("ml", "l4-worker", "uid-l4", "gpu-hetero-mixed", nil, nil)
-		migPod := gpuPod("ml", "a100-mig-worker", "uid-mig", "gpu-hetero-mixed", corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
-		}, nil)
+		migPod := gpuPod("ml", "a100-mig-worker", "uid-mig", "gpu-hetero-mixed", resList("nvidia.com/mig-1g.10gb", "1"), nil)
 		cache := initGPUCache(t, node, l4Pod, migPod)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-hetero-mixed", "gpu": "0", "UUID": "GPU-l4-0",
-						"namespace": "ml", "pod": "l4-worker", "pod_uid": "uid-l4",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.65}},
-				}}}, nil
-			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-hetero-mixed"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
-		if len(resp.Devices) != 1 {
-			t.Fatalf("devices = %d, want 1", len(resp.Devices))
-		}
-		d := resp.Devices[0]
-		if len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "l4-worker" {
-			t.Fatalf("heterogeneous L4+A100-MIG must not list A100 MIG pod as co-resident on L4: %+v", d.CoResidentPods)
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.65, "hostname", "gpu-hetero-mixed", "gpu", "0", "UUID", "GPU-l4-0", "namespace", "ml", "pod", "l4-worker", "pod_uid", "uid-l4")},
+		})
+		resp := collectNodeGPU(t, cache, "gpu-hetero-mixed", q, now)
+		if len(resp.Devices) != 1 || len(resp.Devices[0].CoResidentPods) != 1 || resp.Devices[0].CoResidentPods[0].Name != "l4-worker" {
+			t.Fatalf("heterogeneous L4+A100-MIG must not list A100 MIG pod as co-resident on L4: %+v", resp.Devices)
 		}
 	})
 
@@ -3031,77 +2749,33 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		q := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
 				if strings.HasPrefix(query, "absent_over_time(") {
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: 1}},
-					}}}, nil
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: 1}}}}}, nil
 				}
 				return &prom.QueryResult{ResultType: "vector"}, nil
 			},
 		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-empty-14d"}, gpuTelemetryOptions{
-			rangeName: "14d", useRange: true, start: now.Add(-14 * 24 * time.Hour), end: now, step: time.Hour, now: now,
+		resp := collectNodeGPU(t, cache, "gpu-empty-14d", q, now, func(o *gpuTelemetryOptions) {
+			o.rangeName, o.useRange, o.start, o.end, o.step = "14d", true, now.Add(-14*24*time.Hour), now, time.Hour
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
 		if resp.Status != GPUTelemetryNoDCGMSeries || !strings.Contains(resp.Reason, "trailing 1h wildcard probe") {
 			t.Fatalf("14d no_dcgm_series = (status=%q reason=%q), want trailing 1h wildcard probe note", resp.Status, resp.Reason)
 		}
 	})
 
 	t.Run("mig_suppresses_phantom_parent_gpu_row_from_fe_gpu_dev_gpu_util_ratio", func(t *testing.T) {
-		node := gpuNode("gpu-mig-v410", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("2"),
-		})
-		podA := gpuPod("ml", "mig-a", "uid-ma", "gpu-mig-v410", nil, nil)
-		podB := gpuPod("ml", "mig-b", "uid-mb", "gpu-mig-v410", nil, nil)
-		cache := initGPUCache(t, node, podA, podB)
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricGREngineUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							Labels: map[string]string{
-								"hostname": "gpu-mig-v410", "gpu": "0", "UUID": "GPU-mig-parent",
-								"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-								"namespace": "ml", "pod": "mig-a", "pod_uid": "uid-ma",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.40}},
-						},
-						{
-							Labels: map[string]string{
-								"hostname": "gpu-mig-v410", "gpu": "0", "UUID": "GPU-mig-parent",
-								"GPU_I_ID": "1", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-								"namespace": "ml", "pod": "mig-b", "pod_uid": "uid-mb",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.70}},
-						},
-					}}, nil
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					// FE_GPU parent-level series emitted by dcgm-exporter v4.9.0+/v4.10.0 alongside MIG slices.
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-v410", "gpu": "0", "UUID": "GPU-mig-parent",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.55}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
+		node := gpuNode("gpu-mig-v410", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, resList("nvidia.com/mig-1g.10gb", "2"))
+		cache := initGPUCache(t, node, gpuPod("ml", "mig-a", "uid-ma", "gpu-mig-v410", nil, nil), gpuPod("ml", "mig-b", "uid-mb", "gpu-mig-v410", nil, nil))
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {
+				dcgmPoint(ts, 0.40, "hostname", "gpu-mig-v410", "gpu", "0", "UUID", "GPU-mig-parent", "GPU_I_ID", "0", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb", "namespace", "ml", "pod", "mig-a", "pod_uid", "uid-ma"),
+				dcgmPoint(ts, 0.70, "hostname", "gpu-mig-v410", "gpu", "0", "UUID", "GPU-mig-parent", "GPU_I_ID", "1", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb", "namespace", "ml", "pod", "mig-b", "pod_uid", "uid-mb"),
 			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-v410"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+			// FE_GPU parent-level series emitted by dcgm-exporter v4.9.0+/v4.10.0 alongside MIG slices.
+			dcgmMetricDevGPUUtilRatio: {dcgmPoint(ts, 0.55, "hostname", "gpu-mig-v410", "gpu", "0", "UUID", "GPU-mig-parent")},
+			dcgmMetricFBUsedBytes:     nil,
+			dcgmMetricFBFreeBytes:     nil,
+		})
+		resp := collectNodeGPU(t, cache, "gpu-mig-v410", q, now)
 		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
 			t.Fatalf("phantom parent-GPU row leaked into devices: len=%d phys=%v devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
@@ -3114,67 +2788,20 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 
 	t.Run("shared_gpu_virtual_gpus_prefers_unattributed_device_series_and_withholds_vgpu_fb_used", func(t *testing.T) {
 		node := gpuNode("gpu-vgpus-1", "4", map[string]string{
-			"nvidia.com/gpu.count":            "1",
-			"nvidia.com/gpu.replicas":         "4",
-			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+			"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "4", "nvidia.com/gpu.sharing-strategy": "time-slicing",
 		}, nil, nil)
-		podA := gpuPod("ml", "idle-pod", "uid-idle", "gpu-vgpus-1", nil, nil)
-		podB := gpuPod("ml", "busy-pod", "uid-busy", "gpu-vgpus-1", nil, nil)
-		cache := initGPUCache(t, node, podA, podB)
-		ts := now.Unix() - 10
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							// Per-process NVML series for an idle sharing pod (0%).
-							Labels: map[string]string{
-								"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0",
-								"vgpu": "0", "namespace": "ml", "pod": "idle-pod", "pod_uid": "uid-idle",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.0}},
-						},
-						{
-							// True whole-device unattributed series (85%).
-							Labels: map[string]string{
-								"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.85}},
-						},
-					}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					// Only per-process FB_USED present (no unattributed FB_USED) -> must NOT pair with whole-GPU FB_FREE.
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0",
-							"vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 2_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBFreeBytes):
-					// Whole-GPU FB_FREE cloned onto pod with vgpu label.
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0",
-							"vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
+		cache := initGPUCache(t, node, gpuPod("ml", "idle-pod", "uid-idle", "gpu-vgpus-1", nil, nil), gpuPod("ml", "busy-pod", "uid-busy", "gpu-vgpus-1", nil, nil))
+
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtilRatio: {
+				dcgmPoint(ts, 0.0, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "idle-pod", "pod_uid", "uid-idle"),
+				dcgmPoint(ts, 0.85, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0"),
 			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-vgpus-1"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+			// Only per-process FB_USED present (no unattributed FB_USED) -> must NOT pair with whole-GPU FB_FREE.
+			dcgmMetricFBUsedBytes: {dcgmPoint(ts, 2_000_000_000, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "busy-pod", "pod_uid", "uid-busy")},
+			dcgmMetricFBFreeBytes: {dcgmPoint(ts, 40_000_000_000, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "busy-pod", "pod_uid", "uid-busy")},
+		})
+		resp := collectNodeGPU(t, cache, "gpu-vgpus-1", q, now)
 		if len(resp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
@@ -3182,65 +2809,26 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if d.ComputePercent == nil || *d.ComputePercent != 85 {
 			t.Fatalf("shared GPU compute = %v, want 85 (unattributed whole-device series over idle pod 0%%)", d.ComputePercent)
 		}
-		// Verify per-process vgpu FB_USED (2GB) is excluded from whole-device FBUsedBytes
-		// rather than misreported as total GPU VRAM used or paired with whole-GPU FB_FREE.
-		if d.FBUsedBytes != nil {
-			t.Fatalf("shared GPU fbUsedBytes = %v, want nil (per-process vgpu FB_USED must not be reported as whole-device)", *d.FBUsedBytes)
-		}
-		if d.FBTotalBytes != nil {
-			t.Fatalf("shared GPU fbTotalBytes = %v, want nil (never pair per-pod 2GB + whole-GPU 40GB)", *d.FBTotalBytes)
+		if d.FBUsedBytes != nil || d.FBTotalBytes != nil {
+			t.Fatalf("per-process vgpu FB_USED must be excluded and never paired with FB_FREE: used=%v total=%v", d.FBUsedBytes, d.FBTotalBytes)
 		}
 		if !strings.Contains(resp.Reason, "Framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") {
 			t.Fatalf("partial vgpu omission must surface in available response reason, got %q", resp.Reason)
 		}
 
-		// When unattributed whole-device compute AND FB_USED are both present
-		// alongside vgpu series at the same timestamps, nothing is omitted and
-		// resp.Reason stays empty.
-		qBothUnattributed := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0"},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.85}},
-						},
-						{
-							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "idle-pod", "pod_uid": "uid-idle"},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.0}},
-						},
-					}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0"},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
-						},
-						{
-							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy"},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 2_000_000_000}},
-						},
-					}}, nil
-				case strings.Contains(query, dcgmMetricFBFreeBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy"},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
+		// When unattributed whole-device compute AND FB_USED are both present alongside vgpu series, resp.Reason stays empty.
+		qBoth := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtilRatio: {
+				dcgmPoint(ts, 0.85, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0"),
+				dcgmPoint(ts, 0.0, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "idle-pod", "pod_uid", "uid-idle"),
 			},
-		}
-		healthyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qBothUnattributed, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-vgpus-1"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry healthy vgpu: %v", err)
-		}
+			dcgmMetricFBUsedBytes: {
+				dcgmPoint(ts, 40_000_000_000, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0"),
+				dcgmPoint(ts, 2_000_000_000, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "busy-pod", "pod_uid", "uid-busy"),
+			},
+			dcgmMetricFBFreeBytes: {dcgmPoint(ts, 40_000_000_000, "hostname", "gpu-vgpus-1", "gpu", "0", "UUID", "GPU-vg-0", "vgpu", "0", "namespace", "ml", "pod", "busy-pod", "pod_uid", "uid-busy")},
+		})
+		healthyResp := collectNodeGPU(t, cache, "gpu-vgpus-1", qBoth, now)
 		if healthyResp.Status != GPUTelemetryAvailable || healthyResp.Reason != "" {
 			t.Fatalf("healthy whole-device + vgpu response should have empty reason, got status=%q reason=%q", healthyResp.Status, healthyResp.Reason)
 		}
@@ -3250,57 +2838,16 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("vgpu_label_proves_runtime_sharing_and_excludes_per_process_series_on_workload_and_unlabeled_nodes", func(t *testing.T) {
-		node := gpuNode("gpu-vgpu-unlabeled", "1", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
+		node := gpuNode("gpu-vgpu-unlabeled", "1", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 		pod := gpuPod("ml", "idle-vgpu", "uid-iv", "gpu-vgpu-unlabeled", nil, nil)
 		cache := initGPUCache(t, node, pod)
-		ts := now.Unix() - 10
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0",
-							"vgpu": "0", "namespace": "ml", "pod": "idle-vgpu", "pod_uid": "uid-iv",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.0}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0",
-							"vgpu": "0", "namespace": "ml", "pod": "idle-vgpu", "pod_uid": "uid-iv",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 2_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBFreeBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0",
-							"vgpu": "0", "namespace": "ml", "pod": "idle-vgpu", "pod_uid": "uid-iv",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
-			},
-		}
-		podScope := PodScopeFromPods("Pod", "ml", "idle-vgpu", []*corev1.Pod{pod}, 1)
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "idle-vgpu"}, gpuTelemetryOptions{
-			now: now, podScope: &podScope,
+		vgpuLabels := []string{"hostname", "gpu-vgpu-unlabeled", "gpu", "0", "UUID", "GPU-vu-0", "vgpu", "0", "namespace", "ml", "pod", "idle-vgpu", "pod_uid", "uid-iv"}
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtilRatio: {dcgmPoint(ts, 0.0, vgpuLabels...)},
+			dcgmMetricFBUsedBytes:     {dcgmPoint(ts, 2_000_000_000, vgpuLabels...)},
+			dcgmMetricFBFreeBytes:     {dcgmPoint(ts, 40_000_000_000, vgpuLabels...)},
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+		resp := collectWorkloadGPU(t, cache, pod, q, now)
 		if len(resp.Devices) != 1 {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
@@ -3308,73 +2855,22 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if d.Sharing != accelerators.SharingUnknown || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
 			t.Fatalf("vgpu label must force runtime sharing (unknown + device scope): %+v", d)
 		}
-		if d.ComputePercent != nil || d.FBUsedBytes != nil {
-			t.Fatalf("per-process vgpu compute (0%%) and FB_USED (2GB) must not be emitted as whole-device readings: %+v", d)
+		if d.ComputePercent != nil || d.FBUsedBytes != nil || d.FBFreeBytes == nil || *d.FBFreeBytes != 40_000_000_000 {
+			t.Fatalf("per-process vgpu compute/FB_USED must be withheld while FB_FREE is retained: %+v", d)
 		}
-		if d.FBFreeBytes == nil || *d.FBFreeBytes != 40_000_000_000 {
-			t.Fatalf("whole-GPU FB_FREE must be retained: %+v", d)
-		}
-		if resp.Status != GPUTelemetryAvailable || !strings.Contains(resp.Reason, "Compute utilization and framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") {
-			t.Fatalf("partial vgpu survival must surface ambiguous-provenance omission in reason, got status=%q reason=%q", resp.Status, resp.Reason)
-		}
-		if strings.Contains(resp.Reason, "only per-Pod readings") {
-			t.Fatalf("reason must not overclaim confirmed per-Pod provenance: %q", resp.Reason)
+		if resp.Status != GPUTelemetryAvailable || !strings.Contains(resp.Reason, "Compute utilization and framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") || strings.Contains(resp.Reason, "only per-Pod readings") {
+			t.Fatalf("unexpected partial vgpu reason: status=%q reason=%q", resp.Status, resp.Reason)
 		}
 
-		// MIG process-memory lookup fallback (dcgm-exporter v4.9+): when process
-		// collection falls back and clones FB_USED with the vgpu label while
-		// GR_ENGINE_UTIL_RATIO and FB_FREE_BYTES survive, Radar must keep
-		// withholding the ambiguous vgpu FB_USED and explain the omission.
-		migNode := gpuNode("gpu-mig-vgpu-fb", "0", map[string]string{
-			"nvidia.com/mig.strategy": "mixed",
-		}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb.shared"): resource.MustParse("4"),
-		})
+		// MIG process-memory lookup fallback: GR_ENGINE_UTIL_RATIO and FB_FREE survive while vgpu FB_USED is withheld.
+		migNode := gpuNode("gpu-mig-vgpu-fb", "0", map[string]string{"nvidia.com/mig.strategy": "mixed"}, nil, resList("nvidia.com/mig-1g.10gb.shared", "4"))
 		migCache := initGPUCache(t, migNode)
-		qMigFallback := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricGREngineUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.62}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 4_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBFreeBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 6_000_000_000}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
-			},
-		}
-		migResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qMigFallback, resolve: singleClusterScopeResolver(), cache: migCache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-vgpu-fb"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry mig vgpu fallback: %v", err)
-		}
+		migLabels := []string{"hostname", "gpu-mig-vgpu-fb", "gpu", "0", "UUID", "GPU-mv-0", "GPU_I_ID", "0", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb", "vgpu", "0", "namespace", "ml", "pod", "mig-pod", "pod_uid", "uid-mp"}
+		migResp := collectNodeGPU(t, migCache, "gpu-mig-vgpu-fb", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.62, migLabels...)},
+			dcgmMetricFBUsedBytes:       {dcgmPoint(ts, 4_000_000_000, migLabels...)},
+			dcgmMetricFBFreeBytes:       {dcgmPoint(ts, 6_000_000_000, migLabels...)},
+		}), now)
 		if migResp.Status != GPUTelemetryAvailable || len(migResp.Devices) != 1 {
 			t.Fatalf("mig fallback resp = (status=%q devices=%d), want available with 1 device", migResp.Status, len(migResp.Devices))
 		}
@@ -3386,99 +2882,33 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			t.Fatalf("mig fallback reason = %q, want ambiguous vgpu framebuffer-used omission explanation", migResp.Reason)
 		}
 
-		// Pod-stripped vgpu series (e.g. relabeling removed pod label) must still
-		// be excluded from whole-device compute and FB_USED, and a workload whose
-		// only matching series were per-process vGPU readings must get an explicit
-		// shared-device reason rather than "no curated GPU series matched".
-		qPodStripped := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0", "vgpu": "0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.15}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0", "vgpu": "0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 1_048_576}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
-			},
-		}
-		strippedResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qPodStripped, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-vgpu-unlabeled"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry pod-stripped: %v", err)
-		}
+		// Pod-stripped vgpu series must still be excluded and emit an explicit KubernetesVirtualGPUs reason.
+		strippedResp := collectNodeGPU(t, cache, "gpu-vgpu-unlabeled", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtilRatio: {dcgmPoint(ts, 0.15, "hostname", "gpu-vgpu-unlabeled", "gpu", "0", "UUID", "GPU-vu-0", "vgpu", "0")},
+			dcgmMetricFBUsedBytes:     {dcgmPoint(ts, 1_048_576, "hostname", "gpu-vgpu-unlabeled", "gpu", "0", "UUID", "GPU-vu-0", "vgpu", "0")},
+		}), now)
 		if strippedResp.Status != GPUTelemetryNoSeriesForTarget || len(strippedResp.Devices) != 0 {
 			t.Fatalf("pod-stripped vgpu per-process series must never leak as whole-device readings: %+v", strippedResp)
 		}
-		if !strings.Contains(strippedResp.Reason, "KubernetesVirtualGPUs") || !strings.Contains(strippedResp.Reason, "ambiguous") {
+		if !strings.Contains(strippedResp.Reason, "KubernetesVirtualGPUs") || !strings.Contains(strippedResp.Reason, "ambiguous") || strings.Contains(strippedResp.Reason, "only per-Pod readings") {
 			t.Fatalf("reason = %q, want explicit KubernetesVirtualGPUs ambiguous-provenance explanation", strippedResp.Reason)
-		}
-		if strings.Contains(strippedResp.Reason, "only per-Pod readings") {
-			t.Fatalf("reason must not overclaim confirmed per-Pod provenance: %q", strippedResp.Reason)
 		}
 	})
 
 	t.Run("mig_parent_suppression_is_timestamp_scoped_preserving_pre_mig_history", func(t *testing.T) {
-		node := gpuNode("gpu-mig-transition", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
-		})
+		node := gpuNode("gpu-mig-transition", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, resList("nvidia.com/mig-1g.10gb", "1"))
 		cache := initGPUCache(t, node)
-		tBefore := now.Unix() - 120
-		tAfter := now.Unix() - 60
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricDevGPUUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector"}, nil
-			},
-			onRange: func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
-				switch {
-				case strings.Contains(query, dcgmMetricGREngineUtilRatio):
-					return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-transition", "gpu": "0", "UUID": "GPU-trans-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: tAfter, Value: 0.50}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-transition", "gpu": "0", "UUID": "GPU-trans-0",
-						},
-						DataPoints: []prom.DataPoint{
-							{Timestamp: tBefore, Value: 0.80},
-							{Timestamp: tAfter, Value: 0.50},
-						},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "matrix"}, nil
-				}
-			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-transition"}, gpuTelemetryOptions{
-			rangeName: "10m", useRange: true, start: now.Add(-10 * time.Minute), end: now, step: time.Minute, now: now,
+		tBefore, tAfter := now.Unix()-120, now.Unix()-60
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(tAfter, 0.50, "hostname", "gpu-mig-transition", "gpu", "0", "UUID", "GPU-trans-0", "GPU_I_ID", "0", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb")},
+			dcgmMetricDevGPUUtilRatio: {{
+				Labels:     map[string]string{"hostname": "gpu-mig-transition", "gpu": "0", "UUID": "GPU-trans-0"},
+				DataPoints: []prom.DataPoint{{Timestamp: tBefore, Value: 0.80}, {Timestamp: tAfter, Value: 0.50}},
+			}},
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry: %v", err)
-		}
+		resp := collectNodeGPU(t, cache, "gpu-mig-transition", q, now, func(o *gpuTelemetryOptions) {
+			o.rangeName, o.useRange, o.start, o.end, o.step = "10m", true, now.Add(-10*time.Minute), now, time.Minute
+		})
 		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 1 {
 			t.Fatalf("want pre-MIG parent row + MIG slice row deduplicated to 1 physical GPU; got len=%d phys=%v devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
@@ -3494,57 +2924,18 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("mig_fb_only_slice_preserves_parent_compute_and_keeps_gi_and_ci_distinct", func(t *testing.T) {
-		node := gpuNode("gpu-mig-fb-only", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
-		})
+		node := gpuNode("gpu-mig-fb-only", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, resList("nvidia.com/mig-1g.10gb", "1"))
 		cache := initGPUCache(t, node)
 		t1 := now.Unix() - 60
 
-		// Free-only MIG slice + parent GPU compute (81%) and FB used ->
-		// preserve parent compute and parent FB used while deduplicating
-		// physical count to 1.
-		qFBOnly := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricFBFreeBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 6_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 4_000_000_000}},
-					}}}, nil
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 0.81}},
-					}}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
-			},
-		}
-		fbOnlyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qFBOnly, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-fb-only"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry fb-only: %v", err)
-		}
+		// Free-only MIG slice + parent GPU compute (81%) and FB used -> preserve parent compute and FB used while deduplicating physical count to 1.
+		fbOnlyResp := collectNodeGPU(t, cache, "gpu-mig-fb-only", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricFBFreeBytes:     {dcgmPoint(t1, 6_000_000_000, "hostname", "gpu-mig-fb-only", "gpu", "0", "UUID", "GPU-fbo-0", "GPU_I_ID", "0", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb")},
+			dcgmMetricFBUsedBytes:     {dcgmPoint(t1, 4_000_000_000, "hostname", "gpu-mig-fb-only", "gpu", "0", "UUID", "GPU-fbo-0")},
+			dcgmMetricDevGPUUtilRatio: {dcgmPoint(t1, 0.81, "hostname", "gpu-mig-fb-only", "gpu", "0", "UUID", "GPU-fbo-0")},
+		}), now)
 		if len(fbOnlyResp.Devices) != 2 || fbOnlyResp.ObservedPhysicalDeviceCount == nil || *fbOnlyResp.ObservedPhysicalDeviceCount != 1 {
-			t.Fatalf("expected parent compute/used + MIG FB-free slice deduplicated to 1 physical GPU: len=%d phys=%v devices=%+v",
-				len(fbOnlyResp.Devices), fbOnlyResp.ObservedPhysicalDeviceCount, fbOnlyResp.Devices)
+			t.Fatalf("expected parent compute/used + MIG FB-free slice deduplicated to 1 physical GPU: len=%d phys=%v devices=%+v", len(fbOnlyResp.Devices), fbOnlyResp.ObservedPhysicalDeviceCount, fbOnlyResp.Devices)
 		}
 		foundParent := false
 		for _, d := range fbOnlyResp.Devices {
@@ -3556,115 +2947,37 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 			t.Fatalf("expected parent 81%% compute and 4GB FB used to survive when MIG slice only reports FB free: %+v", fbOnlyResp.Devices)
 		}
 
-		// FE_GPU_I (no GPU_CI_ID) and FE_GPU_CI (GPU_CI_ID="0") stay distinct so
-		// GI-scoped metrics never merge onto a Pod-attributed CI row.
-		qDistinctGICI := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedBytes), nil
-				}
-				if strings.Contains(query, dcgmMetricGREngineUtilRatio) {
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 0.60}},
-					}}}, nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
-						"GPU_I_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 3_000_000_000}},
-				}}}, nil
-			},
-		}
-		giCiResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qDistinctGICI, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-fb-only"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry distinct GI/CI: %v", err)
-		}
+		// FE_GPU_I (no GPU_CI_ID) and FE_GPU_CI (GPU_CI_ID="0") stay distinct so GI-scoped metrics never merge onto a Pod-attributed CI row.
+		giCiResp := collectNodeGPU(t, cache, "gpu-mig-fb-only", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(t1, 0.60, "hostname", "gpu-mig-fb-only", "gpu", "0", "UUID", "GPU-fbo-0", "GPU_I_ID", "0", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb")},
+			dcgmMetricFBUsedBytes:       {dcgmPoint(t1, 3_000_000_000, "hostname", "gpu-mig-fb-only", "gpu", "0", "UUID", "GPU-fbo-0", "GPU_I_ID", "0", "GPU_I_PROFILE", "1g.10gb")},
+		}), now)
 		if len(giCiResp.Devices) != 2 || giCiResp.ObservedPhysicalDeviceCount == nil || *giCiResp.ObservedPhysicalDeviceCount != 1 {
 			t.Fatalf("expected GI and CI rows to stay distinct (deduplicated to 1 physical card), got %+v", giCiResp.Devices)
 		}
 	})
 
 	t.Run("pod_only_hami_does_not_override_mps_or_bleed_across_gpus_on_multi_gpu_node", func(t *testing.T) {
-		mpsNode := gpuNode("gpu-mps-stale-hami", "2", map[string]string{
-			"nvidia.com/gpu.count":            "1",
-			"nvidia.com/gpu.replicas":         "2",
-			"nvidia.com/gpu.sharing-strategy": "mps",
-		}, nil, nil)
-		staleHamiPod := gpuPod("ml", "stale-hami", "uid-sh", "gpu-mps-stale-hami", nil, map[string]string{
-			"hami.io/vgpu-ids-new": "GPU-mps-0",
-		})
-		multiNode := gpuNode("gpu-multi-hami", "2", map[string]string{
-			"nvidia.com/gpu.count":    "2",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
+		mpsNode := gpuNode("gpu-mps-stale-hami", "2", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "2", "nvidia.com/gpu.sharing-strategy": "mps"}, nil, nil)
+		staleHamiPod := gpuPod("ml", "stale-hami", "uid-sh", "gpu-mps-stale-hami", nil, map[string]string{"hami.io/vgpu-ids-new": "GPU-mps-0"})
+		multiNode := gpuNode("gpu-multi-hami", "2", map[string]string{"nvidia.com/gpu.count": "2", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 		exclPod := gpuPod("ml", "excl-pod", "uid-ex", "gpu-multi-hami", nil, nil)
-		hamiPod := gpuPod("ml", "hami-pod", "uid-hm", "gpu-multi-hami", nil, map[string]string{
-			"hami.io/vgpu-ids-new": "GPU-multi-1",
-		})
+		hamiPod := gpuPod("ml", "hami-pod", "uid-hm", "gpu-multi-hami", nil, map[string]string{"hami.io/vgpu-ids-new": "GPU-multi-1"})
 		cache := initGPUCache(t, mpsNode, staleHamiPod, multiNode, exclPod, hamiPod)
-		ts := now.Unix() - 10
 
-		qMPS := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-mps-stale-hami", "gpu": "0", "UUID": "GPU-mps-0",
-						"namespace": "ml", "pod": "stale-hami", "pod_uid": "uid-sh",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.45}},
-				}}}, nil
-			},
-		}
-		mpsResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qMPS, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mps-stale-hami"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry mps: %v", err)
-		}
+		mpsResp := collectNodeGPU(t, cache, "gpu-mps-stale-hami", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.45, "hostname", "gpu-mps-stale-hami", "gpu", "0", "UUID", "GPU-mps-0", "namespace", "ml", "pod", "stale-hami", "pod_uid", "uid-sh")},
+		}), now)
 		if len(mpsResp.Devices) != 1 || mpsResp.Devices[0].Sharing != accelerators.SharingMPS {
 			t.Fatalf("stale hami.io pod annotation must not overwrite explicit MPS node: %+v", mpsResp.Devices)
 		}
 
-		qMulti := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-multi-hami", "gpu": "0", "UUID": "GPU-multi-0",
-							"namespace": "ml", "pod": "excl-pod", "pod_uid": "uid-ex",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.30}},
-					},
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-multi-hami", "gpu": "1", "UUID": "GPU-multi-1",
-							"namespace": "ml", "pod": "hami-pod", "pod_uid": "uid-hm",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.70}},
-					},
-				}}, nil
+		multiResp := collectNodeGPU(t, cache, "gpu-multi-hami", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {
+				dcgmPoint(ts, 0.30, "hostname", "gpu-multi-hami", "gpu", "0", "UUID", "GPU-multi-0", "namespace", "ml", "pod", "excl-pod", "pod_uid", "uid-ex"),
+				dcgmPoint(ts, 0.70, "hostname", "gpu-multi-hami", "gpu", "1", "UUID", "GPU-multi-1", "namespace", "ml", "pod", "hami-pod", "pod_uid", "uid-hm"),
 			},
-		}
-		multiResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qMulti, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-multi-hami"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry multi: %v", err)
-		}
+		}), now)
 		if len(multiResp.Devices) != 2 {
 			t.Fatalf("devices = %d, want 2", len(multiResp.Devices))
 		}
@@ -3677,45 +2990,13 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("filtered_legacy_fb_does_not_report_mixed_schema", func(t *testing.T) {
-		node := gpuNode("gpu-cap-schema", "1", map[string]string{
-			"nvidia.com/gpu.count":    "1",
-			"nvidia.com/gpu.replicas": "1",
-		}, nil, nil)
-		podA := gpuPod("ml", "pod-a", "uid-a", "gpu-cap-schema", nil, nil)
-		podB := gpuPod("ml", "pod-b", "uid-b", "gpu-cap-schema", nil, nil)
-		cache := initGPUCache(t, node, podA, podB)
-		ts := now.Unix() - 10
-
+		node := gpuNode("gpu-cap-schema", "1", map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+		cache := initGPUCache(t, node, gpuPod("ml", "pod-a", "uid-a", "gpu-cap-schema", nil, nil), gpuPod("ml", "pod-b", "uid-b", "gpu-cap-schema", nil, nil))
 		// Pod A has OpenMetrics compute; Pod B has incompatible Legacy FB_USED -> filtered out, schema must remain openmetrics (not mixed).
-		qSchema := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedMiB), nil
-				}
-				if strings.Contains(query, dcgmMetricGREngineUtilRatio) {
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-						Labels: map[string]string{
-							"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0",
-							"namespace": "ml", "pod": "pod-a", "pod_uid": "uid-a",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.60}},
-					}}}, nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
-					Labels: map[string]string{
-						"hostname": "gpu-cap-schema", "gpu": "0", "UUID": "GPU-cap-0",
-						"namespace": "ml", "pod": "pod-b", "pod_uid": "uid-b",
-					},
-					DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 1024}},
-				}}}, nil
-			},
-		}
-		schemaResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qSchema, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-cap-schema"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry schema: %v", err)
-		}
+		schemaResp := collectNodeGPU(t, cache, "gpu-cap-schema", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {dcgmPoint(ts, 0.60, "hostname", "gpu-cap-schema", "gpu", "0", "UUID", "GPU-cap-0", "namespace", "ml", "pod", "pod-a", "pod_uid", "uid-a")},
+			dcgmMetricFBUsedMiB:         {dcgmPoint(ts, 1024, "hostname", "gpu-cap-schema", "gpu", "0", "UUID", "GPU-cap-0", "namespace", "ml", "pod", "pod-b", "pod_uid", "uid-b")},
+		}), now)
 		if schemaResp.Schema != GPUSchemaOpenMetrics || schemaResp.Devices[0].FBUsedBytes != nil {
 			t.Fatalf("filtered-out legacy FB from another pod must not pollute schema to mixed: schema=%q dev=%+v", schemaResp.Schema, schemaResp.Devices[0])
 		}
@@ -3747,49 +3028,17 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("dcgm_multiple_observed_uuids_disable_single_card_node_shortcuts", func(t *testing.T) {
-		ts := now.Unix() - 10
-		// Stale gpu.count=1 on a shared 2-GPU node where DCGM observes 2 distinct UUIDs:
-		// GPU-0 must NOT pull pod-b (on GPU-1) via the single-card node-wide co-residency shortcut.
 		sharedNode := gpuNode("gpu-stale-count-shared", "4", map[string]string{
-			"nvidia.com/gpu.count":            "1",
-			"nvidia.com/gpu.replicas":         "4",
-			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+			"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "4", "nvidia.com/gpu.sharing-strategy": "time-slicing",
 		}, nil, nil)
-		podA := gpuPod("ml", "pod-a", "uid-a", "gpu-stale-count-shared", nil, nil)
-		podB := gpuPod("ml", "pod-b", "uid-b", "gpu-stale-count-shared", nil, nil)
-		cache := initGPUCache(t, sharedNode, podA, podB)
-
-		qShared := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
-				}
-				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-stale-count-shared", "gpu": "0", "UUID": "GPU-stale-0",
-							"namespace": "ml", "pod": "pod-a", "pod_uid": "uid-a",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.40}},
-					},
-					{
-						Labels: map[string]string{
-							"hostname": "gpu-stale-count-shared", "gpu": "1", "UUID": "GPU-stale-1",
-							"namespace": "ml", "pod": "pod-b", "pod_uid": "uid-b",
-						},
-						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.60}},
-					},
-				}}, nil
+		cache := initGPUCache(t, sharedNode, gpuPod("ml", "pod-a", "uid-a", "gpu-stale-count-shared", nil, nil), gpuPod("ml", "pod-b", "uid-b", "gpu-stale-count-shared", nil, nil))
+		q := dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricGREngineUtilRatio: {
+				dcgmPoint(ts, 0.40, "hostname", "gpu-stale-count-shared", "gpu", "0", "UUID", "GPU-stale-0", "namespace", "ml", "pod", "pod-a", "pod_uid", "uid-a"),
+				dcgmPoint(ts, 0.60, "hostname", "gpu-stale-count-shared", "gpu", "1", "UUID", "GPU-stale-1", "namespace", "ml", "pod", "pod-b", "pod_uid", "uid-b"),
 			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: qShared, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-stale-count-shared"}, gpuTelemetryOptions{
-			now: now, canReadNode: true,
 		})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry stale count shared: %v", err)
-		}
+		resp := collectNodeGPU(t, cache, "gpu-stale-count-shared", q, now, func(o *gpuTelemetryOptions) { o.canReadNode = true })
 		if len(resp.Devices) != 2 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
 			t.Fatalf("devices = %d phys = %v, want 2/2", len(resp.Devices), resp.ObservedPhysicalDeviceCount)
 		}
@@ -3802,71 +3051,23 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 	})
 
 	t.Run("mixed_whole_and_mig_node_fb_only_mig_slices_classify_parent_compute_as_mig_device_scoped", func(t *testing.T) {
-		ts := now.Unix() - 10
-		mixedNode := gpuNode("gpu-mixed-fb-only", "2", map[string]string{
-			"nvidia.com/gpu.count":    "2",
-			"nvidia.com/mig.strategy": "mixed",
-		}, nil, corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/gpu"):         resource.MustParse("1"),
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("7"),
-		})
+		mixedNode := gpuNode("gpu-mixed-fb-only", "2", map[string]string{"nvidia.com/gpu.count": "2", "nvidia.com/mig.strategy": "mixed"}, nil, resList("nvidia.com/gpu", "1", "nvidia.com/mig-1g.10gb", "7"))
 		wholePod := gpuPod("ml", "whole-pod", "uid-whole", "gpu-mixed-fb-only", nil, nil)
-		migPod := gpuPod("ml", "mig-pod", "uid-mig", "gpu-mixed-fb-only", corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
-		}, nil)
+		migPod := gpuPod("ml", "mig-pod", "uid-mig", "gpu-mixed-fb-only", resList("nvidia.com/mig-1g.10gb", "1"), nil)
 		cache := initGPUCache(t, mixedNode, wholePod, migPod)
 
-		q := &fakeGPUQuerier{
-			onInstant: func(query string) (*prom.QueryResult, error) {
-				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes), nil
-				}
-				switch {
-				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							Labels: map[string]string{
-								"hostname": "gpu-mixed-fb-only", "gpu": "0", "UUID": "GPU-whole-0",
-								"namespace": "ml", "pod": "whole-pod", "pod_uid": "uid-whole",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.70}},
-						},
-						{
-							// Parent GPU-1 compute row (no GPU_I_ID) carrying a pod label:
-							// must still fail closed to MIG + device-scoped because Pass 1
-							// observed a MIG slice on GPU-1.
-							Labels: map[string]string{
-								"hostname": "gpu-mixed-fb-only", "gpu": "1", "UUID": "GPU-mig-1",
-								"namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mig",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.55}},
-						},
-					}}, nil
-				case strings.Contains(query, dcgmMetricFBUsedBytes):
-					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
-						{
-							Labels: map[string]string{
-								"hostname": "gpu-mixed-fb-only", "gpu": "1", "UUID": "GPU-mig-1",
-								"GPU_I_ID": "1", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
-								"namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mig",
-							},
-							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 2_000_000_000}},
-						},
-					}}, nil
-				default:
-					return &prom.QueryResult{ResultType: "vector"}, nil
-				}
+		resp := collectNodeGPU(t, cache, "gpu-mixed-fb-only", dcgmQuerier(map[string][]prom.Series{
+			dcgmMetricDevGPUUtilRatio: {
+				dcgmPoint(ts, 0.70, "hostname", "gpu-mixed-fb-only", "gpu", "0", "UUID", "GPU-whole-0", "namespace", "ml", "pod", "whole-pod", "pod_uid", "uid-whole"),
+				// Parent GPU-1 compute row (no GPU_I_ID) carrying a pod label: must fail closed to MIG + device-scoped because a MIG slice was observed on GPU-1.
+				dcgmPoint(ts, 0.55, "hostname", "gpu-mixed-fb-only", "gpu", "1", "UUID", "GPU-mig-1", "namespace", "ml", "pod", "mig-pod", "pod_uid", "uid-mig"),
 			},
-		}
-		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
-			q: q, resolve: singleClusterScopeResolver(), cache: cache,
-		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mixed-fb-only"}, gpuTelemetryOptions{now: now})
-		if err != nil {
-			t.Fatalf("collectGPUTelemetry mixed fb-only: %v", err)
-		}
+			dcgmMetricFBUsedBytes: {
+				dcgmPoint(ts, 2_000_000_000, "hostname", "gpu-mixed-fb-only", "gpu", "1", "UUID", "GPU-mig-1", "GPU_I_ID", "1", "GPU_CI_ID", "0", "GPU_I_PROFILE", "1g.10gb", "namespace", "ml", "pod", "mig-pod", "pod_uid", "uid-mig"),
+			},
+		}), now)
 		if len(resp.Devices) != 3 || resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
-			t.Fatalf("expected whole GPU-0 + parent GPU-1 + MIG slice GPU-1 (2 physical cards), got len=%d phys=%v devices=%+v",
-				len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
+			t.Fatalf("expected whole GPU-0 + parent GPU-1 + MIG slice GPU-1 (2 physical cards), got len=%d phys=%v devices=%+v", len(resp.Devices), resp.ObservedPhysicalDeviceCount, resp.Devices)
 		}
 		var wholeRow, migParentRow, migSliceRow *GPUDeviceTelemetry
 		for i := range resp.Devices {

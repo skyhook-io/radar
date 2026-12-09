@@ -316,6 +316,14 @@ const workloadReady = (kind: string): CellWidth => (r, measure) =>
   measure(`${Math.min(r.status?.readyReplicas || 0, r.spec?.replicas ?? 1)}/${r.spec?.replicas ?? 1}`, 'medium')
   + (getWorkloadProblems(r, kind).length > 0 ? READY_PROBLEM_ICON_PX : 0)
 const podStatusBadge = badge(p => getPodStatus(p).text)
+const gpuCellWidth = (getCount: (r: any) => number, getShared: (r: any) => string | undefined): CellWidth =>
+  (r, measure) => {
+    const count = getCount(r)
+    const shared = getShared(r)
+    if (count && shared) return measure(`${count} + ${shared}`, 'body')
+    if (count) return measure(String(count), 'monoSm')
+    return shared ? measure(shared, 'body') : measure('-', 'body')
+  }
 const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
   '*:age': age,
   'pods:status': (r, measure, limit) => podStatusBadge(r, measure, limit) + (getPodProblems(r).length > 1 ? PROBLEM_ICON_PX : 0),
@@ -323,20 +331,8 @@ const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
     const restarts = getPodRestarts(r)
     return measure(String(restarts), restarts > 5 ? 'medium' : 'body')
   },
-  'pods:gpu': (r, measure) => {
-    const count = getPodGpuCount(r)
-    const shared = getPodSharedGpuLabel(r)
-    if (count && shared) return measure(`${count} + ${shared}`, 'body')
-    if (count) return measure(String(count), 'monoSm')
-    return shared ? measure(shared, 'body') : measure('-', 'body')
-  },
-  'nodes:gpu': (r, measure) => {
-    const count = getNodeGpuCount(r)
-    const shared = getNodeSharedGpuLabel(r)
-    if (count && shared) return measure(`${count} + ${shared}`, 'body')
-    if (count) return measure(String(count), 'monoSm')
-    return shared ? measure(shared, 'body') : measure('-', 'body')
-  },
+  'pods:gpu': gpuCellWidth(getPodGpuCount, getPodSharedGpuLabel),
+  'nodes:gpu': gpuCellWidth(getNodeGpuCount, getNodeSharedGpuLabel),
   'events:type': badge(r => r.type || 'Normal'),
   'events:count': (r, measure) => {
     const count = r.count || 1
