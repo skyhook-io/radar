@@ -7,6 +7,7 @@ import {
   SVELTOS_PAUSE_ANNOTATION,
   Tooltip,
   canConfirmGitOpsWrite,
+  formatSveltosCompactTargets,
   gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
@@ -53,7 +54,7 @@ export type SveltosProfilePauseData = Pick<
   | 'annotations'
   | 'ownerReferences'
   | 'relationships'
->
+> & Partial<Pick<SveltosProfileDetail, 'specSummary' | 'envelopeTruncated'>>
 
 export interface ReviewedSveltosProfile {
   profile: SveltosProfilePauseData
@@ -287,19 +288,31 @@ function SveltosProfilePauseDialogInner({
     : undefined
 
   const notes: string[] = []
+  const recordedTargets = targetsNotEvaluated ? undefined : `Last recorded targets · ${pluralize(targetCount, 'cluster')}`
   let effect: string
   if (pause) {
     effect = 'Pausing stops profile reconciliation. Profile edits and changes to which clusters match wait until you resume.'
     notes.push('Existing ClusterSummaries keep reconciling the last profile spec they received. Changes to ConfigMaps or Secrets that spec already references can still deploy. Retries and enabled drift correction continue.')
-    if (!targetsNotEvaluated) notes.push(`Last recorded targets · ${pluralize(targetCount, 'cluster')}`)
+    if (recordedTargets) notes.push(recordedTargets)
   } else {
+    if (profile.specSummary) {
+      notes.push(`Target rule · ${formatSveltosCompactTargets(profile) ?? 'No selector or references configured'}`)
+    }
+    if (recordedTargets) notes.push(recordedTargets)
     if (deletionTimestamp) {
       effect = 'Resuming lets Sveltos finish deleting this profile and clean up.'
     } else {
       effect = 'Sveltos resumes matching clusters and reconciling in the profile’s sync mode.'
       if (syncMode === 'DryRun') notes.push('DryRun only reports a plan, including any cleanup.')
       else if (syncMode === 'OneTime') notes.push('OneTime skips updates to existing matching targets and can clean up former targets.')
-      else notes.push('Sveltos can clean up former targets.')
+      else if (syncMode === 'Continuous' || syncMode === 'ContinuousWithDriftDetection') {
+        const cleanup = !profile.specSummary
+          ? 'Sveltos follows the profile’s cleanup policy for clusters that no longer match.'
+          : profile.specSummary.stopMatchingBehavior === 'LeavePolicies'
+            ? 'Clusters that no longer match keep what this profile deployed.'
+            : 'Sveltos removes what this profile deployed from clusters that no longer match.'
+        notes.push(`Matching clusters that lack this profile get it. ${cleanup}`)
+      } else notes.push('Sveltos can clean up former targets.')
     }
     if (hasClusterPausedTarget) {
       notes.push('Clusters whose summaries report a pause stay paused.')

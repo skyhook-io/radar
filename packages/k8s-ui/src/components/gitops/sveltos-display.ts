@@ -5,6 +5,7 @@ import type { GitOpsWorkloadHealth } from './workload-health'
 import type { BadgeSeverity } from '../ui/Badge'
 import type { StatusTone } from '../ui/status-tone'
 import { pluralize } from '../../utils/pluralize'
+import { formatKubernetesLabelSelector } from '../resources/resource-utils-calico'
 
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
@@ -1113,6 +1114,34 @@ export function formatSveltosChartLabel(chart: SveltosHelmChartSummary): string 
     return repoPrefix ? `${repoPrefix} (${version})` : version
   }
   return [repoPrefix, version].filter(Boolean).join(' ')
+}
+
+export function formatSveltosCompactTargets(
+  { specSummary: spec, envelopeTruncated }: Partial<Pick<SveltosProfileDetail, 'specSummary' | 'envelopeTruncated'>>,
+): string | undefined {
+  if (!spec) return undefined
+  const selector = spec.clusterSelector
+  const labels = Object.entries(selector?.matchLabels ?? {})
+  const expressions = selector?.matchExpressions ?? []
+  const total = (selector?.matchLabelsTotal ?? labels.length) + (selector?.matchExpressionsTotal ?? expressions.length)
+  const shownLabels = labels.slice(0, 2)
+  const shownExpressions = expressions.slice(0, 2 - shownLabels.length)
+  const shown = shownLabels.length + shownExpressions.length
+  const extra = total > shown ? ` +${total - shown}` : ''
+  const selectorLabel = shown
+    ? formatKubernetesLabelSelector({ matchLabels: Object.fromEntries(shownLabels), matchExpressions: shownExpressions }) + extra
+    : total > 0 ? pluralize(total, 'selector rule') : undefined
+  const refsTotal = spec.clusterRefsTotal ?? spec.clusterRefs?.length ?? 0
+  const firstSet = spec.setRefs?.[0]
+  const setsTotal = spec.setRefsTotal ?? spec.setRefs?.length ?? 0
+  const setLabel = firstSet
+    ? `Set: ${firstSet}${setsTotal > 1 ? ` +${setsTotal - 1}` : ''}`
+    : setsTotal > 0 ? pluralize(setsTotal, 'set') : undefined
+  const summary = [selectorLabel, refsTotal > 0 ? pluralize(refsTotal, 'cluster ref') : undefined, setLabel]
+    .filter(Boolean).join(' · ')
+  return summary || (envelopeTruncated?.some(section => section.startsWith('specSummary.clusterSelector.'))
+    ? 'List shortened'
+    : undefined)
 }
 
 export function sveltosSyncModeLabel(syncMode: string | undefined): string | undefined {

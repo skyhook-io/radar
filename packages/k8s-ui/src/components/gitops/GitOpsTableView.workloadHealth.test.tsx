@@ -11,10 +11,11 @@ import {
   type GitOpsRow,
 } from './GitOpsTableView'
 import { sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
+import { workloadHealthSortRank } from './workload-health'
 
 const NOW = Date.parse('2026-12-08T18:00:00Z')
 
-function makeProfile(name: string): GitOpsRow {
+function makeProfile(name: string, delivery?: Partial<SveltosProfileOverview['delivery']>): GitOpsRow {
   const overview: SveltosProfileOverview = {
     kind: 'ClusterProfile',
     namespace: '',
@@ -36,6 +37,7 @@ function makeProfile(name: string): GitOpsRow {
       certainty: 'exact',
       coverageStatus: 'complete',
       counts: { total: 2, delivered: 2, healthEligible: 2 },
+      ...delivery,
     },
   }
   return sveltosOverviewToGitOpsRow(overview)
@@ -66,7 +68,15 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       },
     }
     const partialCoverageRow: GitOpsRow = {
-      ...makeProfile('partial-app'),
+      ...makeProfile('partial-app', {
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        breakdown: '1/2 delivered · 1 failed',
+        counts: { total: 2, delivered: 1, failed: 1, healthEligible: 1 },
+      }),
       workloadHealth: {
         level: 'healthy',
         label: 'Healthy',
@@ -112,6 +122,10 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
         label: 'No gradable workloads',
       },
     }
+    const ungradedRow: GitOpsRow = {
+      ...makeProfile('ungraded-app'),
+      workloadHealth: { level: 'unknown', label: 'Unknown', reason: 'not_graded' },
+    }
 
     const host = document.createElement('div')
     document.body.append(host)
@@ -129,7 +143,7 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       return (
         <FilterLocationProvider value={{ searchParams: params, update }}>
           <GitOpsTableView
-            rows={[progressingRow, certManagerRow, partialCoverageRow, predatesOnlyRow, unverifiedRow, offlineRow, neutralRow]}
+            rows={[progressingRow, certManagerRow, partialCoverageRow, predatesOnlyRow, unverifiedRow, offlineRow, neutralRow, ungradedRow]}
             counts={{}}
             onRowClick={() => {}}
           />
@@ -169,6 +183,8 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       expect(partialTr.textContent).toContain('Incomplete workload coverage')
       expect(partialTr.textContent).toContain('May predate latest apply')
       expect(partialTr.querySelector('[title*="Last observed 3m ago · may predate latest apply"]')).not.toBeNull()
+      expect(partialTr.textContent).toContain('1/2 delivered · 1 failed')
+      expect(partialTr.querySelector('[title*="only targets with evidence of deployment"]')?.textContent).toBe('Healthy')
 
       // When observedLine itself is the supporting line, predatesApply is shown once without duplication.
       const staleObservedTr = rowByName('stale-observed-app')
@@ -188,6 +204,11 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       const neutralTr = rowByName('neutral-app')
       expect(neutralTr.textContent).toContain('No gradable workloads')
       expect(neutralTr.querySelector('td:nth-child(3) .badge-sm')).toBeNull()
+
+      const ungradedTr = rowByName('ungraded-app')
+      expect(ungradedTr.querySelector('[title="Only ungraded resource kinds"]')?.textContent).toBe('—')
+      expect(ungradedTr.textContent).not.toMatch(/Unknown|Only ungraded resource kinds/)
+      expect(workloadHealthSortRank('unknown', 'not_graded')).toBe(workloadHealthSortRank('neutral'))
     } finally {
       await act(async () => {
         root.unmount()

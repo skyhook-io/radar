@@ -51,7 +51,12 @@ export interface GitOpsWorkloadHealth {
 
 export type GitOpsHealthFacetBucket = 'Healthy' | 'Progressing' | 'Degraded' | 'Unknown'
 
-export function gitOpsWorkloadHealthBucket(level: GitOpsWorkloadHealthLevel): GitOpsHealthFacetBucket | undefined {
+function isUngradedWorkloadHealth(level: GitOpsWorkloadHealthLevel, reason?: GitOpsWorkloadHealthReason): boolean {
+  return level === 'unknown' && reason === 'not_graded'
+}
+
+export function gitOpsWorkloadHealthBucket(level: GitOpsWorkloadHealthLevel, reason?: GitOpsWorkloadHealthReason): GitOpsHealthFacetBucket | undefined {
+  if (isUngradedWorkloadHealth(level, reason)) return undefined
   if (level === 'progressing') return 'Progressing'
   switch (mapHealthToTone(level)) {
     case 'neutral':
@@ -67,8 +72,8 @@ export function gitOpsWorkloadHealthBucket(level: GitOpsWorkloadHealthLevel): Gi
   }
 }
 
-export function workloadHealthSortRank(level: GitOpsWorkloadHealthLevel): number {
-  if (level === 'progressing') return 4
+export function workloadHealthSortRank(level: GitOpsWorkloadHealthLevel, reason?: GitOpsWorkloadHealthReason): number {
+  if (level === 'progressing' || isUngradedWorkloadHealth(level, reason)) return 4
   switch (mapHealthToTone(level)) {
     case 'unhealthy':
       return 0
@@ -137,17 +142,20 @@ function workloadHealthBadgeVisual(level: GitOpsWorkloadHealthLevel): {
 
 export function WorkloadHealthCell({
   health,
+  scopeNote,
   interactive = true,
   onLinkClick,
   detailClassName = 'text-[11px]',
   plainDetailToneClass = 'text-theme-text-tertiary',
 }: {
   health: GitOpsWorkloadHealth
+  scopeNote?: string
   interactive?: boolean
   onLinkClick?: (event: ReactMouseEvent<HTMLAnchorElement>) => void
   detailClassName?: string
   plainDetailToneClass?: string
 }) {
+  const ungraded = isUngradedWorkloadHealth(health.level, health.reason)
   const visual = workloadHealthBadgeVisual(health.level)
   const handleLinkClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     event.stopPropagation()
@@ -186,7 +194,7 @@ export function WorkloadHealthCell({
   const showPredatesQualifier = predatesApply && !(supportingLine && supportingLine === observedLine)
 
   const tooltipParts = [
-    health.label,
+    ungraded ? undefined : health.label,
     countsLine,
     health.notGradedKinds?.length ? `Not graded: ${health.notGradedKinds.join(', ')}` : undefined,
     unverifiedLine,
@@ -195,7 +203,13 @@ export function WorkloadHealthCell({
     observedLine ?? (predatesApply ? 'May predate latest apply' : undefined),
   ].filter((part): part is string => Boolean(part))
 
-  const resolvedTitle = health.title ?? (tooltipParts.length > 1 ? tooltipParts.join(' — ') : undefined)
+  const defaultTitle = ungraded || tooltipParts.length > 1 ? tooltipParts.join(' — ') : undefined
+  const title = health.title ?? defaultTitle
+  const resolvedTitle = [title, scopeNote].filter(Boolean).join(' — ') || undefined
+
+  if (ungraded) {
+    return <span className="text-xs text-theme-text-tertiary" title={defaultTitle}>—</span>
+  }
 
   // Neutral means there is nothing gradable (nothing applied, no workloads), so
   // it renders as quiet text rather than a pill competing with real verdicts.

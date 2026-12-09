@@ -121,6 +121,7 @@ export {
   sveltosProfileApiPath,
   formatSveltosChartVersion,
   formatSveltosChartLabel,
+  formatSveltosCompactTargets,
   sveltosRolloutWaitingSentence,
   sveltosSyncModeLabel,
   sveltosStopMatchingBehaviorLabel,

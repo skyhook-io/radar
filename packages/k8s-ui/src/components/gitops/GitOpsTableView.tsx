@@ -49,6 +49,7 @@ import {
   workloadHealthSortRank,
   type GitOpsWorkloadHealth,
 } from './workload-health'
+import type { SveltosProfileOverview } from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
@@ -1529,12 +1530,12 @@ function rowHasHealth(row: GitOpsRow): boolean {
 // A neutral workload-health value (nothing to assess) renders in the cell but
 // is not a verdict, so it stays out of health counts, filters and the bar.
 function rowHasHealthVerdict(row: GitOpsRow): boolean {
-  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level) !== undefined
+  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level, row.workloadHealth.reason) !== undefined
   return Boolean(row.health)
 }
 
 function rowHealthBucket(row: GitOpsRow): string {
-  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level) ?? ''
+  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level, row.workloadHealth.reason) ?? ''
   return row.health
 }
 
@@ -1790,18 +1791,26 @@ function HealthCell({
   onWorkloadHealthClick?: (row: GitOpsRow, event: ReactMouseEvent<HTMLAnchorElement>) => void
   interactive?: boolean
 }) {
-  if (row.workloadHealth) {
-    return (
-      <WorkloadHealthCell
-        health={row.workloadHealth}
-        interactive={interactive}
-        onLinkClick={onWorkloadHealthClick ? (event) => onWorkloadHealthClick(row, event) : undefined}
-        detailClassName="text-[11px]"
-        plainDetailToneClass="text-theme-text-tertiary"
-      />
-    )
-  }
-  return <HealthStatusBadge health={row.health as any} />
+  const health = row.workloadHealth
+  if (!health) return <HealthStatusBadge health={row.health as any} />
+
+  const delivery = row.tool === 'sveltos' ? (row.raw as SveltosProfileOverview | undefined)?.delivery : undefined
+  const incompleteDelivery = delivery
+    ? delivery.certainty !== 'exact' || (delivery.counts.delivered ?? 0) < delivery.counts.total
+    : row.delivery?.bucket !== 'delivered'
+  const scopeNote = row.tool === 'sveltos' && incompleteDelivery && health.level !== 'unknown' && health.level !== 'neutral'
+    ? 'Workload health covers only targets with evidence of deployment'
+    : undefined
+  return (
+    <WorkloadHealthCell
+      health={health}
+      scopeNote={scopeNote}
+      interactive={interactive}
+      onLinkClick={onWorkloadHealthClick ? (event) => onWorkloadHealthClick(row, event) : undefined}
+      detailClassName="text-[11px]"
+      plainDetailToneClass="text-theme-text-tertiary"
+    />
+  )
 }
 
 function MultiTargetDeliveryCell({ delivery }: { delivery: MultiTargetDelivery }) {
@@ -2310,7 +2319,7 @@ const HEALTH_RANK: Record<string, number> = {
   Degraded: 0, Missing: 0, Unknown: 3, Progressing: 4, Healthy: 5, Suspended: 5,
 }
 function healthRank(row: GitOpsRow): number {
-  if (row.workloadHealth) return workloadHealthSortRank(row.workloadHealth.level)
+  if (row.workloadHealth) return workloadHealthSortRank(row.workloadHealth.level, row.workloadHealth.reason)
   return HEALTH_RANK[row.health] ?? 3
 }
 

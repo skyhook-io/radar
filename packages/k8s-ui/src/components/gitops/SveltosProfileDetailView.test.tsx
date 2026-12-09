@@ -126,6 +126,44 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
 }
 
 describe('SveltosProfileDetailView', () => {
+  it.each([
+    {
+      spec: { clusterSelector: { matchLabels: { env: 'demo' } }, clusterRefs: [spokeA], setRefs: ['edge'] },
+      truncated: undefined,
+      targets: 'env=demo · 1 cluster ref · Set: edge',
+    },
+    {
+      spec: {},
+      truncated: ['specSummary.clusterSelector.matchLabels'],
+      targets: 'List shortened',
+    },
+  ])('shows $targets before the chart and version in the header', ({ spec, truncated, targets }) => {
+    const detail = makeProfileDetail({
+      source: { label: 'https://charts.example', chartName: 'podinfo', chartVersion: '6.7.0' },
+      specSummary: spec,
+      envelopeTruncated: truncated,
+    })
+    const page = document.createElement('div')
+    page.innerHTML = renderToStaticMarkup(
+      <SveltosProfileDetailView
+        kind="clusterprofiles"
+        namespace=""
+        name="podinfo"
+        detail={detail}
+        targets={detail.targets.items}
+        limit={50}
+        query=""
+        onQueryChange={() => {}}
+        onStateFilterChange={() => {}}
+        onSelectTarget={() => {}}
+        host={makeHost()}
+      />,
+    )
+    const header = page.querySelector('header')?.textContent
+    expect(header).toContain(`Targets:${targets}Deploys:podinfo 6.7.0`)
+    expect(header).not.toContain('https://charts.example')
+  })
+
   it('shows a single header badge when delivery and reconciliation both say Paused', () => {
     const base = makeProfileDetail()
     const detail = makeProfileDetail({

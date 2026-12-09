@@ -920,7 +920,7 @@ function ClusterProfileDeliveryDiagnostics({
             </p>
             {profile.lastApplied && (
               <p className="mt-1.5 text-[11px] text-theme-text-tertiary">
-                Last reconciled <TimeValue timestamp={profile.lastApplied} />
+                Last applied <TimeValue timestamp={profile.lastApplied} />
               </p>
             )}
           </AlertBanner>
@@ -940,7 +940,7 @@ function ClusterProfileDeliveryDiagnostics({
       )}
       {!profile.reason && profile.lastApplied && (
         <p className="text-theme-text-tertiary">
-          Last reconciled <TimeValue timestamp={profile.lastApplied} />
+          Last applied <TimeValue timestamp={profile.lastApplied} />
         </p>
       )}
       {evidence.loading && (

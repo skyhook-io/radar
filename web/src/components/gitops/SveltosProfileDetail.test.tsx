@@ -705,6 +705,7 @@ it.each([
   { scenario: 'zero matching clusters', targetCount: 0, countLabel: 'Last recorded targets · 0 clusters' },
   { scenario: 'targets not evaluated', targetCount: 0, targetsNotEvaluated: true },
   { scenario: 'the pause suspension', targetCount: 1, suspension: 'ClusterProfile is paused' },
+  { scenario: 'a suspended profile with unevaluated targets', targetCount: 0, suspension: 'ClusterProfile is paused', targetsNotEvaluated: true },
   { scenario: 'OneTime with a paused cluster', targetCount: 1, suspension: 'ClusterProfile is paused', syncMode: 'OneTime', hasClusterPausedTarget: true },
   { scenario: 'DryRun with a feature at its retry limit', targetCount: 1, suspension: 'ClusterProfile is paused', syncMode: 'DryRun', hasNonRetriableFailure: true },
   { scenario: 'a paused profile being deleted', targetCount: 1, suspension: 'ClusterProfile is paused', terminating: true },
@@ -752,7 +753,7 @@ it.each([
     stateCounts: { total: targetCount, delivered: targetCount },
     hasClusterPausedTarget,
     hasNonRetriableFailure,
-    specSummary: suspension ? { suspensionReason: suspension } : {},
+    specSummary: { suspensionReason: suspension, clusterSelector: { matchLabels: { env: 'demo' } } },
     relationships: {},
   })
 
@@ -861,12 +862,17 @@ it.each([
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog).toBeTruthy()
     if (isPausedAnn) {
+      expect(dialog.textContent).toContain('Target rule · env=demo')
+      if (targetsNotEvaluated) expect(dialog.textContent).not.toContain('Last recorded targets')
+      else expect(dialog.textContent).toContain(`Last recorded targets · ${targetCount} ${targetCount === 1 ? 'cluster' : 'clusters'}`)
       expect(dialog.textContent).toContain(terminating
         ? 'Resuming lets Sveltos finish deleting this profile and clean up.'
         : 'Sveltos resumes matching clusters and reconciling in the profile’s sync mode.')
       if (syncMode === 'DryRun') expect(dialog.textContent).toContain('DryRun only reports a plan, including any cleanup.')
       else if (syncMode === 'OneTime') expect(dialog.textContent).toContain('OneTime skips updates to existing matching targets and can clean up former targets.')
-      else if (!terminating) expect(dialog.textContent).toContain('Sveltos can clean up former targets.')
+      else if (!terminating) {
+        expect(dialog.textContent).toContain('Matching clusters that lack this profile get it. Sveltos removes what this profile deployed from clusters that no longer match.')
+      }
       const pausedNote = 'Clusters whose summaries report a pause stay paused.'
       const failedNote = 'Features with a non-retryable failure stay failed until their configuration changes.'
       expect(dialog.textContent?.includes(pausedNote)).toBe(Boolean(hasClusterPausedTarget))
@@ -2194,7 +2200,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
   emptyClient.clear()
 })
 
-it('truncates long multi-line Rollout halted causes, omits tab-bar summary and tile Last reconciled, and formats templated chart versions', async () => {
+it('truncates long multi-line Rollout halted causes, omits tab-bar summary and tile Last applied, and formats templated chart versions', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const spokeB = { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
   const longFirstLine = `health check 'canary-ready' failed for Deployment apps/canary: ${'pod readiness probe timed out on endpoint /healthz; '.repeat(4)}`
@@ -2284,9 +2290,8 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
     const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
     expect(tabBarRow.textContent).not.toContain('0/2 delivered')
 
-    // Item 3: Header shows Last reconciled, Delivery tile does not repeat it
-    expect(host.querySelector('header')?.textContent).toContain('Last reconciled')
-    const lastAppliedMatches = host.textContent!.match(/Last reconciled/g) ?? []
+    expect(host.querySelector('header')?.textContent).toContain('Last applied')
+    const lastAppliedMatches = host.textContent!.match(/Last applied/g) ?? []
     expect(lastAppliedMatches).toHaveLength(1)
 
     // Item 10: Header Deploys fact, Deploys tile, and Config tab show "version set per cluster" instead of raw template
@@ -2576,7 +2581,7 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
     </MemoryRouter>,
   )
   expect(markup).toContain('Last evaluated')
-  expect(markup).not.toContain('Last reconciled')
+  expect(markup).not.toContain('Last applied')
   expect(markup).toContain('Per-cluster plans')
   // Clean dry-run profile header shows "Dry run" once (no duplicate beside the state badge).
   const cleanHeader = new DOMParser().parseFromString(markup, 'text/html').querySelector('h1')?.parentElement?.textContent ?? ''

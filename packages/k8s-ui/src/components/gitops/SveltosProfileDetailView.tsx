@@ -27,6 +27,8 @@ import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
+  formatSveltosChartLabel,
+  formatSveltosCompactTargets,
   isSveltosClusterTarget,
   sveltosClusterKey,
   sveltosPauseLabel,
@@ -519,21 +521,22 @@ export function SveltosProfileDetailView({
     </>
   ) : undefined
 
+  const headerTargets = detail && formatSveltosCompactTargets(detail)
   const headerSourceSummary = detail
-    ? (detail.sourceSummary?.label ||
-        detail.source?.label ||
-        [detail.source?.chartName, detail.source?.chartVersion].filter(Boolean).join(' ') ||
+    ? (formatSveltosChartLabel(detail.specSummary.helmCharts?.[0] ?? detail.source) ||
+        detail.sourceSummary?.label ||
         (detail.sourceSummary && detail.sourceSummary.count > 0
           ? `${pluralize(detail.sourceSummary.count, 'source')}${detail.sourceSummary.kinds?.length ? ` (${detail.sourceSummary.kinds.join(', ')})` : ''}`
-          : undefined))
+          : detail.source.label))
     : undefined
   const headerModeNote = detail?.modeNote?.text
   const hasHeaderFacts = Boolean(
-    detail && (headerSourceSummary || headerModeNote || (detail.dependsOn && detail.dependsOn.length > 0)),
+    detail && (headerTargets || headerSourceSummary || headerModeNote || (detail.dependsOn && detail.dependsOn.length > 0)),
   )
 
   const headerFacts = hasHeaderFacts && detail ? (
     <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
+      {headerTargets && <GitOpsDetailFact label="Targets" value={headerTargets} />}
       {headerSourceSummary && <GitOpsDetailFact label="Deploys" value={headerSourceSummary} />}
       {headerModeNote && <GitOpsDetailFact label="Mode" value={headerModeNote} />}
       {detail.dependsOn && detail.dependsOn.length > 0 && (
@@ -870,7 +873,7 @@ export function SveltosProfileDetailView({
         toolLabel="Sveltos"
         kindLabel={expectedKind}
         afterChip={afterChip}
-        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last reconciled'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
+        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}
         footer={headerFooter}

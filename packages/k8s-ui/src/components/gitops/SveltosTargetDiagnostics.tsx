@@ -176,7 +176,7 @@ export function SveltosTargetDiagnostics({
               )}
               {feature.lastAppliedTime && (
                 <span>
-                  Last reconciled <TimeValue timestamp={feature.lastAppliedTime} />
+                  Last applied <TimeValue timestamp={feature.lastAppliedTime} />
                 </span>
               )}
             </div>
@@ -297,7 +297,7 @@ export function SveltosTargetDiagnostics({
                 )}
                 {feature.lastAppliedTime && (
                   <span className="text-theme-text-tertiary">
-                    Last reconciled <TimeValue timestamp={feature.lastAppliedTime} />
+                    Last applied <TimeValue timestamp={feature.lastAppliedTime} />
                   </span>
                 )}
               </div>

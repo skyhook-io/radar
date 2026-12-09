@@ -258,7 +258,7 @@ function deliveryUrgencyRank(row: SveltosRegistrationOverview): number {
 
 function workloadHealthRank(row: SveltosRegistrationOverview): number {
   if (!row.workloadHealth) return 6
-  return workloadHealthSortRank(row.workloadHealth.level)
+  return workloadHealthSortRank(row.workloadHealth.level, row.workloadHealth.reason)
 }
 
 function compareClusterRows(
