@@ -2079,8 +2079,13 @@ func (s *Server) canReadExactDecision(r *http.Request, group, resource, namespac
 }
 
 func (s *Server) canReadDecisionMode(r *http.Request, group, resource, namespace, verb string, remap bool) (bool, bool) {
+	return s.canReadDecisionModeBudgeted(r, group, resource, namespace, verb, remap, true)
+}
+
+func (s *Server) canReadDecisionModeBudgeted(r *http.Request, group, resource, namespace, verb string, remap, consumeBudget bool) (bool, bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
+		markRequestAuthNonReusable(r.Context())
 		return true, true
 	}
 	if k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
@@ -2089,7 +2094,7 @@ func (s *Server) canReadDecisionMode(r *http.Request, group, resource, namespace
 		// this; if it hasn't run yet, canReadUser falls through to a fresh SAR.
 		_ = s.getUserNamespaces(r, []string{})
 	}
-	return s.canReadUserDecisionMode(r.Context(), user, group, resource, namespace, verb, remap)
+	return s.canReadUserDecisionModeBudgeted(r.Context(), user, group, resource, namespace, verb, remap, consumeBudget)
 }
 
 // canReadUser is the request-free core of canRead: it authorizes a single
@@ -2113,7 +2118,12 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 }
 
 func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, group, resource, namespace, verb string, remap bool) (bool, bool) {
+	return s.canReadUserDecisionModeBudgeted(ctx, user, group, resource, namespace, verb, remap, true)
+}
+
+func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth.User, group, resource, namespace, verb string, remap, consumeBudget bool) (bool, bool) {
 	if user == nil || s.permCache == nil {
+		markRequestAuthNonReusable(ctx)
 		return true, true
 	}
 	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
@@ -2127,13 +2137,38 @@ func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, g
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
-	return s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
+	state := requestAuthStateFrom(ctx)
+	if state != nil {
+		if allowed, hit, exp := s.accessReviews.CachedWithExpiry(perms, genStr, question); hit {
+			if state.tracker != nil {
+				state.tracker.record(exp)
+			}
+			return allowed, true
+		}
+		if consumeBudget && state.budget != nil {
+			if ctx.Err() != nil || state.budget.Add(-1) < 0 {
+				if state.tracker != nil {
+					state.tracker.markNonReusable()
+				}
+				return false, false
+			}
+		}
+	}
+	allowed, authoritative, exp := s.accessReviews.DecideWithExpiry(ctx, user, perms, genStr, question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
 		// leave unbounded.
 		ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
 		defer cancel()
 		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
 	})
+	if state != nil && state.tracker != nil {
+		if !authoritative {
+			state.tracker.markNonReusable()
+		} else {
+			state.tracker.record(exp)
+		}
+	}
+	return allowed, authoritative
 }
 
 func (s *Server) sveltosReportAccessCheckerForUser(ctx context.Context, user *auth.User, budget *readscope.StagedBudget) k8s.ReportAccessChecker {
@@ -5870,6 +5905,7 @@ func (s *Server) getUserNamespaces(r *http.Request, requested []string) []string
 func (s *Server) getUserNamespacesWithStatus(r *http.Request, requested []string) (namespaces []string, discoveryFailed bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
+		markRequestAuthNonReusable(r.Context())
 		return requested, false
 	}
 
@@ -5884,6 +5920,7 @@ func (s *Server) getUserNamespacesWithStatus(r *http.Request, requested []string
 		client, generation := conn.Client(), conn.ClientGeneration()
 		if client == nil {
 			log.Printf("[auth] K8s client not available for namespace discovery (user=%s) — denying access", k8s.SanitizeForLog(user.Username))
+			markRequestAuthNonReusable(r.Context())
 			return []string{}, true // fail-closed: cannot verify permissions
 		}
 		var ok bool
@@ -5891,10 +5928,12 @@ func (s *Server) getUserNamespacesWithStatus(r *http.Request, requested []string
 			return discoverUserPermissions(ctx, client, user)
 		})
 		if !ok {
+			markRequestAuthNonReusable(r.Context())
 			return []string{}, true // fail-closed: no access on discovery error
 		}
 	}
 
+	recordRequestAuthExpiry(r.Context(), perms.ExpiresAt)
 	return auth.FilterNamespacesForUser(requested, user, perms), false
 }
 

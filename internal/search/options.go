@@ -59,9 +59,13 @@ type Options struct {
 	// scanning ClusterReports, records a coarse user_permission_check_failed gap
 	// on ClusterReports because the exact-check SAR budget fell back to structure-only.
 	SveltosReportStructureFallback func() bool
-	// skip and visit carry Scan's options; see Scan.
-	skip  func(kind, group string) bool
-	visit func(ScannedObject)
+	// skip, visit, maxVisited, and noObjectDerivedExactSAR carry Scan's options.
+	skip                    func(kind, group string) bool
+	visit                   func(ScannedObject)
+	maxVisited              int
+	visitedOut              *int
+	budgetExceeded          *bool
+	noObjectDerivedExactSAR bool
 }
 
 // SelectNamespaces acquires missing-name facts only for unrestricted callers,

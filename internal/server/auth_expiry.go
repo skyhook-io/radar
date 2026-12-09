@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -15,10 +15,9 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
-// authExpiryTracker captures the earliest actual expiry timestamp across all
-// authorization decisions evaluated during a single request. If any decision
-// lacked a reusable expiry (zero time), ExpiresAt returns "" to signal zero
-// cross-request reuse.
+// authExpiryTracker records the earliest expiry across every authorization
+// decision evaluated for a request. Any zero-expiry or unanswered decision
+// disables cross-request reuse by omitting authExpiresAt.
 type authExpiryTracker struct {
 	mu          sync.Mutex
 	seen        bool
@@ -52,6 +51,37 @@ func (t *authExpiryTracker) expiresAt() string {
 	return t.earliest.UTC().Format(time.RFC3339)
 }
 
+type requestAuthStateKey struct{}
+
+type requestAuthState struct {
+	tracker *authExpiryTracker
+	budget  *atomic.Int32
+}
+
+func withRequestAuthState(r *http.Request, tracker *authExpiryTracker, budget *atomic.Int32) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), requestAuthStateKey{}, &requestAuthState{
+		tracker: tracker,
+		budget:  budget,
+	}))
+}
+
+func requestAuthStateFrom(ctx context.Context) *requestAuthState {
+	state, _ := ctx.Value(requestAuthStateKey{}).(*requestAuthState)
+	return state
+}
+
+func recordRequestAuthExpiry(ctx context.Context, exp time.Time) {
+	if state := requestAuthStateFrom(ctx); state != nil && state.tracker != nil {
+		state.tracker.record(exp)
+	}
+}
+
+func markRequestAuthNonReusable(ctx context.Context) {
+	if state := requestAuthStateFrom(ctx); state != nil && state.tracker != nil {
+		state.tracker.markNonReusable()
+	}
+}
+
 func connectionSessionGen(conn *k8s.Connection) string {
 	if conn == nil {
 		return ""
@@ -74,75 +104,4 @@ func callerAuthDigest(r *http.Request) string {
 	}
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:8])
-}
-
-func (s *Server) getUserNamespacesWithExpiry(r *http.Request, requested []string) (namespaces []string, discoveryFailed bool, expiresAt time.Time) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil || s.permCache == nil {
-		return requested, false, time.Time{}
-	}
-
-	pc := k8s.PermissionCacheFor(r.Context(), s.permCache)
-	perms := pc.Get(user.Username, user.Groups)
-	if perms == nil {
-		conn := k8s.BoundOrCurrent(r.Context())
-		client, generation := conn.Client(), conn.ClientGeneration()
-		if client == nil {
-			return []string{}, true, time.Time{}
-		}
-		var ok bool
-		perms, ok = pc.Resolve(r.Context(), user.Username, user.Groups, strconv.FormatUint(generation, 10), func(ctx context.Context) *auth.UserPermissions {
-			return discoverUserPermissions(ctx, client, user)
-		})
-		if !ok {
-			return []string{}, true, time.Time{}
-		}
-	}
-	return auth.FilterNamespacesForUser(requested, user, perms), false, perms.ExpiresAt
-}
-
-func (s *Server) canReadDecisionWithExpiry(r *http.Request, group, resource, namespace, verb string, remap bool) (allowed, authoritative bool, expiresAt time.Time) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil || s.permCache == nil {
-		return true, true, time.Time{}
-	}
-	pc := k8s.PermissionCacheFor(r.Context(), s.permCache)
-	perms := pc.Get(user.Username, user.Groups)
-	if perms == nil {
-		_, failed, _ := s.getUserNamespacesWithExpiry(r, []string{})
-		if !failed {
-			perms = pc.Get(user.Username, user.Groups)
-		}
-	}
-	conn := k8s.BoundOrCurrent(r.Context())
-	client, generation := conn.Client(), conn.ClientGeneration()
-	if remap {
-		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
-	}
-	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
-	return s.accessReviews.DecideWithExpiry(r.Context(), user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
-		ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
-		defer cancel()
-		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
-	})
-}
-
-func (s *Server) canReadCachedDecisionWithExpiry(r *http.Request, group, resource, namespace, verb string, remap bool) (allowed, ok bool, expiresAt time.Time) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil || s.permCache == nil {
-		return true, true, time.Time{}
-	}
-	pc := k8s.PermissionCacheFor(r.Context(), s.permCache)
-	perms := pc.Get(user.Username, user.Groups)
-	if perms == nil {
-		return false, false, time.Time{}
-	}
-	if remap {
-		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
-	}
-	v, hit := perms.CanI(verb, group, resource, namespace)
-	if !hit {
-		return false, false, time.Time{}
-	}
-	return v, true, perms.ExpiresAt
 }

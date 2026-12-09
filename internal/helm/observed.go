@@ -166,6 +166,7 @@ func skipScanKind(kind, group string) bool {
 // stampScan is the object evidence of one read.
 type stampScan struct {
 	conn    *k8s.Connection
+	skipK3s bool
 	stamped []stampedObject
 	flux    []fluxEvidence
 	// HelmCharts and HelmChartConfigs the caller can read; finishK3s turns
@@ -180,7 +181,7 @@ type stampScan struct {
 // skipped because controllers copy their parent's annotations onto what they
 // create, as a Deployment does to its ReplicaSets, and Helm didn't deploy those.
 func (s *stampScan) add(o search.ScannedObject) {
-	if o.Group == k3sHelmGroup && (o.Kind == k3sHelmChartKind || o.Kind == k3sHelmChartConfigKind) {
+	if !s.skipK3s && o.Group == k3sHelmGroup && (o.Kind == k3sHelmChartKind || o.Kind == k3sHelmChartConfigKind) {
 		if u, ok := o.Object.(*unstructured.Unstructured); ok {
 			if o.Kind == k3sHelmChartKind {
 				s.k3sCharts = append(s.k3sCharts, u)
@@ -242,6 +243,154 @@ func scanObservedReleases(ctx context.Context, scope *ObjectScope) (*stampScan, 
 	scan.coverage = coverage
 	scan.finishK3s()
 	return scan, nil
+}
+
+func warmFluxHelmReleases(ctx context.Context, provider search.Provider) (installed, confirmedAbsent bool) {
+	discovery := k8s.ConnectionFrom(ctx).Discovery()
+	if discovery == nil {
+		return false, false
+	}
+	if gvr, ok := discovery.GetGVRWithGroup(fluxHelmReleaseKind, fluxHelmReleaseGroup); ok {
+		_ = provider.WarmDynamic(ctx, gvr, "")
+		return true, false
+	}
+	if discovery.Complete() && !discovery.GroupHadPartialDiscovery(fluxHelmReleaseGroup) && !discovery.LastRefreshFailed() {
+		return false, true
+	}
+	return false, false
+}
+
+// ObservedStorageResolution describes whether a fallback release's storage
+// namespace mapping could be resolved without guessing.
+type ObservedStorageResolution int
+
+const (
+	ObservedStorageResolved ObservedStorageResolution = iota
+	ObservedStorageAmbiguous
+	ObservedStorageMappingIncomplete
+)
+
+// ObservedBatchScan holds a single bounded, caller-authorized stamped-inventory
+// scan amortized across Helm fallback releases in one batch request.
+type ObservedBatchScan struct {
+	scan                *stampScan
+	grouped             map[releaseKey][]stampedObject
+	scanBudgetExceeded  bool
+	fluxMappingComplete bool
+}
+
+// ScanObservedBatch runs a bounded, kind-scoped stamped-inventory scan under
+// scope's caller gates. Flux HelmReleases are scanned first so a visitor cap
+// cannot cut off storage-mapping evidence before resolving releases.
+func ScanObservedBatch(
+	ctx context.Context,
+	scope *ObjectScope,
+	maxVisited int,
+	skipKind func(kind, group string) bool,
+) (*ObservedBatchScan, error) {
+	if scope == nil || scope.Provider == nil {
+		return nil, ErrObjectsUnavailable
+	}
+	ctx = k8s.CaptureConnection(ctx)
+	scan := &stampScan{conn: k8s.ConnectionFrom(ctx), skipK3s: true, seen: map[string]bool{}}
+
+	_, fluxConfirmedAbsent := warmFluxHelmReleases(ctx, scope.Provider)
+	fluxMappingComplete := fluxConfirmedAbsent
+	remaining := maxVisited
+	budgetHit := false
+
+	if !fluxConfirmedAbsent {
+		fluxSkip := func(kind, group string) bool {
+			return !(kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup)
+		}
+		fluxCov, visited, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
+			MaxVisited:              remaining,
+			NoObjectDerivedExactSAR: true,
+			Skip:                    fluxSkip,
+		}, scan.add)
+		if errors.Is(err, search.ErrConnectionChanged) {
+			return nil, ErrConnectionChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+		if maxVisited > 0 {
+			remaining = max(remaining-visited, 0)
+		}
+		budgetHit = exceeded
+		fluxMappingComplete = !exceeded && fluxCov.Status == resourceapi.CoverageComplete
+	}
+
+	if !budgetHit && (maxVisited <= 0 || remaining > 0) {
+		candSkip := func(kind, group string) bool {
+			if skipScanKind(kind, group) {
+				return true
+			}
+			if kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup {
+				return true
+			}
+			return skipKind != nil && skipKind(kind, group)
+		}
+		cov, _, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
+			MaxVisited:              remaining,
+			NoObjectDerivedExactSAR: true,
+			Skip:                    candSkip,
+		}, scan.add)
+		if errors.Is(err, search.ErrConnectionChanged) {
+			return nil, ErrConnectionChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+		scan.coverage = cov
+		budgetHit = exceeded
+	}
+
+	return &ObservedBatchScan{
+		scan:                scan,
+		grouped:             groupStamped(scan.stamped),
+		scanBudgetExceeded:  budgetHit,
+		fluxMappingComplete: fluxMappingComplete,
+	}, nil
+}
+
+func (b *ObservedBatchScan) ScanBudgetExceeded() bool {
+	return b != nil && b.scanBudgetExceeded
+}
+
+func (b *ObservedBatchScan) Coverage() resourceapi.SearchCoverage {
+	if b == nil || b.scan == nil {
+		return resourceapi.SearchCoverage{}
+	}
+	return b.scan.coverage
+}
+
+// ResolveReleaseInStorage resolves a release named by storageNamespace against
+// the amortized scan, refusing both ambiguous Flux mappings and incomplete Flux
+// mapping coverage rather than guessing across namespaces.
+func (b *ObservedBatchScan) ResolveReleaseInStorage(storageNamespace, releaseName string) ([]resourceid.Ref, ObservedStorageResolution) {
+	if b == nil || b.scan == nil {
+		return nil, ObservedStorageMappingIncomplete
+	}
+	key, _, err := resolveStoredRelease(b.scan.flux, storageNamespace, releaseName)
+	if err != nil {
+		if errors.Is(err, ErrAmbiguousStorage) || errors.Is(err, ErrStoredElsewhere) {
+			return nil, ObservedStorageAmbiguous
+		}
+		return nil, ObservedStorageMappingIncomplete
+	}
+	if !b.fluxMappingComplete {
+		return nil, ObservedStorageMappingIncomplete
+	}
+	objects := b.grouped[key]
+	if len(objects) == 0 {
+		return nil, ObservedStorageResolved
+	}
+	out := make([]resourceid.Ref, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, resourceid.NewRef(o.group, o.kind, o.namespace, o.name))
+	}
+	return out, ObservedStorageResolved
 }
 
 // warmHelmControllerKinds starts the watches for the kinds that say who

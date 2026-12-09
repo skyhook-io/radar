@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -67,45 +68,53 @@ func configOwnerUIDs(config *unstructured.Unstructured) map[profileOwnerKey][]st
 	return out
 }
 
-// ReadAppliedGroups extracts all per-profile applied object and Helm release
-// groups recorded in a Sveltos ClusterConfiguration's status, attaching each
-// group's owning profile UID from the group record or configuration
-// ownerReferences when present.
-func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
+type parsedAppliedGroup struct {
+	group          AppliedGroup
+	explicitUID    string
+	ownerRefUIDs   []string
+	ambiguousOwner bool
+}
+
+func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedAppliedGroup {
 	if !isClusterConfigurationObject(config) {
 		return nil
 	}
 	ownerUIDs := configOwnerUIDs(config)
-	resolveUID := func(kind, name string, entry map[string]any) string {
-		if uid := firstNonEmpty(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID")); uid != "" {
-			return uid
+	build := func(kind, namespace, name string, entry map[string]any) parsedAppliedGroup {
+		explicitUID := firstNonEmpty(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID"))
+		refUIDs := ownerUIDs[profileOwnerKey{kind: kind, name: name}]
+		resolvedUID := explicitUID
+		if resolvedUID == "" && len(refUIDs) == 1 {
+			resolvedUID = refUIDs[0]
 		}
-		if uids := ownerUIDs[profileOwnerKey{kind: kind, name: name}]; len(uids) == 1 {
-			return uids[0]
+		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
+		return parsedAppliedGroup{
+			group: AppliedGroup{
+				State:          AppliedStateRecorded,
+				Kind:           kind,
+				Namespace:      namespace,
+				Name:           name,
+				UID:            resolvedUID,
+				Resources:      resources,
+				Charts:         charts,
+				ResourcesTotal: len(resources),
+				ChartsTotal:    len(charts),
+			},
+			explicitUID:    explicitUID,
+			ownerRefUIDs:   refUIDs,
+			ambiguousOwner: explicitUID == "" && len(refUIDs) > 1,
 		}
-		return ""
 	}
-	var out []AppliedGroup
+
+	var out []parsedAppliedGroup
 	for _, raw := range nestedSlice(config.Object, "status", "clusterProfileResources") {
 		entry, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		name := nestedString(entry, "clusterProfileName")
-		if name == "" {
-			continue
+		if name := nestedString(entry, "clusterProfileName"); name != "" {
+			out = append(out, build("ClusterProfile", "", name, entry))
 		}
-		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
-		out = append(out, AppliedGroup{
-			State:          AppliedStateRecorded,
-			Kind:           "ClusterProfile",
-			Name:           name,
-			UID:            resolveUID("ClusterProfile", name, entry),
-			Resources:      resources,
-			Charts:         charts,
-			ResourcesTotal: len(resources),
-			ChartsTotal:    len(charts),
-		})
 	}
 	configNS := config.GetNamespace()
 	for _, raw := range nestedSlice(config.Object, "status", "profileResources") {
@@ -113,29 +122,61 @@ func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
 		if !ok {
 			continue
 		}
-		name := nestedString(entry, "profileName")
-		if name == "" {
-			continue
+		if name := nestedString(entry, "profileName"); name != "" {
+			out = append(out, build("Profile", configNS, name, entry))
 		}
-		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
-		out = append(out, AppliedGroup{
-			State:          AppliedStateRecorded,
-			Kind:           "Profile",
-			Namespace:      configNS,
-			Name:           name,
-			UID:            resolveUID("Profile", name, entry),
-			Resources:      resources,
-			Charts:         charts,
-			ResourcesTotal: len(resources),
-			ChartsTotal:    len(charts),
-		})
+	}
+	return out
+}
+
+// matchConfigGroupOwner decides how a parsed ClusterConfiguration group binds
+// to wantUID: explicit UID or single unambiguous ownerReference can prove match
+// or mismatch; absent UID and multiple same-name ownerReferences stay unverified.
+func matchConfigGroupOwner(pg parsedAppliedGroup, wantUID string) OwnerBinding {
+	if pg.explicitUID != "" {
+		if wantUID == "" {
+			return OwnerBindingUnverified
+		}
+		if pg.explicitUID != wantUID {
+			return OwnerBindingMismatch
+		}
+		return OwnerBindingBound
+	}
+	switch len(pg.ownerRefUIDs) {
+	case 0:
+		return OwnerBindingUnverified
+	case 1:
+		if wantUID == "" {
+			return OwnerBindingUnverified
+		}
+		if pg.ownerRefUIDs[0] != wantUID {
+			return OwnerBindingMismatch
+		}
+		return OwnerBindingBound
+	default:
+		return OwnerBindingUnverified
+	}
+}
+
+// ReadAppliedGroups extracts all per-profile applied object and Helm release
+// groups recorded in a Sveltos ClusterConfiguration's status, attaching each
+// group's owning profile UID from the group record or single unambiguous
+// configuration ownerReference when present.
+func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
+	parsed := parseConfigAppliedGroups(config)
+	if len(parsed) == 0 {
+		return nil
+	}
+	out := make([]AppliedGroup, len(parsed))
+	for i, pg := range parsed {
+		out[i] = pg.group
 	}
 	return out
 }
 
 // ResolveAppliedForProfile joins config to profile using kind/namespace/name
-// and verifies profile UID ownership whenever both sides record a UID. It
-// distinguishes missing configuration, missing profile group, owner UID
+// and verifies profile UID ownership whenever both sides record an unambiguous
+// UID. It distinguishes missing configuration, missing profile group, owner UID
 // mismatch, and a recorded (possibly empty) group.
 func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedGroup, AppliedState) {
 	if config == nil {
@@ -151,28 +192,15 @@ func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*Appl
 	}
 	wantName := profile.GetName()
 	wantUID := string(profile.GetUID())
-	ownerUIDs := configOwnerUIDs(config)[profileOwnerKey{kind: wantKind, name: wantName}]
 
-	for _, grp := range ReadAppliedGroups(config) {
-		if grp.Kind != wantKind || grp.Namespace != wantNS || grp.Name != wantName {
+	for _, pg := range parseConfigAppliedGroups(config) {
+		if pg.group.Kind != wantKind || pg.group.Namespace != wantNS || pg.group.Name != wantName {
 			continue
 		}
-		if wantUID != "" {
-			switch {
-			case grp.UID != "" && grp.UID != wantUID:
-				return nil, AppliedStateOwnerMismatch
-			case grp.UID == "" && len(ownerUIDs) == 1:
-				if ownerUIDs[0] != wantUID {
-					return nil, AppliedStateOwnerMismatch
-				}
-				grp.UID = wantUID
-			case grp.UID == "" && len(ownerUIDs) > 1:
-				if !slices.Contains(ownerUIDs, wantUID) {
-					return nil, AppliedStateOwnerMismatch
-				}
-			}
+		if wantUID != "" && matchConfigGroupOwner(pg, wantUID) == OwnerBindingMismatch {
+			return nil, AppliedStateOwnerMismatch
 		}
-		g := grp
+		g := pg.group
 		g.State = AppliedStateRecorded
 		return &g, AppliedStateRecorded
 	}
@@ -192,13 +220,17 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 			if !ok {
 				continue
 			}
+			depType := nestedString(rm, "deploymentType")
+			if depType == "" {
+				depType = "Remote"
+			}
 			resources = append(resources, AppliedResource{
 				Group:           nestedString(rm, "group"),
 				Kind:            nestedString(rm, "kind"),
 				Namespace:       nestedString(rm, "namespace"),
 				Name:            nestedString(rm, "name"),
 				LastAppliedTime: nestedString(rm, "lastAppliedTime"),
-				DeploymentType:  nestedString(rm, "deploymentType"),
+				DeploymentType:  depType,
 			})
 		}
 		for _, rawChart := range nestedSlice(fm, "charts") {
@@ -216,6 +248,26 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 		}
 	}
 	return resources, charts
+}
+
+func redactRepoURL(raw string, redact func(string) string) string {
+	if raw == "" {
+		return ""
+	}
+	if redact != nil {
+		raw = redact(raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPass := u.User.Password(); hasPass {
+		return strings.Replace(raw, u.User.String()+"@", u.User.Username()+":[REDACTED]@", 1)
+	}
+	if user := u.User.Username(); user != "" && user != "[REDACTED]" {
+		return strings.Replace(raw, user+"@", "[REDACTED]@", 1)
+	}
+	return raw
 }
 
 func isClusterConfigurationObject(obj *unstructured.Unstructured) bool {
@@ -1113,8 +1165,8 @@ func boundAppliedEvidence(grp *AppliedGroup, state AppliedState, maxResources, m
 	if len(charts) > 0 {
 		outCharts = make([]AppliedChart, len(charts))
 		for i, c := range charts {
-			if redact != nil && c.RepoURL != "" {
-				c.RepoURL = redact(c.RepoURL)
+			if c.RepoURL != "" {
+				c.RepoURL = redactRepoURL(c.RepoURL, redact)
 			}
 			outCharts[i] = c
 		}
@@ -1176,8 +1228,8 @@ func boundClusterAppliedGroups(groups []AppliedGroup, maxResources, maxCharts in
 			if take > 0 {
 				g.Charts = make([]AppliedChart, take)
 				for i, c := range grp.Charts[:take] {
-					if redact != nil && c.RepoURL != "" {
-						c.RepoURL = redact(c.RepoURL)
+					if c.RepoURL != "" {
+						c.RepoURL = redactRepoURL(c.RepoURL, redact)
 					}
 					g.Charts[i] = c
 				}

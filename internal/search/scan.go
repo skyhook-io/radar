@@ -36,6 +36,13 @@ type ScanAccess struct {
 	DynamicKindAccess    *DynamicKindAccess
 }
 
+// ScanOptions configures bounded and policy-restricted ScanWithOptions runs.
+type ScanOptions struct {
+	MaxVisited              int
+	NoObjectDerivedExactSAR bool
+	Skip                    func(kind, group string) bool
+}
+
 // Scan walks what a broad Search walks, under the same per-user gates and with
 // the same coverage, and passes every object in scope to visit instead of
 // scoring it, so it has no result limit. Kinds that skip selects are never
@@ -43,16 +50,29 @@ type ScanAccess struct {
 // Radar already watches and warms none. Before publishing, the caller must
 // verify that its captured provider is still current.
 func Scan(ctx context.Context, p Provider, access ScanAccess, skip func(kind, group string) bool, visit func(ScannedObject)) (resourceapi.SearchCoverage, error) {
+	cov, _, _, err := ScanWithOptions(ctx, p, access, ScanOptions{Skip: skip}, visit)
+	return cov, err
+}
+
+// ScanWithOptions is Scan with optional hard visited-object bounds and
+// invariant exact-kind gating (skipping object-derived namespace SARs when the
+// caller has cluster-wide namespace visibility without cluster-wide exact-kind
+// grants).
+func ScanWithOptions(ctx context.Context, p Provider, access ScanAccess, opts ScanOptions, visit func(ScannedObject)) (coverage resourceapi.SearchCoverage, visited int, budgetExceeded bool, err error) {
 	res, err := Search(ctx, p, Query{}, Options{
-		Selection:            access.Selection,
-		NamespaceCheckFailed: access.NamespaceCheckFailed,
-		TypedKindAccess:      access.TypedKindAccess,
-		CanReadClusterScoped: access.CanReadClusterScoped,
-		DynamicKindAccess:    access.DynamicKindAccess,
-		skip:                 skip,
-		visit:                visit,
+		Selection:               access.Selection,
+		NamespaceCheckFailed:    access.NamespaceCheckFailed,
+		TypedKindAccess:         access.TypedKindAccess,
+		CanReadClusterScoped:    access.CanReadClusterScoped,
+		DynamicKindAccess:       access.DynamicKindAccess,
+		skip:                    opts.Skip,
+		visit:                   visit,
+		maxVisited:              opts.MaxVisited,
+		visitedOut:              &visited,
+		budgetExceeded:          &budgetExceeded,
+		noObjectDerivedExactSAR: opts.NoObjectDerivedExactSAR,
 	})
-	return res.Coverage, err
+	return res.Coverage, visited, budgetExceeded, err
 }
 
 // PermitsObject reports whether the caller's gates let them read an object of

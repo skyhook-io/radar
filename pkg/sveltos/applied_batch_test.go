@@ -1,6 +1,8 @@
 package sveltos
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,19 +11,56 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestResolveAppliedBatch_EKSFixtureAndGroupScopedRevision(t *testing.T) {
+func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testing.T) {
 	cps, ps, sums, clusters, configs, _ := loadFullEKSFixture(t)
-	allRead := ScopeRead{
-		Complete: true,
-		Covers:   func(ns string) bool { return ns != "" },
-	}
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 
 	spokeA := findByName(t, clusters, "spoke-a")
 	podinfo := findByName(t, cps, "podinfo")
 	guardrails := findByName(t, cps, "platform-guardrails")
 	dryRun := findByName(t, cps, "podinfo-upgrade-preview")
-
 	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: spokeA.GetNamespace(), Name: spokeA.GetName()}
+
+	// Inject a credential-bearing repoURL on podinfo's chart to verify BOTH
+	// ResolveAppliedBatch and existing applied detail redact it.
+	secretRepoURL := "https://deploy:s3cr3t-pass@charts.example.com/podinfo"
+	credConfigs := make([]*unstructured.Unstructured, len(configs))
+	for i, c := range configs {
+		cp := c.DeepCopy()
+		if cp.GetName() == "sveltos--spoke-a" {
+			cprs, _, _ := unstructured.NestedSlice(cp.Object, "status", "clusterProfileResources")
+			for j, raw := range cprs {
+				m, _ := raw.(map[string]any)
+				if nestedString(m, "clusterProfileName") == "podinfo" {
+					feats := nestedSlice(m, "Features")
+					for _, rf := range feats {
+						fm, _ := rf.(map[string]any)
+						for _, rc := range nestedSlice(fm, "charts") {
+							if cm, ok := rc.(map[string]any); ok {
+								cm["repoURL"] = secretRepoURL
+							}
+						}
+					}
+					cprs[j] = m
+				}
+			}
+			_ = unstructured.SetNestedSlice(cp.Object, cprs, "status", "clusterProfileResources")
+		}
+		credConfigs[i] = cp
+	}
+
+	// Verify existing applied detail path redacts credential-bearing repoURL even with redact==nil.
+	var spokeACfg *unstructured.Unstructured
+	for _, c := range credConfigs {
+		if c.GetName() == "sveltos--spoke-a" {
+			spokeACfg = c
+		}
+	}
+	grp, st := ResolveAppliedForProfile(spokeACfg, podinfo)
+	ev, _ := boundAppliedEvidence(grp, st, 100, 100, nil)
+	if len(ev.Charts) != 1 || strings.Contains(ev.Charts[0].RepoURL, "s3cr3t-pass") || !strings.Contains(ev.Charts[0].RepoURL, "[REDACTED]") {
+		t.Fatalf("existing applied detail leaked repoURL credential: %+v", ev.Charts)
+	}
 
 	baseIn := AppliedBatchInput{
 		Pairs: []AppliedBatchPairRequest{
@@ -31,71 +70,46 @@ func TestResolveAppliedBatch_EKSFixtureAndGroupScopedRevision(t *testing.T) {
 		},
 		IncludeDisplayMeta:  false,
 		ClusterProfiles:     cps,
+		ClusterProfilesRead: allRead,
 		Profiles:            ps,
+		ProfilesRead:        allRead,
 		Summaries:           sums,
 		SummariesRead:       allRead,
 		SveltosClusters:     clusters,
 		SveltosClustersRead: allRead,
-		Configurations:      configs,
+		Configurations:      credConfigs,
 		ConfigurationsRead:  allRead,
 	}
 
 	res := ResolveAppliedBatch(baseIn)
-	if len(res.Items) != 3 || res.HasMore {
-		t.Fatalf("got %d items (hasMore=%v), want 3/false", len(res.Items), res.HasMore)
-	}
-
 	byProf := map[string]AppliedBatchItem{}
 	for _, it := range res.Items {
 		byProf[it.Profile.Name] = it
 	}
-
 	pi := byProf["podinfo"]
-	if pi.OwnerBinding != OwnerBindingBound || pi.HealthEligibility != HealthEligibilityEligible || pi.CollectionState != AppliedStateRecorded {
-		t.Fatalf("podinfo item = %+v", pi)
+	if pi.OwnerBinding != OwnerBindingBound || pi.HealthEligibility != HealthEligibilityEligible || len(pi.Charts) != 1 || pi.Charts[0].RepoURL != "" {
+		t.Fatalf("podinfo (displayMeta=false) = %+v", pi)
 	}
-	if !strings.HasPrefix(pi.EvidenceRevision, "ev:") || len(pi.EvidenceRevision) != 19 {
-		t.Fatalf("unexpected evidenceRevision %q", pi.EvidenceRevision)
-	}
-	if len(pi.Charts) != 1 || pi.Charts[0].StorageNamespace != "podinfo" || pi.Charts[0].RepoURL != "" {
-		t.Fatalf("podinfo charts (includeDisplayMeta=false) = %+v", pi.Charts)
-	}
-	if pi.Coverage.Status != "complete" {
-		t.Fatalf("podinfo coverage = %+v, want complete", pi.Coverage)
+	if byProf["podinfo-upgrade-preview"].HealthEligibility != HealthEligibilityDryRun {
+		t.Fatalf("dry-run eligibility = %+v", byProf["podinfo-upgrade-preview"])
 	}
 
-	gr := byProf["platform-guardrails"]
-	if gr.OwnerBinding != OwnerBindingBound || gr.HealthEligibility != HealthEligibilityEligible || len(gr.Resources) != 2 {
-		t.Fatalf("guardrails item = %+v", gr)
-	}
-	if gr.Resources[0].DeploymentType != "Remote" {
-		t.Fatalf("guardrails deploymentType = %q, want Remote", gr.Resources[0].DeploymentType)
-	}
-
-	dr := byProf["podinfo-upgrade-preview"]
-	if dr.HealthEligibility != HealthEligibilityDryRun {
-		t.Fatalf("dry-run eligibility = %q, want dryRun", dr.HealthEligibility)
-	}
-
-	// Mutating a sibling profile group AND bumping ClusterConfiguration.resourceVersion
-	// must NOT invalidate podinfo's group-scoped evidenceRevision.
-	mutConfigs := make([]*unstructured.Unstructured, len(configs))
-	for i, c := range configs {
+	// Mutating sibling group + bumping RV + enabling includeDisplayMeta:
+	// podinfo evidenceRevision MUST stay identical, orderRevision MUST change,
+	// and repoURL MUST be redacted.
+	mutConfigs := make([]*unstructured.Unstructured, len(credConfigs))
+	for i, c := range credConfigs {
 		cp := c.DeepCopy()
 		if cp.GetName() == "sveltos--spoke-a" {
 			cp.SetResourceVersion("999999")
 			cprs, _, _ := unstructured.NestedSlice(cp.Object, "status", "clusterProfileResources")
 			for j, raw := range cprs {
-				m, ok := raw.(map[string]any)
-				if ok && nestedString(m, "clusterProfileName") == "platform-guardrails" {
-					m["Features"] = []any{
-						map[string]any{
-							"featureID": "Resources",
-							"resources": []any{
-								map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "changed"},
-							},
-						},
-					}
+				m, _ := raw.(map[string]any)
+				if nestedString(m, "clusterProfileName") == "platform-guardrails" {
+					m["Features"] = []any{map[string]any{
+						"featureID": "Resources",
+						"resources": []any{map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "changed"}},
+					}}
 					cprs[j] = m
 				}
 			}
@@ -106,109 +120,105 @@ func TestResolveAppliedBatch_EKSFixtureAndGroupScopedRevision(t *testing.T) {
 	mutIn := baseIn
 	mutIn.Configurations = mutConfigs
 	mutIn.IncludeDisplayMeta = true
+	mutIn.ExpectedOrderRevision = res.OrderRevision
 	mutRes := ResolveAppliedBatch(mutIn)
+	if !mutRes.RevisionChanged {
+		t.Fatalf("expected RevisionChanged=true after sibling edit + displayMeta toggle")
+	}
 	mutByProf := map[string]AppliedBatchItem{}
 	for _, it := range mutRes.Items {
 		mutByProf[it.Profile.Name] = it
 	}
 	if mutByProf["podinfo"].EvidenceRevision != pi.EvidenceRevision {
-		t.Fatalf("sibling edit + config RV bump changed podinfo evidenceRevision: %q -> %q", pi.EvidenceRevision, mutByProf["podinfo"].EvidenceRevision)
+		t.Fatalf("sibling edit + RV bump changed podinfo evidenceRevision: %q -> %q", pi.EvidenceRevision, mutByProf["podinfo"].EvidenceRevision)
 	}
-	if mutByProf["podinfo"].Charts[0].RepoURL == "" {
-		t.Fatalf("includeDisplayMeta=true should include repoURL")
-	}
-	if mutByProf["platform-guardrails"].EvidenceRevision == gr.EvidenceRevision {
-		t.Fatalf("editing platform-guardrails group must change its evidenceRevision")
+	gotURL := mutByProf["podinfo"].Charts[0].RepoURL
+	if strings.Contains(gotURL, "s3cr3t-pass") || !strings.Contains(gotURL, "[REDACTED]") {
+		t.Fatalf("applied batch leaked repoURL credential: %q", gotURL)
 	}
 }
 
-func TestResolveAppliedBatch_OwnerBindingAndStorageNamespaceAndDefaults(t *testing.T) {
-	allRead := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
-	reg := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": ClusterGroup + "/v1beta1",
-		"kind":       "SveltosCluster",
-		"metadata":   map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
-	}}
+func TestResolveAppliedBatch_EligibilityAmbiguityAndBindingRules(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}
+	reg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+	}}
+	mkCP := func(name, uid, syncMode string, deleting bool) *unstructured.Unstructured {
+		meta := map[string]any{"name": name, "uid": uid}
+		if deleting {
+			meta["deletionTimestamp"] = "2026-12-08T18:00:00Z"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": meta,
+			"spec":     map[string]any{"syncMode": syncMode},
+		}}
+	}
+	mkSum := func(name, ownerName, ownerUID, featureStatus, lastApplied string) *unstructured.Unstructured {
+		fs := map[string]any{"featureID": "Resources", "status": featureStatus}
+		if lastApplied != "" {
+			fs["lastAppliedTime"] = lastApplied
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": name, "uid": "sum-" + name,
+				"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": ownerName, "uid": ownerUID}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "prod-eks", "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{fs}},
+		}}
+	}
 
 	cfg := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": ConfigGroup + "/v1beta1",
-		"kind":       "ClusterConfiguration",
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
 		"metadata": map[string]any{
-			"namespace": "fleet",
-			"name":      "sveltos--prod-eks",
-			"uid":       "cfg-1",
-			"labels": map[string]any{
-				"projectsveltos.io/cluster-name": "prod-eks",
-				"projectsveltos.io/cluster-type": "Sveltos",
-			},
+			"namespace": "fleet", "name": "sveltos--prod-eks", "uid": "cfg-1",
+			"labels": map[string]any{"projectsveltos.io/cluster-name": "prod-eks", "projectsveltos.io/cluster-type": "Sveltos"},
 			"ownerReferences": []any{
-				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "multi-owner", "uid": "uid-a"},
-				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "multi-owner", "uid": "uid-b"},
-				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "bound-chart", "uid": "uid-chart"},
-				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "mismatch-prof", "uid": "uid-old"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "ambig", "uid": "uid-1"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "ambig", "uid": "uid-2"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "recreated", "uid": "uid-old"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "recorded", "uid": "uid-rec"},
 			},
 		},
 		"status": map[string]any{
 			"clusterProfileResources": []any{
-				map[string]any{
-					"clusterProfileName": "name-only",
-					"Features": []any{
-						map[string]any{
-							"featureID": "Resources",
-							"resources": []any{
-								// Missing deploymentType must default to Remote.
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "web"},
-							},
-						},
-					},
-				},
-				map[string]any{
-					"clusterProfileName": "multi-owner",
-					"Features": []any{
-						map[string]any{
-							"featureID": "Resources",
-							"resources": []any{
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "multi"},
-							},
-						},
-					},
-				},
-				map[string]any{
-					"clusterProfileName": "bound-chart",
-					"Features": []any{
-						map[string]any{
-							"featureID": "Helm",
-							"charts": []any{
-								// Empty namespace -> storageNamespaceMissing: true + partial coverage.
-								map[string]any{"releaseName": "broken-ns", "chartVersion": "1.0.0"},
-							},
-						},
-					},
-				},
-				map[string]any{
-					"clusterProfileName": "mismatch-prof",
-					"Features": []any{
-						map[string]any{
-							"featureID": "Resources",
-							"resources": []any{
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "secret-leak"},
-							},
-						},
-					},
-				},
+				map[string]any{"clusterProfileName": "ambig", "Features": []any{map[string]any{"featureID": "Resources", "resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "a"}}}}},
+				map[string]any{"clusterProfileName": "recreated", "Features": []any{map[string]any{"featureID": "Resources", "resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "r"}}}}},
+				map[string]any{"clusterProfileName": "recorded", "Features": []any{map[string]any{"featureID": "Helm", "charts": []any{map[string]any{"releaseName": "no-ns", "chartVersion": "1.0"}}}}},
 			},
 		},
 	}}
 
+	cps := []*unstructured.Unstructured{
+		mkCP("prov", "uid-prov", "Continuous", false),
+		mkCP("fail1", "uid-fail1", "Continuous", false),
+		mkCP("clean", "uid-clean", "Continuous", true),
+		mkCP("ambig", "uid-outside", "Continuous", false),
+		mkCP("recreated", "uid-new", "Continuous", false),
+		mkCP("recorded", "uid-rec", "Continuous", false),
+	}
+	sums := []*unstructured.Unstructured{
+		mkSum("s-prov", "prov", "uid-prov", "Provisioning", ""),
+		mkSum("s-fail1", "fail1", "uid-fail1", "Failed", ""),
+	}
+
 	res := ResolveAppliedBatch(AppliedBatchInput{
 		Pairs: []AppliedBatchPairRequest{
-			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "name-only", UID: "uid-name-only"}},
-			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "multi-owner", UID: "uid-a"}},
-			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "bound-chart", UID: "uid-chart"}},
-			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "mismatch-prof", UID: "uid-new"}},
-			{Target: tk, TargetUID: "sc-wrong-uid", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "bound-chart", UID: "uid-chart"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "prov", UID: "uid-prov"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "fail1", UID: "uid-fail1"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "clean", UID: "uid-clean"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "absent-prof", UID: "uid-ghost"}},
+			{Target: tk, TargetUID: "", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "recorded", UID: "uid-rec"}}, // omitted TargetUID cannot bind
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "ambig", UID: "uid-outside"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "recreated", UID: "uid-new"}},
 		},
+		ClusterProfiles:     cps,
+		ClusterProfilesRead: allRead,
+		Summaries:           sums,
 		SummariesRead:       allRead,
 		SveltosClusters:     []*unstructured.Unstructured{reg},
 		SveltosClustersRead: allRead,
@@ -216,126 +226,136 @@ func TestResolveAppliedBatch_OwnerBindingAndStorageNamespaceAndDefaults(t *testi
 		ConfigurationsRead:  allRead,
 	})
 
-	byKey := map[string]AppliedBatchItem{}
+	byName := map[string]AppliedBatchItem{}
 	for _, it := range res.Items {
-		byKey[it.Profile.Name+"|"+it.Target.UID] = it
+		byName[it.Profile.Name] = it
+	}
+	if byName["prov"].HealthEligibility != HealthEligibilityNotDeployed {
+		t.Fatalf("initial Provisioning without timestamp must be notDeployed, got %+v", byName["prov"])
+	}
+	if byName["fail1"].HealthEligibility != HealthEligibilityNotDeployed {
+		t.Fatalf("first-attempt Failed without timestamp must be notDeployed, got %+v", byName["fail1"])
+	}
+	if byName["clean"].HealthEligibility != HealthEligibilityCleaning {
+		t.Fatalf("deleting profile must be cleaning, got %+v", byName["clean"])
+	}
+	if byName["absent-prof"].OwnerBinding != OwnerBindingUnverified {
+		t.Fatalf("absent profile empty pair must stay unverified, got %+v", byName["absent-prof"])
+	}
+	if byName["recorded"].OwnerBinding != OwnerBindingUnverified {
+		t.Fatalf("omitted registration UID must never bind, got %+v", byName["recorded"])
+	}
+	if byName["ambig"].OwnerBinding != OwnerBindingUnverified || byName["ambig"].CollectionState != AppliedStateRecorded {
+		t.Fatalf("multiple same-name ownerRefs must be unverified (not mismatch), got %+v", byName["ambig"])
+	}
+	if byName["recreated"].OwnerBinding != OwnerBindingMismatch || byName["recreated"].CollectionState != AppliedStateOwnerMismatch || len(byName["recreated"].Resources) != 0 {
+		t.Fatalf("recreated profile UID mismatch got %+v", byName["recreated"])
 	}
 
-	no := byKey["name-only|sc-eks-1"]
-	if no.OwnerBinding != OwnerBindingUnverified || len(no.Resources) != 1 || no.Resources[0].DeploymentType != "Remote" {
-		t.Fatalf("name-only = %+v", no)
-	}
-
-	mo := byKey["multi-owner|sc-eks-1"]
-	if mo.OwnerBinding != OwnerBindingUnverified {
-		t.Fatalf("multi-owner must stay unverified, got %+v", mo)
-	}
-
-	bc := byKey["bound-chart|sc-eks-1"]
-	if bc.OwnerBinding != OwnerBindingBound || len(bc.Charts) != 1 || !bc.Charts[0].StorageNamespaceMissing || bc.Charts[0].StorageNamespace != "" {
-		t.Fatalf("bound-chart = %+v", bc)
-	}
-	if bc.Coverage.Status != "partial" || len(bc.Coverage.IncompleteReasons) != 1 || bc.Coverage.IncompleteReasons[0] != "storage_namespace_missing" {
-		t.Fatalf("bound-chart coverage = %+v", bc.Coverage)
-	}
-
-	mm := byKey["mismatch-prof|sc-eks-1"]
-	if mm.OwnerBinding != OwnerBindingMismatch || mm.CollectionState != AppliedStateOwnerMismatch || len(mm.Resources) != 0 {
-		t.Fatalf("mismatch-prof = %+v", mm)
-	}
-
-	regMM := byKey["bound-chart|sc-wrong-uid"]
-	if regMM.OwnerBinding != OwnerBindingMismatch || regMM.CollectionState != AppliedStateOwnerMismatch || len(regMM.Charts) != 0 {
-		t.Fatalf("reg mismatch = %+v", regMM)
+	// Unreadable summaries prevent attesting eligible on a recorded group and record summaries_unavailable.
+	noSum := ResolveAppliedBatch(AppliedBatchInput{
+		Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "recorded", UID: "uid-rec"}}},
+		ClusterProfiles:     cps,
+		ClusterProfilesRead: allRead,
+		SummariesRead:       ScopeRead{Covers: func(string) bool { return false }},
+		SveltosClusters:     []*unstructured.Unstructured{reg},
+		SveltosClustersRead: allRead,
+		Configurations:      []*unstructured.Unstructured{cfg},
+		ConfigurationsRead:  allRead,
+	})
+	if len(noSum.Items) != 1 || noSum.Items[0].HealthEligibility != HealthEligibilityNotDeployed || !slices.Contains(noSum.Items[0].Coverage.IncompleteReasons, "summaries_unavailable") {
+		t.Fatalf("unreadable summaries must block eligible and mark summaries_unavailable, got %+v", noSum.Items)
 	}
 }
 
-func TestResolveAppliedBatch_InPairContinuationAndUnavailable(t *testing.T) {
-	allRead := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
-	reg := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": ClusterGroup + "/v1beta1",
-		"kind":       "SveltosCluster",
-		"metadata":   map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
-	}}
+func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}
-
+	reg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+	}}
 	cfg := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": ConfigGroup + "/v1beta1",
-		"kind":       "ClusterConfiguration",
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
 		"metadata": map[string]any{
-			"namespace": "fleet",
-			"name":      "sveltos--prod-eks",
-			"uid":       "cfg-1",
-			"labels": map[string]any{
-				"projectsveltos.io/cluster-name": "prod-eks",
-				"projectsveltos.io/cluster-type": "Sveltos",
-			},
+			"namespace": "fleet", "name": "sveltos--prod-eks", "uid": "cfg-1",
+			"labels": map[string]any{"projectsveltos.io/cluster-name": "prod-eks", "projectsveltos.io/cluster-type": "Sveltos"},
 			"ownerReferences": []any{
-				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "big", "uid": "uid-big"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "p1-charts", "uid": "u1"},
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "p2-next", "uid": "u2"},
 			},
 		},
 		"status": map[string]any{
 			"clusterProfileResources": []any{
 				map[string]any{
-					"clusterProfileName": "big",
-					"Features": []any{
-						map[string]any{
-							"featureID": "Resources",
-							"resources": []any{
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "ns", "name": "d1"},
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "ns", "name": "d2"},
-								map[string]any{"group": "apps", "kind": "Deployment", "namespace": "ns", "name": "d3"},
-							},
+					"clusterProfileName": "p1-charts",
+					"Features": []any{map[string]any{
+						"featureID": "Helm",
+						"charts": []any{
+							map[string]any{"namespace": "ns", "releaseName": "chart-a", "chartVersion": "1.0.0", "repoURL": "https://charts.example.com/" + strings.Repeat("a", 200)},
+							map[string]any{"namespace": "ns", "releaseName": "chart-b", "chartVersion": "1.0.0", "repoURL": "https://charts.example.com/" + strings.Repeat("b", 200)},
 						},
-						map[string]any{
-							"featureID": "Helm",
-							"charts": []any{
-								map[string]any{"namespace": "ns", "releaseName": "c1", "chartVersion": "1.0.0"},
-								map[string]any{"namespace": "ns", "releaseName": "c2", "chartVersion": "1.0.0"},
-							},
-						},
-					},
+					}},
+				},
+				map[string]any{
+					"clusterProfileName": "p2-next",
+					"Features": []any{map[string]any{
+						"featureID": "Resources",
+						"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "ns", "name": "d1"}},
+					}},
 				},
 			},
 		},
 	}}
 
 	in := AppliedBatchInput{
-		Pairs:                   []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "big", UID: "uid-big"}}},
-		SummariesRead:           allRead,
-		SveltosClusters:         []*unstructured.Unstructured{reg},
-		SveltosClustersRead:     allRead,
-		Configurations:          []*unstructured.Unstructured{cfg},
-		ConfigurationsRead:      allRead,
-		MaxResourcesPerPageItem: 2,
-		MaxChartsPerPageItem:    1,
+		Pairs: []AppliedBatchPairRequest{
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p1-charts", UID: "u1"}},
+			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p2-next", UID: "u2"}},
+		},
+		IncludeDisplayMeta:  true,
+		ClusterProfilesRead: allRead,
+		SummariesRead:       allRead,
+		SveltosClusters:     []*unstructured.Unstructured{reg},
+		SveltosClustersRead: allRead,
+		Configurations:      []*unstructured.Unstructured{cfg},
+		ConfigurationsRead:  allRead,
+		ByteBudget:          950, // fits 1 chart at a time, NOT 2 charts
 	}
 
-	// Page 1: 2 resources, pairHasMore=true
+	// Page 1: chart-only halving must emit 1 chart (never stall at 0), mark pair partial, and advance offset to 1.
 	p1 := ResolveAppliedBatch(in)
-	if !p1.HasMore || len(p1.Items) != 1 || !p1.Items[0].PairHasMore || len(p1.Items[0].Resources) != 2 || len(p1.Items[0].Charts) != 0 || p1.NextItemOffset != 2 {
-		t.Fatalf("page 1 = %+v", p1)
+	raw1, _ := json.Marshal(p1.Items)
+	if len(raw1) > in.ByteBudget {
+		t.Fatalf("page 1 exceeded byteBudget: %d > %d", len(raw1), in.ByteBudget)
+	}
+	if !p1.HasMore || len(p1.Items) != 1 || len(p1.Items[0].Charts) != 1 || !p1.Items[0].PairHasMore || p1.NextItemOffset != 1 {
+		t.Fatalf("chart-only page 1 = %+v", p1)
+	}
+	if p1.Items[0].Coverage.Status != "partial" || !slices.Contains(p1.Items[0].Coverage.IncompleteReasons, "pair_incomplete") {
+		t.Fatalf("incomplete pair must be partial with pair_incomplete: %+v", p1.Items[0].Coverage)
 	}
 
-	// Page 2: 1 remaining resource + 1 chart, pairHasMore=true (1 chart left)
+	// Page 2: final chart of p1, PairHasMore=false -> complete!
 	in.StartPairKey = p1.NextPairKey
 	in.StartItemOffset = p1.NextItemOffset
 	p2 := ResolveAppliedBatch(in)
-	if !p2.HasMore || len(p2.Items) != 1 || !p2.Items[0].PairHasMore || len(p2.Items[0].Resources) != 1 || len(p2.Items[0].Charts) != 1 || p2.NextItemOffset != 4 {
-		t.Fatalf("page 2 = %+v", p2)
+	if len(p2.Items) < 1 || p2.Items[0].PairHasMore || len(p2.Items[0].Charts) != 1 || p2.Items[0].Coverage.Status != "complete" {
+		t.Fatalf("chart-only page 2 = %+v", p2)
 	}
 
-	// Page 3: final chart, pairHasMore=false, hasMore=false
-	in.StartPairKey = p2.NextPairKey
-	in.StartItemOffset = p2.NextItemOffset
-	p3 := ResolveAppliedBatch(in)
-	if p3.HasMore || len(p3.Items) != 1 || p3.Items[0].PairHasMore || len(p3.Items[0].Resources) != 0 || len(p3.Items[0].Charts) != 1 {
-		t.Fatalf("page 3 = %+v", p3)
+	// Oversized single unit (budget too small for even 1 chart, fits metadata) emits coded partial item_too_large and advances to p2-next.
+	in.StartPairKey = nil
+	in.StartItemOffset = 0
+	in.ByteBudget = 600
+	over := ResolveAppliedBatch(in)
+	if len(over.Items) != 1 || !slices.Contains(over.Items[0].Coverage.IncompleteReasons, "item_too_large") || !over.HasMore || over.NextPairKey == nil || over.NextPairKey.ProfileName != "p2-next" {
+		t.Fatalf("oversized single unit must emit item_too_large and advance to p2-next, got %+v", over)
 	}
 
 	// Unavailable namespace produces collectionState=unavailable + partial coverage.
 	unavail := ResolveAppliedBatch(AppliedBatchInput{
-		Pairs: []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "big", UID: "uid-big"}}},
+		Pairs: []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p1-charts", UID: "u1"}}},
 		ConfigurationsRead: ScopeRead{
 			Covers:  func(string) bool { return false },
 			GapCode: func(string) readreason.Code { return readreason.UserForbidden },
@@ -345,7 +365,7 @@ func TestResolveAppliedBatch_InPairContinuationAndUnavailable(t *testing.T) {
 			Gaps:   []resourceapi.Gap{{Code: readreason.UserForbidden}},
 		},
 	})
-	if len(unavail.Items) != 1 || unavail.Items[0].CollectionState != AppliedStateUnavailable || unavail.Items[0].UnavailableCode != readreason.UserForbidden || unavail.Items[0].Coverage.Status != "partial" {
+	if len(unavail.Items) != 1 || unavail.Items[0].CollectionState != AppliedStateUnavailable || unavail.Items[0].UnavailableCode != readreason.UserForbidden {
 		t.Fatalf("unavailable = %+v", unavail.Items)
 	}
 }

@@ -3,26 +3,24 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -52,20 +50,14 @@ const (
 	maxWorkloadHealthInspectedChildren   = 4000
 	maxWorkloadHealthChildrenPerWorkload = 200
 	maxWorkloadHealthResponseBytes       = 1 << 20
+	maxWorkloadHealthClaimIDLength       = 256
+	maxWorkloadHealthNameLength          = 253
+	maxWorkloadHealthUIDLength           = 128
 )
 
 type workloadHealthRequest struct {
 	Items        []workloadHealthItemReq `json:"items,omitempty"`
 	HelmReleases []workloadHealthHelmReq `json:"helmReleases,omitempty"`
-	Cursor       string                  `json:"cursor,omitempty"`
-}
-
-type workloadHealthRef struct {
-	Group     string `json:"group"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
 }
 
 type workloadHealthExpectedOwner struct {
@@ -76,7 +68,7 @@ type workloadHealthExpectedOwner struct {
 
 type workloadHealthItemReq struct {
 	ClaimID       string                       `json:"claimId"`
-	Ref           workloadHealthRef            `json:"ref"`
+	Ref           health.RollupMemberRef       `json:"ref"`
 	ExpectedOwner *workloadHealthExpectedOwner `json:"expectedOwner,omitempty"`
 	OwnerBinding  string                       `json:"ownerBinding,omitempty"`
 }
@@ -86,24 +78,6 @@ type workloadHealthHelmReq struct {
 	StorageNamespace string `json:"storageNamespace"`
 	ReleaseName      string `json:"releaseName"`
 	OwnerBinding     string `json:"ownerBinding,omitempty"`
-}
-
-type workloadHealthClaim struct {
-	ClaimID     string                  `json:"claimId"`
-	Source      string                  `json:"source"`
-	Attribution health.ClaimAttribution `json:"attribution"`
-}
-
-type workloadHealthMember struct {
-	Ref             workloadHealthRef     `json:"ref"`
-	KindClass       health.KindClass      `json:"kindClass"`
-	CollectionState string                `json:"collectionState"`
-	Exists          bool                  `json:"exists"`
-	Level           health.FleetLevel     `json:"level,omitempty"`
-	Reason          string                `json:"reason,omitempty"`
-	PodName         string                `json:"podName,omitempty"`
-	RolloutPhase    health.RolloutPhase   `json:"rolloutPhase,omitempty"`
-	Claims          []workloadHealthClaim `json:"claims"`
 }
 
 type workloadHealthDeniedClaim struct {
@@ -130,684 +104,463 @@ type workloadHealthResponse struct {
 	ObservedAt    string                      `json:"observedAt"`
 	SessionGen    string                      `json:"sessionGen"`
 	AuthExpiresAt string                      `json:"authExpiresAt,omitempty"`
-	Members       []workloadHealthMember      `json:"members"`
+	Members       []health.RollupMember       `json:"members"`
 	DeniedClaims  []workloadHealthDeniedClaim `json:"deniedClaims"`
 	HelmReleases  []workloadHealthHelmResult  `json:"helmReleases"`
 	HasMore       bool                        `json:"hasMore"`
-	NextCursor    string                      `json:"nextCursor,omitempty"`
-	StreamReset   bool                        `json:"streamReset,omitempty"`
-	ResetReason   string                      `json:"resetReason,omitempty"`
 	Coverage      *resourceapi.Coverage       `json:"coverage"`
 }
 
-type workloadHealthCursor struct {
-	V               int    `json:"v"`
-	SpokeSessionGen string `json:"spokeSessionGen"`
-	AuthDigest      string `json:"authDigest"`
-	InputDigest     string `json:"inputDigest"`
-	NextOffset      int    `json:"nextOffset"`
-}
-
-func encodeWorkloadHealthCursor(c workloadHealthCursor) string {
-	raw, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func decodeWorkloadHealthCursor(raw string) (*workloadHealthCursor, error) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, errors.New("invalid cursor encoding")
-	}
-	var c workloadHealthCursor
-	if err := json.Unmarshal(b, &c); err != nil || c.V != 1 || c.NextOffset < 0 {
-		return nil, errors.New("invalid cursor payload")
-	}
-	return &c, nil
-}
-
-// POST /api/workloads/health grades a batch of direct Kubernetes resource
-// references and Helm releases strictly as the caller, returning a compact
-// deduplicable member relation with per-claim attribution, hard post-auth
-// work bounds, proof-of-collection before Missing, and authExpiresAt captured
-// from the actual authorization decisions evaluated.
+// handleWorkloadsHealth serves POST /api/workloads/health.
 //
-// Run-mode behavior:
-//   - Local (auth off, loopback): reads with Radar's kubeconfig identity;
-//     enforces --namespace-scope pin and Secret collection policy; omits
-//     authExpiresAt.
-//   - In-cluster shared (auth on): enforces caller namespace visibility,
-//     exact-kind and cluster-scoped SARs, and Helm list-secrets + stamped-
-//     inventory fallback under one shared 64-SAR budget; returns authExpiresAt
-//     from the actual decisions used.
-//   - Radar Hub: proxied as the signed-in viewer with identical per-user RBAC,
-//     sessionGen, and authExpiresAt (advertised via features.workloadHealthBatch).
-//   - Shared without auth (0.0.0.0, auth.mode: none): requireSameOrigin blocks
-//     cross-site/same-site browser requests (403); reads stay strictly within
-//     Radar's ServiceAccount identity with bounded scan/decode/response caps.
+// Run modes:
+//   - Local (auth off, loopback): kubeconfig identity, --namespace-scope pin, Secret policy, no authExpiresAt.
+//   - In-cluster shared (auth on) / Radar Hub: per-caller RBAC via preflightResourceGetFrom,
+//     helmObjectScope / search.ScanAccess, and Helm storageClient under one shared 64-SAR budget;
+//     authExpiresAt is the earliest expiry across evaluated decisions and omitted on any non-reusable
+//     or unanswered decision.
+//   - Shared without auth (0.0.0.0, auth.mode: none): direct clients that can reach the listener
+//     read with Radar's ServiceAccount identity under hard scan/decode/child/response bounds;
+//     requireSameOrigin blocks cross-site browser requests except configured trusted origins.
 func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(r.Context(), workloadHealthHandlerDeadline)
 	defer cancel()
 	r = r.WithContext(ctx)
 
 	var req workloadHealthRequest
-	if err := decodeBoundedJSONBody(w, r, maxWorkloadHealthRequestBytes, &req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			s.writeErrorCode(w, http.StatusRequestEntityTooLarge, "request_too_large", fmt.Sprintf("request body exceeds %d bytes", maxWorkloadHealthRequestBytes))
-			return
-		}
-		s.writeErrorCode(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("invalid JSON body: %v", err))
+	if !s.decodeJSONRequestBody(w, r, maxWorkloadHealthRequestBytes, "invalid_request", &req) {
 		return
 	}
-
-	if err := validateWorkloadHealthRequest(&req); err != nil {
+	items, helmReqs, err := normalizeAndValidateWorkloadHealthRequest(&req)
+	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
-	var cursor *workloadHealthCursor
-	if strings.TrimSpace(req.Cursor) != "" {
-		var err error
-		cursor, err = decodeWorkloadHealthCursor(req.Cursor)
-		if err != nil {
-			s.writeErrorCode(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
-		}
-	}
-
 	conn := k8s.BoundOrCurrent(ctx)
-	started := readCache(conn)
-	startedDynamic := conn.DynamicResourceCache()
+	started, startedDynamic := readCache(conn), conn.DynamicResourceCache()
 	if started == nil {
 		s.writeNotConnected(w)
 		return
 	}
 
-	now := time.Now().UTC()
-	sessionGen := connectionSessionGen(conn)
-	authDigest := callerAuthDigest(r)
-	inputDigest := workloadHealthInputDigest(&req)
-
-	streamReset := false
-	resetReason := ""
-	startOffset := 0
-	if cursor != nil {
-		switch {
-		case cursor.SpokeSessionGen != sessionGen:
-			streamReset = true
-			resetReason = "connection_changed"
-		case cursor.AuthDigest != authDigest:
-			streamReset = true
-			resetReason = "auth_changed"
-		case cursor.InputDigest != inputDigest:
-			streamReset = true
-			resetReason = "input_changed"
-		default:
-			startOffset = cursor.NextOffset
-		}
-	}
-
-	eval := newWorkloadHealthEvaluator(s, r, conn, started, startedDynamic, now)
-	eval.evaluateDirectItems(req.Items)
-	eval.evaluateHelmReleases(req.HelmReleases)
-
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
-		return
-	}
-
-	allMembers := eval.sortedMembers()
-	deniedClaims := eval.sortedDeniedClaims()
-	helmResults := eval.sortedHelmResults()
-
-	if startOffset > len(allMembers) {
-		startOffset = len(allMembers)
-	}
-
-	pageMembers, nextOffset, hasMore := packWorkloadHealthMembers(allMembers, startOffset, deniedClaims, helmResults, maxWorkloadHealthResponseBytes)
-
-	resp := workloadHealthResponse{
-		ObservedAt:    now.Format(time.RFC3339),
-		SessionGen:    sessionGen,
-		AuthExpiresAt: eval.tracker.expiresAt(),
-		Members:       pageMembers,
-		DeniedClaims:  deniedClaims,
-		HelmReleases:  helmResults,
-		HasMore:       hasMore,
-		StreamReset:   streamReset,
-		ResetReason:   resetReason,
-		Coverage:      eval.buildCoverage(),
-	}
-	if hasMore {
-		resp.NextCursor = encodeWorkloadHealthCursor(workloadHealthCursor{
-			V:               1,
-			SpokeSessionGen: sessionGen,
-			AuthDigest:      authDigest,
-			InputDigest:     inputDigest,
-			NextOffset:      nextOffset,
-		})
-	}
-	s.writeJSON(w, resp)
-}
-
-func validateWorkloadHealthRequest(req *workloadHealthRequest) error {
-	if len(req.Items) == 0 && len(req.HelmReleases) == 0 {
-		return errors.New("at least one item or helmRelease is required")
-	}
-	if len(req.Items) > maxWorkloadHealthItems {
-		return fmt.Errorf("items exceeds maximum of %d", maxWorkloadHealthItems)
-	}
-	if len(req.HelmReleases) > maxWorkloadHealthHelmReleases {
-		return fmt.Errorf("helmReleases exceeds maximum of %d", maxWorkloadHealthHelmReleases)
-	}
-	for i, it := range req.Items {
-		if strings.TrimSpace(it.ClaimID) == "" {
-			return fmt.Errorf("items[%d].claimId is required", i)
-		}
-		if strings.TrimSpace(it.Ref.Kind) == "" || strings.TrimSpace(it.Ref.Name) == "" {
-			return fmt.Errorf("items[%d].ref.kind and ref.name are required", i)
-		}
-		if it.Ref.Namespace != "" && len(validation.IsDNS1123Label(it.Ref.Namespace)) > 0 {
-			return fmt.Errorf("items[%d].ref.namespace %q is invalid", i, it.Ref.Namespace)
-		}
-		if !isValidOwnerBindingParam(it.OwnerBinding) {
-			return fmt.Errorf("items[%d].ownerBinding %q is invalid", i, it.OwnerBinding)
-		}
-	}
-	for i, hr := range req.HelmReleases {
-		if strings.TrimSpace(hr.ClaimID) == "" {
-			return fmt.Errorf("helmReleases[%d].claimId is required", i)
-		}
-		if strings.TrimSpace(hr.StorageNamespace) == "" || len(validation.IsDNS1123Label(hr.StorageNamespace)) > 0 {
-			return fmt.Errorf("helmReleases[%d].storageNamespace must be a valid non-empty namespace", i)
-		}
-		if strings.TrimSpace(hr.ReleaseName) == "" {
-			return fmt.Errorf("helmReleases[%d].releaseName is required", i)
-		}
-		if !isValidOwnerBindingParam(hr.OwnerBinding) {
-			return fmt.Errorf("helmReleases[%d].ownerBinding %q is invalid", i, hr.OwnerBinding)
-		}
-	}
-	return nil
-}
-
-func isValidOwnerBindingParam(v string) bool {
-	switch v {
-	case "", "bound", "unverified", "mismatch":
-		return true
-	default:
-		return false
-	}
-}
-
-func workloadHealthInputDigest(req *workloadHealthRequest) string {
-	canon := struct {
-		Items        []workloadHealthItemReq `json:"items,omitempty"`
-		HelmReleases []workloadHealthHelmReq `json:"helmReleases,omitempty"`
-	}{
-		Items:        req.Items,
-		HelmReleases: req.HelmReleases,
-	}
-	raw, _ := json.Marshal(canon)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:8])
-}
-
-type memberMapKey struct {
-	group     string
-	kind      string
-	namespace string
-	name      string
-	uid       string
-}
-
-type workloadHealthEvaluator struct {
-	s       *Server
-	r       *http.Request
-	conn    *k8s.Connection
-	cache   *k8s.ResourceCache
-	dynamic *k8s.DynamicResourceCache
-	now     time.Time
-
-	authenticated bool
-	user          *auth.User
-	tracker       *authExpiryTracker
-	budget        *atomic.Int32
-
-	nsOnce            sync.Once
-	nsCeiling         []string
-	nsDiscoveryFailed bool
-
-	// Per-request memo of warmed dynamic (gvr, namespace) scopes.
-	warmedDynamic map[string]bool
-
-	// Per-batch execution counters.
-	expandedMembers   int
-	inspectedChildren int
-	batchBudgetHit    bool
-	scanBudgetHit     bool
-	coverageGaps      map[readreason.Code]bool
-
-	members      map[memberMapKey]*workloadHealthMember
-	deniedClaims []workloadHealthDeniedClaim
-	helmResults  []workloadHealthHelmResult
-}
-
-func newWorkloadHealthEvaluator(
-	s *Server,
-	r *http.Request,
-	conn *k8s.Connection,
-	cache *k8s.ResourceCache,
-	dynamic *k8s.DynamicResourceCache,
-	now time.Time,
-) *workloadHealthEvaluator {
-	user := auth.UserFromContext(r.Context())
-	authenticated := user != nil && s.permCache != nil
+	now, sessionGen, user := time.Now().UTC(), connectionSessionGen(conn), auth.UserFromContext(ctx)
 	tracker := &authExpiryTracker{}
-	if !authenticated {
+	if user == nil || s.permCache == nil {
 		tracker.markNonReusable()
 	}
 	budget := new(atomic.Int32)
 	budget.Store(readscope.MaxAccessChecks)
-	return &workloadHealthEvaluator{
-		s:             s,
-		r:             r,
-		conn:          conn,
-		cache:         cache,
-		dynamic:       dynamic,
-		now:           now,
-		authenticated: authenticated,
-		user:          user,
-		tracker:       tracker,
-		budget:        budget,
-		warmedDynamic: map[string]bool{},
-		coverageGaps:  map[readreason.Code]bool{},
-		members:       map[memberMapKey]*workloadHealthMember{},
+	r = withRequestAuthState(r, tracker, budget)
+
+	eval := &workloadHealthEvaluator{
+		s: s, r: r, conn: conn, cache: started, dynamic: startedDynamic, now: now,
+		user: user, authenticated: user != nil && s.permCache != nil, tracker: tracker,
+		warmedDynamic: map[string]bool{}, coverageGaps: map[readreason.Code]bool{},
+		completedReadNS: map[string]bool{}, members: map[health.RollupMemberRef]*health.RollupMember{},
+	}
+
+	eval.evaluateDirectItems(items)
+	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
+		return
+	}
+	eval.evaluateHelmReleases(helmReqs)
+	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
+		return
+	}
+
+	resp := workloadHealthResponse{
+		ObservedAt: now.Format(time.RFC3339), SessionGen: sessionGen, AuthExpiresAt: tracker.expiresAt(),
+		Members: eval.sortedMembers(), DeniedClaims: eval.sortedDeniedClaims(),
+		HelmReleases: eval.sortedHelmResults(), HasMore: false, Coverage: eval.buildCoverage(),
+	}
+	raw, err := packBoundedWorkloadHealthResponse(&resp, eval, maxWorkloadHealthResponseBytes)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusInternalServerError, "encode_error", "failed to encode response")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte{'\n'})
+}
+
+func canonicalizeMemberRef(in health.RollupMemberRef) health.RollupMemberRef {
+	group, kind := resourceid.NormalizeGroup(strings.TrimSpace(in.Group)), strings.TrimSpace(in.Kind)
+	if b, ok := resourceid.BuiltinForKind(kind); ok && strings.EqualFold(b.Group, group) {
+		group, kind = b.Group, b.Kind
+	} else if canon := k8s.CanonicalBuiltinKind(kind); k8s.TypedKindOwnsGroup(canon, group) {
+		if k, ok := k8s.BuiltinKindForResource(canon); ok {
+			kind = k
+		}
+	}
+	return health.RollupMemberRef{
+		Ref: resourceid.NewRef(group, kind, strings.TrimSpace(in.Namespace), strings.TrimSpace(in.Name)),
+		UID: strings.TrimSpace(in.UID),
 	}
 }
 
-func (e *workloadHealthEvaluator) userNamespaces() ([]string, bool) {
-	e.nsOnce.Do(func() {
-		if !e.authenticated {
-			return
+func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]workloadHealthItemReq, []workloadHealthHelmReq, error) {
+	if len(req.Items) == 0 && len(req.HelmReleases) == 0 {
+		return nil, nil, errors.New("at least one item or helmRelease is required")
+	}
+	if len(req.Items) > maxWorkloadHealthItems {
+		return nil, nil, fmt.Errorf("items exceeds maximum of %d", maxWorkloadHealthItems)
+	}
+	if len(req.HelmReleases) > maxWorkloadHealthHelmReleases {
+		return nil, nil, fmt.Errorf("helmReleases exceeds maximum of %d", maxWorkloadHealthHelmReleases)
+	}
+	validBinding := func(v string) bool { return v == "" || v == "bound" || v == "unverified" || v == "mismatch" }
+
+	type directKey struct {
+		claimID, ownerKind, ownerName, regCluster, ownerBinding string
+		ref                                                     health.RollupMemberRef
+	}
+	seenItems := make(map[directKey]bool, len(req.Items))
+	items := make([]workloadHealthItemReq, 0, len(req.Items))
+	for i, it := range req.Items {
+		claimID := strings.TrimSpace(it.ClaimID)
+		if claimID == "" || len(claimID) > maxWorkloadHealthClaimIDLength {
+			return nil, nil, fmt.Errorf("items[%d].claimId is required and must be <= %d bytes", i, maxWorkloadHealthClaimIDLength)
 		}
-		var exp time.Time
-		e.nsCeiling, e.nsDiscoveryFailed, exp = e.s.getUserNamespacesWithExpiry(e.r, nil)
-		if e.nsDiscoveryFailed {
-			e.tracker.markNonReusable()
-		} else {
-			e.tracker.record(exp)
+		ref := canonicalizeMemberRef(it.Ref)
+		if ref.Kind == "" || ref.Name == "" || len(ref.Kind) > maxWorkloadHealthNameLength || len(ref.Name) > maxWorkloadHealthNameLength || len(ref.Group) > maxWorkloadHealthNameLength {
+			return nil, nil, fmt.Errorf("items[%d].ref.kind and ref.name are required", i)
 		}
-	})
-	return e.nsCeiling, e.nsDiscoveryFailed
+		if len(ref.UID) > maxWorkloadHealthUIDLength {
+			return nil, nil, fmt.Errorf("items[%d].ref.uid exceeds maximum length", i)
+		}
+		if ref.Namespace != "" && len(validation.IsDNS1123Label(ref.Namespace)) > 0 {
+			return nil, nil, fmt.Errorf("items[%d].ref.namespace %q is invalid", i, ref.Namespace)
+		}
+		if !validBinding(it.OwnerBinding) {
+			return nil, nil, fmt.Errorf("items[%d].ownerBinding %q is invalid", i, it.OwnerBinding)
+		}
+		var owner *workloadHealthExpectedOwner
+		var okind, oname, ocluster string
+		if it.ExpectedOwner != nil {
+			okind, oname, ocluster = strings.TrimSpace(it.ExpectedOwner.Kind), strings.TrimSpace(it.ExpectedOwner.Name), strings.TrimSpace(it.ExpectedOwner.RegisteredCluster)
+			if len(okind) > maxWorkloadHealthNameLength || len(oname) > maxWorkloadHealthNameLength || len(ocluster) > maxWorkloadHealthNameLength {
+				return nil, nil, fmt.Errorf("items[%d].expectedOwner fields exceed maximum length", i)
+			}
+			owner = &workloadHealthExpectedOwner{Kind: okind, Name: oname, RegisteredCluster: ocluster}
+		}
+		dk := directKey{claimID, okind, oname, ocluster, it.OwnerBinding, ref}
+		if !seenItems[dk] {
+			seenItems[dk] = true
+			items = append(items, workloadHealthItemReq{ClaimID: claimID, Ref: ref, ExpectedOwner: owner, OwnerBinding: it.OwnerBinding})
+		}
+	}
+
+	type helmKey struct{ claimID, storageNS, releaseName, ownerBinding string }
+	seenHelm := make(map[helmKey]bool, len(req.HelmReleases))
+	helmReqs := make([]workloadHealthHelmReq, 0, len(req.HelmReleases))
+	for i, hr := range req.HelmReleases {
+		claimID, storageNS, relName := strings.TrimSpace(hr.ClaimID), strings.TrimSpace(hr.StorageNamespace), strings.TrimSpace(hr.ReleaseName)
+		if claimID == "" || len(claimID) > maxWorkloadHealthClaimIDLength {
+			return nil, nil, fmt.Errorf("helmReleases[%d].claimId is required and must be <= %d bytes", i, maxWorkloadHealthClaimIDLength)
+		}
+		if storageNS == "" || len(validation.IsDNS1123Label(storageNS)) > 0 {
+			return nil, nil, fmt.Errorf("helmReleases[%d].storageNamespace must be a valid non-empty namespace", i)
+		}
+		if relName == "" || len(relName) > maxWorkloadHealthNameLength {
+			return nil, nil, fmt.Errorf("helmReleases[%d].releaseName is required", i)
+		}
+		if !validBinding(hr.OwnerBinding) {
+			return nil, nil, fmt.Errorf("helmReleases[%d].ownerBinding %q is invalid", i, hr.OwnerBinding)
+		}
+		hk := helmKey{claimID, storageNS, relName, hr.OwnerBinding}
+		if !seenHelm[hk] {
+			seenHelm[hk] = true
+			helmReqs = append(helmReqs, workloadHealthHelmReq{ClaimID: claimID, StorageNamespace: storageNS, ReleaseName: relName, OwnerBinding: hr.OwnerBinding})
+		}
+	}
+	return items, helmReqs, nil
 }
 
-func (e *workloadHealthEvaluator) checkSAR(group, resource, namespace, verb string) (allowed, checked bool) {
-	if !e.authenticated {
-		return true, true
-	}
-	if allowed, hit, exp := e.s.canReadCachedDecisionWithExpiry(e.r, group, resource, namespace, verb, true); hit {
-		e.tracker.record(exp)
-		return allowed, true
-	}
-	if e.r.Context().Err() != nil || e.budget.Add(-1) < 0 {
-		e.tracker.markNonReusable()
-		return false, false
-	}
-	allowed, authoritative, exp := e.s.canReadDecisionWithExpiry(e.r, group, resource, namespace, verb, true)
-	if !authoritative {
-		e.tracker.markNonReusable()
-		return false, false
-	}
-	e.tracker.record(exp)
-	return allowed, true
+type workloadHealthEvaluator struct {
+	s                    *Server
+	r                    *http.Request
+	conn                 *k8s.Connection
+	cache                *k8s.ResourceCache
+	dynamic              *k8s.DynamicResourceCache
+	now                  time.Time
+	user                 *auth.User
+	authenticated        bool
+	tracker              *authExpiryTracker
+	helmScope            *helm.ObjectScope
+	helmScopeInit        bool
+	warmedDynamic        map[string]bool
+	expandedMembers      int
+	inspectedChildren    int
+	batchBudgetHit       bool
+	scanBudgetHit        bool
+	connChanged          bool
+	scannedVisibleScope  bool
+	completedClusterRead bool
+	completedReadNS      map[string]bool
+	coverageGaps         map[readreason.Code]bool
+	members              map[health.RollupMemberRef]*health.RollupMember
+	deniedClaims         []workloadHealthDeniedClaim
+	helmResults          []workloadHealthHelmResult
 }
 
-func (e *workloadHealthEvaluator) authorizeObjectRead(group, kind, namespace string) (allowed bool, denyCode readreason.Code, isClusterScoped bool) {
-	isNamespacesKind := strings.EqualFold(kind, "Namespace") && group == ""
-	var gvrGroup, gvrResource string
-	if disc := e.conn.Discovery(); disc != nil {
-		isClusterScoped, gvrGroup, gvrResource = disc.ClassifyKindScope(kind, group)
-	} else if b, ok := resourceid.BuiltinForKind(kind); ok && (group == "" || group == b.Group) {
-		isClusterScoped = !b.Namespaced
-		gvrGroup, gvrResource = b.Group, b.Resource
+func (e *workloadHealthEvaluator) objectScope() *helm.ObjectScope {
+	if !e.helmScopeInit {
+		e.helmScopeInit = true
+		e.helmScope = e.s.helmObjectScope(e.r)
 	}
+	return e.helmScope
+}
 
-	switch {
-	case isNamespacesKind:
-		ok, checked := e.checkSAR("", "namespaces", "", "get")
-		if !ok {
-			if !checked {
-				return false, readreason.UserPermissionCheckFailed, true
-			}
-			return false, readreason.UserForbidden, true
-		}
-		return true, "", true
-	case isClusterScoped:
-		ok, checked := e.checkSAR(gvrGroup, gvrResource, "", "get")
-		if !ok {
-			if !checked {
-				return false, readreason.UserPermissionCheckFailed, true
-			}
-			return false, readreason.UserForbidden, true
-		}
-		return true, "", true
-	case namespace != "":
-		if e.authenticated {
-			ceiling, failed := e.userNamespaces()
-			if failed {
-				return false, readreason.UserPermissionCheckFailed, false
-			}
-			if ceiling != nil && !slices.Contains(ceiling, namespace) {
-				return false, readreason.UserNamespaceNotVisible, false
-			}
-			if exactGroup, exactResource := e.exactAccessResource(kind, group); exactResource != "" {
-				ok, checked := e.checkSAR(exactGroup, exactResource, namespace, "get")
-				if !ok {
-					if !checked {
-						return false, readreason.UserPermissionCheckFailed, false
-					}
-					return false, readreason.UserForbidden, false
+func (e *workloadHealthEvaluator) authorizeDirectGet(ref health.RollupMemberRef) (bool, readreason.Code, bool) {
+	disc := e.conn.Discovery()
+	isClusterScoped, _, _ := disc.ClassifyKindScope(ref.Kind, ref.Group)
+	failure := e.s.preflightResourceGetFrom(e.r, e.cache, strings.ToLower(ref.Kind), ref.Namespace, ref.Name, ref.Group)
+	if failure == nil {
+		return true, "", isClusterScoped
+	}
+	if failure.code == readreason.ConnectionChanged {
+		e.connChanged = true
+		return false, readreason.ConnectionChanged, isClusterScoped
+	}
+	if failure.code == readreason.NamespaceNotFound {
+		if eg, er := k8s.ExactNamespaceAccessResource(disc, ref.Kind, ref.Group); er != "" {
+			if ok, checked := e.s.canReadDecision(e.r, eg, er, ref.Namespace, "get"); !ok {
+				if !checked {
+					return false, readreason.UserPermissionCheckFailed, false
 				}
+				return false, readreason.UserForbidden, false
 			}
 		}
 		return true, "", false
-	default:
-		// Empty namespace on an unrecognized cluster-scoped kind fails closed.
-		return false, readreason.UserForbidden, true
 	}
-}
-
-func (e *workloadHealthEvaluator) exactAccessResource(kind, group string) (string, string) {
-	if disc := e.conn.Discovery(); disc != nil {
-		if g, r := k8s.ExactNamespaceAccessResource(disc, kind, group); r != "" {
-			return g, r
-		}
-	}
-	if b, ok := resourceid.BuiltinForKind(kind); ok && (group == "" || group == b.Group || b.Resource == "secrets") {
-		gvr := schema.GroupVersionResource{Group: b.Group, Version: b.Version, Resource: b.Resource}
-		if k8s.RequiresExactNamespaceAccess(gvr) {
-			return b.Group, b.Resource
-		}
-	}
-	return "", ""
+	return false, failure.code, isClusterScoped
 }
 
 type liveObjectLookup struct {
 	obj             apiruntime.Object
 	uid             string
-	exists          bool
+	exists          *bool
 	collectionState string
 }
 
-func (e *workloadHealthEvaluator) lookupLiveObject(group, kind, namespace, name string, isClusterScoped bool, kindClass health.KindClass) liveObjectLookup {
+// lookupLiveObject proves absence (exists=false) only from a synced serving
+// store for an existing GVR inside Radar's namespace pin. Absent CRDs, failed
+// discovery, cold informers, disabled kinds, and unpinned namespaces leave
+// exists nil so absence is never fabricated without collector proof.
+func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isClusterScoped bool, kindClass health.KindClass) liveObjectLookup {
 	if !isClusterScoped && k8s.ForceNamespaceScope {
-		pin := e.conn.NamespaceScopeTarget()
-		if pin == "" || namespace != pin {
+		if pin := e.conn.NamespaceScopeTarget(); pin == "" || ref.Namespace != pin {
 			e.coverageGaps[readreason.OutsideNamespacePin] = true
 			return liveObjectLookup{collectionState: "unpinned_namespace"}
 		}
 	}
+	lookupNS := ref.Namespace
+	var targetNS []string
+	if isClusterScoped {
+		lookupNS = ""
+	} else if lookupNS != "" {
+		targetNS = []string{lookupNS}
+	}
 
-	if plural, isTyped := typedCacheResource(group, kind); isTyped {
-		lookupNS := namespace
-		if isClusterScoped {
-			lookupNS = ""
-		}
-		obj, found, ok := e.cache.ReadableObject(plural, lookupNS, name)
-		if ok {
+	plural := k8s.CanonicalBuiltinKind(ref.Kind)
+	if k8s.TypedKindOwnsGroup(plural, ref.Group) {
+		if obj, found, ok := e.cache.ReadableObject(plural, lookupNS, ref.Name); ok {
+			e.recordCompletedRead(ref.Namespace, isClusterScoped)
 			if !found {
-				return liveObjectLookup{collectionState: "synced", exists: false}
+				return liveObjectLookup{collectionState: "synced", exists: health.BoolPtr(false)}
 			}
-			return liveObjectLookup{
-				obj:             obj,
-				uid:             objectUID(obj),
-				exists:          true,
-				collectionState: "synced",
-			}
+			return liveObjectLookup{obj: obj, uid: objectUID(obj), exists: health.BoolPtr(true), collectionState: "synced"}
 		}
-		var targetNS []string
-		if !isClusterScoped && lookupNS != "" {
-			targetNS = []string{lookupNS}
-		}
-		plan := readplan.Typed(e.cache, e.cache.PermissionResult(), plural, targetNS, isClusterScoped)
-		state := typedPlanCollectionState(plan)
-		if state == "disabled" {
-			e.coverageGaps[readreason.RadarKindNotCollected] = true
-		} else {
-			e.coverageGaps[readreason.KindSyncPending] = true
-		}
+		state := planCollectionState(readplan.Typed(e.cache, e.cache.PermissionResult(), plural, targetNS, isClusterScoped))
+		e.recordCollectionGap(state)
 		return liveObjectLookup{collectionState: state}
 	}
 
-	// Dynamic / CRD path.
 	disc := e.conn.Discovery()
 	if disc == nil || e.dynamic == nil {
 		e.coverageGaps[readreason.KindSyncPending] = true
 		return liveObjectLookup{collectionState: "unsynced"}
 	}
-	gvr, foundGVR := disc.GetGVRWithGroup(kind, group)
+	gvr, foundGVR := disc.GetGVRWithGroup(ref.Kind, ref.Group)
 	if !foundGVR {
-		if e.dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete || disc.GroupHadPartialDiscovery(group) {
+		if e.dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete || !disc.Complete() ||
+			disc.GroupHadPartialDiscovery(ref.Group) || disc.LastRefreshFailed() {
 			e.coverageGaps[readreason.KindSyncPending] = true
-			return liveObjectLookup{collectionState: "unsynced"}
+			return liveObjectLookup{collectionState: "discovery_incomplete"}
 		}
-		// Discovery completed cleanly without this CRD: absent in cluster.
-		return liveObjectLookup{collectionState: "synced", exists: false}
+		e.coverageGaps[readreason.RadarKindNotCollected] = true
+		return liveObjectLookup{collectionState: "absent_crd"}
 	}
 
-	lookupNS := namespace
-	if isClusterScoped {
-		lookupNS = ""
-	}
-	u, found, ok := e.dynamic.ReadableObject(gvr, lookupNS, name)
+	u, found, ok := e.dynamic.ReadableObject(gvr, lookupNS, ref.Name)
 	if !ok && kindClass == health.KindClassWorkload && e.r.Context().Err() == nil {
 		warmKey := gvr.String() + "|" + lookupNS
 		if !e.warmedDynamic[warmKey] {
 			e.warmedDynamic[warmKey] = true
 			_, _ = e.dynamic.ListBlockingReadOnlyContext(e.r.Context(), gvr, lookupNS, 500*time.Millisecond)
 		}
-		u, found, ok = e.dynamic.ReadableObject(gvr, lookupNS, name)
+		u, found, ok = e.dynamic.ReadableObject(gvr, lookupNS, ref.Name)
 	}
 	if ok {
+		e.recordCompletedRead(ref.Namespace, isClusterScoped)
 		if !found {
-			return liveObjectLookup{collectionState: "synced", exists: false}
+			return liveObjectLookup{collectionState: "synced", exists: health.BoolPtr(false)}
 		}
-		return liveObjectLookup{
-			obj:             u,
-			uid:             string(u.GetUID()),
-			exists:          true,
-			collectionState: "synced",
-		}
+		return liveObjectLookup{obj: u, uid: string(u.GetUID()), exists: health.BoolPtr(true), collectionState: "synced"}
 	}
-	var targetNS []string
-	if !isClusterScoped && lookupNS != "" {
-		targetNS = []string{lookupNS}
+	state := planCollectionState(readplan.Dynamic(e.dynamic, gvr, targetNS, isClusterScoped))
+	e.recordCollectionGap(state)
+	return liveObjectLookup{collectionState: state}
+}
+
+func (e *workloadHealthEvaluator) recordCompletedRead(namespace string, isClusterScoped bool) {
+	if isClusterScoped {
+		e.completedClusterRead = true
+	} else if namespace != "" {
+		e.completedReadNS[namespace] = true
 	}
-	plan := readplan.Dynamic(e.dynamic, gvr, targetNS, isClusterScoped)
-	state := dynamicPlanCollectionState(plan)
+}
+
+func (e *workloadHealthEvaluator) recordCollectionGap(state string) {
 	if state == "disabled" {
 		e.coverageGaps[readreason.RadarKindNotCollected] = true
 	} else {
 		e.coverageGaps[readreason.KindSyncPending] = true
 	}
-	return liveObjectLookup{collectionState: state}
+}
+
+func boundedDependents[T metav1.Object](
+	e *workloadHealthEvaluator, kind, ns string, ownerUID types.UID, ownerKind string, charge func() bool,
+) []T {
+	if e.r.Context().Err() != nil {
+		e.batchBudgetHit = true
+		return nil
+	}
+	objs, ok := e.cache.ReadableDependents(kind, []string{ns}, string(ownerUID))
+	if !ok {
+		e.coverageGaps[readreason.KindSyncPending] = true
+		return nil
+	}
+	matched := make([]T, 0, len(objs))
+	for _, raw := range objs {
+		if typed, isT := raw.(T); isT && health.IsControlledBy(typed, ownerUID, ownerKind) {
+			matched = append(matched, typed)
+		}
+	}
+	slices.SortFunc(matched, func(a, b T) int {
+		return cmp.Or(cmp.Compare(a.GetName(), b.GetName()), cmp.Compare(string(a.GetUID()), string(b.GetUID())))
+	})
+	out := matched[:0]
+	for _, item := range matched {
+		if !charge() {
+			break
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) []*corev1.Pod {
 	if obj == nil || e.cache == nil {
 		return nil
 	}
-	if e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
+	if e.r.Context().Err() != nil || e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
 		e.batchBudgetHit = true
 		return nil
 	}
-
 	acc, err := apimeta.Accessor(obj)
 	if err != nil || acc.GetUID() == "" || acc.GetNamespace() == "" {
 		return nil
 	}
-	ns := acc.GetNamespace()
-	uid := string(acc.GetUID())
-
-	collectPodsByOwner := func(ownerUIDs []string) []*corev1.Pod {
+	ns, uid, perWorkload := acc.GetNamespace(), acc.GetUID(), 0
+	charge := func() bool {
+		if e.r.Context().Err() != nil || perWorkload >= maxWorkloadHealthChildrenPerWorkload || e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
+			e.batchBudgetHit = true
+			return false
+		}
+		perWorkload++
+		e.inspectedChildren++
+		return true
+	}
+	type podOwner struct {
+		uid  types.UID
+		kind string
+	}
+	collectPods := func(owners ...podOwner) []*corev1.Pod {
 		var pods []*corev1.Pod
-		perWorkload := 0
-		for _, oUID := range ownerUIDs {
-			objs, ok := e.cache.ReadableDependents("pods", []string{ns}, oUID)
-			if !ok {
-				e.coverageGaps[readreason.KindSyncPending] = true
-				continue
-			}
-			for _, raw := range objs {
-				if perWorkload >= maxWorkloadHealthChildrenPerWorkload || e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
-					e.batchBudgetHit = true
-					return pods
-				}
-				if pod, isPod := raw.(*corev1.Pod); isPod {
-					pods = append(pods, pod)
-					perWorkload++
-					e.inspectedChildren++
-				}
+		for _, ow := range owners {
+			if ow.uid != "" {
+				pods = append(pods, boundedDependents[*corev1.Pod](e, "pods", ns, ow.uid, ow.kind, charge)...)
 			}
 		}
 		return pods
 	}
+	collectRS := func(ownerKind string, selectActive func([]*appsv1.ReplicaSet) []*appsv1.ReplicaSet) []*corev1.Pod {
+		activeRS := selectActive(boundedDependents[*appsv1.ReplicaSet](e, "replicasets", ns, uid, ownerKind, charge))
+		owners := make([]podOwner, 0, len(activeRS))
+		for _, rs := range activeRS {
+			owners = append(owners, podOwner{rs.UID, "ReplicaSet"})
+		}
+		return collectPods(owners...)
+	}
 
 	switch o := obj.(type) {
 	case *appsv1.Deployment:
-		rsObjs, ok := e.cache.ReadableDependents("replicasets", []string{ns}, uid)
-		if !ok {
-			e.coverageGaps[readreason.KindSyncPending] = true
-			return nil
-		}
-		var owned []*appsv1.ReplicaSet
-		for _, raw := range rsObjs {
-			if rs, isRS := raw.(*appsv1.ReplicaSet); isRS {
-				owned = append(owned, rs)
-			}
-		}
-		activeRS := health.ActiveReplicaSetsForDeployment(o, owned)
-		ownerUIDs := make([]string, 0, len(activeRS))
-		for _, rs := range activeRS {
-			if rs.UID != "" {
-				ownerUIDs = append(ownerUIDs, string(rs.UID))
-			}
-		}
-		return collectPodsByOwner(ownerUIDs)
-
+		return collectRS("Deployment", func(rs []*appsv1.ReplicaSet) []*appsv1.ReplicaSet {
+			return health.ActiveReplicaSetsForDeployment(o, rs)
+		})
 	case *batchv1.CronJob:
-		jobObjs, ok := e.cache.ReadableDependents("jobs", []string{ns}, uid)
-		if !ok {
-			e.coverageGaps[readreason.KindSyncPending] = true
-			return nil
-		}
-		var owned []*batchv1.Job
-		for _, raw := range jobObjs {
-			if j, isJob := raw.(*batchv1.Job); isJob {
-				owned = append(owned, j)
-			}
-		}
-		activeJobs := health.ActiveOrLatestJobsForCronJob(o, owned)
-		ownerUIDs := make([]string, 0, len(activeJobs))
+		activeJobs := health.ActiveOrLatestJobsForCronJob(o, boundedDependents[*batchv1.Job](e, "jobs", ns, uid, "CronJob", charge))
+		owners := make([]podOwner, 0, len(activeJobs))
 		for _, j := range activeJobs {
-			if j.UID != "" {
-				ownerUIDs = append(ownerUIDs, string(j.UID))
-			}
+			owners = append(owners, podOwner{j.UID, "Job"})
 		}
-		return collectPodsByOwner(ownerUIDs)
-
-	case *appsv1.StatefulSet, *appsv1.DaemonSet, *appsv1.ReplicaSet, *batchv1.Job:
-		return collectPodsByOwner([]string{uid})
-
+		return collectPods(owners...)
+	case *appsv1.StatefulSet:
+		return collectPods(podOwner{uid, "StatefulSet"})
+	case *appsv1.DaemonSet:
+		return collectPods(podOwner{uid, "DaemonSet"})
+	case *appsv1.ReplicaSet:
+		return collectPods(podOwner{uid, "ReplicaSet"})
+	case *batchv1.Job:
+		return collectPods(podOwner{uid, "Job"})
 	case *unstructured.Unstructured:
-		if strings.EqualFold(o.GetKind(), "Rollout") && strings.HasPrefix(o.GetAPIVersion(), "argoproj.io/") {
-			rsObjs, ok := e.cache.ReadableDependents("replicasets", []string{ns}, uid)
-			if !ok {
-				e.coverageGaps[readreason.KindSyncPending] = true
-				return nil
-			}
-			var owned []*appsv1.ReplicaSet
-			for _, raw := range rsObjs {
-				if rs, isRS := raw.(*appsv1.ReplicaSet); isRS {
-					owned = append(owned, rs)
-				}
-			}
-			activeRS := health.ActiveReplicaSetsForRollout(o, owned)
-			ownerUIDs := make([]string, 0, len(activeRS))
-			for _, rs := range activeRS {
-				if rs.UID != "" {
-					ownerUIDs = append(ownerUIDs, string(rs.UID))
-				}
-			}
-			return collectPodsByOwner(ownerUIDs)
+		if strings.EqualFold(o.GetKind(), "Rollout") && resourceid.GroupFromAPIVersion(o.GetAPIVersion()) == "argoproj.io" {
+			return collectRS("Rollout", func(rs []*appsv1.ReplicaSet) []*appsv1.ReplicaSet { return health.ActiveReplicaSetsForRollout(o, rs) })
 		}
 	}
 	return nil
 }
 
 func (e *workloadHealthEvaluator) evaluateDirectItems(items []workloadHealthItemReq) {
-	if len(items) == 0 {
-		return
-	}
-
-	// Detect competing viewer-authorized direct claims targeting the same
-	// (group, kind, namespace, name) with identical (ownerKind, ownerName)
-	// lacking a distinguishing registeredCluster stamp.
-	type directOwnerKey struct {
-		group, kind, ns, name string
-		ownerKind, ownerName  string
-	}
-	directClaimCount := map[directOwnerKey]int{}
-	for _, it := range items {
-		if it.ExpectedOwner != nil && it.ExpectedOwner.Kind != "" && it.ExpectedOwner.Name != "" {
-			k := directOwnerKey{
-				group: it.Ref.Group, kind: it.Ref.Kind, ns: it.Ref.Namespace, name: it.Ref.Name,
-				ownerKind: it.ExpectedOwner.Kind, ownerName: it.ExpectedOwner.Name,
-			}
-			directClaimCount[k]++
-		}
-	}
-
 	for _, it := range items {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
 			return
 		}
-		allowed, denyCode, isClusterScoped := e.authorizeObjectRead(it.Ref.Group, it.Ref.Kind, it.Ref.Namespace)
+		allowed, denyCode, isClusterScoped := e.authorizeDirectGet(it.Ref)
+		if e.connChanged {
+			return
+		}
 		if !allowed {
-			e.deniedClaims = append(e.deniedClaims, workloadHealthDeniedClaim{
-				ClaimID: it.ClaimID,
-				Source:  "direct",
-				Code:    denyCode,
-			})
+			e.coverageGaps[denyCode] = true
+			e.deniedClaims = append(e.deniedClaims, workloadHealthDeniedClaim{ClaimID: it.ClaimID, Source: "direct", Code: denyCode})
 			continue
 		}
-
 		kindClass := health.ClassifyKind(it.Ref.Group, it.Ref.Kind)
 		if kindClass == health.KindClassNonWorkload {
 			continue
 		}
-
-		lookup := e.lookupLiveObject(it.Ref.Group, it.Ref.Kind, it.Ref.Namespace, it.Ref.Name, isClusterScoped, kindClass)
-		competing := false
-		if it.ExpectedOwner != nil && it.ExpectedOwner.Kind != "" && it.ExpectedOwner.Name != "" {
-			k := directOwnerKey{
-				group: it.Ref.Group, kind: it.Ref.Kind, ns: it.Ref.Namespace, name: it.Ref.Name,
-				ownerKind: it.ExpectedOwner.Kind, ownerName: it.ExpectedOwner.Name,
-			}
-			competing = directClaimCount[k] > 1
-		}
-		attr := directClaimAttribution(it.OwnerBinding, it.ExpectedOwner, lookup.obj, competing)
-
-		if !e.recordMemberClaim(it.Ref, kindClass, lookup, workloadHealthClaim{
-			ClaimID:     it.ClaimID,
-			Source:      "direct",
-			Attribution: attr,
+		lookup := e.lookupLiveObject(it.Ref.Ref, isClusterScoped, kindClass)
+		attr, clusterStamped := directClaimAttribution(it.OwnerBinding, it.ExpectedOwner, it.Ref.UID, lookup.obj)
+		if !e.recordMemberClaim(it.Ref, kindClass, lookup, health.RollupMemberClaim{
+			ClaimID: it.ClaimID, Source: "direct", Attribution: attr, ClusterStamped: clusterStamped,
 		}) {
 			e.batchBudgetHit = true
 			return
@@ -815,18 +568,18 @@ func (e *workloadHealthEvaluator) evaluateDirectItems(items []workloadHealthItem
 	}
 }
 
+type pendingManifestRelease struct {
+	req      workloadHealthHelmReq
+	manifest helm.StoredReleaseManifest
+}
+
 func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelmReq) {
 	if len(reqs) == 0 {
 		return
 	}
-
-	// Count competing viewer-authorized Helm claims for the same (storageNS, releaseName).
-	type helmKey struct{ ns, name string }
-	claimCount := map[helmKey]int{}
 	byNS := map[string][]workloadHealthHelmReq{}
 	var namespaces []string
 	for _, hr := range reqs {
-		claimCount[helmKey{hr.StorageNamespace, hr.ReleaseName}]++
 		if _, exists := byNS[hr.StorageNamespace]; !exists {
 			namespaces = append(namespaces, hr.StorageNamespace)
 		}
@@ -835,88 +588,57 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelm
 	slices.Sort(namespaces)
 
 	var fallbackReqs []workloadHealthHelmReq
+	var storageReleases []pendingManifestRelease
 	batchRemainingDecode := int64(maxWorkloadHealthDecodedBatchBytes)
 	helmClient := helm.GetClient(e.r.Context())
 
-	// Check cluster-wide list secrets once if authenticated (saves per-ns SARs).
-	clusterSecretAllowed := false
-	clusterSecretChecked := false
+	clusterSecretAllowed, clusterSecretChecked := false, false
 	if e.authenticated {
-		clusterSecretAllowed, clusterSecretChecked = e.checkSAR("", "secrets", "", "list")
+		clusterSecretAllowed, clusterSecretChecked = e.s.canReadDecision(e.r, "", "secrets", "", "list")
 	}
 
 	for _, storageNS := range namespaces {
+		if e.r.Context().Err() != nil {
+			e.batchBudgetHit = true
+			return
+		}
 		nsReqs := byNS[storageNS]
 		if k8s.ForceNamespaceScope {
-			pin := e.conn.NamespaceScopeTarget()
-			if pin == "" || storageNS != pin {
+			if pin := e.conn.NamespaceScopeTarget(); pin == "" || storageNS != pin {
 				e.coverageGaps[readreason.OutsideNamespacePin] = true
 				for _, hr := range nsReqs {
-					e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-						ClaimID:          hr.ClaimID,
-						StorageNamespace: hr.StorageNamespace,
-						ReleaseName:      hr.ReleaseName,
-						InventorySource:  "none",
-						Coverage: workloadHealthHelmCoverage{
-							Status:            "partial",
-							IncompleteReasons: []string{string(readreason.OutsideNamespacePin)},
-						},
-					})
+					e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", string(readreason.OutsideNamespacePin)))
 				}
 				continue
 			}
 		}
-
 		if k8s.OwnSecretReadBlocked(e.user) {
 			fallbackReqs = append(fallbackReqs, nsReqs...)
 			continue
 		}
-
-		storageAllowed := true
-		if e.authenticated {
-			if clusterSecretAllowed {
-				storageAllowed = true
-			} else if !clusterSecretChecked {
-				// Cluster-wide SAR failed/exhausted -> cannot verify storage access; fall back.
-				storageAllowed = false
-			} else {
-				ok, checked := e.checkSAR("", "secrets", storageNS, "list")
-				storageAllowed = ok && checked
+		if e.authenticated && !clusterSecretAllowed {
+			if !clusterSecretChecked {
+				fallbackReqs = append(fallbackReqs, nsReqs...)
+				continue
 			}
-		}
-
-		if !storageAllowed {
-			fallbackReqs = append(fallbackReqs, nsReqs...)
-			continue
-		}
-
-		relNames := make([]string, 0, len(nsReqs))
-		for _, hr := range nsReqs {
-			relNames = append(relNames, hr.ReleaseName)
+			if ok, checked := e.s.canReadDecision(e.r, "", "secrets", storageNS, "list"); !ok || !checked {
+				fallbackReqs = append(fallbackReqs, nsReqs...)
+				continue
+			}
 		}
 		if helmClient == nil {
 			e.tracker.markNonReusable()
 			for _, hr := range nsReqs {
-				e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-					ClaimID:          hr.ClaimID,
-					StorageNamespace: hr.StorageNamespace,
-					ReleaseName:      hr.ReleaseName,
-					InventorySource:  "none",
-					Coverage: workloadHealthHelmCoverage{
-						Status:            "partial",
-						IncompleteReasons: []string{string(readreason.ReadError)},
-					},
-				})
+				e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", string(readreason.ReadError)))
 			}
 			continue
 		}
+		relNames := make([]string, len(nsReqs))
+		for i, hr := range nsReqs {
+			relNames[i] = hr.ReleaseName
+		}
 		manifests, err := helmClient.ReadStoredReleaseManifests(
-			e.r.Context(),
-			storageNS,
-			relNames,
-			e.user,
-			maxWorkloadHealthDecodedReleaseBytes,
-			&batchRemainingDecode,
+			e.r.Context(), storageNS, relNames, e.user, maxWorkloadHealthDecodedReleaseBytes, &batchRemainingDecode,
 		)
 		if err != nil {
 			e.tracker.markNonReusable()
@@ -924,291 +646,243 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelm
 				fallbackReqs = append(fallbackReqs, nsReqs...)
 				continue
 			}
+			reason := string(readreason.ReadError)
+			if apierrors.IsUnauthorized(err) || k8s.IsUserTokenRequired(err.Error()) || strings.Contains(err.Error(), "cannot impersonate") {
+				reason = "auth_failed"
+				e.coverageGaps[readreason.UserPermissionCheckFailed] = true
+			}
 			for _, hr := range nsReqs {
-				e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-					ClaimID:          hr.ClaimID,
-					StorageNamespace: hr.StorageNamespace,
-					ReleaseName:      hr.ReleaseName,
-					InventorySource:  "none",
-					Coverage: workloadHealthHelmCoverage{
-						Status:            "partial",
-						IncompleteReasons: []string{string(readreason.ReadError)},
-					},
-				})
+				e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", reason))
 			}
 			continue
 		}
-
 		for _, hr := range nsReqs {
-			m := manifests[hr.ReleaseName]
-			res := workloadHealthHelmResult{
-				ClaimID:          hr.ClaimID,
-				StorageNamespace: hr.StorageNamespace,
-				ReleaseName:      hr.ReleaseName,
-				InventorySource:  "helm_storage",
-				ReleaseRevision:  m.Revision,
-				Coverage:         workloadHealthHelmCoverage{Status: "complete"},
-			}
-			var reasons []string
-			addReason := func(r string) {
-				if r != "" && !slices.Contains(reasons, r) {
-					reasons = append(reasons, r)
-				}
-			}
-			if m.DecodeTruncated {
-				addReason("manifest_truncated")
-			}
-
-			competing := claimCount[helmKey{hr.StorageNamespace, hr.ReleaseName}] > 1
-			attr := helmStorageAttribution(hr.OwnerBinding, competing)
-
-			releaseVisibleCount := 0
-			for _, ref := range m.Resources {
-				if e.r.Context().Err() != nil {
-					e.batchBudgetHit = true
-					addReason("batch_budget_exceeded")
-					break
-				}
-				kindClass := health.ClassifyKind(ref.Group, ref.Kind)
-				if kindClass == health.KindClassNonWorkload {
-					continue
-				}
-				allowed, _, isClusterScoped := e.authorizeObjectRead(ref.Group, ref.Kind, ref.Namespace)
-				if !allowed {
-					// Hidden member never consumes visible-member quota.
-					addReason("member_access_denied")
-					continue
-				}
-				if releaseVisibleCount >= maxWorkloadHealthExpandedPerRelease {
-					addReason("manifest_truncated")
-					break
-				}
-				lookup := e.lookupLiveObject(ref.Group, ref.Kind, ref.Namespace, ref.Name, isClusterScoped, kindClass)
-				ok := e.recordMemberClaim(workloadHealthRef{
-					Group:     ref.Group,
-					Kind:      ref.Kind,
-					Namespace: ref.Namespace,
-					Name:      ref.Name,
-				}, kindClass, lookup, workloadHealthClaim{
-					ClaimID:     hr.ClaimID,
-					Source:      "helm",
-					Attribution: attr,
-				})
-				if !ok {
-					e.batchBudgetHit = true
-					addReason("batch_budget_exceeded")
-					break
-				}
-				releaseVisibleCount++
-			}
-
-			if len(reasons) > 0 {
-				slices.Sort(reasons)
-				res.Coverage = workloadHealthHelmCoverage{
-					Status:            "partial",
-					IncompleteReasons: reasons,
-				}
-			}
-			e.helmResults = append(e.helmResults, res)
+			storageReleases = append(storageReleases, pendingManifestRelease{req: hr, manifest: manifests[hr.ReleaseName]})
 		}
 	}
 
-	if len(fallbackReqs) == 0 {
-		return
+	if len(storageReleases) > 0 {
+		e.expandStoredReleases(storageReleases)
 	}
+	if len(fallbackReqs) > 0 {
+		e.evaluateFallbackHelmReleases(fallbackReqs)
+	}
+}
 
-	// Amortize a single caller-authorized stamped-inventory scan across all
-	// Helm releases whose storage Secrets were denied.
-	scope := e.buildObservedObjectScope()
-	obsScan, err := helm.ScanObservedBatch(e.r.Context(), scope, maxWorkloadHealthVisitedObjects)
+func appendUniqueReason(reasons []string, r string) []string {
+	if r != "" && !slices.Contains(reasons, r) {
+		return append(reasons, r)
+	}
+	return reasons
+}
+
+func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifestRelease) {
+	scope, disc := e.objectScope(), e.conn.Discovery()
+
+	// Pre-filter to caller-visible namespaces and non-excluded kinds before any
+	// exact-kind or cluster-scoped SAR, and evaluate ordinary visible members
+	// first so hidden manifest rows never emit gaps, consume quotas, or spend
+	// SAR budget ahead of visible work.
+	for _, rel := range releases {
+		hr, m := rel.req, rel.manifest
+		var reasons []string
+		switch m.Status {
+		case helm.StoredReleaseAbsent:
+			reasons = appendUniqueReason(reasons, "release_not_found")
+		case helm.StoredReleaseInvalid:
+			reasons = appendUniqueReason(reasons, "release_invalid")
+		case helm.StoredReleaseTruncated:
+			reasons = appendUniqueReason(reasons, "manifest_truncated")
+		}
+		if m.ParseErrors > 0 {
+			reasons = appendUniqueReason(reasons, "manifest_parse_error")
+		}
+		verified := m.Revision > 0 && (m.Status == helm.StoredReleaseComplete || m.Status == helm.StoredReleaseTruncated)
+		attr := health.ClaimUnverified
+		if hr.OwnerBinding == "mismatch" {
+			attr = health.ClaimContradictory
+		} else if hr.OwnerBinding == "bound" && verified {
+			attr = health.ClaimBound
+		}
+
+		type candidate struct {
+			ref                       resourceid.Ref
+			kindClass                 health.KindClass
+			isClusterScoped, exactSAR bool
+		}
+		var ordinary, exact []candidate
+		for _, rawRef := range m.Resources {
+			canon := canonicalizeMemberRef(health.RollupMemberRef{Ref: rawRef}).Ref
+			kindClass := health.ClassifyKind(canon.Group, canon.Kind)
+			if kindClass == health.KindClassNonWorkload {
+				continue
+			}
+			isClusterScoped, _, _ := disc.ClassifyKindScope(canon.Kind, canon.Group)
+			if isClusterScoped {
+				exact = append(exact, candidate{ref: canon, kindClass: kindClass, isClusterScoped: true, exactSAR: true})
+				continue
+			}
+			if canon.Namespace == "" || (scope != nil && (scope.Access.NamespaceCheckFailed || (scope.Access.Selection.Namespaces != nil && !slices.Contains(scope.Access.Selection.Namespaces, canon.Namespace)))) {
+				continue
+			}
+			if _, exactRes := k8s.ExactNamespaceAccessResource(disc, canon.Kind, canon.Group); exactRes != "" {
+				exact = append(exact, candidate{ref: canon, kindClass: kindClass, exactSAR: true})
+			} else {
+				ordinary = append(ordinary, candidate{ref: canon, kindClass: kindClass})
+			}
+		}
+
+		var resolvedAccess search.ScanAccess
+		if scope != nil && len(exact) > 0 {
+			toResolve := make([]search.ObjectRef, len(exact))
+			for i, c := range exact {
+				toResolve[i] = search.ObjectRef{Kind: c.ref.Kind, Group: c.ref.Group, Namespace: c.ref.Namespace}
+			}
+			resolvedAccess = scope.Access.Resolve(toResolve)
+		}
+
+		visibleCount := 0
+		process := func(c candidate) bool {
+			if c.exactSAR && scope != nil {
+				if ok, _ := resolvedAccess.PermitsObject(c.ref.Kind, c.ref.Group, c.ref.Namespace); !ok {
+					return true
+				}
+			}
+			return e.recordHelmMember(hr, c.ref, c.kindClass, c.isClusterScoped, attr, &visibleCount, &reasons)
+		}
+
+		stopped := false
+		for _, c := range ordinary {
+			if !process(c) {
+				stopped = true
+				break
+			}
+		}
+		if !stopped {
+			for _, c := range exact {
+				if !process(c) {
+					break
+				}
+			}
+		}
+
+		cov := workloadHealthHelmCoverage{Status: "complete"}
+		if len(reasons) > 0 {
+			slices.Sort(reasons)
+			cov = workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons}
+		}
+		e.helmResults = append(e.helmResults, workloadHealthHelmResult{
+			ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
+			InventorySource: "helm_storage", ReleaseRevision: m.Revision, Coverage: cov,
+		})
+	}
+}
+
+func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []workloadHealthHelmReq) {
+	obsScan, err := helm.ScanObservedBatch(e.r.Context(), e.objectScope(), maxWorkloadHealthVisitedObjects, func(kind, group string) bool {
+		return health.ClassifyKind(group, kind) == health.KindClassNonWorkload
+	})
 	if err != nil {
+		if errors.Is(err, helm.ErrConnectionChanged) {
+			e.connChanged = true
+			return
+		}
 		e.tracker.markNonReusable()
 		reason := string(readreason.ReadError)
 		if errors.Is(err, helm.ErrObjectsUnavailable) {
 			reason = string(readreason.KindSyncPending)
 		}
 		for _, hr := range fallbackReqs {
-			e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-				ClaimID:          hr.ClaimID,
-				StorageNamespace: hr.StorageNamespace,
-				ReleaseName:      hr.ReleaseName,
-				InventorySource:  "stamped_objects",
-				Coverage: workloadHealthHelmCoverage{
-					Status:            "partial",
-					IncompleteReasons: []string{"helm_storage_denied", reason},
-				},
-			})
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", "helm_storage_denied", reason))
 		}
 		return
 	}
-
 	if obsScan.ScanBudgetExceeded() {
 		e.scanBudgetHit = true
 	}
+	e.scannedVisibleScope = true
+	disc := e.conn.Discovery()
 
 	for _, hr := range fallbackReqs {
 		reasons := []string{"helm_storage_denied"}
-		addReason := func(r string) {
-			if r != "" && !slices.Contains(reasons, r) {
-				reasons = append(reasons, r)
-			}
-		}
 		if obsScan.ScanBudgetExceeded() {
-			addReason("scan_budget_exceeded")
+			reasons = appendUniqueReason(reasons, "scan_budget_exceeded")
 		}
 		if obsScan.Coverage().Status != resourceapi.CoverageComplete {
-			addReason("observed_scan_partial")
+			reasons = appendUniqueReason(reasons, "observed_scan_partial")
 		}
-
-		refs, ambiguous := obsScan.ResolveReleaseInStorage(hr.StorageNamespace, hr.ReleaseName)
-		if ambiguous {
-			addReason("ambiguous_storage_mapping")
-			slices.Sort(reasons)
-			e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-				ClaimID:          hr.ClaimID,
-				StorageNamespace: hr.StorageNamespace,
-				ReleaseName:      hr.ReleaseName,
-				InventorySource:  "stamped_objects",
-				Coverage: workloadHealthHelmCoverage{
-					Status:            "partial",
-					IncompleteReasons: reasons,
-				},
-			})
+		refs, resolution := obsScan.ResolveReleaseInStorage(hr.StorageNamespace, hr.ReleaseName)
+		if resolution == helm.ObservedStorageAmbiguous {
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", appendUniqueReason(reasons, "ambiguous_storage_mapping")...))
 			continue
 		}
-
+		if resolution == helm.ObservedStorageMappingIncomplete {
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", appendUniqueReason(reasons, "observed_scan_partial")...))
+			continue
+		}
 		attr := health.ClaimUnverified
 		if hr.OwnerBinding == "mismatch" {
 			attr = health.ClaimContradictory
 		}
-
-		releaseVisibleCount := 0
-		for _, ref := range refs {
+		visibleCount := 0
+		for _, rawRef := range refs {
+			ref := canonicalizeMemberRef(health.RollupMemberRef{Ref: rawRef}).Ref
 			kindClass := health.ClassifyKind(ref.Group, ref.Kind)
 			if kindClass == health.KindClassNonWorkload {
 				continue
 			}
-			if releaseVisibleCount >= maxWorkloadHealthExpandedPerRelease {
-				addReason("manifest_truncated")
+			isClusterScoped, _, _ := disc.ClassifyKindScope(ref.Kind, ref.Group)
+			if !e.recordHelmMember(hr, ref, kindClass, isClusterScoped, attr, &visibleCount, &reasons) {
 				break
 			}
-			// Stamped objects came from search.Scan which already enforced the
-			// caller's namespace, exact-kind, and cluster-scope gates.
-			isClusterScoped := false
-			if disc := e.conn.Discovery(); disc != nil {
-				isClusterScoped, _, _ = disc.ClassifyKindScope(ref.Kind, ref.Group)
-			}
-			lookup := e.lookupLiveObject(ref.Group, ref.Kind, ref.Namespace, ref.Name, isClusterScoped, kindClass)
-			ok := e.recordMemberClaim(workloadHealthRef{
-				Group:     ref.Group,
-				Kind:      ref.Kind,
-				Namespace: ref.Namespace,
-				Name:      ref.Name,
-			}, kindClass, lookup, workloadHealthClaim{
-				ClaimID:     hr.ClaimID,
-				Source:      "helm",
-				Attribution: attr,
-			})
-			if !ok {
-				e.batchBudgetHit = true
-				addReason("batch_budget_exceeded")
-				break
-			}
-			releaseVisibleCount++
 		}
-
-		slices.Sort(reasons)
-		e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-			ClaimID:          hr.ClaimID,
-			StorageNamespace: hr.StorageNamespace,
-			ReleaseName:      hr.ReleaseName,
-			InventorySource:  "stamped_objects",
-			Coverage: workloadHealthHelmCoverage{
-				Status:            "partial",
-				IncompleteReasons: reasons,
-			},
-		})
+		e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", reasons...))
 	}
 }
 
-func (e *workloadHealthEvaluator) buildObservedObjectScope() *helm.ObjectScope {
-	provider := search.NewCacheProviderFor(e.conn)
-	if provider == nil {
-		return nil
+func (e *workloadHealthEvaluator) recordHelmMember(
+	hr workloadHealthHelmReq, ref resourceid.Ref, kindClass health.KindClass, isClusterScoped bool,
+	attr health.ClaimAttribution, visibleCount *int, reasons *[]string,
+) bool {
+	if e.r.Context().Err() != nil {
+		e.batchBudgetHit = true
+		*reasons = appendUniqueReason(*reasons, "batch_budget_exceeded")
+		return false
 	}
-	ceiling, failed := e.userNamespaces()
-	var pin *string
-	if k8s.ForceNamespaceScope {
-		target := e.conn.NamespaceScopeTarget()
-		pin = &target
+	if *visibleCount >= maxWorkloadHealthExpandedPerRelease {
+		*reasons = appendUniqueReason(*reasons, "manifest_truncated")
+		return false
 	}
-	kindRBAC := e.trackedSearchKindRBAC()
-	access := search.ScanAccess{
-		Discovery:            e.conn.Discovery(),
-		Selection:            search.SelectNamespaces(provider, search.Query{}, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, pin),
-		NamespaceCheckFailed: failed,
-		TypedKindAccess:      kindRBAC,
-		CanReadClusterScoped: func(_, group, resource string) (bool, bool) {
-			return e.checkSAR(group, resource, "", "list")
-		},
-		DynamicKindAccess: e.s.searchKindAccess(e.r, kindRBAC),
+	lookup := e.lookupLiveObject(ref, isClusterScoped, kindClass)
+	if !e.recordMemberClaim(health.RollupMemberRef{Ref: ref}, kindClass, lookup, health.RollupMemberClaim{
+		ClaimID: hr.ClaimID, Source: "helm", Attribution: attr,
+	}) {
+		e.batchBudgetHit = true
+		*reasons = appendUniqueReason(*reasons, "batch_budget_exceeded")
+		return false
 	}
-	return &helm.ObjectScope{Pin: pin, Provider: provider, Access: access}
+	*visibleCount++
+	return true
 }
 
-func (e *workloadHealthEvaluator) trackedSearchKindRBAC() func([]string, string, string) ([]string, []string, []string) {
-	return func(namespaces []string, group, resource string) (allowed, denied, unchecked []string) {
-		if !e.authenticated {
-			return namespaces, nil, nil
-		}
-		checkResource := func(nsList []string, g, res string) ([]string, []string, []string) {
-			return readscope.ClusterFirstNamespaceAccess(e.r.Context(), nsList, e.budget,
-				func(ns string) (bool, bool) {
-					ok, hit, exp := e.s.canReadCachedDecisionWithExpiry(e.r, g, res, ns, "list", false)
-					if hit {
-						e.tracker.record(exp)
-					}
-					return ok, hit
-				},
-				func(ns string) (bool, bool) {
-					ok, authz, exp := e.s.canReadDecisionWithExpiry(e.r, g, res, ns, "list", false)
-					if !authz {
-						e.tracker.markNonReusable()
-						return false, false
-					}
-					e.tracker.record(exp)
-					return ok, true
-				})
-		}
-		authGroup, authResource := k8s.ReadAuthorizingResource(group, resource, "list")
-		if authGroup == group && authResource == resource {
-			return checkResource(namespaces, group, resource)
-		}
-		return readscope.UnionClusterFirstNamespaceAccess(namespaces,
-			func(nsList []string) ([]string, []string, []string) {
-				return checkResource(nsList, authGroup, authResource)
-			},
-			func(nsList []string) ([]string, []string, []string) {
-				return checkResource(nsList, group, resource)
-			})
+func partialHelmResult(hr workloadHealthHelmReq, source string, reasons ...string) workloadHealthHelmResult {
+	r := slices.Clone(reasons)
+	slices.Sort(r)
+	return workloadHealthHelmResult{
+		ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
+		InventorySource: source, Coverage: workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: r},
 	}
 }
 
 func (e *workloadHealthEvaluator) recordMemberClaim(
-	ref workloadHealthRef,
-	kindClass health.KindClass,
-	lookup liveObjectLookup,
-	claim workloadHealthClaim,
+	ref health.RollupMemberRef, kindClass health.KindClass, lookup liveObjectLookup, claim health.RollupMemberClaim,
 ) bool {
-	key := memberMapKey{
-		group:     ref.Group,
-		kind:      ref.Kind,
-		namespace: ref.Namespace,
-		name:      ref.Name,
-		uid:       lookup.uid,
+	uid := lookup.uid
+	if uid == "" && lookup.exists != nil && !*lookup.exists {
+		uid = ref.UID
 	}
-	existing := e.members[key]
-	if existing != nil {
+	key := health.RollupMemberRef{Ref: ref.Ref, UID: uid}
+	if existing := e.members[key]; existing != nil {
 		for _, c := range existing.Claims {
 			if c.ClaimID == claim.ClaimID && c.Source == claim.Source {
 				return true
@@ -1217,62 +891,39 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 		existing.Claims = append(existing.Claims, claim)
 		return true
 	}
-
 	if e.expandedMembers >= maxWorkloadHealthExpandedMembers {
 		return false
 	}
 	e.expandedMembers++
 
-	m := &workloadHealthMember{
-		Ref: workloadHealthRef{
-			Group:     ref.Group,
-			Kind:      ref.Kind,
-			Namespace: ref.Namespace,
-			Name:      ref.Name,
-			UID:       lookup.uid,
-		},
-		KindClass:       kindClass,
-		CollectionState: lookup.collectionState,
-		Exists:          lookup.exists,
-		Claims:          []workloadHealthClaim{claim},
+	m := &health.RollupMember{
+		Ref: key, KindClass: kindClass, CollectionState: lookup.collectionState,
+		Exists: lookup.exists, Claims: []health.RollupMemberClaim{claim},
 	}
-
-	if kindClass == health.KindClassWorkload {
-		switch {
-		case lookup.exists && lookup.obj != nil:
-			activePods := e.activePodsForWorkload(lookup.obj)
-			grade := health.GradeWorkloadWithPods(lookup.obj, activePods, e.now)
-			m.Level = grade.Level
-			m.Reason = grade.Reason
-			m.PodName = grade.PodName
-			m.RolloutPhase = grade.RolloutPhase
-		case !lookup.exists && lookup.collectionState == "synced":
-			m.Level = health.FleetUnhealthy
-			m.Reason = "Missing"
+	if kindClass == health.KindClassWorkload && lookup.exists != nil {
+		if *lookup.exists && lookup.obj != nil {
+			g := health.GradeWorkloadWithPods(lookup.obj, e.activePodsForWorkload(lookup.obj), e.now)
+			m.Level, m.Reason, m.PodName, m.RolloutPhase = g.Level, g.Reason, g.PodName, g.RolloutPhase
+		} else if !*lookup.exists && lookup.collectionState == "synced" {
+			m.Level, m.Reason = health.FleetUnhealthy, "Missing"
 		}
 	}
-
 	e.members[key] = m
 	return true
 }
 
-func (e *workloadHealthEvaluator) sortedMembers() []workloadHealthMember {
-	out := make([]workloadHealthMember, 0, len(e.members))
+func (e *workloadHealthEvaluator) sortedMembers() []health.RollupMember {
+	out := make([]health.RollupMember, 0, len(e.members))
 	for _, m := range e.members {
-		slices.SortFunc(m.Claims, func(a, b workloadHealthClaim) int {
-			return cmp.Or(
-				cmp.Compare(a.ClaimID, b.ClaimID),
-				cmp.Compare(a.Source, b.Source),
-			)
+		slices.SortFunc(m.Claims, func(a, b health.RollupMemberClaim) int {
+			return cmp.Or(cmp.Compare(a.ClaimID, b.ClaimID), cmp.Compare(a.Source, b.Source))
 		})
 		out = append(out, *m)
 	}
-	slices.SortFunc(out, func(a, b workloadHealthMember) int {
+	slices.SortFunc(out, func(a, b health.RollupMember) int {
 		return cmp.Or(
-			cmp.Compare(a.Ref.Group, b.Ref.Group),
-			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
-			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
-			cmp.Compare(a.Ref.Name, b.Ref.Name),
+			cmp.Compare(a.Ref.Group, b.Ref.Group), cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace), cmp.Compare(a.Ref.Name, b.Ref.Name),
 			cmp.Compare(a.Ref.UID, b.Ref.UID),
 		)
 	})
@@ -1285,11 +936,7 @@ func (e *workloadHealthEvaluator) sortedDeniedClaims() []workloadHealthDeniedCla
 	}
 	out := slices.Clone(e.deniedClaims)
 	slices.SortFunc(out, func(a, b workloadHealthDeniedClaim) int {
-		return cmp.Or(
-			cmp.Compare(a.ClaimID, b.ClaimID),
-			cmp.Compare(a.Source, b.Source),
-			cmp.Compare(string(a.Code), string(b.Code)),
-		)
+		return cmp.Or(cmp.Compare(a.ClaimID, b.ClaimID), cmp.Compare(a.Source, b.Source), cmp.Compare(string(a.Code), string(b.Code)))
 	})
 	return out
 }
@@ -1300,58 +947,32 @@ func (e *workloadHealthEvaluator) sortedHelmResults() []workloadHealthHelmResult
 	}
 	out := slices.Clone(e.helmResults)
 	slices.SortFunc(out, func(a, b workloadHealthHelmResult) int {
-		return cmp.Or(
-			cmp.Compare(a.ClaimID, b.ClaimID),
-			cmp.Compare(a.StorageNamespace, b.StorageNamespace),
-			cmp.Compare(a.ReleaseName, b.ReleaseName),
-		)
+		return cmp.Or(cmp.Compare(a.ClaimID, b.ClaimID), cmp.Compare(a.StorageNamespace, b.StorageNamespace), cmp.Compare(a.ReleaseName, b.ReleaseName))
 	})
 	return out
 }
 
 func (e *workloadHealthEvaluator) buildCoverage() *resourceapi.Coverage {
-	scope := resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
-	readScope := &resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
-	var narrowedBy []resourceapi.Narrowing
-
-	if k8s.ForceNamespaceScope {
-		narrowedBy = append(narrowedBy, resourceapi.NarrowedByNamespacePin)
-		if pin := e.conn.NamespaceScopeTarget(); pin != "" {
-			ns := resourceapi.Names([]string{pin}, resourceapi.RESTSetLimit)
-			scope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: ns}
-			readScope = &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: ns}
-		} else {
-			readScope = nil
-			e.coverageGaps[readreason.OutsideNamespacePin] = true
-		}
+	selection, selCode := e.s.requestNamespaceSelection(e.r, e.cache, nil)
+	if selCode != "" {
+		e.coverageGaps[selCode] = true
 	}
-	if e.authenticated {
-		ceiling, failed := e.userNamespaces()
-		if failed {
-			readScope = nil
-			e.coverageGaps[readreason.UserPermissionCheckFailed] = true
-		} else if ceiling != nil {
-			narrowedBy = append(narrowedBy, resourceapi.NarrowedByUserAccess)
-			if len(ceiling) == 0 {
-				readScope = nil
-				e.coverageGaps[readreason.UserNoNamespaceAccess] = true
-			} else if !k8s.ForceNamespaceScope {
-				ns := resourceapi.Names(ceiling, resourceapi.RESTSetLimit)
-				scope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: ns}
-				readScope = &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: ns}
-			}
-		}
+	for _, g := range selection.Gaps {
+		e.coverageGaps[g.Code] = true
 	}
-
 	for _, hr := range e.helmResults {
 		if hr.Coverage.Status != "complete" {
-			hasForbidden := slices.Contains(hr.Coverage.IncompleteReasons, "helm_storage_denied") ||
-				slices.Contains(hr.Coverage.IncompleteReasons, "member_access_denied")
-			if hasForbidden {
+			r := hr.Coverage.IncompleteReasons
+			switch {
+			case slices.Contains(r, "helm_storage_denied"):
 				e.coverageGaps[readreason.UserForbidden] = true
-			} else if slices.Contains(hr.Coverage.IncompleteReasons, string(readreason.OutsideNamespacePin)) {
+			case slices.Contains(r, "auth_failed"):
+				e.coverageGaps[readreason.UserPermissionCheckFailed] = true
+			case slices.Contains(r, string(readreason.OutsideNamespacePin)):
 				e.coverageGaps[readreason.OutsideNamespacePin] = true
-			} else {
+			case slices.Contains(r, "manifest_truncated") || slices.Contains(r, "batch_budget_exceeded") || slices.Contains(r, "scan_budget_exceeded"):
+				e.coverageGaps[readreason.ListTooLarge] = true
+			default:
 				e.coverageGaps[readreason.ReadError] = true
 			}
 		}
@@ -1365,165 +986,145 @@ func (e *workloadHealthEvaluator) buildCoverage() *resourceapi.Coverage {
 		codes = append(codes, code)
 	}
 	slices.Sort(codes)
-
-	gaps := make([]resourceapi.Gap, 0, len(codes))
-	for _, code := range codes {
-		gaps = append(gaps, resourceapi.Gap{
-			Code:       code,
-			Namespaces: resourceapi.UnknownNames(),
-		})
+	gaps := make([]resourceapi.Gap, len(codes))
+	for i, code := range codes {
+		gaps[i] = resourceapi.Gap{Code: code, Namespaces: resourceapi.UnknownNames()}
 	}
 
+	completed := sortedSetKeys(e.completedReadNS)
 	status := resourceapi.CoverageComplete
 	if len(gaps) > 0 {
 		status = resourceapi.CoveragePartial
 	}
-
-	return &resourceapi.Coverage{
-		Status:     status,
-		Scope:      scope,
-		NarrowedBy: narrowedBy,
-		Read:       readScope,
-		Gaps:       gaps,
+	nsScope := func(names []string) resourceapi.Scope {
+		return resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(names, resourceapi.RESTSetLimit)}
 	}
-}
+	scope := resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
+	var readScope *resourceapi.Scope
 
-func packWorkloadHealthMembers(
-	all []workloadHealthMember,
-	startOffset int,
-	denied []workloadHealthDeniedClaim,
-	helmResults []workloadHealthHelmResult,
-	maxBytes int,
-) (page []workloadHealthMember, nextOffset int, hasMore bool) {
-	if len(all) == 0 || startOffset >= len(all) {
-		return []workloadHealthMember{}, startOffset, false
-	}
-	deniedBytes, _ := json.Marshal(denied)
-	helmBytes, _ := json.Marshal(helmResults)
-	const envelopeReserve = 4 << 10
-	used := envelopeReserve + len(deniedBytes) + len(helmBytes)
-
-	page = make([]workloadHealthMember, 0, len(all)-startOffset)
-	for i := startOffset; i < len(all); i++ {
-		raw, _ := json.Marshal(all[i])
-		if len(page) > 0 && used+len(raw)+1 > maxBytes {
-			return page, i, true
+	if status == resourceapi.CoverageComplete {
+		switch {
+		case !e.scannedVisibleScope && len(completed) > 0:
+			scope = nsScope(completed)
+		case !e.scannedVisibleScope && e.completedClusterRead:
+			scope = resourceapi.Scope{Type: resourceapi.ScopeCluster}
+		case len(selection.Namespaces) > 0:
+			scope = nsScope(selection.Namespaces)
 		}
-		page = append(page, all[i])
-		used += len(raw) + 1
-	}
-	return page, len(all), false
-}
-
-func directClaimAttribution(
-	ownerBinding string,
-	expected *workloadHealthExpectedOwner,
-	obj apiruntime.Object,
-	competing bool,
-) health.ClaimAttribution {
-	if ownerBinding == "mismatch" {
-		return health.ClaimContradictory
-	}
-	if obj == nil || expected == nil {
-		if ownerBinding == "unverified" {
-			return health.ClaimUnverified
+		sc := scope
+		readScope = &sc
+	} else {
+		if len(selection.Namespaces) > 0 {
+			scope = nsScope(selection.Namespaces)
 		}
-		return health.ClaimBound
-	}
-
-	acc, err := apimeta.Accessor(obj)
-	if err != nil {
-		return health.ClaimUnverified
-	}
-	ann := acc.GetAnnotations()
-	ownerKind := ann["projectsveltos.io/owner-kind"]
-	ownerName := ann["projectsveltos.io/owner-name"]
-	regCluster := ann["projectsveltos.io/cluster"]
-
-	// Check claims extracted via pkg/gitops as well so we stay aligned on Sveltos
-	// owner-kind/owner-name/cluster conventions.
-	if ownerKind == "" && ownerName == "" {
-		for _, c := range gitops.Claims(resourceid.Ref{}, acc.GetLabels(), ann) {
-			if c.Source == gitops.ClaimSveltosProfile {
-				ownerKind = c.Manager.Kind
-				ownerName = c.Manager.Name
-				regCluster = c.RegisteredCluster
-				break
+		if selCode == "" {
+			switch {
+			case e.scannedVisibleScope && selection.Namespaces == nil:
+				readScope = &resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
+			case e.scannedVisibleScope && len(selection.Namespaces) > 0:
+				sc := nsScope(selection.Namespaces)
+				readScope = &sc
+			case len(completed) > 0:
+				sc := nsScope(completed)
+				readScope = &sc
 			}
 		}
 	}
-
-	if ownerKind == "" || ownerName == "" {
-		return health.ClaimUnverified
-	}
-	if ownerKind != expected.Kind || ownerName != expected.Name {
-		return health.ClaimContradictory
-	}
-	if expected.RegisteredCluster != "" && regCluster != "" && regCluster != expected.RegisteredCluster {
-		return health.ClaimContradictory
-	}
-	if competing && (expected.RegisteredCluster == "" || regCluster == "") {
-		return health.ClaimUnverified
-	}
-	if ownerBinding == "unverified" {
-		return health.ClaimUnverified
-	}
-	return health.ClaimBound
+	return &resourceapi.Coverage{Status: status, Scope: scope, NarrowedBy: selection.NarrowedBy, Read: readScope, Gaps: gaps}
 }
 
-func helmStorageAttribution(ownerBinding string, competing bool) health.ClaimAttribution {
+func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workloadHealthEvaluator, maxBytes int) ([]byte, error) {
+	raw, err := json.Marshal(resp)
+	if err != nil || len(raw)+1 <= maxBytes {
+		return raw, err
+	}
+	eval.batchBudgetHit = true
+	resp.Coverage = eval.buildCoverage()
+
+	all := resp.Members
+	lo, hi := 0, len(all)
+	var best []byte
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		resp.Members = all[:mid]
+		cand, mErr := json.Marshal(resp)
+		if mErr != nil {
+			return nil, mErr
+		}
+		if len(cand)+1 <= maxBytes {
+			best, lo = cand, mid+1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != nil {
+		return best, nil
+	}
+	resp.Members = []health.RollupMember{}
+	resp.DeniedClaims = []workloadHealthDeniedClaim{}
+	resp.HelmReleases = []workloadHealthHelmResult{}
+	return json.Marshal(resp)
+}
+
+func directClaimAttribution(
+	ownerBinding string, expected *workloadHealthExpectedOwner, suppliedUID string, obj apiruntime.Object,
+) (health.ClaimAttribution, bool) {
 	if ownerBinding == "mismatch" {
-		return health.ClaimContradictory
+		return health.ClaimContradictory, false
 	}
-	if ownerBinding == "unverified" || competing {
-		return health.ClaimUnverified
+	if obj == nil {
+		if ownerBinding == "bound" && expected != nil && expected.Kind != "" && expected.Name != "" {
+			return health.ClaimBound, false
+		}
+		return health.ClaimUnverified, false
 	}
-	return health.ClaimBound
-}
+	acc, err := apimeta.Accessor(obj)
+	if err != nil {
+		return health.ClaimUnverified, false
+	}
+	if suppliedUID != "" && string(acc.GetUID()) != "" && string(acc.GetUID()) != suppliedUID {
+		return health.ClaimContradictory, false
+	}
 
-func typedCacheResource(group, kind string) (string, bool) {
-	b, ok := resourceid.BuiltinForKind(kind)
-	if !ok || !strings.EqualFold(b.Group, group) {
-		return "", false
+	ann := acc.GetAnnotations()
+	rawKind, rawName, rawCluster := ann["projectsveltos.io/owner-kind"], ann["projectsveltos.io/owner-name"], ann["projectsveltos.io/cluster"]
+	var claimKind, claimName, claimCluster string
+	for _, c := range gitops.Claims(resourceid.Ref{}, acc.GetLabels(), ann) {
+		if c.Source == gitops.ClaimSveltosProfile {
+			claimKind, claimName, claimCluster = c.Manager.Kind, c.Manager.Name, c.RegisteredCluster
+			break
+		}
 	}
-	switch b.Resource {
-	case "deployments", "statefulsets", "daemonsets", "replicasets",
-		"jobs", "cronjobs", "pods", "persistentvolumeclaims",
-		"services", "configmaps", "secrets", "namespaces",
-		"ingresses", "serviceaccounts", "horizontalpodautoscalers",
-		"poddisruptionbudgets", "networkpolicies", "nodes",
-		"persistentvolumes", "storageclasses", "roles", "rolebindings",
-		"clusterroles", "clusterrolebindings", "limitranges",
-		"resourcequotas", "endpoints", "endpointslices", "ingressclasses":
-		return b.Resource, true
+	if expected != nil {
+		if (expected.Kind != "" && rawKind != "" && rawKind != expected.Kind) ||
+			(expected.Name != "" && rawName != "" && rawName != expected.Name) ||
+			(expected.RegisteredCluster != "" && rawCluster != "" && rawCluster != expected.RegisteredCluster) {
+			return health.ClaimContradictory, false
+		}
 	}
-	return "", false
+	if ownerBinding != "bound" || expected == nil || expected.Kind == "" || expected.Name == "" || claimKind != expected.Kind || claimName != expected.Name {
+		return health.ClaimUnverified, false
+	}
+	if expected.RegisteredCluster != "" {
+		if claimCluster == "" {
+			return health.ClaimUnverified, false
+		}
+		return health.ClaimBound, true
+	}
+	return health.ClaimBound, false
 }
 
 func objectUID(obj apiruntime.Object) string {
 	if obj == nil {
 		return ""
 	}
-	acc, err := apimeta.Accessor(obj)
-	if err != nil {
-		return ""
+	if acc, err := apimeta.Accessor(obj); err == nil {
+		return string(acc.GetUID())
 	}
-	return string(acc.GetUID())
+	return ""
 }
 
-func typedPlanCollectionState(plan readplan.Plan) string {
-	for _, p := range plan.Partitions {
-		if p.Verdict.State == readplan.OutsideCollection ||
-			p.Verdict.Code == readreason.RadarKindNotCollected ||
-			p.Verdict.Code == readreason.RadarForbidden ||
-			p.Verdict.Code == readreason.RadarNamespaceNotCollected {
-			return "disabled"
-		}
-	}
-	return "unsynced"
-}
-
-func dynamicPlanCollectionState(plan readplan.Plan) string {
+func planCollectionState(plan readplan.Plan) string {
 	for _, p := range plan.Partitions {
 		if p.Verdict.State == readplan.OutsideCollection ||
 			p.Verdict.Code == readreason.RadarKindNotCollected ||

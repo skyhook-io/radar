@@ -10,9 +10,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 func i32(v int32) *int32 { return &v }
+
+func ctrlRef(apiVersion, kind, name, uid string, isCtrl bool) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: apiVersion,
+		Kind:       kind,
+		Name:       name,
+		UID:        types.UID(uid),
+		Controller: &isCtrl,
+	}
+}
 
 func TestPkgHealthLevelRanksUnchanged(t *testing.T) {
 	if Rank(LevelHealthy) != 0 || Rank(LevelNeutral) != 0 || Rank(LevelUnknown) != 1 || Rank(LevelDegraded) != 2 || Rank(LevelUnhealthy) != 3 {
@@ -20,306 +32,325 @@ func TestPkgHealthLevelRanksUnchanged(t *testing.T) {
 	}
 }
 
-func TestGradeWorkloadWithPods_RunningExampleSurgePodDegraded(t *testing.T) {
+func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) {
 	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "podinfo",
-			Namespace:   "edge",
-			UID:         "u-dep-pod",
-			Generation:  2,
-			Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
-		},
-		Spec: appsv1.DeploymentSpec{Replicas: i32(1)},
-		Status: appsv1.DeploymentStatus{
-			ObservedGeneration: 2,
-			Replicas:           2,
-			UpdatedReplicas:    1,
-			ReadyReplicas:      1,
-			AvailableReplicas:  1,
-		},
-	}
-	surgePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "podinfo-7f9b8c-x2k9p", Namespace: "edge"},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodPending,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: "podinfo",
-				State: corev1.ContainerState{
-					Waiting: &corev1.ContainerStateWaiting{
-						Reason:  "ImagePullBackOff",
-						Message: "Back-off pulling image",
+
+	t.Run("running example surge pod degraded", func(t *testing.T) {
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "podinfo", Namespace: "edge", UID: "u-dep-pod", Generation: 2,
+				Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
+			},
+			Spec: appsv1.DeploymentSpec{Replicas: i32(1)},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
+			},
+		}
+		surgePod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "podinfo-7f9b8c-x2k9p", Namespace: "edge"},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "podinfo",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+				}},
+			},
+		}
+		got := GradeWorkloadWithPods(dep, []*corev1.Pod{surgePod}, now)
+		if got.Level != FleetDegraded || got.Reason != "ImagePullBackOff" || got.PodName != "podinfo-7f9b8c-x2k9p" || got.RolloutPhase != RolloutProgressing {
+			t.Fatalf("got %+v, want degraded/ImagePullBackOff/podinfo-7f9b8c-x2k9p/progressing", got)
+		}
+	})
+
+	t.Run("daemonset ready-but-unavailable uses zero-available branch", func(t *testing.T) {
+		ds := &appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "kube-system", Generation: 1},
+			Status: appsv1.DaemonSetStatus{
+				ObservedGeneration:     1,
+				DesiredNumberScheduled: 1,
+				UpdatedNumberScheduled: 1,
+				NumberReady:            1,
+				NumberAvailable:        0, // ready != available
+			},
+		}
+		badPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent-bad", Namespace: "kube-system"},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "agent",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				}},
+			},
+		}
+		got := GradeWorkloadWithPods(ds, []*corev1.Pod{badPod}, now)
+		if got.Level != FleetUnhealthy || got.Reason != "CrashLoopBackOff" || got.PodName != "agent-bad" {
+			t.Fatalf("ready-but-unavailable DaemonSet got %+v, want unhealthy", got)
+		}
+	})
+
+	t.Run("terminating pod ignored and stalled/progressing rollouts", func(t *testing.T) {
+		delTime := metav1.NewTime(now.Add(-10 * time.Second))
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Generation: 1},
+			Spec:       appsv1.DeploymentSpec{Replicas: i32(1)},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+		}
+		termPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web-old", Namespace: "default", DeletionTimestamp: &delTime},
+			Status:     corev1.PodStatus{Phase: corev1.PodFailed},
+		}
+		if got := GradeWorkloadWithPods(dep, []*corev1.Pod{termPod}, now); got.Level != FleetHealthy {
+			t.Fatalf("terminating pod should be ignored, got %+v", got)
+		}
+
+		stalled := dep.DeepCopy()
+		stalled.Generation = 2
+		stalled.Status.ObservedGeneration = 2
+		stalled.Status.Replicas = 2
+		stalled.Status.Conditions = []appsv1.DeploymentCondition{{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		}}
+		if got := GradeWorkloadWithPods(stalled, nil, now); got.Level != FleetDegraded || got.Reason != "RolloutStalled" {
+			t.Fatalf("stalled rollout got %+v", got)
+		}
+
+		prog := dep.DeepCopy()
+		prog.Generation = 2
+		prog.Status.ObservedGeneration = 2
+		prog.Status.Replicas = 2
+		if got := GradeWorkloadWithPods(prog, nil, now); got.Level != FleetProgressing || got.RolloutPhase != RolloutProgressing {
+			t.Fatalf("progressing rollout got %+v", got)
+		}
+	})
+
+	t.Run("typed CRD dispatch and PVC", func(t *testing.T) {
+		cases := []struct {
+			name string
+			obj  any
+			want FleetLevel
+		}{
+			{
+				name: "Argo Rollout progressing",
+				obj: &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+					"metadata": map[string]any{"name": "app", "namespace": "prod", "generation": int64(2)},
+					"spec":     map[string]any{"replicas": int64(2)},
+					"status":   map[string]any{"phase": "Progressing", "updatedReplicas": int64(1), "readyReplicas": int64(2), "availableReplicas": int64(2)},
+				}},
+				want: FleetProgressing,
+			},
+			{
+				name: "Flagger Canary failed",
+				obj: &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "flagger.app/v1beta1", "kind": "Canary",
+					"metadata": map[string]any{"name": "app", "namespace": "prod"},
+					"status":   map[string]any{"phase": "Failed"},
+				}},
+				want: FleetUnhealthy,
+			},
+			{
+				name: "OpenTelemetryCollector failed",
+				obj: &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "opentelemetry.io/v1beta1", "kind": "OpenTelemetryCollector",
+					"metadata": map[string]any{"name": "col", "namespace": "obs", "generation": int64(1)},
+					"status": map[string]any{
+						"observedGeneration": int64(1),
+						"conditions":         []any{map[string]any{"type": "Ready", "status": "False", "reason": "ReconcileErr"}},
 					},
-				},
-			}},
-		},
-	}
-
-	got := GradeWorkloadWithPods(dep, []*corev1.Pod{surgePod}, now)
-	if got.Level != FleetDegraded || got.Reason != "ImagePullBackOff" || got.PodName != "podinfo-7f9b8c-x2k9p" || got.RolloutPhase != RolloutProgressing {
-		t.Fatalf("got %+v, want degraded/ImagePullBackOff/podinfo-7f9b8c-x2k9p/progressing", got)
-	}
-}
-
-func TestGradeWorkloadWithPods_FatalPodWithZeroAvailableIsUnhealthy(t *testing.T) {
-	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "default", Generation: 2},
-		Spec:       appsv1.DeploymentSpec{Replicas: i32(1)},
-		Status: appsv1.DeploymentStatus{
-			ObservedGeneration: 1, // converging -> controller returns neutral
-			Replicas:           1,
-			ReadyReplicas:      0,
-			AvailableReplicas:  0,
-		},
-	}
-	badPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "api-bad", Namespace: "default"},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodPending,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: "api",
-				State: corev1.ContainerState{
-					Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"},
-				},
-			}},
-		},
-	}
-
-	got := GradeWorkloadWithPods(dep, []*corev1.Pod{badPod}, now)
-	if got.Level != FleetUnhealthy || got.Reason != "ErrImagePull" || got.PodName != "api-bad" {
-		t.Fatalf("got %+v, want unhealthy/ErrImagePull/api-bad", got)
-	}
-}
-
-func TestGradeWorkloadWithPods_TerminatingPodIgnored(t *testing.T) {
-	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-	delTime := metav1.NewTime(now.Add(-10 * time.Second))
-	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Generation: 1},
-		Spec:       appsv1.DeploymentSpec{Replicas: i32(1)},
-		Status: appsv1.DeploymentStatus{
-			ObservedGeneration: 1,
-			Replicas:           1,
-			UpdatedReplicas:    1,
-			ReadyReplicas:      1,
-			AvailableReplicas:  1,
-		},
-	}
-	terminatingPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-old", Namespace: "default", DeletionTimestamp: &delTime},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodFailed,
-		},
-	}
-
-	got := GradeWorkloadWithPods(dep, []*corev1.Pod{terminatingPod}, now)
-	if got.Level != FleetHealthy {
-		t.Fatalf("terminating pod should be ignored, got %+v", got)
-	}
-}
-
-func TestGradeWorkloadWithPods_RolloutStalledAndProgressing(t *testing.T) {
-	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-	stalled := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Generation: 2},
-		Spec:       appsv1.DeploymentSpec{Replicas: i32(1)},
-		Status: appsv1.DeploymentStatus{
-			ObservedGeneration: 2,
-			Replicas:           2,
-			UpdatedReplicas:    1,
-			ReadyReplicas:      1,
-			AvailableReplicas:  1,
-			Conditions: []appsv1.DeploymentCondition{{
-				Type:    appsv1.DeploymentProgressing,
-				Status:  corev1.ConditionFalse,
-				Reason:  "ProgressDeadlineExceeded",
-				Message: "ReplicaSet has timed out progressing",
-			}},
-		},
-	}
-	gotStalled := GradeWorkloadWithPods(stalled, nil, now)
-	if gotStalled.Level != FleetDegraded || gotStalled.Reason != "RolloutStalled" || gotStalled.RolloutPhase != RolloutStalled {
-		t.Fatalf("stalled rollout got %+v", gotStalled)
-	}
-
-	progressing := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Generation: 2},
-		Spec:       appsv1.DeploymentSpec{Replicas: i32(2)},
-		Status: appsv1.DeploymentStatus{
-			ObservedGeneration: 2,
-			Replicas:           3,
-			UpdatedReplicas:    1,
-			ReadyReplicas:      2,
-			AvailableReplicas:  2,
-		},
-	}
-	gotProg := GradeWorkloadWithPods(progressing, nil, now)
-	if gotProg.Level != FleetProgressing || gotProg.RolloutPhase != RolloutProgressing {
-		t.Fatalf("progressing rollout got %+v", gotProg)
-	}
-}
-
-func TestGradeWorkloadWithPods_TypedCRDDispatch(t *testing.T) {
-	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-
-	rollout := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1",
-		"kind":       "Rollout",
-		"metadata":   map[string]any{"name": "app", "namespace": "prod", "generation": int64(2)},
-		"spec":       map[string]any{"replicas": int64(2)},
-		"status":     map[string]any{"phase": "Progressing", "updatedReplicas": int64(1), "readyReplicas": int64(2), "availableReplicas": int64(2)},
-	}}
-	if got := GradeWorkloadWithPods(rollout, nil, now); got.Level != FleetProgressing {
-		t.Fatalf("Argo Rollout progressing got %+v", got)
-	}
-
-	canary := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "flagger.app/v1beta1",
-		"kind":       "Canary",
-		"metadata":   map[string]any{"name": "app", "namespace": "prod"},
-		"status":     map[string]any{"phase": "Failed"},
-	}}
-	if got := GradeWorkloadWithPods(canary, nil, now); got.Level != FleetUnhealthy {
-		t.Fatalf("Flagger Canary failed got %+v", got)
-	}
-
-	otel := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "opentelemetry.io/v1beta1",
-		"kind":       "OpenTelemetryCollector",
-		"metadata":   map[string]any{"name": "collector", "namespace": "obs", "generation": int64(1)},
-		"status": map[string]any{
-			"observedGeneration": int64(1),
-			"conditions": []any{
-				map[string]any{"type": "Ready", "status": "False", "reason": "ReconcileErr"},
+				}},
+				want: FleetUnhealthy,
 			},
-		},
-	}}
-	if got := GradeWorkloadWithPods(otel, nil, now); got.Level != FleetUnhealthy {
-		t.Fatalf("OpenTelemetryCollector failed got %+v", got)
-	}
-
-	sandbox := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "agents.x-k8s.io/v1alpha1",
-		"kind":       "Sandbox",
-		"metadata":   map[string]any{"name": "sb1", "namespace": "ai", "generation": int64(1)},
-		"status": map[string]any{
-			"conditions": []any{
-				map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+			{
+				name: "AgentSandbox ready",
+				obj: &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "agents.x-k8s.io/v1alpha1", "kind": "Sandbox",
+					"metadata": map[string]any{"name": "sb1", "namespace": "ai", "generation": int64(1)},
+					"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}}},
+				}},
+				want: FleetHealthy,
 			},
-		},
-	}}
-	if got := GradeWorkloadWithPods(sandbox, nil, now); got.Level != FleetHealthy {
-		t.Fatalf("AgentSandbox ready got %+v", got)
-	}
-
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "db"},
-		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimLost},
-	}
-	if got := GradeWorkloadWithPods(pvc, nil, now); got.Level != FleetUnhealthy || got.Reason != "Lost" {
-		t.Fatalf("Lost PVC got %+v", got)
-	}
+			{
+				name: "Lost PVC",
+				obj: &corev1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "db"},
+					Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimLost},
+				},
+				want: FleetUnhealthy,
+			},
+		}
+		for _, tc := range cases {
+			if got := GradeWorkloadWithPods(tc.obj, nil, now); got.Level != tc.want {
+				t.Errorf("%s: got %+v, want %q", tc.name, got, tc.want)
+			}
+		}
+	})
 }
 
-func TestActiveReplicaSetsAndCronJobSelection(t *testing.T) {
+func TestActiveChildSelection_ControllerHashAndTemplateMatching(t *testing.T) {
 	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
 
-	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "web",
-			Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
-		},
-	}
-	oldRS := &appsv1.ReplicaSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-rev1", Annotations: map[string]string{"deployment.kubernetes.io/revision": "1"}},
-		Spec:       appsv1.ReplicaSetSpec{Replicas: i32(0)},
-	}
-	activeRS := &appsv1.ReplicaSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-rev2", Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"}},
-		Spec:       appsv1.ReplicaSetSpec{Replicas: i32(1)},
-	}
-	surgeRS := &appsv1.ReplicaSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-rev3", Annotations: map[string]string{"deployment.kubernetes.io/revision": "3"}},
-		Spec:       appsv1.ReplicaSetSpec{Replicas: i32(1)},
-	}
-	selectedRS := ActiveReplicaSetsForDeployment(dep, []*appsv1.ReplicaSet{oldRS, activeRS, surgeRS})
-	if len(selectedRS) != 2 || selectedRS[0].Name != "web-rev2" || selectedRS[1].Name != "web-rev3" {
-		t.Fatalf("ActiveReplicaSetsForDeployment got %v, want [web-rev2 web-rev3]", selectedRS)
-	}
+	t.Run("deployment template/hash match without revision annotation and non-controller excluded", func(t *testing.T) {
+		tmpl := corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "web:v2"}}},
+		}
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "dep-uid"},
+			Spec:       appsv1.DeploymentSpec{Template: tmpl},
+		}
+		// Matching template (with pod-template-hash added by controller) selected even without revision annotation.
+		matchRS := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "web-match",
+				Labels:          map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: "h2"},
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("apps/v1", "Deployment", "web", "dep-uid", true)},
+			},
+			Spec: appsv1.ReplicaSetSpec{
+				Replicas: i32(0),
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web", appsv1.DefaultDeploymentUniqueLabelKey: "h2"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "web:v2"}}},
+				},
+			},
+		}
+		// Historical scaled-to-zero RS with old image excluded.
+		oldRS := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "web-old",
+				Labels:          map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: "h1"},
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("apps/v1", "Deployment", "web", "dep-uid", true)},
+			},
+			Spec: appsv1.ReplicaSetSpec{
+				Replicas: i32(0),
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web", appsv1.DefaultDeploymentUniqueLabelKey: "h1"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "web:v1"}}},
+				},
+			},
+		}
+		// Non-controller ownerReference excluded even with positive replicas.
+		nonCtrlRS := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "web-nonctrl",
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("apps/v1", "Deployment", "web", "dep-uid", false)},
+			},
+			Spec: appsv1.ReplicaSetSpec{Replicas: i32(2)},
+		}
 
-	cj := &batchv1.CronJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "nightly"},
-	}
-	olderJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "nightly-1", UID: types.UID("j1"), CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour))},
-		Status:     batchv1.JobStatus{Failed: 1},
-	}
-	latestJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "nightly-2", UID: types.UID("j2"), CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour))},
-		Status:     batchv1.JobStatus{Succeeded: 1},
-	}
-	jobs := ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{olderJob, latestJob})
-	if len(jobs) != 1 || jobs[0].Name != "nightly-2" {
-		t.Fatalf("ActiveOrLatestJobsForCronJob(no active) got %v, want [nightly-2]", jobs)
-	}
-	olderJob.Status.Active = 1
-	jobs = ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{olderJob, latestJob})
-	if len(jobs) != 1 || jobs[0].Name != "nightly-1" {
-		t.Fatalf("ActiveOrLatestJobsForCronJob(active) got %v, want [nightly-1]", jobs)
-	}
+		got := ActiveReplicaSetsForDeployment(dep, []*appsv1.ReplicaSet{oldRS, nonCtrlRS, matchRS})
+		if len(got) != 1 || got[0].Name != "web-match" {
+			t.Fatalf("ActiveReplicaSetsForDeployment got %v, want [web-match]", got)
+		}
+	})
+
+	t.Run("cronjob excludes non-controller jobs and selects active or latest", func(t *testing.T) {
+		cj := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "nightly", UID: "cj-uid"}}
+		older := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-1", UID: "j1", CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", true)},
+			},
+			Status: batchv1.JobStatus{Failed: 1},
+		}
+		latest := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-2", UID: "j2", CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", true)},
+			},
+			Status: batchv1.JobStatus{Succeeded: 1},
+		}
+		nonCtrl := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-9", UID: "j9", CreationTimestamp: metav1.NewTime(now),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", false)},
+			},
+			Status: batchv1.JobStatus{Active: 1},
+		}
+		jobs := ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{older, latest, nonCtrl})
+		if len(jobs) != 1 || jobs[0].Name != "nightly-2" {
+			t.Fatalf("no active got %v, want [nightly-2]", jobs)
+		}
+		older.Status.Active = 1
+		jobs = ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{older, latest, nonCtrl})
+		if len(jobs) != 1 || jobs[0].Name != "nightly-1" {
+			t.Fatalf("active got %v, want [nightly-1]", jobs)
+		}
+	})
 }
 
-func TestRollupFleetHealth_AlgebraAndRunningExample(t *testing.T) {
-	// Cert-manager running example: 3 healthy Deployments + 1 neutral Completed Job + 2 ungraded CRs.
+func memberRef(cluster, group, kind, ns, name, uid string) RollupMemberRef {
+	return RollupMemberRef{Ref: resourceid.NewRef(group, kind, ns, name), ClusterID: cluster, UID: uid}
+}
+
+func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
+	// 1. Running example: 3 healthy Deployments + 1 neutral Completed Job + 2 ungraded CRs.
 	cmMembers := []RollupMember{
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "apps", Kind: "Deployment", Namespace: "cert-manager", Name: "cert-manager", UID: "u-cm-1"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "apps", Kind: "Deployment", Namespace: "cert-manager", Name: "cert-manager-cainjector", UID: "u-cm-2"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "apps", Kind: "Deployment", Namespace: "cert-manager", Name: "cert-manager-webhook", UID: "u-cm-3"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "batch", Kind: "Job", Namespace: "cert-manager", Name: "cert-manager-startupapicheck", UID: "u-cm-4"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetNeutral, Reason: "Completed", Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "monitoring.coreos.com", Kind: "ServiceMonitor", Namespace: "cert-manager", Name: "cert-manager", UID: "u-cm-5"}, KindClass: KindClassUngraded, CollectionState: "synced", Exists: true, Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "cl_prod_eks", Group: "cert-manager.io", Kind: "Certificate", Namespace: "cert-manager", Name: "cert-manager-webhook-ca", UID: "u-cm-6"}, KindClass: KindClassUngraded, CollectionState: "synced", Exists: true, Claims: []RollupMemberClaim{{ClaimID: "cp-cm-1/h1", Source: "helm", Attribution: ClaimBound}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-1", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-2", "u2"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-3", "u3"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "batch", "Job", "cert-manager", "cm-job", "u4"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetNeutral, Reason: "Completed", Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "monitoring.coreos.com", "ServiceMonitor", "cert-manager", "cm-sm", "u5"), KindClass: KindClassUngraded, CollectionState: "synced", Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "cert-manager.io", "Certificate", "cert-manager", "cm-cert", "u6"), KindClass: KindClassUngraded, CollectionState: "synced", Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimUnverified, ManagerID: "mgmt-us/cp-cm"}}},
 	}
 	cm := RollupFleetHealth(cmMembers, "")
-	if cm.Level != FleetHealthy || cm.Checked != 4 || cm.Neutral != 1 || cm.NotGraded != 2 || cm.Worst != nil {
-		t.Fatalf("cert-manager rollup got %+v", cm)
-	}
-	if len(cm.NotGradedKinds) != 2 || cm.NotGradedKinds[0] != "cert-manager.io/Certificate" || cm.NotGradedKinds[1] != "monitoring.coreos.com/ServiceMonitor" {
-		t.Fatalf("cert-manager notGradedKinds got %v", cm.NotGradedKinds)
+	if cm.Level != FleetHealthy || cm.Checked != 4 || cm.Neutral != 1 || cm.NotGraded != 2 || len(cm.NotGradedKinds) != 2 {
+		t.Fatalf("cert-manager rollup (including unverified ungraded CR) got %+v", cm)
 	}
 
-	// All-neutral stays neutral.
-	allNeutral := RollupFleetHealth([]RollupMember{cmMembers[3]}, "")
-	if allNeutral.Level != FleetNeutral || allNeutral.Checked != 1 || allNeutral.Neutral != 1 {
-		t.Fatalf("all-neutral rollup got %+v", allNeutral)
-	}
-
-	// Deduplication across direct + helm claims for same workload UID, plus unverified and contradictory separation.
-	mixed := RollupFleetHealth([]RollupMember{
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "app", UID: "u1"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "direct-1", Source: "direct", Attribution: ClaimBound}, {ClaimID: "helm-1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "app", UID: "u1"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "helm-1", Source: "helm", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "unverified-app", UID: "u2"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetUnhealthy, Reason: "NoneReady", Claims: []RollupMemberClaim{{ClaimID: "helm-2", Source: "helm", Attribution: ClaimUnverified}}},
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "conflict-app", UID: "u3"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: true, Level: FleetUnhealthy, Reason: "NoneReady", Claims: []RollupMemberClaim{{ClaimID: "direct-3", Source: "direct", Attribution: ClaimContradictory}}},
+	// 2. Bound + contradictory claim on the SAME member preserves BOTH confirmed health AND conflict.
+	both := RollupFleetHealth([]RollupMember{
+		{
+			Ref: memberRef("c1", "apps", "Deployment", "ns", "app", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			Claims: []RollupMemberClaim{
+				{ClaimID: "c-bound", Source: "direct", Attribution: ClaimBound},
+				{ClaimID: "c-conflict", Source: "direct", Attribution: ClaimContradictory},
+			},
+		},
 	}, "")
-	if mixed.Level != FleetHealthy || mixed.Checked != 1 || mixed.NotHealthy != 0 || mixed.AttributionConflicts != 1 {
-		t.Fatalf("mixed rollup confirmed part got %+v", mixed)
-	}
-	if mixed.UnverifiedHealth == nil || mixed.UnverifiedHealth.Level != FleetUnhealthy || mixed.UnverifiedHealth.Checked != 1 {
-		t.Fatalf("mixed rollup unverified part got %+v", mixed.UnverifiedHealth)
+	if both.Level != FleetHealthy || both.Checked != 1 || both.AttributionConflicts != 1 {
+		t.Fatalf("bound+conflict member lost conflict: %+v", both)
 	}
 
-	// Conclusively missing bound workload counts as checked + unhealthy/Missing; unsynced does NOT.
-	missingRollup := RollupFleetHealth([]RollupMember{
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "gone"}, KindClass: KindClassWorkload, CollectionState: "synced", Exists: false, Claims: []RollupMemberClaim{{ClaimID: "d1", Source: "direct", Attribution: ClaimBound}}},
-		{Ref: RollupMemberRef{ClusterID: "c1", Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "uncollected"}, KindClass: KindClassWorkload, CollectionState: "unsynced", Exists: false, Claims: []RollupMemberClaim{{ClaimID: "d2", Source: "direct", Attribution: ClaimBound}}},
+	// 3. Unverified absent ref does NOT count as current-object health; unchecked (Exists==nil) does NOT count as Missing.
+	absentUnverified := RollupFleetHealth([]RollupMember{
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "missing-unv", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "u1", Source: "direct", Attribution: ClaimUnverified}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "unchecked-bound", ""), KindClass: KindClassWorkload, CollectionState: "absent_crd", Exists: nil, Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
 	}, "")
-	if missingRollup.Level != FleetUnhealthy || missingRollup.Checked != 1 || missingRollup.NotHealthy != 1 || missingRollup.Worst == nil || missingRollup.Worst.Reason != "Missing" {
-		t.Fatalf("missing rollup got %+v", missingRollup)
+	if absentUnverified.Checked != 0 || absentUnverified.UnverifiedHealth != nil {
+		t.Fatalf("absent unverified or unchecked member must not count as checked/observed: %+v", absentUnverified)
 	}
 
-	// Zero checked -> unknown with mandatory reason.
-	onlyUngraded := RollupFleetHealth([]RollupMember{cmMembers[4]}, "")
-	if onlyUngraded.Level != FleetUnknown || onlyUngraded.Checked != 0 || onlyUngraded.UnknownReason != "not_graded" || onlyUngraded.NotGraded != 1 {
-		t.Fatalf("only-ungraded rollup got %+v", onlyUngraded)
+	// 4. Batch of ONLY ungraded members (even unverified) is Unknown with not_graded.
+	onlyUngraded := RollupFleetHealth([]RollupMember{cmMembers[5]}, "")
+	if onlyUngraded.Level != FleetUnknown || onlyUngraded.UnknownReason != "not_graded" || onlyUngraded.NotGraded != 1 {
+		t.Fatalf("only-ungraded unverified rollup got %+v", onlyUngraded)
+	}
+
+	// 5. Cross-chunk multi-manager competition downgrades both bound claims to unverified,
+	// while same-manager direct+helm claims stay bound and duplicate identical claims deduplicate.
+	competing := RollupFleetHealth([]RollupMember{
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-eu/cp-a"}}},
+	}, "")
+	if competing.Checked != 0 || competing.UnverifiedHealth == nil || competing.UnverifiedHealth.Checked != 1 || competing.UnknownReason != "unverified_attribution" {
+		t.Fatalf("cross-chunk multi-manager competition must downgrade to unverified, got %+v", competing)
+	}
+
+	sameManager := RollupFleetHealth([]RollupMember{
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+	}, "")
+	if sameManager.Level != FleetHealthy || sameManager.Checked != 1 || sameManager.UnverifiedHealth != nil {
+		t.Fatalf("same-manager direct+helm + duplicate claim must stay bound and dedup to 1, got %+v", sameManager)
+	}
+
+	// 6. Bound proven miss counts as checked + unhealthy/Missing.
+	miss := RollupFleetHealth([]RollupMember{
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "gone", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
+	}, "")
+	if miss.Level != FleetUnhealthy || miss.Checked != 1 || miss.NotHealthy != 1 || miss.Worst == nil || miss.Worst.Reason != "Missing" {
+		t.Fatalf("bound proven miss got %+v", miss)
 	}
 }

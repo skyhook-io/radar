@@ -16,6 +16,7 @@ import (
 
 const (
 	MaxAppliedBatchTargets       = 250
+	MaxAppliedBatchPairs         = 1000
 	DefaultAppliedBatchLimit     = 100
 	MaxAppliedBatchLimit         = 250
 	MaxResourcesPerPageItem      = 250
@@ -54,17 +55,10 @@ type AppliedProfileRef struct {
 	UID       string `json:"uid,omitempty"`
 }
 
-type AppliedResourceRef struct {
-	Group     string `json:"group"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-}
-
 type AppliedBatchResource struct {
-	Ref             AppliedResourceRef `json:"ref"`
-	DeploymentType  string             `json:"deploymentType"`
-	LastAppliedTime string             `json:"lastAppliedTime,omitempty"`
+	Ref             resourceid.Ref `json:"ref"`
+	DeploymentType  string         `json:"deploymentType"`
+	LastAppliedTime string         `json:"lastAppliedTime,omitempty"`
 }
 
 type AppliedBatchChart struct {
@@ -99,11 +93,38 @@ type AppliedBatchPairRequest struct {
 	Profile   AppliedProfileRef
 }
 
+type AppliedPairCursorKey struct {
+	TargetGroup      string `json:"targetGroup"`
+	TargetKind       string `json:"targetKind"`
+	TargetNamespace  string `json:"targetNamespace"`
+	TargetName       string `json:"targetName"`
+	TargetUID        string `json:"targetUid,omitempty"`
+	ProfileKind      string `json:"profileKind"`
+	ProfileNamespace string `json:"profileNamespace,omitempty"`
+	ProfileName      string `json:"profileName"`
+	ProfileUID       string `json:"profileUid,omitempty"`
+}
+
+func MakeAppliedPairCursorKey(req AppliedBatchPairRequest) AppliedPairCursorKey {
+	t := normalizeTargetKey(req.Target)
+	ns := req.Profile.Namespace
+	if req.Profile.Kind == "ClusterProfile" {
+		ns = ""
+	}
+	return AppliedPairCursorKey{
+		TargetGroup: t.Group, TargetKind: t.Kind, TargetNamespace: t.Namespace, TargetName: t.Name, TargetUID: req.TargetUID,
+		ProfileKind: req.Profile.Kind, ProfileNamespace: ns, ProfileName: req.Profile.Name, ProfileUID: req.Profile.UID,
+	}
+}
+
 type AppliedBatchInput struct {
 	Pairs                   []AppliedBatchPairRequest
 	IncludeDisplayMeta      bool
+	Redact                  func(string) string
 	ClusterProfiles         []*unstructured.Unstructured
+	ClusterProfilesRead     ScopeRead
 	Profiles                []*unstructured.Unstructured
+	ProfilesRead            ScopeRead
 	Summaries               []*unstructured.Unstructured
 	SummariesRead           ScopeRead
 	SveltosClusters         []*unstructured.Unstructured
@@ -117,101 +138,84 @@ type AppliedBatchInput struct {
 	MaxResourcesPerPageItem int
 	MaxChartsPerPageItem    int
 	ByteBudget              int
-	StartPairKey            string
+	ExpectedOrderRevision   string
+	StartPairKey            *AppliedPairCursorKey
 	StartItemOffset         int
 }
 
 type AppliedBatchResult struct {
-	Items          []AppliedBatchItem
-	OrderRevision  string
-	HasMore        bool
-	NextPairKey    string
-	NextItemOffset int
+	Items           []AppliedBatchItem
+	OrderRevision   string
+	RevisionChanged bool
+	HasMore         bool
+	NextPairKey     *AppliedPairCursorKey
+	NextItemOffset  int
 }
 
-// AppliedPairKey returns the canonical cursor key for a (target, profile) pair.
-func AppliedPairKey(target TargetKey, profile AppliedProfileRef) string {
-	t := normalizeTargetKey(target)
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s",
-		t.Group, t.Kind, t.Namespace, t.Name,
-		profile.Kind, profile.Namespace, profile.Name, profile.UID,
-	)
+type appliedProfileKey struct{ kind, namespace, name string }
+
+type indexedConfig struct {
+	uid    string
+	groups map[appliedProfileKey]parsedAppliedGroup
+}
+
+type appliedIndex struct {
+	configs   map[TargetKey]indexedConfig
+	regs      map[TargetKey]*unstructured.Unstructured
+	profiles  map[appliedProfileKey]*unstructured.Unstructured
+	summaries map[string]map[TargetKey]*unstructured.Unstructured
+}
+
+type pairEvidence struct {
+	liveReg, profile, summary                     *unstructured.Unstructured
+	regCovered, regVerified, regMismatch          bool
+	profCovered, profUIDVerified, profUIDMismatch bool
+	sumCovered, cfgCovered, groupFound            bool
+	cfgUID                                        string
+	pg                                            parsedAppliedGroup
 }
 
 type resolvedAppliedPair struct {
-	pairKey   string
+	key       AppliedPairCursorKey
 	item      AppliedBatchItem
 	resources []AppliedBatchResource
 	charts    []AppliedBatchChart
 }
 
-// ResolveAppliedBatch evaluates caller-authorized applied evidence for an
-// explicit list of (target, profile) pairs, computing group-scoped
-// evidenceRevision, strict ownerBinding, healthEligibility, per-pair coverage,
-// and pair/in-pair continuation within the byte and item caps.
+// ResolveAppliedBatch indexes ClusterConfigurations once and projects only the
+// requested page of (target, profile) pairs within item and byte budgets.
 func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
-	pairLimit := in.PairLimit
-	if pairLimit <= 0 {
-		pairLimit = DefaultAppliedBatchLimit
+	clamp := func(v, def, hi int) int {
+		if v <= 0 {
+			return def
+		}
+		return min(v, hi)
 	}
-	if pairLimit > MaxAppliedBatchLimit {
-		pairLimit = MaxAppliedBatchLimit
-	}
-	maxRes := in.MaxResourcesPerPageItem
-	if maxRes <= 0 {
-		maxRes = MaxResourcesPerPageItem
-	}
-	maxCharts := in.MaxChartsPerPageItem
-	if maxCharts <= 0 {
-		maxCharts = MaxChartsPerPageItem
-	}
+	pairLimit := clamp(in.PairLimit, DefaultAppliedBatchLimit, MaxAppliedBatchLimit)
+	maxRes := clamp(in.MaxResourcesPerPageItem, MaxResourcesPerPageItem, MaxResourcesPerPageItem)
+	maxCharts := clamp(in.MaxChartsPerPageItem, MaxChartsPerPageItem, MaxChartsPerPageItem)
 	byteBudget := in.ByteBudget
 	if byteBudget <= 0 {
-		byteBudget = MaxAppliedBatchResponseBytes
+		byteBudget = MaxAppliedBatchResponseBytes - (8 << 10)
 	}
 
 	pairs := canonicalAppliedPairs(in.Pairs)
 	if len(pairs) == 0 {
-		return AppliedBatchResult{
-			Items:         []AppliedBatchItem{},
-			OrderRevision: "ar:empty",
-		}
+		return AppliedBatchResult{Items: []AppliedBatchItem{}, OrderRevision: "ar:empty"}
 	}
 
-	configsByTarget := indexConfigurations(in.Configurations)
-	allRegs := make([]*unstructured.Unstructured, 0, len(in.SveltosClusters)+len(in.CAPIClusters))
-	allRegs = append(allRegs, in.SveltosClusters...)
-	allRegs = append(allRegs, in.CAPIClusters...)
-	regsByTarget := indexRegistrations(allRegs)
+	idx := buildAppliedIndex(pairs, in)
+	orderRev := computeAppliedOrderRevision(pairs, in, idx)
 
-	profilesByKey := indexProfilesByIdentity(in.ClusterProfiles, in.Profiles)
-	summariesByOwner := indexSummariesByOwnerAndTarget(in.Summaries)
-
-	resolved := make([]resolvedAppliedPair, 0, len(pairs))
-	orderHash := sha256.New()
-	for _, p := range pairs {
-		rp := resolveSingleAppliedPair(p, in, configsByTarget, regsByTarget, profilesByKey, summariesByOwner)
-		resolved = append(resolved, rp)
-		_, _ = fmt.Fprintf(orderHash, "%s=%s\n", rp.pairKey, rp.item.EvidenceRevision)
-	}
-	orderRev := "ar:" + hex.EncodeToString(orderHash.Sum(nil))[:16]
-
-	startIdx := 0
-	startOffset := in.StartItemOffset
-	if startOffset < 0 {
-		startOffset = 0
-	}
-	if in.StartPairKey != "" {
-		found := false
-		for i, rp := range resolved {
-			if rp.pairKey == in.StartPairKey {
-				startIdx = i
-				found = true
-				break
-			}
-		}
-		if !found {
-			startIdx = 0
+	revChanged, startIdx, startOffset := false, 0, max(in.StartItemOffset, 0)
+	if in.ExpectedOrderRevision != "" && in.ExpectedOrderRevision != orderRev {
+		revChanged, startIdx, startOffset = true, 0, 0
+	} else if in.StartPairKey != nil {
+		if pos := slices.IndexFunc(pairs, func(p AppliedBatchPairRequest) bool {
+			return MakeAppliedPairCursorKey(p) == *in.StartPairKey
+		}); pos >= 0 {
+			startIdx = pos
+		} else {
 			startOffset = 0
 		}
 	} else {
@@ -219,164 +223,143 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 	}
 
 	out := AppliedBatchResult{
-		Items:         make([]AppliedBatchItem, 0, min(pairLimit, len(resolved)-startIdx)),
-		OrderRevision: orderRev,
+		Items:           make([]AppliedBatchItem, 0, min(pairLimit, len(pairs)-startIdx)),
+		OrderRevision:   orderRev,
+		RevisionChanged: revChanged,
 	}
-
-	// Reserve headroom for the outer response envelope (context, sessionGen,
-	// authExpiresAt, cursor, coverage).
-	const envelopeReserve = 8 << 10
-	usedBytes := envelopeReserve
-
-	for idx := startIdx; idx < len(resolved); idx++ {
+	usedBytes := 2 // JSON array brackets "[]"
+	for i := startIdx; i < len(pairs); i++ {
 		if len(out.Items) >= pairLimit {
-			out.HasMore = true
-			out.NextPairKey = resolved[idx].pairKey
-			out.NextItemOffset = 0
+			k := MakeAppliedPairCursorKey(pairs[i])
+			out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, 0
 			break
 		}
-
-		rp := resolved[idx]
+		rp := resolveSingleAppliedPair(pairs[i], in, idx)
 		itemOffset := 0
-		if idx == startIdx {
-			itemOffset = startOffset
+		if i == startIdx {
+			itemOffset = min(startOffset, len(rp.resources)+len(rp.charts))
 		}
-
-		totalItems := len(rp.resources) + len(rp.charts)
-		if itemOffset > totalItems {
-			itemOffset = totalItems
+		comma := 0
+		if len(out.Items) > 0 {
+			comma = 1
 		}
-
-		item, nextOffset, pairHasMore, itemBytes, fits := packAppliedPairSlice(rp, itemOffset, maxRes, maxCharts, byteBudget-usedBytes, len(out.Items) == 0)
+		remaining := byteBudget - usedBytes - comma
+		item, nextOffset, pairHasMore, itemBytes, fits := packAppliedPairSlice(rp, itemOffset, maxRes, maxCharts, remaining, len(out.Items) == 0)
 		if !fits {
-			out.HasMore = true
-			out.NextPairKey = rp.pairKey
-			out.NextItemOffset = itemOffset
+			if len(out.Items) > 0 {
+				k := rp.key
+				out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, itemOffset
+				break
+			}
+			// Single unit exceeds the entire page budget: emit coded partial
+			// metadata and advance past this pair instead of stalling the cursor.
+			ov := rp.item
+			ov.Resources, ov.Charts, ov.PairHasMore = nil, nil, false
+			ov.Coverage = addPairIncompleteReason(ov.Coverage, "item_too_large")
+			if raw, _ := json.Marshal(ov); len(raw) <= remaining {
+				out.Items = append(out.Items, ov)
+			}
+			if i+1 < len(pairs) {
+				k := MakeAppliedPairCursorKey(pairs[i+1])
+				out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, 0
+			}
 			break
 		}
-
-		item.PairHasMore = pairHasMore
 		out.Items = append(out.Items, item)
-		usedBytes += itemBytes
-
+		usedBytes += comma + itemBytes
 		if pairHasMore {
-			out.HasMore = true
-			out.NextPairKey = rp.pairKey
-			out.NextItemOffset = nextOffset
+			k := rp.key
+			out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, nextOffset
 			break
 		}
 	}
-
 	return out
 }
 
+func addPairIncompleteReason(cov AppliedPairCoverage, reason string) AppliedPairCoverage {
+	reasons := slices.Clone(cov.IncompleteReasons)
+	if !slices.Contains(reasons, reason) {
+		reasons = append(reasons, reason)
+		slices.Sort(reasons)
+	}
+	return AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
+}
+
 func packAppliedPairSlice(
-	rp resolvedAppliedPair,
-	itemOffset int,
-	maxRes, maxCharts int,
-	remainingBytes int,
-	mustFitOne bool,
-) (item AppliedBatchItem, nextOffset int, pairHasMore bool, encodedBytes int, fits bool) {
-	base := rp.item
-	resCount := len(rp.resources)
-	chartCount := len(rp.charts)
+	rp resolvedAppliedPair, itemOffset, maxRes, maxCharts, remainingBytes int, isFirst bool,
+) (AppliedBatchItem, int, bool, int, bool) {
+	resCount, chartCount := len(rp.resources), len(rp.charts)
 	total := resCount + chartCount
 
 	var resSlice []AppliedBatchResource
 	var chartSlice []AppliedBatchChart
-
 	resStart := min(itemOffset, resCount)
 	resEnd := min(resCount, resStart+maxRes)
 	if resStart < resEnd {
 		resSlice = rp.resources[resStart:resEnd]
 	}
-
-	chartStart := 0
-	if itemOffset > resCount {
-		chartStart = min(itemOffset-resCount, chartCount)
-	}
-	chartEnd := chartStart
-	// Emit charts only once all resources before them have been emitted.
+	chartStart := max(min(itemOffset-resCount, chartCount), 0)
 	if resEnd == resCount && chartStart < chartCount {
-		chartEnd = min(chartCount, chartStart+maxCharts)
-		chartSlice = rp.charts[chartStart:chartEnd]
+		chartSlice = rp.charts[chartStart:min(chartCount, chartStart+maxCharts)]
 	}
 
-	build := func(r []AppliedBatchResource, c []AppliedBatchChart, hasMore bool) (AppliedBatchItem, int) {
-		cand := base
-		if base.CollectionState == AppliedStateRecorded {
+	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool, int, bool) {
+		consumed := len(r) + len(c)
+		hasMore := itemOffset+consumed < total
+		cand := rp.item
+		if cand.CollectionState == AppliedStateRecorded {
 			if r == nil {
-				cand.Resources = []AppliedBatchResource{}
-			} else {
-				cand.Resources = r
+				r = []AppliedBatchResource{}
 			}
 			if c == nil {
-				cand.Charts = []AppliedBatchChart{}
-			} else {
-				cand.Charts = c
+				c = []AppliedBatchChart{}
 			}
-			cand.ResourcesTotal = resCount
-			cand.ChartsTotal = chartCount
+			cand.Resources, cand.Charts, cand.ResourcesTotal, cand.ChartsTotal = r, c, resCount, chartCount
 		}
 		cand.PairHasMore = hasMore
+		if hasMore {
+			cand.Coverage = addPairIncompleteReason(cand.Coverage, "pair_incomplete")
+		}
 		raw, _ := json.Marshal(cand)
-		return cand, len(raw) + 1
+		if len(raw) <= remainingBytes {
+			return cand, itemOffset + consumed, hasMore, len(raw), true
+		}
+		return AppliedBatchItem{}, itemOffset, false, len(raw), false
 	}
 
-	consumed := (resEnd - resStart) + (chartEnd - chartStart)
-	hasMore := itemOffset+consumed < total
-	cand, sz := build(resSlice, chartSlice, hasMore)
-	if sz <= remainingBytes {
-		return cand, itemOffset + consumed, hasMore, sz, true
+	if cand, next, more, sz, ok := trySlice(resSlice, chartSlice); ok {
+		return cand, next, more, sz, true
 	}
-
-	// Shrink charts, then resources, to fit the remaining byte budget when possible.
-	for len(chartSlice) > 0 {
-		chartSlice = chartSlice[:len(chartSlice)/2]
-		consumed = len(resSlice) + len(chartSlice)
-		hasMore = itemOffset+consumed < total
-		cand, sz = build(resSlice, chartSlice, hasMore)
-		if sz <= remainingBytes {
-			if consumed == 0 && total > itemOffset {
-				break
-			}
-			return cand, itemOffset + consumed, hasMore, sz, true
+	minCharts := 0
+	if len(resSlice) == 0 && len(chartSlice) > 0 {
+		minCharts = 1
+	}
+	for len(chartSlice) > minCharts {
+		chartSlice = chartSlice[:max(len(chartSlice)/2, minCharts)]
+		if cand, next, more, sz, ok := trySlice(resSlice, chartSlice); ok {
+			return cand, next, more, sz, true
 		}
 	}
 	for len(resSlice) > 1 {
-		resSlice = resSlice[:len(resSlice)/2]
-		consumed = len(resSlice)
-		hasMore = itemOffset+consumed < total
-		cand, sz = build(resSlice, nil, hasMore)
-		if sz <= remainingBytes {
-			return cand, itemOffset + consumed, hasMore, sz, true
+		resSlice = resSlice[:max(len(resSlice)/2, 1)]
+		if cand, next, more, sz, ok := trySlice(resSlice, nil); ok {
+			return cand, next, more, sz, true
 		}
 	}
-
-	if mustFitOne {
-		// Always make forward progress on the first item of a page even if a single
-		// item is close to the budget.
-		if len(resSlice) > 1 {
-			resSlice = resSlice[:1]
+	if isFirst {
+		if len(resSlice) > 0 {
+			return trySlice(resSlice[:1], nil)
 		}
-		if len(resSlice) == 0 && len(chartSlice) > 1 {
-			chartSlice = chartSlice[:1]
+		if len(chartSlice) > 0 {
+			return trySlice(nil, chartSlice[:1])
 		}
-		consumed = len(resSlice) + len(chartSlice)
-		hasMore = itemOffset+consumed < total
-		cand, sz = build(resSlice, chartSlice, hasMore)
-		return cand, itemOffset + consumed, hasMore, sz, true
 	}
-
 	return AppliedBatchItem{}, itemOffset, false, 0, false
 }
 
 func canonicalAppliedPairs(raw []AppliedBatchPairRequest) []AppliedBatchPairRequest {
-	if len(raw) == 0 {
-		return nil
-	}
 	out := make([]AppliedBatchPairRequest, 0, len(raw))
-	seen := make(map[string]bool, len(raw))
+	seen := make(map[AppliedPairCursorKey]bool, len(raw))
 	for _, p := range raw {
 		p.Target = normalizeTargetKey(p.Target)
 		if p.Profile.Group == "" {
@@ -385,12 +368,11 @@ func canonicalAppliedPairs(raw []AppliedBatchPairRequest) []AppliedBatchPairRequ
 		if p.Profile.Kind == "ClusterProfile" {
 			p.Profile.Namespace = ""
 		}
-		k := AppliedPairKey(p.Target, p.Profile) + "|" + p.TargetUID
-		if seen[k] {
-			continue
+		k := MakeAppliedPairCursorKey(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
 		}
-		seen[k] = true
-		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b AppliedBatchPairRequest) int {
 		return cmp.Or(
@@ -407,32 +389,41 @@ func canonicalAppliedPairs(raw []AppliedBatchPairRequest) []AppliedBatchPairRequ
 	return out
 }
 
-type appliedProfileLookupKey struct {
-	kind      string
-	namespace string
-	name      string
-}
-
-func indexProfilesByIdentity(clusterProfiles, profiles []*unstructured.Unstructured) map[appliedProfileLookupKey]*unstructured.Unstructured {
-	out := make(map[appliedProfileLookupKey]*unstructured.Unstructured, len(clusterProfiles)+len(profiles))
-	for _, p := range clusterProfiles {
-		if !isProfileObject(p) || p.GetKind() != "ClusterProfile" {
+func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) appliedIndex {
+	wanted := make(map[TargetKey]bool, len(pairs))
+	for _, p := range pairs {
+		wanted[p.Target] = true
+	}
+	configs := make(map[TargetKey]indexedConfig, len(wanted))
+	for tk, cfg := range indexConfigurations(in.Configurations) {
+		if !wanted[tk] || cfg == nil {
 			continue
 		}
-		out[appliedProfileLookupKey{kind: "ClusterProfile", name: p.GetName()}] = p
-	}
-	for _, p := range profiles {
-		if !isProfileObject(p) || p.GetKind() != "Profile" {
-			continue
+		parsed := parseConfigAppliedGroups(cfg)
+		groups := make(map[appliedProfileKey]parsedAppliedGroup, len(parsed))
+		for _, pg := range parsed {
+			groups[appliedProfileKey{pg.group.Kind, pg.group.Namespace, pg.group.Name}] = pg
 		}
-		out[appliedProfileLookupKey{kind: "Profile", namespace: p.GetNamespace(), name: p.GetName()}] = p
+		configs[tk] = indexedConfig{uid: string(cfg.GetUID()), groups: groups}
 	}
-	return out
-}
+	allRegs := make([]*unstructured.Unstructured, 0, len(in.SveltosClusters)+len(in.CAPIClusters))
+	allRegs = append(allRegs, in.SveltosClusters...)
+	allRegs = append(allRegs, in.CAPIClusters...)
 
-func indexSummariesByOwnerAndTarget(summaries []*unstructured.Unstructured) map[string]map[TargetKey]*unstructured.Unstructured {
-	byOwner := make(map[string]map[TargetKey]*unstructured.Unstructured)
-	for _, s := range summaries {
+	profiles := make(map[appliedProfileKey]*unstructured.Unstructured, len(in.ClusterProfiles)+len(in.Profiles))
+	for _, p := range in.ClusterProfiles {
+		if isProfileObject(p) && p.GetKind() == "ClusterProfile" {
+			profiles[appliedProfileKey{"ClusterProfile", "", p.GetName()}] = p
+		}
+	}
+	for _, p := range in.Profiles {
+		if isProfileObject(p) && p.GetKind() == "Profile" {
+			profiles[appliedProfileKey{"Profile", p.GetNamespace(), p.GetName()}] = p
+		}
+	}
+
+	summaries := make(map[string]map[TargetKey]*unstructured.Unstructured)
+	for _, s := range in.Summaries {
 		if !isSummaryObject(s) {
 			continue
 		}
@@ -440,94 +431,120 @@ func indexSummariesByOwnerAndTarget(summaries []*unstructured.Unstructured) map[
 		if !ok {
 			continue
 		}
+		_, _, _, ownerUID, ok := SummaryOwner(s)
+		if !ok || ownerUID == "" {
+			continue
+		}
 		tk := normalizeTargetKey(ref.Key())
-		for _, owner := range s.GetOwnerReferences() {
-			uid := string(owner.UID)
-			if uid == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup ||
-				(owner.Kind != "ClusterProfile" && owner.Kind != "Profile") {
-				continue
-			}
-			m := byOwner[uid]
-			if m == nil {
-				m = make(map[TargetKey]*unstructured.Unstructured)
-				byOwner[uid] = m
-			}
-			if cur := m[tk]; cur == nil || compareSummaryPreference(s, cur) < 0 {
-				m[tk] = s
-			}
+		if summaries[ownerUID] == nil {
+			summaries[ownerUID] = make(map[TargetKey]*unstructured.Unstructured)
+		}
+		if cur := summaries[ownerUID][tk]; cur == nil || compareSummaryPreference(s, cur) < 0 {
+			summaries[ownerUID][tk] = s
 		}
 	}
-	return byOwner
+	return appliedIndex{configs: configs, regs: indexRegistrations(allRegs), profiles: profiles, summaries: summaries}
 }
 
-func resolveSingleAppliedPair(
-	req AppliedBatchPairRequest,
-	in AppliedBatchInput,
-	configsByTarget map[TargetKey]*unstructured.Unstructured,
-	regsByTarget map[TargetKey]*unstructured.Unstructured,
-	profilesByKey map[appliedProfileLookupKey]*unstructured.Unstructured,
-	summariesByOwner map[string]map[TargetKey]*unstructured.Unstructured,
-) resolvedAppliedPair {
-	tk := normalizeTargetKey(req.Target)
-	targetRef := ClusterRef{
-		Group:     tk.Group,
-		Kind:      tk.Kind,
-		Namespace: tk.Namespace,
-		Name:      tk.Name,
-		UID:       req.TargetUID,
-	}
-	profileRef := AppliedProfileRef{
-		Group:     ConfigGroup,
-		Kind:      req.Profile.Kind,
-		Namespace: req.Profile.Namespace,
-		Name:      req.Profile.Name,
-		UID:       req.Profile.UID,
-	}
-
+func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) pairEvidence {
+	var ev pairEvidence
+	tk := req.Target
 	regRead := in.SveltosClustersRead
 	if tk.Kind == "Cluster" {
 		regRead = in.CAPIClustersRead
 	}
-	regCovered := regRead.coversNamespace(tk.Namespace)
-	liveReg := regsByTarget[tk]
-
-	regMismatch := false
-	regVerified := false
-	if regCovered {
-		if liveReg != nil {
-			liveUID := string(liveReg.GetUID())
-			if targetRef.UID == "" {
-				targetRef.UID = liveUID
-			}
-			if targetRef.UID != "" && liveUID != "" && liveUID != targetRef.UID {
-				regMismatch = true
-			} else if liveUID != "" {
-				regVerified = true
-			}
+	ev.regCovered = regRead.coversNamespace(tk.Namespace)
+	ev.liveReg = idx.regs[tk]
+	if ev.regCovered && ev.liveReg != nil && req.TargetUID != "" {
+		if liveUID := string(ev.liveReg.GetUID()); liveUID != "" {
+			ev.regVerified, ev.regMismatch = liveUID == req.TargetUID, liveUID != req.TargetUID
 		}
 	}
 
-	profileObj := profilesByKey[appliedProfileLookupKey{
-		kind:      profileRef.Kind,
-		namespace: profileRef.Namespace,
-		name:      profileRef.Name,
-	}]
-	profileUIDMismatch := false
-	if profileObj != nil {
-		liveProfileUID := string(profileObj.GetUID())
-		if profileRef.UID == "" {
-			profileRef.UID = liveProfileUID
-		} else if liveProfileUID != "" && liveProfileUID != profileRef.UID {
-			profileUIDMismatch = true
+	if req.Profile.Kind == "ClusterProfile" {
+		ev.profCovered = in.ClusterProfilesRead.ClusterComplete || in.ClusterProfilesRead.Complete || (in.ClusterProfilesRead.Covers == nil && len(in.ClusterProfiles) > 0)
+	} else {
+		ev.profCovered = in.ProfilesRead.coversNamespace(req.Profile.Namespace)
+	}
+	pk := appliedProfileKey{req.Profile.Kind, req.Profile.Namespace, req.Profile.Name}
+	if ev.profile = idx.profiles[pk]; ev.profile != nil {
+		ev.profCovered = true
+		if liveUID := string(ev.profile.GetUID()); req.Profile.UID != "" && liveUID != "" {
+			ev.profUIDVerified, ev.profUIDMismatch = liveUID == req.Profile.UID, liveUID != req.Profile.UID
 		}
 	}
 
-	var summary *unstructured.Unstructured
-	if profileRef.UID != "" {
-		summary = summariesByOwner[profileRef.UID][tk]
-		if summary != nil && profileRef.Kind == "Profile" && summary.GetNamespace() != profileRef.Namespace {
-			summary = nil
+	ev.sumCovered = in.SummariesRead.coversNamespace(tk.Namespace)
+	sumUID := req.Profile.UID
+	if sumUID == "" && ev.profile != nil {
+		sumUID = string(ev.profile.GetUID())
+	}
+	if sumUID != "" {
+		if s := idx.summaries[sumUID][tk]; s != nil && (req.Profile.Kind != "Profile" || s.GetNamespace() == req.Profile.Namespace) {
+			ev.summary = s
 		}
+	}
+
+	if ev.cfgCovered = in.ConfigurationsRead.coversNamespace(tk.Namespace); ev.cfgCovered {
+		cfg := idx.configs[tk]
+		ev.cfgUID = cfg.uid
+		ev.pg, ev.groupFound = cfg.groups[pk]
+	}
+	return ev
+}
+
+func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "display=%v\n", in.IncludeDisplayMeta)
+	for _, req := range pairs {
+		ev := lookupPairEvidence(req, in, idx)
+		rawKey, _ := json.Marshal(MakeAppliedPairCursorKey(req))
+		_, _ = h.Write(rawKey)
+		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v cuid=%s ",
+			ev.regCovered, ev.regVerified, ev.regMismatch, ev.profCovered, ev.profUIDVerified, ev.profUIDMismatch,
+			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.cfgUID)
+		if ev.liveReg != nil {
+			writeDigestField(h, string(ev.liveReg.GetUID()))
+		}
+		if ev.profile != nil {
+			writeDigestField(h, string(ev.profile.GetUID()))
+			writeDigestField(h, ev.profile.GetResourceVersion())
+		}
+		if ev.summary != nil {
+			writeDigestField(h, string(ev.summary.GetUID()))
+			writeDigestField(h, ev.summary.GetResourceVersion())
+		}
+		if ev.groupFound {
+			writeDigestField(h, ev.pg.explicitUID)
+			for _, u := range ev.pg.ownerRefUIDs {
+				writeDigestField(h, u)
+			}
+			for _, r := range ev.pg.group.Resources {
+				_, _ = fmt.Fprintf(h, "r:%s|%s|%s|%s|%s|%s\n", r.Group, r.Kind, r.Namespace, r.Name, r.DeploymentType, r.LastAppliedTime)
+			}
+			for _, c := range ev.pg.group.Charts {
+				repo := ""
+				if in.IncludeDisplayMeta {
+					repo = redactRepoURL(c.RepoURL, in.Redact)
+				}
+				_, _ = fmt.Fprintf(h, "c:%s|%s|%s|%s|%s\n", c.ReleaseNamespace, c.ReleaseName, c.ChartVersion, c.LastAppliedTime, repo)
+			}
+		}
+	}
+	return "ar:" + hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) resolvedAppliedPair {
+	tk := req.Target
+	ev := lookupPairEvidence(req, in, idx)
+
+	targetRef := ClusterRef{Group: tk.Group, Kind: tk.Kind, Namespace: tk.Namespace, Name: tk.Name, UID: req.TargetUID}
+	if targetRef.UID == "" && ev.liveReg != nil {
+		targetRef.UID = string(ev.liveReg.GetUID())
+	}
+	profileRef := AppliedProfileRef{Group: ConfigGroup, Kind: req.Profile.Kind, Namespace: req.Profile.Namespace, Name: req.Profile.Name, UID: req.Profile.UID}
+	if profileRef.UID == "" && ev.profile != nil {
+		profileRef.UID = string(ev.profile.GetUID())
 	}
 
 	var reasons []string
@@ -537,270 +554,127 @@ func resolveSingleAppliedPair(
 		}
 	}
 
-	cfgCovered := in.ConfigurationsRead.coversNamespace(tk.Namespace)
-	sumCovered := in.SummariesRead.coversNamespace(tk.Namespace)
-
-	item := AppliedBatchItem{
-		Target:  targetRef,
-		Profile: profileRef,
-	}
-
+	item := AppliedBatchItem{Target: targetRef, Profile: profileRef}
 	var resources []AppliedBatchResource
 	var charts []AppliedBatchChart
-	var configUID string
-	var groupFound bool
 
 	switch {
-	case !cfgCovered:
+	case !ev.cfgCovered:
 		code := in.ConfigurationsRead.gapCodeFor(tk.Namespace, in.ConfigurationsCoverage)
-		item.CollectionState = AppliedStateUnavailable
-		item.UnavailableCode = code
-		item.OwnerBinding = OwnerBindingUnverified
+		item.CollectionState, item.UnavailableCode, item.OwnerBinding = AppliedStateUnavailable, code, OwnerBindingUnverified
 		addReason(string(code))
-	case regMismatch || profileUIDMismatch:
-		item.CollectionState = AppliedStateOwnerMismatch
-		item.OwnerBinding = OwnerBindingMismatch
-	default:
-		cfg := configsByTarget[tk]
-		if cfg != nil {
-			configUID = string(cfg.GetUID())
+	case ev.regMismatch || ev.profUIDMismatch:
+		item.CollectionState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
+	case !ev.groupFound:
+		item.CollectionState, item.OwnerBinding = AppliedStateNoProfileGroup, OwnerBindingUnverified
+		if ev.regVerified && ev.profUIDVerified {
+			item.OwnerBinding = OwnerBindingBound
 		}
-		entry, found := findConfigProfileEntry(cfg, profileRef.Kind, profileRef.Namespace, profileRef.Name)
-		groupFound = found
-		if !found {
-			item.CollectionState = AppliedStateNoProfileGroup
-			if regVerified && profileRef.UID != "" {
-				item.OwnerBinding = OwnerBindingBound
-			} else {
-				item.OwnerBinding = OwnerBindingUnverified
-			}
+	default:
+		if grpBinding := matchConfigGroupOwner(ev.pg, req.Profile.UID); grpBinding == OwnerBindingMismatch {
+			item.CollectionState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
 		} else {
-			binding := evaluateConfigGroupOwnerBinding(cfg, entry, profileRef.Kind, profileRef.Name, profileRef.UID, regVerified)
-			item.OwnerBinding = binding
-			if binding == OwnerBindingMismatch {
-				item.CollectionState = AppliedStateOwnerMismatch
-			} else {
-				item.CollectionState = AppliedStateRecorded
-				var missingStorageNS bool
-				resources, charts, missingStorageNS = extractAppliedBatchFeatures(nestedSlice(entry, "Features"), in.IncludeDisplayMeta)
-				if missingStorageNS {
-					addReason("storage_namespace_missing")
-				}
+			item.CollectionState, item.OwnerBinding = AppliedStateRecorded, OwnerBindingUnverified
+			if grpBinding == OwnerBindingBound && ev.regVerified {
+				item.OwnerBinding = OwnerBindingBound
+			}
+			var missingStorageNS bool
+			resources, charts, missingStorageNS = projectAppliedBatchGroup(ev.pg.group, in.IncludeDisplayMeta, in.Redact)
+			if missingStorageNS {
+				addReason("storage_namespace_missing")
 			}
 		}
 	}
 
-	if item.CollectionState != AppliedStateUnavailable && item.CollectionState != AppliedStateOwnerMismatch {
-		if !regCovered {
+	if item.CollectionState != AppliedStateOwnerMismatch {
+		if !ev.regCovered {
 			addReason("registration_unreadable")
 		}
-		if !sumCovered {
+		if !ev.sumCovered {
 			addReason("summaries_unavailable")
+		}
+		if !ev.profCovered {
+			addReason("profile_unreadable")
 		}
 	}
 
-	item.HealthEligibility = deriveHealthEligibility(profileObj, summary, item.CollectionState, groupFound)
-	item.LastApplied = derivePairLastApplied(summary, resources, charts)
-
+	item.HealthEligibility = deriveHealthEligibility(ev.profile, ev.summary, ev.sumCovered, item.CollectionState, ev.groupFound)
+	item.LastApplied = derivePairLastApplied(ev.summary, resources, charts)
 	if len(reasons) > 0 {
 		slices.Sort(reasons)
-		item.Coverage = AppliedPairCoverage{
-			Status:            "partial",
-			IncompleteReasons: reasons,
-		}
+		item.Coverage = AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
 	} else {
 		item.Coverage = AppliedPairCoverage{Status: "complete"}
 	}
-
-	item.EvidenceRevision = computeGroupEvidenceRevision(
-		profileRef.UID,
-		targetRef.UID,
-		summary,
-		item.HealthEligibility,
-		item.CollectionState,
-		item.OwnerBinding,
-		configUID,
-		resources,
-		charts,
-	)
-
-	return resolvedAppliedPair{
-		pairKey:   AppliedPairKey(tk, profileRef),
-		item:      item,
-		resources: resources,
-		charts:    charts,
-	}
+	item.EvidenceRevision = computeGroupEvidenceRevision(profileRef.UID, targetRef.UID, ev.summary, item.HealthEligibility, item.CollectionState, item.OwnerBinding, ev.cfgUID, resources, charts)
+	return resolvedAppliedPair{key: MakeAppliedPairCursorKey(req), item: item, resources: resources, charts: charts}
 }
 
-func findConfigProfileEntry(config *unstructured.Unstructured, kind, namespace, name string) (map[string]any, bool) {
-	if !isClusterConfigurationObject(config) || name == "" {
-		return nil, false
+func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact func(string) string) ([]AppliedBatchResource, []AppliedBatchChart, bool) {
+	resources := make([]AppliedBatchResource, 0, len(grp.Resources))
+	for _, r := range grp.Resources {
+		depType := r.DeploymentType
+		if depType == "" {
+			depType = "Remote"
+		}
+		resources = append(resources, AppliedBatchResource{
+			Ref:             resourceid.NewRef(r.Group, r.Kind, r.Namespace, r.Name),
+			DeploymentType:  depType,
+			LastAppliedTime: r.LastAppliedTime,
+		})
 	}
-	if kind == "ClusterProfile" {
-		for _, raw := range nestedSlice(config.Object, "status", "clusterProfileResources") {
-			entry, ok := raw.(map[string]any)
-			if ok && nestedString(entry, "clusterProfileName") == name {
-				return entry, true
-			}
-		}
-		return nil, false
-	}
-	if kind == "Profile" {
-		if config.GetNamespace() != namespace {
-			return nil, false
-		}
-		for _, raw := range nestedSlice(config.Object, "status", "profileResources") {
-			entry, ok := raw.(map[string]any)
-			if ok && nestedString(entry, "profileName") == name {
-				return entry, true
-			}
-		}
-	}
-	return nil, false
-}
-
-func evaluateConfigGroupOwnerBinding(
-	config *unstructured.Unstructured,
-	entry map[string]any,
-	kind, name, wantUID string,
-	regVerified bool,
-) OwnerBinding {
-	explicitUID := firstNonEmpty(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID"))
-	if explicitUID != "" {
-		if wantUID == "" {
-			return OwnerBindingUnverified
-		}
-		if explicitUID != wantUID {
-			return OwnerBindingMismatch
-		}
-		if regVerified {
-			return OwnerBindingBound
-		}
-		return OwnerBindingUnverified
-	}
-
-	ownerUIDs := configOwnerUIDs(config)[profileOwnerKey{kind: kind, name: name}]
-	switch len(ownerUIDs) {
-	case 0:
-		// Name-only group with absent UID: never bound.
-		return OwnerBindingUnverified
-	case 1:
-		if wantUID == "" {
-			return OwnerBindingUnverified
-		}
-		if ownerUIDs[0] != wantUID {
-			return OwnerBindingMismatch
-		}
-		if regVerified {
-			return OwnerBindingBound
-		}
-		return OwnerBindingUnverified
-	default:
-		// Multiple same-name ownerReferences: mismatch if wantUID isn't even present,
-		// otherwise ambiguous -> unverified (never stamp wantUID onto it).
-		if wantUID != "" && !slices.Contains(ownerUIDs, wantUID) {
-			return OwnerBindingMismatch
-		}
-		return OwnerBindingUnverified
-	}
-}
-
-func extractAppliedBatchFeatures(features []any, includeDisplayMeta bool) ([]AppliedBatchResource, []AppliedBatchChart, bool) {
-	var resources []AppliedBatchResource
-	var charts []AppliedBatchChart
+	charts := make([]AppliedBatchChart, 0, len(grp.Charts))
 	missingStorageNS := false
-
-	for _, rawFeature := range features {
-		fm, ok := rawFeature.(map[string]any)
-		if !ok {
-			continue
+	for _, c := range grp.Charts {
+		ch := AppliedBatchChart{
+			StorageNamespace: c.ReleaseNamespace, ReleaseName: c.ReleaseName,
+			ChartVersion: c.ChartVersion, LastAppliedTime: c.LastAppliedTime,
 		}
-		for _, rawRes := range nestedSlice(fm, "resources") {
-			rm, ok := rawRes.(map[string]any)
-			if !ok {
-				continue
-			}
-			depType := nestedString(rm, "deploymentType")
-			if depType == "" {
-				depType = "Remote"
-			}
-			resources = append(resources, AppliedBatchResource{
-				Ref: AppliedResourceRef{
-					Group:     nestedString(rm, "group"),
-					Kind:      nestedString(rm, "kind"),
-					Namespace: nestedString(rm, "namespace"),
-					Name:      nestedString(rm, "name"),
-				},
-				DeploymentType:  depType,
-				LastAppliedTime: nestedString(rm, "lastAppliedTime"),
-			})
+		if c.ReleaseNamespace == "" {
+			ch.StorageNamespaceMissing, missingStorageNS = true, true
 		}
-		for _, rawChart := range nestedSlice(fm, "charts") {
-			cm, ok := rawChart.(map[string]any)
-			if !ok {
-				continue
-			}
-			storageNS := nestedString(cm, "namespace")
-			ch := AppliedBatchChart{
-				StorageNamespace: storageNS,
-				ReleaseName:      nestedString(cm, "releaseName"),
-				ChartVersion:     nestedString(cm, "chartVersion"),
-				LastAppliedTime:  nestedString(cm, "lastAppliedTime"),
-			}
-			if storageNS == "" {
-				ch.StorageNamespaceMissing = true
-				missingStorageNS = true
-			}
-			if includeDisplayMeta {
-				ch.RepoURL = nestedString(cm, "repoURL")
-			}
-			charts = append(charts, ch)
+		if includeDisplayMeta && c.RepoURL != "" {
+			ch.RepoURL = redactRepoURL(c.RepoURL, redact)
 		}
+		charts = append(charts, ch)
 	}
-
 	slices.SortFunc(resources, func(a, b AppliedBatchResource) int {
 		return cmp.Or(
-			cmp.Compare(a.Ref.Group, b.Ref.Group),
-			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
-			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
-			cmp.Compare(a.Ref.Name, b.Ref.Name),
-			cmp.Compare(a.DeploymentType, b.DeploymentType),
-			cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
+			cmp.Compare(a.Ref.Group, b.Ref.Group), cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace), cmp.Compare(a.Ref.Name, b.Ref.Name),
+			cmp.Compare(a.DeploymentType, b.DeploymentType), cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
 		)
 	})
 	slices.SortFunc(charts, func(a, b AppliedBatchChart) int {
 		return cmp.Or(
-			cmp.Compare(a.StorageNamespace, b.StorageNamespace),
-			cmp.Compare(a.ReleaseName, b.ReleaseName),
-			cmp.Compare(a.ChartVersion, b.ChartVersion),
-			cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
+			cmp.Compare(a.StorageNamespace, b.StorageNamespace), cmp.Compare(a.ReleaseName, b.ReleaseName),
+			cmp.Compare(a.ChartVersion, b.ChartVersion), cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
 		)
 	})
-
 	return resources, charts, missingStorageNS
 }
 
-func deriveHealthEligibility(profile, summary *unstructured.Unstructured, state AppliedState, groupFound bool) HealthEligibility {
-	if profile != nil && nestedString(profile.Object, "spec", "syncMode") == "DryRun" {
-		return HealthEligibilityDryRun
-	}
-	if summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun" {
+func deriveHealthEligibility(profile, summary *unstructured.Unstructured, sumCovered bool, state AppliedState, groupFound bool) HealthEligibility {
+	if (profile != nil && nestedString(profile.Object, "spec", "syncMode") == "DryRun") || SummarySyncMode(summary) == "DryRun" {
 		return HealthEligibilityDryRun
 	}
 	if (summary != nil && isSummaryCleaning(summary)) || (profile != nil && profile.GetDeletionTimestamp() != nil) {
 		return HealthEligibilityCleaning
+	}
+	if state == AppliedStateUnavailable || state == AppliedStateOwnerMismatch || !sumCovered {
+		return HealthEligibilityNotDeployed
 	}
 	if state == AppliedStateRecorded && groupFound {
 		return HealthEligibilityEligible
 	}
 	if summary != nil {
 		for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
-			fm, ok := item.(map[string]any)
-			if !ok {
-				continue
+			if fm, ok := item.(map[string]any); ok && (nestedString(fm, "status") == "Provisioned" || nestedString(fm, "lastAppliedTime") != "") {
+				return HealthEligibilityEligible
 			}
-			status := nestedString(fm, "status")
-			if status != "" || nestedString(fm, "lastAppliedTime") != "" {
+		}
+		for _, item := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
+			if hm, ok := item.(map[string]any); ok && nestedString(hm, "status") == "Managing" {
 				return HealthEligibilityEligible
 			}
 		}
@@ -810,65 +684,35 @@ func deriveHealthEligibility(profile, summary *unstructured.Unstructured, state 
 
 func derivePairLastApplied(summary *unstructured.Unstructured, resources []AppliedBatchResource, charts []AppliedBatchChart) string {
 	best := ""
-	consider := func(ts string) {
-		if ts == "" {
-			return
-		}
-		if best == "" {
-			best = ts
-			return
-		}
-		ta, aOK := parseTimestamp(ts)
-		tb, bOK := parseTimestamp(best)
-		if aOK && bOK {
-			if ta.After(tb) {
-				best = ts
-			}
-			return
-		}
-		if ts > best {
-			best = ts
-		}
-	}
 	if summary != nil {
 		for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
 			if fm, ok := item.(map[string]any); ok {
-				consider(nestedString(fm, "lastAppliedTime"))
+				best = latestTimestamp(best, nestedString(fm, "lastAppliedTime"))
 			}
 		}
 	}
 	for _, r := range resources {
-		consider(r.LastAppliedTime)
+		best = latestTimestamp(best, r.LastAppliedTime)
 	}
 	for _, c := range charts {
-		consider(c.LastAppliedTime)
+		best = latestTimestamp(best, c.LastAppliedTime)
 	}
 	return best
 }
 
 func computeGroupEvidenceRevision(
-	profileUID, registrationUID string,
-	summary *unstructured.Unstructured,
-	eligibility HealthEligibility,
-	collectionState AppliedState,
-	binding OwnerBinding,
-	configUID string,
-	resources []AppliedBatchResource,
-	charts []AppliedBatchChart,
+	profileUID, registrationUID string, summary *unstructured.Unstructured,
+	eligibility HealthEligibility, collectionState AppliedState, binding OwnerBinding,
+	configUID string, resources []AppliedBatchResource, charts []AppliedBatchChart,
 ) string {
-	type canonicalSummary struct {
+	cs := struct {
 		UID             string            `json:"uid,omitempty"`
 		Eligibility     HealthEligibility `json:"eligibility"`
 		CollectionState AppliedState      `json:"collectionState"`
 		OwnerBinding    OwnerBinding      `json:"ownerBinding"`
 		Features        []any             `json:"features,omitempty"`
 		HelmReleases    []any             `json:"helmReleases,omitempty"`
-	}
-	cs := canonicalSummary{
-		Eligibility:     eligibility,
-		CollectionState: collectionState,
-		OwnerBinding:    binding,
-	}
+	}{Eligibility: eligibility, CollectionState: collectionState, OwnerBinding: binding}
 	if summary != nil {
 		cs.UID = string(summary.GetUID())
 		cs.Features = nestedSlice(summary.Object, "status", "featureSummaries")
@@ -877,18 +721,15 @@ func computeGroupEvidenceRevision(
 	sumBytes, _ := json.Marshal(cs)
 	sumDigest := sha256.Sum256(sumBytes)
 
-	type canonicalGroup struct {
-		Resources []AppliedBatchResource `json:"resources,omitempty"`
-		Charts    []AppliedBatchChart    `json:"charts,omitempty"`
-	}
-	// Strip display-only repoURL from the canonical digest so includeDisplayMeta
-	// toggling does not churn evidenceRevision.
 	canonCharts := make([]AppliedBatchChart, len(charts))
 	for i, c := range charts {
 		c.RepoURL = ""
 		canonCharts[i] = c
 	}
-	grpBytes, _ := json.Marshal(canonicalGroup{Resources: resources, Charts: canonCharts})
+	grpBytes, _ := json.Marshal(struct {
+		Resources []AppliedBatchResource `json:"resources,omitempty"`
+		Charts    []AppliedBatchChart    `json:"charts,omitempty"`
+	}{Resources: resources, Charts: canonCharts})
 	grpDigest := sha256.Sum256(grpBytes)
 
 	h := sha256.New()

@@ -62,6 +62,19 @@ func (a *AccessReviews) Decide(ctx context.Context, user *User, perms *UserPermi
 	return allowed, authoritative
 }
 
+// CachedWithExpiry returns a cached verdict and the backing entry's expiry when
+// perms matches connection and already holds question.
+func (a *AccessReviews) CachedWithExpiry(perms *UserPermissions, connection string, question AccessReviewQuestion) (allowed, ok bool, expiresAt time.Time) {
+	if perms == nil || perms.connection != connection {
+		return false, false, time.Time{}
+	}
+	v, hit := perms.CanI(question.Verb, question.Group, question.Resource, question.Namespace)
+	if !hit {
+		return false, false, time.Time{}
+	}
+	return v, true, perms.ExpiresAt
+}
+
 // DecideWithExpiry is Decide that also returns the expiry timestamp of the
 // UserPermissions entry backing the decision, or the zero time when no
 // reusable expiry exists (nil/mismatched entry or non-authoritative review).

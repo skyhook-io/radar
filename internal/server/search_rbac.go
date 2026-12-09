@@ -27,7 +27,8 @@ func (s *Server) computeSearchKindRBACWith(
 	}
 	return func(namespaces []string, group, resource string) (allowed, denied, unchecked []string) {
 		user := auth.UserFromContext(r.Context())
-		if user == nil {
+		if user == nil || s.permCache == nil {
+			markRequestAuthNonReusable(r.Context())
 			return namespaces, nil, nil
 		}
 		if group == sveltos.ConfigGroup && resource == "clusterreports" {
