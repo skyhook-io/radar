@@ -477,7 +477,7 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 
 		switch readiness {
 		case karpenter.ReadinessNotReady:
-			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) || podContradictsNodeClassRef(model, spec) {
+			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) || podContradictsNodeClassRef(model, spec, name) {
 				return nil
 			}
 			condType, readyReason, readyMessage := extractNodePoolNotReadyDetail(pool)
@@ -583,7 +583,7 @@ func pinnedKarpenterNodePools(model demandSchedulingModel) []string {
 		if !feasible {
 			continue
 		}
-		if !bounded || len(term.Unknown) > 0 {
+		if !bounded {
 			return nil
 		}
 		for _, name := range names {
@@ -686,7 +686,7 @@ func boundedNodePoolNamesForTerm(reqs []demandRequirement) (names []string, feas
 
 func hasHardSelectorUnknown(unknown []string) bool {
 	for _, u := range unknown {
-		if u == "requiredNodeAffinity.matchFields" || strings.HasPrefix(u, "nodeSelector.operator.") {
+		if strings.HasPrefix(u, "nodeSelector.operator.") {
 			return true
 		}
 	}
@@ -720,7 +720,7 @@ func extractNodePoolNotReadyDetail(pool *unstructured.Unstructured) (condType, r
 	gen := pool.GetGeneration()
 	var failed []metav1.Condition
 	for _, c := range karpenter.NodePoolConditions(pool) {
-		if c.Type == "Ready" || c.Status != metav1.ConditionFalse {
+		if c.Status != metav1.ConditionFalse || (c.Type != "NodeClassReady" && c.Type != "ValidationSucceeded") {
 			continue
 		}
 		if gen > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < gen {
@@ -792,16 +792,19 @@ func isUniversalNodeResource(name corev1.ResourceName) bool {
 }
 
 // podContradictsNodeClassRef reports whether every viable placement branch on
-// model requires a Karpenter NodeClass label (<group>/<lowercase(kind)>) that
-// contradicts spec.NodeClassRef.Name. Because neither Karpenter v1.0 (which
-// omits the label) nor v1.1+ (which stamps spec.NodeClassRef.Name) can satisfy
-// a different class name, a NotReady pool referencing another NodeClass cannot
-// unblock the Pod even if repaired.
-func podContradictsNodeClassRef(model demandSchedulingModel, spec karpenter.NodePoolSpec) bool {
+// model that can match poolName requires a Karpenter NodeClass label
+// (<group>/<lowercase(kind)>) contradicting spec.NodeClassRef.Name. Because
+// neither Karpenter v1.0 (which omits the label) nor v1.1+ (which stamps
+// spec.NodeClassRef.Name) can satisfy a different class name, a NotReady pool
+// referencing another NodeClass cannot serve the Pod even if repaired.
+func podContradictsNodeClassRef(model demandSchedulingModel, spec karpenter.NodePoolSpec, poolName string) bool {
 	if spec.NodeClassRef == nil || spec.NodeClassRef.Group == "" || spec.NodeClassRef.Kind == "" || spec.NodeClassRef.Name == "" {
 		return false
 	}
 	classLabel := strings.ToLower(spec.NodeClassRef.Group + "/" + spec.NodeClassRef.Kind)
+	poolNameReq := demandRequirement{
+		Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{poolName},
+	}
 	poolClassReq := demandRequirement{
 		Key: classLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{spec.NodeClassRef.Name},
 	}
@@ -814,16 +817,27 @@ func podContradictsNodeClassRef(model demandSchedulingModel, spec karpenter.Node
 		if term.Empty || !termCombinedRequirementsFeasible(model.NodeSelector, term.Requirements) {
 			continue
 		}
+		// Only consider branches that can match this specific poolName.
+		poolReqs := []demandRequirement{poolNameReq}
 		var classReqs []demandRequirement
 		for _, req := range model.NodeSelector {
-			if req.Key == classLabel {
+			switch req.Key {
+			case karpenter.NodePoolLabelKey:
+				poolReqs = append(poolReqs, req)
+			case classLabel:
 				classReqs = append(classReqs, req)
 			}
 		}
 		for _, req := range term.Requirements {
-			if req.Key == classLabel {
+			switch req.Key {
+			case karpenter.NodePoolLabelKey:
+				poolReqs = append(poolReqs, req)
+			case classLabel:
 				classReqs = append(classReqs, req)
 			}
+		}
+		if poolFeasible, poolSupported := demandRequirementsFeasible(poolReqs); poolSupported && !poolFeasible {
+			continue
 		}
 		if len(classReqs) == 0 {
 			return false

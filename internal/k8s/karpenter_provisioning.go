@@ -600,7 +600,7 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 	case capacitymodel.PinnedNodePoolNotReady:
 		if len(diag.Pools) == 1 {
 			p := diag.Pools[0]
-			headlineDetail := pinnedPoolHeadlineReadyDetail(p)
+			headlineDetail := FormatPinnedPoolReadyDetail(p)
 			if headlineDetail != "" {
 				message = fmt.Sprintf("Targeted Karpenter NodePool %q is NotReady (%s)%s", p.PoolName, headlineDetail, nodesSuffix)
 			} else {
@@ -639,9 +639,12 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 			causeTaintsText := FormatOperatorTaints(sharedTaints, 8)
 			actionTaintsText := FormatOperatorTaints(sharedTaints, 3)
 			cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on these pools.", taintWord, causeTaintsText)
-			action = fmt.Sprintf("First inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady (restoring any eligible pool unblocks provisioning), then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", tolPhrase, actionTaintsText)
+			action = fmt.Sprintf("First choose an eligible NodePool and inspect it and its referenced NodeClass to resolve why it is NotReady, then add %s for %s to the pod spec (or workload template) to clear the observed blockers; keep the pod's placement unless you intend to move it to another pool.", tolPhrase, actionTaintsText)
+		} else if perPoolTaints := formatMultiPoolUntoleratedTaints(diag.Pools); perPoolTaints != "" {
+			cause += fmt.Sprintf(" Targeted pools also declare untolerated permanent taints (%s).", perPoolTaints)
+			action = "Choose an eligible NodePool, resolve why it is NotReady, and add that pool's missing toleration(s) to the pod spec (or workload template) to clear the observed blockers; keep the pod's placement unless you intend to move it to another pool."
 		} else {
-			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady (restoring any eligible pool unblocks provisioning); keep the pod's placement unless you intend to move it to another pool."
+			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady (resolving any eligible pool clears this blocker); keep the pod's placement unless you intend to move it to another pool."
 		}
 		return message, cause, action
 
@@ -715,10 +718,6 @@ func FormatPinnedPoolReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
 	return msg
 }
 
-func pinnedPoolHeadlineReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
-	return FormatPinnedPoolReadyDetail(p)
-}
-
 func isGenericNotReadyReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
 	case "", "unhealthydependents", "notready", "false":
@@ -775,7 +774,7 @@ func formatMultiPoolNotReadyReasons(pools []capacitymodel.PinnedNodePoolBlocker)
 	parts := make([]string, 0, min(len(pools), 2))
 	withDetail := 0
 	for _, p := range pools {
-		detail := pinnedPoolHeadlineReadyDetail(p)
+		detail := FormatPinnedPoolReadyDetail(p)
 		if detail == "" {
 			continue
 		}
@@ -789,6 +788,27 @@ func formatMultiPoolNotReadyReasons(pools []capacitymodel.PinnedNodePoolBlocker)
 	}
 	if withDetail > 2 {
 		parts = append(parts, fmt.Sprintf("+%d more", withDetail-2))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatMultiPoolUntoleratedTaints(pools []capacitymodel.PinnedNodePoolBlocker) string {
+	parts := make([]string, 0, min(len(pools), 2))
+	withTaints := 0
+	for _, p := range pools {
+		if len(p.UntoleratedTaints) == 0 {
+			continue
+		}
+		withTaints++
+		if len(parts) < 2 {
+			parts = append(parts, fmt.Sprintf("%s: %s", p.PoolName, FormatOperatorTaints(p.UntoleratedTaints, 2)))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if withTaints > 2 {
+		parts = append(parts, fmt.Sprintf("+%d more", withTaints-2))
 	}
 	return strings.Join(parts, " · ")
 }

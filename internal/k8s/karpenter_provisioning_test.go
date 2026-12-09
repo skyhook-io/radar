@@ -827,6 +827,19 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 	if !strings.Contains(fourTaintMsg, "(+1 more)") || !strings.Contains(fourTaintCause, "d:NoSchedule") {
 		t.Errorf("4-taint formatting should keep headline compact and include 4th taint in cause: msg=%q cause=%q", fourTaintMsg, fourTaintCause)
 	}
+	_, multiDiffCause, multiDiffAction := formatKarpenterPinnedPoolDiagnosis(&KarpenterPinnedPoolDiagnosis{
+		Kind: capacitymodel.PinnedNodePoolNotReady,
+		Pools: []capacitymodel.PinnedNodePoolBlocker{
+			{PoolName: "gpu-a", ReadyReason: "NodeClassNotReady", UntoleratedTaints: []corev1.Taint{{Key: "team", Value: "a", Effect: corev1.TaintEffectNoSchedule}}},
+			{PoolName: "gpu-b", ReadyReason: "NodeClassNotReady", UntoleratedTaints: []corev1.Taint{{Key: "team", Value: "b", Effect: corev1.TaintEffectNoSchedule}}},
+		},
+	}, 3)
+	if !strings.Contains(multiDiffCause, "team=a:NoSchedule") || !strings.Contains(multiDiffCause, "team=b:NoSchedule") {
+		t.Errorf("multi-pool NotReady with differing taints must list per-pool taints in cause: %q", multiDiffCause)
+	}
+	if !strings.Contains(multiDiffAction, "missing toleration") || strings.Contains(multiDiffAction, "unblocks provisioning") {
+		t.Errorf("multi-pool NotReady with differing taints must mention missing toleration(s): %q", multiDiffAction)
+	}
 
 	// Zero-node cluster ("no nodes available to schedule pods") diagnoses pinned NotReady / untolerated pools without node reads.
 	zeroTotal, zeroReasons := parseSchedulerMessage("no nodes available to schedule pods")

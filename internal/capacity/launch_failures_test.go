@@ -982,6 +982,28 @@ func TestDiagnosePinnedNodePools(t *testing.T) {
 			t.Fatalf("mismatching implicit ec2nodeclass label got %+v, want nil", got)
 		}
 
+		// Multi-pool OR affinity where pool-a's branch contradicts its own NodeClass
+		// ((gpu-green-nr AND ec2nodeclass=blue) OR broken-pool) must NOT let broken-pool's
+		// branch clear the NodeClass contradiction for gpu-green-nr.
+		multiBranchMismatch := &corev1.Pod{Spec: corev1.PodSpec{
+			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{
+						{MatchExpressions: []corev1.NodeSelectorRequirement{
+							{Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{"gpu-green-nr"}},
+							{Key: "karpenter.k8s.aws/ec2nodeclass", Operator: corev1.NodeSelectorOpIn, Values: []string{"blue"}},
+						}},
+						{MatchExpressions: []corev1.NodeSelectorRequirement{
+							{Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{"broken-pool"}},
+						}},
+					},
+				},
+			}},
+		}}
+		if got := DiagnosePinnedNodePools(multiBranchMismatch, append(inputs, DemandPoolInput{NodePool: notReadyPool})); got != nil {
+			t.Fatalf("multi-pool OR branch with NodeClass contradiction on gpu-green-nr got %+v, want nil", got)
+		}
+
 		// Matching undeclared NodeClass label stays unknown on Ready pools (Karpenter v1.0 does not stamp it).
 		rightClassPod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{

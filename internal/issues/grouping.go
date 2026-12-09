@@ -204,11 +204,11 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		if !matched[g.ID] || !canReadSubject(g) {
 			continue
 		}
-		// When a precomposed unfiltered memo folded a mixed Karpenter group
-		// whose required reads are denied to this caller, re-project its flat
-		// members and refold them so denied callers see the exact absent-pool
-		// baseline instead of a "mixed scheduling blockers" side channel.
-		if g.MixedSchedulingGroup && len(flat) > 0 &&
+		// When a precomposed unfiltered memo folded a group whose required
+		// reads are denied to this caller, re-project its flat members and
+		// refold them so denied callers see the exact absent-pool baseline
+		// (matching both headline and agreed-diagnosis semantics).
+		if len(flat) > 0 && len(g.RequiredReads) > 0 &&
 			ViewEvidence(g.RequiredReads, g.Degraded, g.ExpectedWhenVerified, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
 			var members []Issue
 			for _, f := range flat {
