@@ -39,6 +39,8 @@ export interface ReviewedActionStartConfig {
   disruptive?: boolean
   autoExecuteIfClean?: boolean
   deferPreview?: boolean
+  /** Replaces the default toast when the action applies; a no-op keeps the default. */
+  successMessage?: (parameters: Record<string, unknown>) => string | undefined
   onCompleted?: (result: ResourceActionExecuteResult) => void
 }
 
@@ -177,6 +179,7 @@ export function useReviewedActionSession(
           preview,
           connectionId: current.connectionId,
           lockKey: current.lockKey,
+          successMessage: config.successMessage?.(parameters),
         })
         if (seqRef.current !== seq) return
         if (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity) {

@@ -40,6 +40,7 @@ export function useKueueWorkloadActiveAction(
   workload: KueueWorkloadTarget,
   adapter: ResourceActionClientAdapter,
   enabled = true,
+  stopSuccessMessage?: string,
 ) {
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
@@ -86,6 +87,7 @@ export function useKueueWorkloadActiveAction(
       pendingLabel: stopping ? 'Stopping…' : 'Resuming…',
       disruptive: stopping,
       autoExecuteIfClean: !stopping,
+      successMessage: stopping && stopSuccessMessage ? () => stopSuccessMessage : undefined,
     })
   }
 

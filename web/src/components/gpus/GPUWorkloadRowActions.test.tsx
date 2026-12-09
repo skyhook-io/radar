@@ -3,10 +3,11 @@ import { act } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RESOURCE_ACTION_IDS } from '@skyhook-io/k8s-ui'
+import { RESOURCE_ACTION_IDS, type ResourceActionPreviewResponse } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
 import type { GPUWorkloadRow } from '../../api/gpus'
+import { showApiSuccess } from '../ui/Toast'
 import { GPUWorkloadRowActions } from './GPUWorkloadRowActions'
 
 vi.mock('../ui/Toast', async (importOriginal) => {
@@ -34,12 +35,31 @@ function row(ref: GPUWorkloadRow['ref'], kueueWorkload?: string): GPUWorkloadRow
 const deployment = row({ kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'infer' })
 const kueueJob = row({ kind: 'Job', group: 'batch', namespace: 'ml', name: 'train' }, 'job-train-abc')
 
+const activeKueueJob = row({ kind: 'Job', group: 'batch', namespace: 'ml', name: 'serve' }, 'job-serve-abc')
+
+function preview(actionId: string, uid: string, name: string, apiVersion: string, path: string, before: unknown, after: unknown): ResourceActionPreviewResponse {
+  return {
+    actionId,
+    actionVersion: 1,
+    target: { namespace: 'ml', name, uid, apiVersion },
+    previewedAs: { user: 'alice@example.com' },
+    summary: `Change ${name}`,
+    changes: [{ object: { apiVersion, kind: 'X', namespace: 'ml', name, uid }, changeType: 'update', deltas: [{ path, before, after }] }],
+    facts: {},
+    warnings: [],
+    fromPreview: { digest: `v1:sha256:${'a'.repeat(64)}`, actionVersion: 1, apiVersion, preconditions: [{ strategy: 'resource_version', uid, resourceVersion: '10' }] },
+  }
+}
+
 const objects: Record<string, unknown> = {
   '/api/resources/deployments/ml/infer?group=apps': {
     resource: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace: 'ml', name: 'infer', uid: 'dep-uid' }, spec: { replicas: 2 } },
   },
   '/api/resources/workloads/ml/job-train-abc?group=kueue.x-k8s.io': {
     resource: { apiVersion: 'kueue.x-k8s.io/v1beta1', kind: 'Workload', metadata: { namespace: 'ml', name: 'job-train-abc', uid: 'wl-uid' }, spec: { active: false } },
+  },
+  '/api/resources/workloads/ml/job-serve-abc?group=kueue.x-k8s.io': {
+    resource: { apiVersion: 'kueue.x-k8s.io/v1beta1', kind: 'Workload', metadata: { namespace: 'ml', name: 'job-serve-abc', uid: 'wl-uid-2' }, spec: {} },
   },
 }
 
@@ -69,7 +89,14 @@ describe('GPUWorkloadRowActions', () => {
       const url = String(input)
       calls.push({ url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
       if (url.endsWith('/access')) return Response.json({ access })
-      if (url.endsWith('/preview')) return Response.json({ error: 'not in this test' }, { status: 500 })
+      if (url.endsWith('/scale/preview')) {
+        const replicas = (calls.at(-1)!.body!.parameters as { replicas: number }).replicas
+        return Response.json(preview(RESOURCE_ACTION_IDS.deploymentScale, 'dep-uid', 'infer', 'apps/v1', '/spec/replicas', 2, replicas))
+      }
+      if (url.endsWith('/stop/preview')) {
+        return Response.json(preview(RESOURCE_ACTION_IDS.kueueWorkloadStop, 'wl-uid-2', 'job-serve-abc', 'kueue.x-k8s.io/v1beta1', '/spec/active', true, false))
+      }
+      if (url.endsWith('/execute')) return Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'applied' })
       const obj = objects[url]
       return obj ? Response.json(obj) : Response.json({ error: 'not found' }, { status: 404 })
     }))
@@ -139,5 +166,43 @@ describe('GPUWorkloadRowActions', () => {
     await vi.waitFor(() => expect(document.querySelector('input[aria-label="Replicas"]')).not.toBeNull())
     expect(document.body.textContent).toContain('Current: 2 replicas')
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
+  })
+
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)
+
+  async function scaleTo(replicas: number) {
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="Replicas"]')).not.toBeNull())
+    const label = replicas < 2 ? 'Decrease replicas' : 'Increase replicas'
+    for (let i = 0; i < Math.abs(replicas - 2); i++) {
+      await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
+    }
+    await vi.waitFor(() => expect(button('Apply')?.disabled).toBe(false))
+    await act(async () => button('Apply')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledTimes(1))
+    expect(calls.find((c) => c.url.endsWith('/scale/execute'))?.body?.parameters).toEqual({ replicas })
+  }
+
+  it('says a workload scaled to zero leaves the list', async () => {
+    await scaleTo(0)
+    expect(showApiSuccess).toHaveBeenCalledWith('Scaled to 0. It no longer uses GPUs, so it leaves this list.')
+  })
+
+  it('keeps the usual message for any other scale', async () => {
+    await scaleTo(3)
+    expect(showApiSuccess).toHaveBeenCalledWith('Workload scaled')
+  })
+
+  it('says a workload stopped in Kueue leaves the list', async () => {
+    await render(activeKueueJob)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Stop in Kueue')).toBe(true))
+    await act(async () => item('Stop in Kueue')!.click())
+    await vi.waitFor(() => expect(button('Stop')?.disabled).toBe(false))
+    await act(async () => button('Stop')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Stopped in Kueue. It no longer uses GPUs, so it leaves this list.'))
   })
 })

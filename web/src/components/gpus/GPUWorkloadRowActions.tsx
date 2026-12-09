@@ -123,6 +123,8 @@ function useRowScale(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, 
       confirmLabel: 'Apply',
       pendingLabel: 'Scaling...',
       deferPreview: true,
+      successMessage: (parameters) =>
+        parameters.replicas === 0 ? 'Scaled to 0. It no longer uses GPUs, so it leaves this list.' : undefined,
     })
   }
 
@@ -160,7 +162,12 @@ function useRowKueue(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, 
     !!name && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadStop) && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadResume)
   const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && opened })
   const workload = resource.data ?? { metadata: { namespace, name } }
-  const action = useKueueWorkloadActiveAction(workload, adapter, supported && opened)
+  const action = useKueueWorkloadActiveAction(
+    workload,
+    adapter,
+    supported && opened,
+    'Stopped in Kueue. It no longer uses GPUs, so it leaves this list.',
+  )
 
   if (!supported) return { item: null, dialog: null }
 
