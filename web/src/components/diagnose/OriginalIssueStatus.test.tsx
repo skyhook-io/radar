@@ -132,13 +132,14 @@ describe("original investigation issue", () => {
     fetch.mockImplementation(async (url: string) => Response.json(
       url.endsWith("/original-issue") ? observation : {},
     ));
-    await act(async () => root.render(
+    const mountFindings = () => act(async () => root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <InvestigationView run={{ ...run, agent: "claude", canContinue: true }} agentLabel="Claude" maximized />
         </MemoryRouter>
       </QueryClientProvider>,
     ));
+    await mountFindings();
     const findings = host.querySelector("[data-investigation-findings-scroll]")!;
     const apply = () => [...findings.querySelectorAll("button")]
       .find((button) => /^Apply/.test(button.textContent?.trim() ?? ""));
@@ -176,5 +177,14 @@ describe("original investigation issue", () => {
     });
     expect(apply()).toBeUndefined();
     expect(findings.querySelector(".investigation-assessment")?.textContent).toContain("Verification result");
+
+    act(() => root.unmount());
+    client.clear();
+    root = createRoot(host);
+    observation = { ...active, status: "unknown", reason: "unconfirmed_health" };
+    await mountFindings();
+    await vi.waitFor(() => expect(host.querySelector("[aria-label='Original issue'] [role=status]")?.textContent).toBe("Unconfirmed"));
+    expect(host.textContent).toContain("Radar could not confirm the original issue is still active");
+    expect(host.textContent).not.toContain("Apply…");
   });
 });

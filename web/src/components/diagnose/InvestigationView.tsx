@@ -975,8 +975,12 @@ export function InvestigationView({
   // record. A fresh investigation binds a new repair to the current issue.
   const earlierRecommendations =
     tracksOriginalIssue && (superseded || supersededRunId === run.id);
+  const originalIssueActive =
+    !originalIssue.isError && originalIssue.data?.status === "active";
+  // A reopened run may have no memory of the earlier clearance. Offer Apply
+  // for an issue-linked run only after a current read confirms the same issue.
   const applyRecommendationAllowed =
-    !earlierRecommendations && !(showOriginalIssue && originalIssue.isPending);
+    !earlierRecommendations && (!tracksOriginalIssue || originalIssueActive);
   if (superseded && supersededRunId !== run.id) {
     setSupersededRunId(run.id);
   }
@@ -1090,10 +1094,10 @@ export function InvestigationView({
   // Apply: a user-confirmed remediation turn. Any step is applyable; the chosen
   // step's text is sent so the server binds the apply to it.
   const [confirmApply, setConfirmApply] = useState(false);
-  const applyDialogOpen = confirmApply && !earlierRecommendations;
+  const applyDialogOpen = confirmApply && applyRecommendationAllowed;
   useEffect(() => {
-    if (earlierRecommendations) setConfirmApply(false);
-  }, [earlierRecommendations]);
+    if (!applyRecommendationAllowed) setConfirmApply(false);
+  }, [applyRecommendationAllowed]);
   // The agent's change can touch any field of the target, so the guard
   // classifies an unknown spec write.
   const { guard: applyGitOpsGuard, ownership: applyOwnership } =
@@ -2067,9 +2071,13 @@ export function InvestigationView({
             ? assessmentNeedsCurrentStateVerification
               ? "Proposed before the apply attempt. Current state has not been verified."
               : "Proposed before the latest evidence. Reassess before applying."
-            : questionOnly
-              ? "To apply a fix, investigate the resource it changes from Focused on above."
-              : undefined
+            : tracksOriginalIssue && !originalIssueActive
+              ? originalIssue.isPending
+                ? "Checking the original issue before offering Apply."
+                : "Radar could not confirm the original issue is still active. Check the current state before applying a fix."
+              : questionOnly
+                ? "To apply a fix, investigate the resource it changes from Focused on above."
+                : undefined
       }
       onApply={
         applyRecommendationAllowed &&
