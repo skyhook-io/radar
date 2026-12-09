@@ -1245,6 +1245,22 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		}
 	}
 
+	// /api/gpus/devices must apply the exact same per-hop ownership authorization
+	// so its class AttentionCount matches Overview (2) and never correlates Pods
+	// across the unreadable Deployment.
+	recDevRS := httptest.NewRecorder()
+	s.handleGPUsDevices(recDevRS, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "rs-only"}))
+	if recDevRS.Code != http.StatusOK {
+		t.Fatalf("rs-only devices status = %d: %s", recDevRS.Code, recDevRS.Body.String())
+	}
+	var devRespRS GPUDevicesResponse
+	if err := json.Unmarshal(recDevRS.Body.Bytes(), &devRespRS); err != nil {
+		t.Fatalf("decode devRespRS: %v", err)
+	}
+	if len(devRespRS.Classes) == 0 || devRespRS.Classes[0].AttentionCount != respRS.Classes[0].AttentionCount {
+		t.Errorf("rs-only /api/gpus/devices class AttentionCount (%+v) must match Overview (%+v)", devRespRS.Classes, respRS.Classes)
+	}
+
 	// Reader 3: allowed get pods + get deployments, DENIED get replicasets → per-hop
 	// chain stops at Pod, rows stay separate, and each row gets a distinct opaque
 	// redacted ID (never sharing a hidden Deployment-derived correlation ID).
@@ -1485,5 +1501,58 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}
 	if draRows[0].Requests[0].ClassID != "" || draRows[0].Requests[0].Product != "" {
 		t.Errorf("conflicting shared DRA claim classes must leave ClassID and Product unset, got %+v", draRows[0].Requests[0])
+	}
+
+	// Regression: a faulted GPU Node whose device plugin removed nvidia.com/gpu
+	// from both Capacity and Allocatable while still hosting a bound GPU Pod must
+	// still surface its Node NotReady finding in Needs attention.
+	lostKeyNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-lost-plugin"},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{
+				Type:    corev1.NodeReady,
+				Status:  corev1.ConditionFalse,
+				Reason:  "KubeletNotReady",
+				Message: "device plugin crashed",
+			}},
+		},
+	}
+	boundOnLostNode := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "bound-on-lost", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "gpu-lost-plugin",
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	seedGPUsTestCluster(t, []runtime.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}},
+		lostKeyNode,
+		boundOnLostNode,
+	}, nil)
+	recLost := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recLost, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
+	if recLost.Code != http.StatusOK {
+		t.Fatalf("lost-plugin workspace status = %d: %s", recLost.Code, recLost.Body.String())
+	}
+	var respLost GPUWorkspaceResponse
+	if err := json.Unmarshal(recLost.Body.Bytes(), &respLost); err != nil {
+		t.Fatalf("decode respLost: %v", err)
+	}
+	foundNodeIssue := false
+	for _, item := range respLost.Attention {
+		if item.Kind == "Node" && item.Name == "gpu-lost-plugin" {
+			foundNodeIssue = true
+			break
+		}
+	}
+	if !foundNodeIssue {
+		t.Errorf("expected NotReady issue for faulted GPU node gpu-lost-plugin whose GPU key vanished, got attention=%+v", respLost.Attention)
 	}
 }

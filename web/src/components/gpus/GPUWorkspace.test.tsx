@@ -1024,6 +1024,7 @@ describe('GPUView coverage-aware empty states', () => {
         totalWorkloads: 12,
         totalNamespaces: 1,
         lowerBound: true,
+        mixedUnitFallback: true,
       },
     }
     const faultedHtml = renderToStaticMarkup(
@@ -1047,10 +1048,18 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
     expect(faultedHtml).toContain('≥0 GPU pods pending')
-    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads')
+    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · mixed units ranked by pod count')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          allocatable: { value: 0, certainty: 'exact' },
+          requested: { value: null, certainty: 'unknown' },
+          unallocated: { value: null, certainty: 'unknown' },
+        },
+      ],
       coverage: {
         nodes: { state: 'full' },
         pods: { state: 'denied' },
@@ -1075,8 +1084,10 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
+    expect(deniedHtml).toContain('requests unavailable')
     expect(deniedHtml).toContain('Pending demand unavailable')
     expect(deniedHtml).toContain('≥0 GPU workloads awaiting Kueue')
+    expect(deniedHtml).not.toContain('>0</span><span class="text-theme-text-tertiary">/</span><span>0</span>')
 
     const noKueueNoPending: GPUWorkspaceResponse = {
       ...sampleWorkspace,

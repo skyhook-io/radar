@@ -103,11 +103,12 @@ type GPUNamespaceHolderRow struct {
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
 // /gpus Overview. Omitted when Discovered is false.
 type GPUOverviewHolders struct {
-	ByWorkload      []GPUHolderRow          `json:"byWorkload"`
-	TotalWorkloads  int                     `json:"totalWorkloads"`
-	ByNamespace     []GPUNamespaceHolderRow `json:"byNamespace"`
-	TotalNamespaces int                     `json:"totalNamespaces"`
-	LowerBound      bool                    `json:"lowerBound"`
+	ByWorkload        []GPUHolderRow          `json:"byWorkload"`
+	TotalWorkloads    int                     `json:"totalWorkloads"`
+	ByNamespace       []GPUNamespaceHolderRow `json:"byNamespace"`
+	TotalNamespaces   int                     `json:"totalNamespaces"`
+	LowerBound        bool                    `json:"lowerBound"`
+	MixedUnitFallback bool                    `json:"mixedUnitFallback,omitempty"`
 }
 
 // GPUWorkspaceResponse is GET /api/gpus/workspace.
@@ -621,6 +622,12 @@ func (s *Server) loadGPUAttentionIssues(
 		}
 		if hasGPU {
 			relevantSubjects[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
+			// Include the bound Node even when its device plugin stopped advertising
+			// extended GPU keys so NotReady/hardware findings on faulted GPU nodes
+			// never disappear from Needs attention.
+			if pod.Spec.NodeName != "" && (snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial) {
+				relevantSubjects[accelerators.SubjectKey("", "Node", "", pod.Spec.NodeName)] = true
+			}
 		}
 	}
 	for key := range workloadSubjects {
@@ -846,7 +853,7 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{})
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -1739,7 +1746,7 @@ func computeGPUOverviewHolders(
 		}
 		return out
 	}
-	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) []*holderBucket {
+	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) ([]*holderBucket, bool) {
 		list := make([]*holderBucket, 0, len(m))
 		for _, b := range m {
 			prepareRankKey(b)
@@ -1750,19 +1757,23 @@ func computeGPUOverviewHolders(
 		// weak ordering without ever comparing incompatible units or share factors.
 		var sharedOtherKey *holderUnitKey
 		uniformOther := true
+		zeroGPUBuckets := 0
 		for _, b := range list {
 			if b.gpus > 0 {
 				continue
 			}
+			zeroGPUBuckets++
+			if !uniformOther {
+				continue
+			}
 			if b.singleOtherKey == nil {
 				uniformOther = false
-				break
+				continue
 			}
 			if sharedOtherKey == nil {
 				sharedOtherKey = b.singleOtherKey
 			} else if *b.singleOtherKey != *sharedOtherKey {
 				uniformOther = false
-				break
 			}
 		}
 		sort.Slice(list, func(i, j int) bool {
@@ -1778,13 +1789,14 @@ func computeGPUOverviewHolders(
 			}
 			return lessTie(a, b)
 		})
+		mixedFallback := !uniformOther && zeroGPUBuckets > 1
 		if len(list) > gpusOverviewTopHolder {
-			return list[:gpusOverviewTopHolder]
+			return list[:gpusOverviewTopHolder], mixedFallback
 		}
-		return list
+		return list, mixedFallback
 	}
 
-	rankedWL := rankBuckets(byWorkload, func(a, b *holderBucket) bool {
+	rankedWL, wlMixedFallback := rankBuckets(byWorkload, func(a, b *holderBucket) bool {
 		if a.ref.Namespace != b.ref.Namespace {
 			return a.ref.Namespace < b.ref.Namespace
 		}
@@ -1808,7 +1820,7 @@ func computeGPUOverviewHolders(
 		})
 	}
 
-	rankedNS := rankBuckets(byNamespace, func(a, b *holderBucket) bool {
+	rankedNS, nsMixedFallback := rankBuckets(byNamespace, func(a, b *holderBucket) bool {
 		if len(a.workloads) != len(b.workloads) {
 			return len(a.workloads) > len(b.workloads)
 		}
@@ -1828,10 +1840,11 @@ func computeGPUOverviewHolders(
 	}
 
 	return &GPUOverviewHolders{
-		ByWorkload:      topWorkloads,
-		TotalWorkloads:  len(byWorkload),
-		ByNamespace:     topNamespaces,
-		TotalNamespaces: len(byNamespace),
-		LowerBound:      lowerBound,
+		ByWorkload:        topWorkloads,
+		TotalWorkloads:    len(byWorkload),
+		ByNamespace:       topNamespaces,
+		TotalNamespaces:   len(byNamespace),
+		LowerBound:        lowerBound,
+		MixedUnitFallback: wlMixedFallback || nsMixedFallback,
 	}
 }

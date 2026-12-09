@@ -286,7 +286,7 @@ function ClassAllocationRow({
   const numeratorDisplay =
     excessAboveAllocatable > 0 && clampedOccupied !== null
       ? clampedOccupied.toLocaleString()
-      : knownZeroAllocatable
+      : knownZeroAllocatable && req !== null
         ? '0'
         : reqDisplay
   const allocDisplay =
@@ -830,7 +830,7 @@ export function GPUOverview({
                           : 'GPU units'}
                     </span>
                   </Tooltip>
-                  {primarySummary.requested !== null && (
+                  {primarySummary.requested !== null ? (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
                       <Tooltip
@@ -854,6 +854,21 @@ export function GPUOverview({
                           </span>
                         </span>
                       </Tooltip>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-theme-text-tertiary">·</span>
+                      <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
+                        <span>requests unavailable</span>
+                        <CertaintyGlyph
+                          certainty="unknown"
+                          title={
+                            podsIncomplete
+                              ? `Bound Pod request totals unavailable (Pod visibility is ${podsCoverageText}).`
+                              : 'Bound Pod request totals unavailable with current cluster coverage.'
+                          }
+                        />
+                      </span>
                     </>
                   )}
                   {primarySummary.unallocated !== null && (
@@ -1284,24 +1299,25 @@ export function GPUOverview({
               {(() => {
                 if (!holders) return 'Bound GPU consumers'
                 const totalPrefix = holders.lowerBound ? '≥' : ''
+                const mixedNote = holders.mixedUnitFallback ? ' · mixed units ranked by pod count' : ''
                 if (holderView === 'workload') {
                   if (holders.totalWorkloads === 0) {
                     return holders.lowerBound ? 'None seen in readable scope' : 'No bound workloads'
                   }
                   const noun = holders.totalWorkloads === 1 ? 'workload' : 'workloads'
                   if (activeWorkloadHolders.length === holders.totalWorkloads) {
-                    return `${totalPrefix}${holders.totalWorkloads} bound ${noun}`
+                    return `${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
                   }
-                  return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}`
+                  return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
                 }
                 if (holders.totalNamespaces === 0) {
                   return holders.lowerBound ? 'None seen in readable scope' : 'No bound namespaces'
                 }
                 const noun = holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'
                 if (activeNamespaceHolders.length === holders.totalNamespaces) {
-                  return `${totalPrefix}${holders.totalNamespaces} ${noun}`
+                  return `${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`
                 }
-                return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}`
+                return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`
               })()}
             </span>
             <div className="flex items-center gap-3">

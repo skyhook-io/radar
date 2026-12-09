@@ -859,9 +859,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		classIssueCounts[cid]++
 	}
 	// Group matched issues by canonical or rebound Radar Issue ID scoped by
-	// GroupKey and actionable Title so identical sibling Pod failures fold
-	// together while distinct causes (e.g. GPU capacity vs nodeSelector) remain
-	// independently visible and actionable with their own Pod link.
+	// GroupKey so sibling Pods sharing one Radar Issue (even when scheduler
+	// messages differ in live node counts during autoscaling) fold into a single
+	// actionable row matching /issues 1:1 before capping at 5.
 	matchedByID := map[string]AttentionItem{}
 	matchedPodsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
@@ -869,9 +869,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		key := AttentionDedupKey(inp.Item)
 		if inp.GroupKey != "" {
 			key = key + "\x00" + inp.GroupKey
-		}
-		if title := strings.TrimSpace(inp.Item.Title); title != "" {
-			key = key + "\x00" + title
 		}
 		return key
 	}

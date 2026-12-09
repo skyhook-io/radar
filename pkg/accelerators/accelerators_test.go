@@ -1178,41 +1178,63 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("ambiguous mixed-product DRA node/driver must omit NodeClassByKey, got %q", cid)
 		}
 
-		// Sibling Pods sharing an owner & ID with different actionable causes must
-		// remain distinct rows (each with its own direct Pod IssueTarget) instead
-		// of collapsing into one row that hides one remediation path.
-		mixedBlockers := BuildWorkspace(WorkspaceInput{
+		// Sibling Pods sharing one canonical Radar Issue ID under the same authorized
+		// owner must fold into ONE row even when live scheduler node counts differ
+		// during autoscaling (matching /issues 1:1 and never flooding the 5-row preview).
+		autoscalingSiblings := BuildWorkspace(WorkspaceInput{
 			Nodes:      []*corev1.Node{healthy},
 			NodesState: SourceFull,
 			Pods:       []*corev1.Pod{pFault, pHealthy},
 			PodsState:  SourceFull,
 			Issues: []AttentionInput{
 				{
-					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Message: "0/1 nodes: Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "2 node(s) insufficient nvidia.com/gpu (0/20 nodes available)", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
 					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
 					OwnerKind:      "Deployment",
 					OwnerGroup:     "apps",
 					OwnerNamespace: "ml",
 					OwnerName:      "train",
-					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
 				},
 				{
-					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Node selector mismatch", Message: "0/1 nodes: didn't match nodeSelector", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "2 node(s) insufficient nvidia.com/gpu (0/21 nodes available)", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
 					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
 					OwnerKind:      "Deployment",
 					OwnerGroup:     "apps",
 					OwnerNamespace: "ml",
 					OwnerName:      "train",
-					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
 				},
 			},
 		})
-		if len(mixedBlockers.Attention) != 2 {
-			t.Fatalf("distinct actionable causes under same owner must stay separate rows, got %+v", mixedBlockers.Attention)
+		if len(autoscalingSiblings.Attention) != 1 || autoscalingSiblings.Attention[0].AffectedCount != 2 {
+			t.Fatalf("autoscaling sibling Pods sharing canonical ID must fold into 1 row with AffectedCount=2, got %+v", autoscalingSiblings.Attention)
 		}
-		if mixedBlockers.Attention[0].IssueTarget == nil || mixedBlockers.Attention[1].IssueTarget == nil ||
-			mixedBlockers.Attention[0].IssueTarget.Name == mixedBlockers.Attention[1].IssueTarget.Name {
-			t.Errorf("each distinct-cause row must retain its own Pod IssueTarget, got %+v", mixedBlockers.Attention)
+
+		// Unclassifiable finished Kueue Workload (e.g. non-v1beta API version with
+		// Finished=True) must still return false from KueueWorkloadRequestsGPU.
+		finishedLegacyKueue := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1alpha1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-done-legacy", "namespace": "ml"},
+			"spec": map[string]any{
+				"podSets": []any{map[string]any{
+					"name":  "worker",
+					"count": int64(1),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":      "worker",
+								"resources": map[string]any{"requests": map[string]any{"nvidia.com/gpu": "1"}},
+							}},
+						},
+					},
+				}},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Finished", "status": "True"}},
+			},
+		}}
+		if KueueWorkloadRequestsGPU(finishedLegacyKueue) {
+			t.Errorf("finished Kueue Workload must not count as active GPU demand even when classifier returns ok=false")
 		}
 
 		// Multi-class Pod (requesting two MIG profiles) issue must deterministically

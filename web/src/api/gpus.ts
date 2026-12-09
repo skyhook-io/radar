@@ -165,6 +165,7 @@ export interface GPUOverviewHolders {
   byNamespace: GPUNamespaceHolderRow[]
   totalNamespaces: number
   lowerBound: boolean
+  mixedUnitFallback?: boolean
 }
 
 export interface GPUWorkloadsScopeSummary {

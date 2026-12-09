@@ -18,13 +18,32 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 		return false, false
 	}
 	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
-	if ok && classified.Phase == resourcecontext.KueuePhaseFinished {
+	if (ok && classified.Phase == resourcecontext.KueuePhaseFinished) || (!ok && kueueWorkloadFinished(workload)) {
 		return false, false
 	}
 	if !workloadSpecOrAdmissionRequestsGPU(workload) {
 		return false, false
 	}
 	return true, ok && classified.ActivelyAwaitingAdmission()
+}
+
+func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {
+	conditions, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
+	if !found {
+		return false
+	}
+	for _, raw := range conditions {
+		cond, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if condType, _ := cond["type"].(string); condType == "Finished" {
+			if status, _ := cond["status"].(string); status == "True" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // KueueWorkloadRequestsGPU reports whether an active (non-finished) Kueue
