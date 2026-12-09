@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { KeyboardShortcutProvider } from '@skyhook-io/k8s-ui'
+import type { GPUDevicesResponse } from '../../api/gpus'
+import { GPUDevices } from './GPUDevices'
+
+const calls: { q?: string; offset: number }[] = []
+let response: Partial<GPUDevicesResponse> = {}
+
+vi.mock('../../api/gpus', () => ({
+  useGPUDevices: (args: { q?: string; offset: number }) => {
+    calls.push({ q: args.q, offset: args.offset })
+    return {
+      data: { context: 'c', generatedAt: '', items: [], total: 0, limit: 50, offset: 0, hasMore: false, classes: [], coverage: {}, ...response },
+      isPending: false,
+      isError: false,
+      isRefetchError: false,
+      error: null,
+      dataUpdatedAt: 0,
+      refetch: vi.fn(),
+    }
+  },
+}))
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+const row = {
+  id: 'n1', nodeName: 'demo-a100-1', classId: 'a100', product: 'NVIDIA A100', resourceKey: 'nvidia.com/gpu',
+  sharing: 'exclusive', unitLabel: 'GPUs', nodeAccessible: true, nodeReady: true, issues: [],
+  allocatable: { value: 8, certainty: 'exact' }, requested: { value: 8, certainty: 'exact' }, pods: { value: 1, certainty: 'exact' },
+} as unknown as GPUDevicesResponse['items'][number]
+
+let container: HTMLDivElement
+let root: Root
+beforeEach(() => {
+  calls.length = 0
+  response = {}
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+})
+
+function render() {
+  act(() => {
+    root.render(
+      <MemoryRouter initialEntries={['/gpus/devices']}>
+        <KeyboardShortcutProvider>
+          <GPUDevices onInspect={vi.fn()} inspected={null} />
+        </KeyboardShortcutProvider>
+      </MemoryRouter>,
+    )
+  })
+}
+const input = () => container.querySelector<HTMLInputElement>('input[aria-label="Filter GPU devices"]')!
+const button = (name: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === name)!
+function type(el: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+describe('GPUDevices list controls', () => {
+  it('focuses the filter with /', () => {
+    render()
+    expect(document.activeElement).not.toBe(input())
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
+    expect(document.activeElement).toBe(input())
+  })
+
+  it('pages forward, and a new search starts again from the first page', () => {
+    response = { items: [row], total: 240, hasMore: true }
+    render()
+    act(() => button('Next').click())
+    expect(calls.at(-1)).toEqual({ q: undefined, offset: 50 })
+    act(() => type(input(), 'a100'))
+    expect(calls.at(-1)).toEqual({ q: 'a100', offset: 0 })
+  })
+
+  it('says the page is empty, not the filter, when the list shrank under an open page', () => {
+    response = { items: [], offset: 50, total: 43, hasMore: false }
+    render()
+    expect(container.textContent).toContain('No GPU devices on this page.')
+    expect(container.textContent).not.toContain('match this filter')
+    expect(container.textContent).toContain('No rows on this page · 43 in total')
+    expect(button('Previous').disabled).toBe(false)
+  })
+})

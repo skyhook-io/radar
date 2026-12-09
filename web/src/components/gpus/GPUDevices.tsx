@@ -192,7 +192,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             setSearch(value)
             setOffset(0)
           }}
-          scope="global"
+          scope="resources"
           shortcutId="gpu-devices-search"
           placeholder="Filter nodes, product, or key…"
           ariaLabel="Filter GPU devices"
@@ -210,7 +210,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         <ListSkeleton />
       ) : grouped.length === 0 ? (
         <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-6 text-sm text-theme-text-tertiary">
-          No GPU devices match this filter.
+          {data && data.offset > 0 ? 'No GPU devices on this page.' : 'No GPU devices match this filter.'}
         </div>
       ) : (
         <div className="space-y-5">

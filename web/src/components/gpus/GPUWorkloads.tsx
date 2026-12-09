@@ -297,7 +297,7 @@ export function GPUWorkloads({
             setSearch(value)
             setOffset(0)
           }}
-          scope="global"
+          scope="resources"
           shortcutId="gpu-workloads-search"
           placeholder="Filter workloads, namespaces, or nodes…"
           ariaLabel="Filter GPU workloads"
@@ -326,7 +326,11 @@ export function GPUWorkloads({
           })}
           onInspect={onInspect}
           inspected={inspected}
-          empty="No active GPU workloads match this filter."
+          empty={
+            data && data.offset > 0
+              ? 'No GPU workloads on this page.'
+              : 'No active GPU workloads match this filter.'
+          }
           minWidth={780}
         />
       )}
