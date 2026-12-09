@@ -148,6 +148,7 @@ func TestGetResourceGPU_MatchesRESTInEveryState(t *testing.T) {
 	initGPUTestCache(t)
 	targets := []struct{ kind, namespace, name, path string }{
 		{"Node", "", "gpu-node", "/prometheus/gpu/nodes/gpu-node"},
+		{"Node", "ml", "gpu-node", "/prometheus/gpu/nodes/gpu-node"},
 		{"Pod", "ml", "train-0", "/prometheus/gpu/workloads/Pod/ml/train-0"},
 		{"ReplicaSet", "ml", "trainer-rs", "/prometheus/gpu/workloads/ReplicaSet/ml/trainer-rs"},
 	}

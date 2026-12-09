@@ -199,13 +199,13 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 	h.serveGPUTelemetry(w, r, target, opts)
 }
 
-// GPUTelemetryFor answers the Node route (empty namespace) or the workload
+// GPUTelemetryFor answers the Node route (namespace ignored) or the workload
 // route for one target as an instant read, through the same handler and gate,
 // for the caller on ctx, and returns the route's JSON body.
 func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name string) []byte {
 	rctx := chi.NewRouteContext()
 	handler := h.handleNodeGPUTelemetry
-	if namespace != "" {
+	if kind != "Node" {
 		rctx.URLParams.Add("kind", kind)
 		rctx.URLParams.Add("namespace", namespace)
 		handler = h.handleWorkloadGPUTelemetry
