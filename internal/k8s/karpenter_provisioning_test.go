@@ -701,6 +701,35 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 		t.Errorf("cordoned live node in pinned Ready tainted pool must keep uncordon advice, got %+v", got)
 	}
 
+	// All live nodes rejected by early taint/cordon filters (e.g. EKS system nodes
+	// with CriticalAddonsOnly taint while workload NodePools are scaled to 0):
+	// diagnoses pinned NotReady / untolerated pool with checkedNodes=true when a
+	// full live node snapshot proves 0 nodes belong to the pinned pool; fails closed
+	// when a live node belongs to the pinned pool or the snapshot is incomplete.
+	allTaintedTotal, allTaintedReasons := parseSchedulerMessage("0/2 nodes are available: 2 node(s) had untolerated taint {CriticalAddonsOnly: true}.")
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, allTaintedTotal, allTaintedReasons, offPoolNodes, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || !checkedNodes {
+		t.Errorf("all-tainted off-pool nodes should diagnose NotReady pool with checkedNodes=true, got diag=%+v checkedNodes=%v", got, checkedNodes)
+	}
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(untoleratedPod, allTaintedTotal, allTaintedReasons, offPoolNodes, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolUntoleratedTaint || !checkedNodes {
+		t.Errorf("all-tainted off-pool nodes should diagnose UntoleratedTaint pool with checkedNodes=true, got diag=%+v checkedNodes=%v", got, checkedNodes)
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, allTaintedTotal, allTaintedReasons, onPoolBrokenNodes, poolsInput); got != nil {
+		t.Errorf("all-tainted verdict with live node in pinned pool must fail closed, got %+v", got)
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, allTaintedTotal, allTaintedReasons, offPoolNodes[:1], poolsInput); got != nil {
+		t.Errorf("all-tainted verdict with partial node snapshot must fail closed, got %+v", got)
+	}
+
+	// Scheduler-enforced node affinity is not the Pod's own selector mismatch;
+	// preserve the scheduler verdict through both Karpenter override paths.
+	enforcedTotal, enforcedReasons := parseSchedulerMessage("0/2 nodes are available: 2 node(s) didn't match scheduler-enforced node affinity.")
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, enforcedTotal, enforcedReasons, offPoolNodes, poolsInput); got != nil {
+		t.Errorf("scheduler-enforced affinity must not trigger pinned-pool override, got %+v", got)
+	}
+	if prov := matchKarpenterProvisioning(notReadyPod, enforcedReasons, poolsInput, nil); prov != nil {
+		t.Errorf("scheduler-enforced affinity must not trigger provisioning override, got %+v", prov)
+	}
+
 	// Zero-node cluster ("no nodes available to schedule pods") diagnoses pinned NotReady / untolerated pools without node reads.
 	zeroTotal, zeroReasons := parseSchedulerMessage("no nodes available to schedule pods")
 	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, zeroTotal, zeroReasons, nil, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || checkedNodes {

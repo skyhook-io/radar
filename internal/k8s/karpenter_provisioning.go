@@ -479,13 +479,14 @@ func karpenterPinnedPoolRequiredReads(checkedLiveNodes bool) []issuesapi.Evidenc
 }
 
 // matchKarpenterPinnedPoolBlocker checks whether an unschedulable Pod whose
-// scheduler verdict shows a live-node selector/affinity mismatch (without
-// non-provisionable or post-affinity blockers) or the explicit zero-node
-// verdict explicitly pins existing Karpenter NodePool(s) that are NotReady or
-// require permanent taint tolerations the Pod lacks. It uses only live
-// NodePool spec/status (zero timeline queries), and reports checkedLiveNodes
-// when it consulted cached Node labels to rule out a live target node under
-// early-filter (cordon/taint) rejections so callers gate that read on list nodes.
+// scheduler verdict shows live-node selector/affinity and/or early-filter
+// (cordon/taint) rejections (without non-provisionable or post-affinity
+// blockers) or the explicit zero-node verdict explicitly pins existing
+// Karpenter NodePool(s) that are NotReady or require permanent taint
+// tolerations the Pod lacks. It uses only live NodePool spec/status (zero
+// timeline queries), and reports checkedLiveNodes when it consulted cached
+// Node labels to rule out a live target node under early-filter rejections so
+// callers gate that read on list nodes.
 func matchKarpenterPinnedPoolBlocker(
 	pod *corev1.Pod,
 	total int,
@@ -515,7 +516,7 @@ func matchKarpenterPinnedPoolBlocker(
 				return nil, false
 			}
 		}
-		if !hasSelector || (usesDefaultScheduler(pod) && hasLaterFilterReason(reasons)) {
+		if (!hasSelector && !hasEarlyFilter) || (usesDefaultScheduler(pod) && hasLaterFilterReason(reasons)) {
 			return nil, false
 		}
 	}
@@ -529,7 +530,7 @@ func matchKarpenterPinnedPoolBlocker(
 	// count and affirmatively proves no live node belongs to any pinned pool;
 	// fail closed if node facts are absent or partial.
 	if hasEarlyFilter {
-		if total > 0 && len(nodes) != total {
+		if len(nodes) == 0 || len(nodes) != total {
 			return nil, false
 		}
 		for _, p := range diag.Pools {
@@ -583,7 +584,7 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 				taintWord, tolPhrase := taintPhrasing(len(p.UntoleratedTaints))
 				taintsText := FormatOperatorTaints(p.UntoleratedTaints, 3)
 				cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on this pool.", taintWord, taintsText)
-				action = fmt.Sprintf("Inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady, and add %s for %s to the pod spec; keep the pod's placement unless you intend to move it to another pool.", p.PoolName, tolPhrase, taintsText)
+				action = fmt.Sprintf("First inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", p.PoolName, tolPhrase, taintsText)
 			} else {
 				action = fmt.Sprintf("Inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady; keep the pod's placement unless you intend to move it to another pool.", p.PoolName)
 			}
@@ -603,7 +604,7 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 			taintWord, tolPhrase := taintPhrasing(len(sharedTaints))
 			taintsText := FormatOperatorTaints(sharedTaints, 3)
 			cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on these pools.", taintWord, taintsText)
-			action = fmt.Sprintf("Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady, and add %s for %s to the pod spec; keep the pod's placement unless you intend to move it to another pool.", tolPhrase, taintsText)
+			action = fmt.Sprintf("First inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", tolPhrase, taintsText)
 		} else {
 			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady; keep the pod's placement unless you intend to move it to another pool."
 		}
@@ -629,22 +630,6 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 	return "", "", ""
 }
 
-// FormatOperatorTaint renders a taint in standard Kubernetes operator notation:
-// key=value:Effect when Value is non-empty, or key:Effect when Value is empty.
-func FormatOperatorTaint(taint corev1.Taint) string {
-	var b strings.Builder
-	b.WriteString(taint.Key)
-	if taint.Value != "" {
-		b.WriteByte('=')
-		b.WriteString(taint.Value)
-	}
-	if taint.Effect != "" {
-		b.WriteByte(':')
-		b.WriteString(string(taint.Effect))
-	}
-	return b.String()
-}
-
 // FormatOperatorTaints renders up to maxShown taints joined by ", ", appending
 // " (+N more)" if additional taints are omitted.
 func FormatOperatorTaints(taints []corev1.Taint, maxShown int) string {
@@ -657,7 +642,7 @@ func FormatOperatorTaints(taints []corev1.Taint, maxShown int) string {
 	}
 	parts := make([]string, 0, limit)
 	for _, t := range taints[:limit] {
-		parts = append(parts, FormatOperatorTaint(t))
+		parts = append(parts, t.ToString())
 	}
 	out := strings.Join(parts, ", ")
 	if len(taints) > limit {

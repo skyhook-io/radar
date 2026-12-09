@@ -428,6 +428,62 @@ func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
 		if len(listOnlyGrouped) != 1 || !strings.Contains(listOnlyGrouped[0].Message, "mixed scheduling blockers") {
 			t.Errorf("list-without-get mixed group = %+v, want neutralized mixed scheduling blockers headline", listOnlyGrouped)
 		}
+
+		// Drilling into an individual Pod from a mixed scheduling group via RelatedIssues
+		// returns that Pod's own authorized diagnosis while the owning Deployment keeps the
+		// neutral mixed headline.
+		allowAll := RelatedIssueOptions{
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+			CanReadRelated:  func(Ref) bool { return true },
+		}
+		depRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, allowAll, "apps", "Deployment", "ml", "train")
+		if len(depRelated) != 1 || !strings.Contains(depRelated[0].Message, "mixed scheduling blockers") {
+			t.Fatalf("Deployment RelatedIssues = %+v, want neutral mixed headline", depRelated)
+		}
+		pinnedPodRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, allowAll, "", "Pod", "ml", "train-zzz99")
+		if len(pinnedPodRelated) != 1 || !strings.Contains(pinnedPodRelated[0].Message, "nvidia.com/gpu=true:NoSchedule") {
+			t.Fatalf("pinned Pod RelatedIssues = %+v, want pod's own untolerated-taint diagnosis", pinnedPodRelated)
+		}
+		if pinnedPodRelated[0].DiagnosticContext == nil || len(pinnedPodRelated[0].DiagnosticContext.Facts) == 0 || pinnedPodRelated[0].DiagnosticContext.Facts[0].Type != factKarpenterPinnedPool {
+			t.Errorf("pinned Pod RelatedIssues missing karpenter_pinned_pool fact: %+v", pinnedPodRelated[0].DiagnosticContext)
+		}
+		genericPodRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, allowAll, "", "Pod", "ml", "train-aaa00")
+		if len(genericPodRelated) != 1 || !strings.Contains(genericPodRelated[0].Message, "custom=typo") {
+			t.Fatalf("generic sibling Pod RelatedIssues = %+v, want pod's own selector mismatch diagnosis", genericPodRelated)
+		}
+		deniedPodRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, RelatedIssueOptions{
+			CanReadEvidence: denyNodePools,
+			CanReadRelated:  func(Ref) bool { return true },
+		}, "", "Pod", "ml", "train-zzz99")
+		if len(deniedPodRelated) != 1 || strings.Contains(deniedPodRelated[0].Message, "nvidia.com/gpu") || strings.Contains(deniedPodRelated[0].Message, "Karpenter") {
+			t.Fatalf("denied Pod RelatedIssues leaked NodePool info: %+v", deniedPodRelated)
+		}
+	})
+
+	t.Run("identical sibling pods with differing scheduler node counts stay grouped without false mixed headline", func(t *testing.T) {
+		pod1 := notReadyDet
+		pod1.Name = "train-a"
+		pod1.Message = `Targeted Karpenter NodePool "gpu-broken" is NotReady (NodeClassNotReady) (0/12 nodes available)`
+		pod2 := notReadyDet
+		pod2.Name = "train-b"
+		pod2.Message = `Targeted Karpenter NodePool "gpu-broken" is NotReady (NodeClassNotReady) (0/13 nodes available)`
+
+		got := Compose(&fakeProvider{scheduling: []k8s.Detection{pod1, pod2}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+		})
+		if len(got) != 1 {
+			t.Fatalf("issues = %d, want 1", len(got))
+		}
+		if strings.Contains(got[0].Message, "mixed scheduling blockers") {
+			t.Fatalf("node count drift falsely neutralized identical siblings: %q", got[0].Message)
+		}
+		if !strings.Contains(got[0].Message, `NodePool "gpu-broken" is NotReady`) {
+			t.Errorf("grouped headline = %q, want NotReady headline", got[0].Message)
+		}
+		if got[0].DiagnosticContext == nil || len(got[0].DiagnosticContext.Facts) == 0 || got[0].DiagnosticContext.Facts[0].Type != factKarpenterPinnedPool {
+			t.Errorf("grouped issue lost karpenter_pinned_pool fact: %+v", got[0].DiagnosticContext)
+		}
 	})
 }
 

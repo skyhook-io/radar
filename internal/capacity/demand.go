@@ -483,6 +483,9 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 			if selectorEvidence.total > 0 || len(selectorUnknown) > 0 {
 				return nil
 			}
+			if exceedsAbsolutePoolLimits(spec.Limits, requests) {
+				return nil
+			}
 			limitEvidence, limitUnknown := evaluateDemandLimits(pool, spec, requests, input.ProvisionedKnown)
 			if limitEvidence.total > 0 || hasSaturatedLimitUnknown(limitUnknown) {
 				return nil
@@ -679,6 +682,21 @@ func hasHardSelectorUnknown(unknown []string) bool {
 func hasSaturatedLimitUnknown(unknown []string) bool {
 	for _, u := range unknown {
 		if strings.HasSuffix(u, ".capacityShape") {
+			return true
+		}
+	}
+	return false
+}
+
+// exceedsAbsolutePoolLimits reports whether a NodePool's configured spec.limits
+// provably blocks provisioning even at zero current usage: any zero/negative
+// limit (paused pool) or a limit smaller than the Pod's own minimum request.
+func exceedsAbsolutePoolLimits(limits, requests corev1.ResourceList) bool {
+	for name, limit := range limits {
+		if limit.Sign() <= 0 {
+			return true
+		}
+		if requested := requests[name]; requested.Sign() > 0 && requested.Cmp(limit) > 0 {
 			return true
 		}
 	}

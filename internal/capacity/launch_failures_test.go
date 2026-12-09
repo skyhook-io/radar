@@ -794,13 +794,51 @@ func TestDiagnosePinnedNodePools(t *testing.T) {
 		}
 	})
 
-	t.Run("scale-to-zero pool with spec.limits and omitted status.resources still diagnoses untolerated taint", func(t *testing.T) {
+	t.Run("scale-to-zero pool with spec.limits and omitted status.resources still diagnoses untolerated taint, but refuses absolute limit conflicts", func(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "scale-zero-limited"},
 		}}
 		got := DiagnosePinnedNodePools(pod, pools)
 		if got == nil || got.Kind != PinnedNodePoolUntoleratedTaint || got.Pools[0].PoolName != "scale-zero-limited" {
 			t.Fatalf("got %+v, want UntoleratedTaint for scale-zero-limited", got)
+		}
+
+		// Pod requesting more GPUs than the pool's absolute spec.limits (9 > 8) must fail closed even when status.resources is omitted.
+		overLimitPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "scale-zero-limited"},
+			Containers: []corev1.Container{{
+				Name: "gpu",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("9")},
+				},
+			}},
+		}}
+		if got := DiagnosePinnedNodePools(overLimitPod, pools); got != nil {
+			t.Fatalf("over-limit scale-to-zero pod got %+v, want nil", got)
+		}
+
+		// Paused pool capped at zero (spec.limits.cpu=0) with omitted status.resources must fail closed.
+		zeroLimitPool := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": karpenter.APIVersionV1,
+			"kind":       karpenter.NodePoolKind,
+			"metadata":   map[string]any{"name": "paused-zero-limit", "generation": int64(1)},
+			"spec": map[string]any{
+				"limits": map[string]any{"cpu": "0"},
+				"template": map[string]any{
+					"spec": map[string]any{
+						"taints": []any{map[string]any{"key": "nvidia.com/gpu", "value": "true", "effect": "NoSchedule"}},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+			},
+		}}
+		pausedPod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "paused-zero-limit"},
+		}}
+		if got := DiagnosePinnedNodePools(pausedPod, []DemandPoolInput{{NodePool: zeroLimitPool, ProvisionedKnown: false}}); got != nil {
+			t.Fatalf("zero-limit paused pool got %+v, want nil", got)
 		}
 	})
 

@@ -185,9 +185,18 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 			}
 		}
 	}
+	var directPodMembers map[string]Issue
+	if wantGroup == "" && strings.EqualFold(kind, "Pod") {
+		directPodMembers = make(map[string]Issue)
+	}
 	for _, f := range flat { // as ANY evidence row (uncapped)
 		if match(f.Group, f.Kind, f.Namespace, f.Name) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
 			matched[f.ID] = true
+			if directPodMembers != nil {
+				if existing, ok := directPodMembers[f.ID]; !ok || betterRepresentative(f, existing) {
+					directPodMembers[f.ID] = f
+				}
+			}
 		}
 	}
 	var out []Issue
@@ -195,7 +204,20 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		if !matched[g.ID] || !canReadSubject(g) {
 			continue
 		}
-		if shown, ok := forEvidence(g); ok {
+		target := g
+		// When a workload scheduling rollup was neutralized because sibling
+		// pods disagree ("inspect individual pods for details"), drilling into
+		// a specific Pod returns that Pod's own authorized diagnosis rather
+		// than repeating the neutral workload summary.
+		if directPodMembers != nil && isMixedSchedulingGroup(g) {
+			if member, ok := directPodMembers[g.ID]; ok {
+				if g.IncidentParent != nil && member.IncidentParent == nil {
+					member.IncidentParent = g.IncidentParent
+				}
+				target = member
+			}
+		}
+		if shown, ok := forEvidence(target); ok {
 			// The pair may be user-agnostic (a shared memo), so drop the
 			// links this caller can't read before returning the row.
 			out = append(out, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
@@ -325,7 +347,7 @@ func foldGroup(members []Issue) Issue {
 				g.DiagnosticContext = &copyCtx
 			}
 		}
-		neutralHeadline := fmt.Sprintf("%d unschedulable pods have mixed scheduling blockers — inspect individual pods for details", len(members))
+		neutralHeadline := fmt.Sprintf("%d%s", len(members), mixedSchedulingBlockersSuffix)
 		g.Message = neutralHeadline
 		g.RawMessage = ""
 		if g.Degraded != nil {
@@ -438,6 +460,12 @@ func foldGroup(members []Issue) Issue {
 	return g
 }
 
+const mixedSchedulingBlockersSuffix = " unschedulable pods have mixed scheduling blockers — inspect individual pods for details"
+
+func isMixedSchedulingGroup(issue Issue) bool {
+	return issue.Category == issuesapi.CategoryUnschedulable && strings.HasSuffix(issue.Message, mixedSchedulingBlockersSuffix)
+}
+
 func karpenterSchedulingFact(issue Issue) *issuesapi.DiagnosticFact {
 	if issue.DiagnosticContext == nil {
 		return nil
@@ -481,7 +509,9 @@ func membersAgreeOnKarpenterScheduling(members []Issue) bool {
 		if firstFact != nil && (firstFact.Type != otherFact.Type || firstFact.Message != otherFact.Message || !slices.Equal(firstFact.Refs, otherFact.Refs)) {
 			return false
 		}
-		if firstHas && (m.Message != members[0].Message || m.Cause != members[0].Cause || m.Action != members[0].Action) {
+		// Compare Cause and Action (not Message, which carries the per-attempt
+		// "(0/N nodes available)" denominator that drifts as nodes scale).
+		if firstHas && (m.Cause != members[0].Cause || m.Action != members[0].Action) {
 			return false
 		}
 	}
