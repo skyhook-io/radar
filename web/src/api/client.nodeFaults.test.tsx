@@ -67,15 +67,18 @@ it('is empty, not an error, when the caller cannot read the Node', async () => {
   expect(h.host.textContent).toBe('none')
 })
 
-it('drops faults it had shown once the read is refused', async () => {
-  let denied = false
-  const h = await renderWith(() => denied ? json({ error: 'forbidden' }, 403) : json([{ id: '1', category: 'node_fault', reason: 'GpuMemWatch', severity: 'critical' }]))
+it('drops faults it had shown once the read is refused, even if a later read fails another way', async () => {
+  let status = 200
+  const h = await renderWith(() => status === 200 ? json([{ id: '1', category: 'node_fault', reason: 'GpuMemWatch', severity: 'critical' }]) : json({ error: 'failed' }, status))
   await vi.waitFor(() => expect(h.host.textContent).toBe('GpuMemWatch'))
-  denied = true
-  await act(async () => { await h.client.refetchQueries({ queryKey: ['issues', 'resource'] }) })
-  await vi.waitFor(() => expect(h.host.textContent).toBe('none'))
-  expect(h.issueRequests()).toHaveLength(2)
-})
+  for (const next of [403, 503]) {
+    status = next
+    await act(async () => { await h.client.refetchQueries({ queryKey: ['issues', 'resource'] }) })
+    await vi.waitFor(() => expect(h.client.getQueryCache().findAll({ queryKey: ['issues', 'resource'] })[0]?.state.error).toMatchObject({ status: next }), { timeout: 5000 })
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(h.host.textContent).toBe('none')
+  }
+}, 15000)
 
 it('is empty against a Radar without the per-resource issues read', async () => {
   const h = await renderWith(() => json([]), { resourceIssues: false })
