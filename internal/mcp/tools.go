@@ -1590,6 +1590,9 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	if includes["gpu"] {
 		attachGPUTelemetry(ctx, result, kind, group, namespace, name)
 	}
+	if includes["gpu-advisory"] {
+		attachGPUAdvisory(ctx, result, kind, group, namespace, name)
+	}
 
 	// include=logs was dropped from get_resource (it was Pod-only and lacked
 	// container/previous/since/grep). Signal it explicitly rather than silently
@@ -1606,7 +1609,7 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source", "gpu":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source", "gpu", "gpu-advisory":
 		default:
 			unknown = append(unknown, tok)
 		}
