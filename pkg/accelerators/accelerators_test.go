@@ -1547,18 +1547,20 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			}
 		}
 
-		// Native DRA DeviceClass extended resource key (deviceclass.resource.kubernetes.io/*)
-		// must NOT trigger discovery or leak into legacy whole-GPU UnscheduledGPURequests or
-		// node allocatable classes; when /gpus is active it must downgrade pending certainty
-		// and AttentionLowerBound even before any GPU ResourceSlice exists.
+		// Native DRA DeviceClass extended resource keys — including literal class name
+		// "gpu" (deviceclass.resource.kubernetes.io/gpu) — must NOT match the legacy
+		// "/gpu" suffix, must NOT trigger discovery, and must NOT enter UnscheduledGPURequests.
 		dcPendingPod := makePod("ml", "dc-pending", "", corev1.PodPending, map[string]string{
-			"deviceclass.resource.kubernetes.io/gpu.nvidia.com": "2",
+			"deviceclass.resource.kubernetes.io/gpu": "2",
 		})
-		if HasGPUEvidence(WorkspaceInput{Pods: []*corev1.Pod{dcPendingPod}}) {
-			t.Errorf("unverified deviceclass.resource.kubernetes.io/* name alone must not trigger HasGPUEvidence")
+		if IsGPUCountKey("deviceclass.resource.kubernetes.io/gpu") {
+			t.Errorf("deviceclass.resource.kubernetes.io/gpu must NOT match IsGPUCountKey")
 		}
-		if DefaultUnitForKey("deviceclass.resource.kubernetes.io/gpu.nvidia.com") != UnitUnknown {
-			t.Errorf("DefaultUnitForKey for deviceclass.resource.kubernetes.io/* must be UnitUnknown, got %q", DefaultUnitForKey("deviceclass.resource.kubernetes.io/gpu.nvidia.com"))
+		if HasGPUEvidence(WorkspaceInput{Pods: []*corev1.Pod{dcPendingPod}}) {
+			t.Errorf("unverified deviceclass.resource.kubernetes.io/gpu name alone must not trigger HasGPUEvidence")
+		}
+		if DefaultUnitForKey("deviceclass.resource.kubernetes.io/gpu") != UnitUnknown {
+			t.Errorf("DefaultUnitForKey for deviceclass.resource.kubernetes.io/gpu must be UnitUnknown, got %q", DefaultUnitForKey("deviceclass.resource.kubernetes.io/gpu"))
 		}
 		zeroSliceDC := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-node-1", map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, nil, false)},
@@ -1569,13 +1571,50 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			ResourceClaimsState: SourceFull,
 		})
 		if zeroSliceDC.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || *zeroSliceDC.Waiting.UnscheduledGPUPods.Value != 0 {
-			t.Errorf("pending deviceclass.resource.kubernetes.io/* pod must downgrade UnscheduledGPUPods to lower_bound 0, got %+v", zeroSliceDC.Waiting.UnscheduledGPUPods)
+			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod must downgrade UnscheduledGPUPods to lower_bound 0, got %+v", zeroSliceDC.Waiting.UnscheduledGPUPods)
 		}
 		if *zeroSliceDC.Waiting.UnscheduledGPURequests.Value != 0 {
-			t.Errorf("pending deviceclass.resource.kubernetes.io/* pod must not enter whole-GPU UnscheduledGPURequests subtotal, got %+v", zeroSliceDC.Waiting.UnscheduledGPURequests)
+			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod must not enter whole-GPU UnscheduledGPURequests subtotal, got %+v", zeroSliceDC.Waiting.UnscheduledGPURequests)
 		}
 		if !zeroSliceDC.AttentionLowerBound {
-			t.Errorf("pending deviceclass.resource.kubernetes.io/* pod with zero slices must set AttentionLowerBound=true")
+			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod with zero slices must set AttentionLowerBound=true")
+		}
+
+		// MIG-only DRA ResourceSlice (type: mig, no whole-GPU devices, no allocated
+		// claims yet) must still be discovered without inflating whole-GPU counts.
+		migOnlyDRASlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-mig-only"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-mig-dra-1",
+				"pool":     map[string]any{"name": "gpu-mig-dra-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{
+						"name": "mig-0",
+						"basic": map[string]any{
+							"attributes": map[string]any{
+								"type": map[string]any{"string": "mig"},
+							},
+						},
+					},
+				},
+			},
+		}}
+		if !HasCurrentDRAGPUSlices([]*unstructured.Unstructured{migOnlyDRASlice}) {
+			t.Errorf("current MIG-only DRA ResourceSlice must satisfy HasCurrentDRAGPUSlices")
+		}
+		if !HasGPUEvidence(WorkspaceInput{ResourceSlices: []*unstructured.Unstructured{migOnlyDRASlice}}) {
+			t.Errorf("current MIG-only DRA ResourceSlice must trigger HasGPUEvidence")
+		}
+		migDRAModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-mig-dra-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{migOnlyDRASlice},
+			ResourceSlicesState: SourceFull,
+		})
+		if !migDRAModel.Discovered || len(migDRAModel.Classes) != 0 || migDRAModel.PhysicalInventory.Total.Certainty == CertaintyExact {
+			t.Errorf("MIG-only DRA fleet must be discovered without inflating whole-GPU classes or claiming exact 0 physical inventory, got discovered=%v classes=%+v phys=%+v",
+				migDRAModel.Discovered, migDRAModel.Classes, migDRAModel.PhysicalInventory)
 		}
 
 		// Unresolved custom DRA claim must also downgrade waiting & AttentionLowerBound

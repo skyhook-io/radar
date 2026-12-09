@@ -41,6 +41,7 @@ var (
 // Namespace Picker view within caller-readable namespaces.
 type GPUWorkloadsScopeSummary struct {
 	Total              int      `json:"total"`
+	AttentionCount     int      `json:"attentionCount"`
 	LowerBound         bool     `json:"lowerBound"`
 	SelectedNamespaces []string `json:"selectedNamespaces"`
 }
@@ -72,32 +73,29 @@ type GPUHolderUnit struct {
 
 // GPUHolderRow is one bound GPU consumer ranked for the /gpus Overview
 // "Who holds GPUs" panel. Only bound, non-terminal Pods contribute — pending
-// unscheduled demand is never mixed into current holders. GPUs counts
-// node-resolved unit:"gpu" requests (whole/unlabeled */gpu); MIG slices,
-// virtual shares, DRA claims, and node-denied requests stay in OtherUnits so
-// incompatible units are never summed. ConfirmedExclusive is true only when
-// GPUs > 0 and every counted unit:"gpu" holding resolved to SharingExclusive.
-// Product is set only when every bound GPU holding in the row resolves to the
-// same known product; otherwise omitted.
+// unscheduled demand is never mixed into current holders. GPUs counts ONLY
+// node-resolved confirmed-exclusive whole GPUs; unconfirmed GPU units, MIG
+// slices, virtual shares, DRA claims, and node-denied requests stay in
+// OtherUnits so incompatible units never share a bar scale or rank against
+// exclusive physical cards. Product is set only when every bound exclusive GPU
+// holding in the row resolves to the same known product; otherwise omitted.
 type GPUHolderRow struct {
-	Ref                GPUWorkloadRef  `json:"ref"`
-	Pods               int             `json:"pods"`
-	GPUs               int64           `json:"gpus"`
-	ConfirmedExclusive bool            `json:"confirmedExclusive,omitempty"`
-	Product            string          `json:"product,omitempty"`
-	OtherUnits         []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Ref        GPUWorkloadRef  `json:"ref"`
+	Pods       int             `json:"pods"`
+	GPUs       int64           `json:"gpus"`
+	Product    string          `json:"product,omitempty"`
+	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
 }
 
 // GPUNamespaceHolderRow aggregates bound GPU consumers by namespace for the
 // /gpus Overview "Who holds GPUs" Namespace toggle.
 type GPUNamespaceHolderRow struct {
-	Namespace          string          `json:"namespace"`
-	Workloads          int             `json:"workloads"`
-	Pods               int             `json:"pods"`
-	GPUs               int64           `json:"gpus"`
-	ConfirmedExclusive bool            `json:"confirmedExclusive,omitempty"`
-	Product            string          `json:"product,omitempty"`
-	OtherUnits         []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Namespace  string          `json:"namespace"`
+	Workloads  int             `json:"workloads"`
+	Pods       int             `json:"pods"`
+	GPUs       int64           `json:"gpus"`
+	Product    string          `json:"product,omitempty"`
+	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
 }
 
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
@@ -256,10 +254,9 @@ func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
 }
 
 type gpuSnapshotOptions struct {
-	includeTelemetry      bool
-	resolveRoots          bool
-	resolveRootsIfNonNode bool
-	nodesOnlyIssues       bool
+	includeTelemetry bool
+	resolveRoots     bool
+	nodesOnlyIssues  bool
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -425,44 +422,7 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 	// Resolve GPU pod roots once when requested so root-workload issues and
 	// workload counts/rows share one consistent ownership walk.
 	var workloadSubjects map[string]bool
-	needRoots := opts.resolveRoots
-	if !needRoots && opts.resolveRootsIfNonNode {
-		gpuPodNamespaces := map[string]bool{}
-		for _, pod := range snap.pods {
-			if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.Namespace == "" {
-				continue
-			}
-			hasGPU := len(accelerators.PodGPUClaimDrivers(pod, snap.gpuClaimDrivers)) > 0
-			if !hasGPU {
-				for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
-					if accelerators.IsGPUCountKey(k) {
-						hasGPU = true
-						break
-					}
-				}
-			}
-			if hasGPU {
-				gpuPodNamespaces[pod.Namespace] = true
-			}
-		}
-		allowedNamespaces := s.getUserNamespaces(r, snap.clusterScope)
-		hasNonNode, memoCoherent := s.hasMemoizedVisibleNonNodeIssuesInNamespaces(
-			r,
-			snap.conn,
-			snap.clusterContext,
-			snap.cache,
-			snap.dynamicCache,
-			snap.discovery,
-			gpuPodNamespaces,
-			allowedNamespaces,
-			func() bool { return snap.stillCurrent(r.Context()) },
-		)
-		if !memoCoherent {
-			return snap, false, true
-		}
-		needRoots = hasNonNode
-	}
-	if needRoots {
+	if opts.resolveRoots {
 		var resolvedOK bool
 		snap.resolvedRoots, resolvedOK = s.resolveGPUPodRoots(r, snap)
 		if !resolvedOK {
@@ -835,11 +795,9 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, resp)
 		return
 	}
-	isTabsView := r.URL.Query().Get("view") == "tabs"
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
-		includeTelemetry:      !isTabsView,
-		resolveRoots:          !isTabsView,
-		resolveRootsIfNonNode: isTabsView,
+		includeTelemetry: true,
+		resolveRoots:     true,
 	})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
@@ -858,12 +816,20 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	var scopeSummary *GPUWorkloadsScopeSummary
 	var holders *GPUOverviewHolders
-	if snap.model.Discovered && !isTabsView {
+	if snap.model.Discovered {
 		podsCompleteForScope := scopedSourceComplete(snap.podsState, snap.coverage["pods"], selectedNamespaces, false)
 		claimsCompleteForScope := scopedSourceComplete(snap.resourceClaimsState, snap.coverage["resourceClaims"], selectedNamespaces, true)
 		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope
+		scopeAttention := snap.model.WorkloadAttentionCount
+		if len(selectedNamespaces) > 0 {
+			scopeAttention = 0
+			for _, ns := range selectedNamespaces {
+				scopeAttention += snap.model.WorkloadAttentionByNS[ns]
+			}
+		}
 		scopeSummary = &GPUWorkloadsScopeSummary{
 			Total:              countResolvedWorkloadsInNamespaces(snap.resolvedRoots, selectedNamespaces),
+			AttentionCount:     scopeAttention,
 			LowerBound:         scopeLowerBound,
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		}
@@ -1943,12 +1909,11 @@ func computeGPUOverviewHolders(
 	topWorkloads := make([]GPUHolderRow, 0, len(rankedWL))
 	for _, b := range rankedWL {
 		topWorkloads = append(topWorkloads, GPUHolderRow{
-			Ref:                b.ref,
-			Pods:               b.pods,
-			GPUs:               b.gpus,
-			ConfirmedExclusive: b.gpus > 0,
-			Product:            b.product,
-			OtherUnits:         buildOtherUnits(b),
+			Ref:        b.ref,
+			Pods:       b.pods,
+			GPUs:       b.gpus,
+			Product:    b.product,
+			OtherUnits: buildOtherUnits(b),
 		})
 	}
 
@@ -1961,13 +1926,12 @@ func computeGPUOverviewHolders(
 	topNamespaces := make([]GPUNamespaceHolderRow, 0, len(rankedNS))
 	for _, b := range rankedNS {
 		topNamespaces = append(topNamespaces, GPUNamespaceHolderRow{
-			Namespace:          b.namespace,
-			Workloads:          len(b.workloads),
-			Pods:               b.pods,
-			GPUs:               b.gpus,
-			ConfirmedExclusive: b.gpus > 0,
-			Product:            b.product,
-			OtherUnits:         buildOtherUnits(b),
+			Namespace:  b.namespace,
+			Workloads:  len(b.workloads),
+			Pods:       b.pods,
+			GPUs:       b.gpus,
+			Product:    b.product,
+			OtherUnits: buildOtherUnits(b),
 		})
 	}
 

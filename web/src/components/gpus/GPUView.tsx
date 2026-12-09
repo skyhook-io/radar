@@ -38,9 +38,9 @@ export function GPUView({
     onCloseResource,
   })
   const isOverview = route.screen === 'overview'
-  const workspaceQuery = useGPUWorkspace(isOverview ? namespaces : [], {
-    view: isOverview ? 'overview' : 'tabs',
-  })
+  // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
+  // own bounded endpoints without duplicating fleet-wide ledger or holder work.
+  const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
 
   const renderContent = () => {
     if (workspaceQuery.isError) {
@@ -92,7 +92,7 @@ export function GPUView({
     }
 
     const data = workspaceQuery.data
-    if (data ? !data.discovered : isOverview) {
+    if (isOverview && (!data || !data.discovered)) {
       const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
       const syncing = coverageStates.some((s) => s === 'syncing')
       const incomplete = coverageStates.some(
@@ -128,7 +128,15 @@ export function GPUView({
     const tabCount = (screen: GPUsScreen): number | undefined => {
       if (!data) return undefined
       if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
-      if (screen === 'workloads' && data.workloadAttentionCount > 0) return data.workloadAttentionCount
+      if (screen === 'workloads') {
+        // Scope the Workloads tab badge to the active Namespace Picker filter so
+        // clicking it never opens an empty filtered list under a non-zero badge.
+        const scopedCount =
+          namespaces.length > 0
+            ? (data.workloadsInScope?.attentionCount ?? 0)
+            : data.workloadAttentionCount
+        if (scopedCount > 0) return scopedCount
+      }
       return undefined
     }
 

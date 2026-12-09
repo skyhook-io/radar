@@ -413,6 +413,30 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
   await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(false));
   await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-a"));
 
+  // 7. Rejected newer switch while an OLDER request is STILL in flight:
+  //    POST #7 (["team-b"]) stays pending; optimistic POST #8 (["secret-ns"]) fails 403
+  //    BEFORE POST #7 returns. Settlement must fire immediately on POST #8 so the
+  //    refused scope rolls back right away without waiting for POST #7.
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=team-b", ["team-b"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(7));
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=secret-ns", ["secret-ns"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(8));
+  act(() => {
+    deferred[7].rejectStatus(403);
+  });
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(false));
+  await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-a"));
+
+  // When older POST #7 later succeeds, it cleanly applies ["team-b"].
+  act(() => {
+    deferred[6].resolve();
+  });
+  await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-b"));
+
   act(() => root.unmount());
   client.clear();
 });

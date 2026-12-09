@@ -116,14 +116,12 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'llama3-finetune' },
         pods: 2,
         gpus: 4,
-        confirmedExclusive: true,
         product: 'NVIDIA A100 SXM4 80GB',
       },
       {
         ref: { kind: 'StatefulSet', group: 'apps', namespace: 'inference', name: 'vllm-chat' },
         pods: 1,
         gpus: 2,
-        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
     ],
@@ -134,7 +132,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         workloads: 1,
         pods: 2,
         gpus: 4,
-        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
       {
@@ -142,7 +139,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         workloads: 1,
         pods: 1,
         gpus: 2,
-        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
     ],
@@ -797,9 +793,8 @@ describe('GPUView coverage-aware empty states', () => {
           {
             ref: { kind: 'Job', group: 'batch', namespace: 'ml', name: 'unlabeled-job' },
             pods: 1,
-            gpus: 4,
-            confirmedExclusive: false,
-            product: 'NVIDIA A100 80GB',
+            gpus: 0,
+            otherUnits: [{ unit: 'unknown', unitLabel: 'GPU units', quantity: 4 }],
           },
         ],
         totalWorkloads: 1,
@@ -1095,7 +1090,7 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('Node selector mismatch')
     expect(faultedHtml).toContain('unallocated unavailable')
     expect(faultedHtml).toContain('≥0 GPU pods pending')
-    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · non-GPU rows ranked by pod count')
+    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · non-exclusive rows ranked by pod count')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,

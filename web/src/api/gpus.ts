@@ -144,7 +144,6 @@ export interface GPUHolderRow {
   ref: GPUWorkloadRef
   pods: number
   gpus: number
-  confirmedExclusive?: boolean
   product?: string
   otherUnits?: GPUHolderUnit[]
 }
@@ -154,7 +153,6 @@ export interface GPUNamespaceHolderRow {
   workloads: number
   pods: number
   gpus: number
-  confirmedExclusive?: boolean
   product?: string
   otherUnits?: GPUHolderUnit[]
 }
@@ -171,6 +169,7 @@ export interface GPUOverviewHolders {
 
 export interface GPUWorkloadsScopeSummary {
   total: number
+  attentionCount?: number
   lowerBound: boolean
   selectedNamespaces: string[]
 }
@@ -279,35 +278,23 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
 
 export function useGPUWorkspace(
   namespaces: string[] = [],
-  options?: { enabled?: boolean; view?: 'overview' | 'tabs' },
+  options?: { enabled?: boolean },
 ) {
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
-  const view = options?.view ?? 'overview'
-  const nsKey = view === 'tabs' ? '' : [...namespaces].sort().join(',')
-  const queryKey =
-    view === 'tabs'
-      ? (['gpus', 'workspace', 'tabs', base, ...gatedKey] as const)
-      : (['gpus', 'workspace', base, nsKey, ...gatedKey] as const)
+  const nsKey = [...namespaces].sort().join(',')
   return useQuery<GPUWorkspaceResponse>({
-    queryKey,
+    queryKey: ['gpus', 'workspace', base, nsKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => {
-        if (view === 'tabs') {
-          return fetchJSON<GPUWorkspaceResponse>('/gpus/workspace?view=tabs', signal, base)
-        }
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
     refetchInterval: 30_000,
-    placeholderData: (prev, prevQuery) => {
-      if (view === 'tabs') {
-        return prevQuery?.queryKey[2] === 'tabs' && prevQuery?.queryKey[3] === base ? prev : undefined
-      }
-      return prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined
-    },
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined,
     retry: shouldRetryRadarQuery,
   })
 }

@@ -79,20 +79,15 @@ function formatHolderUnits(units?: GPUHolderUnit[]): string {
 
 function formatHolderCount(
   gpus: number,
-  confirmedExclusive?: boolean,
   product?: string,
   otherUnits?: GPUHolderUnit[],
 ): string {
   const otherText = formatHolderUnits(otherUnits)
   if (gpus > 0) {
-    if (confirmedExclusive) {
-      const shortProd = product ? compactProductName(product) : ''
-      const base = shortProd
-        ? `${gpus.toLocaleString()} × ${shortProd}`
-        : `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU' : 'GPUs'}`
-      return otherText ? `${base} + ${otherText}` : base
-    }
-    const base = `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU unit' : 'GPU units'}`
+    const shortProd = product ? compactProductName(product) : ''
+    const base = shortProd
+      ? `${gpus.toLocaleString()} × ${shortProd}`
+      : `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU' : 'GPUs'}`
     return otherText ? `${base} + ${otherText}` : base
   }
   return otherText || '0 GPUs'
@@ -520,7 +515,6 @@ function HolderBarRow({
   title,
   subtitle,
   gpus,
-  confirmedExclusive,
   maxGpus,
   product,
   otherUnits,
@@ -530,7 +524,6 @@ function HolderBarRow({
   title: string
   subtitle: string
   gpus: number
-  confirmedExclusive?: boolean
   maxGpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
@@ -539,19 +532,12 @@ function HolderBarRow({
 }) {
   const showBar = maxGpus > 0
   const pct = showBar && gpus > 0 ? Math.min(100, (gpus / maxGpus) * 100) : 0
-  const countText = formatHolderCount(gpus, confirmedExclusive, product, otherUnits)
-  const countNode =
-    gpus > 0 && !confirmedExclusive ? (
-      <Tooltip content="Sharing mode is unconfirmed on one or more nodes; counts scheduler-visible GPU units rather than confirmed exclusive cards.">
-        <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
-          {countText}
-        </span>
-      </Tooltip>
-    ) : (
-      <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
-        {countText}
-      </span>
-    )
+  const countText = formatHolderCount(gpus, product, otherUnits)
+  const countNode = (
+    <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
+      {countText}
+    </span>
+  )
 
   return (
     <button
@@ -644,9 +630,14 @@ export function GPUOverview({
         viewNamespaces,
       )
       path = row.id && !row.id.startsWith('redacted:') ? `${base}&issue=${encodeURIComponent(row.id)}` : base
-      const qIdx = path.indexOf('?')
-      search = qIdx >= 0 ? path.slice(qIdx) : ''
     }
+    const aiRun = new URLSearchParams(location.search).get('ai-run')
+    if (aiRun) {
+      const sep = path.includes('?') ? '&' : '?'
+      path = `${path}${sep}ai-run=${encodeURIComponent(aiRun)}`
+    }
+    const qIdx = path.indexOf('?')
+    search = qIdx >= 0 ? path.slice(qIdx) : ''
     const takeoverHref = navCustomization.fleetTakeoverHref?.('issues', search)
     if (takeoverHref) {
       if (navCustomization.onHostNavigate) navCustomization.onHostNavigate(takeoverHref)
@@ -654,6 +645,13 @@ export function GPUOverview({
       return
     }
     navigateWithScope(path, nextNamespaces)
+  }
+
+  const openAllWorkloads = () => {
+    const aiRun = new URLSearchParams(location.search).get('ai-run')
+    const base = gpusWorkloadsPath()
+    const path = aiRun ? `${base}?ai-run=${encodeURIComponent(aiRun)}` : base
+    navigateWithScope(path, [])
   }
 
   const openNamespaceWorkloads = (ns: string) => {
@@ -1306,10 +1304,10 @@ export function GPUOverview({
                 {data.workloadAttentionCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => navigate(gpusWorkloadsPath())}
+                    onClick={() => (namespaces.length > 0 ? openAllWorkloads() : navigate(gpusWorkloadsPath()))}
                     className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
                   >
-                    <span>Workloads</span>
+                    <span>{namespaces.length > 0 ? 'All workloads' : 'Workloads'}</span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 )}
@@ -1408,7 +1406,6 @@ export function GPUOverview({
                     title={row.ref.name}
                     subtitle={`${row.ref.kind} · ${row.ref.namespace ? `${row.ref.namespace} · ` : ''}${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
                     gpus={row.gpus}
-                    confirmedExclusive={row.confirmedExclusive}
                     maxGpus={maxWorkloadGPUs}
                     product={row.product}
                     otherUnits={row.otherUnits}
@@ -1437,7 +1434,6 @@ export function GPUOverview({
                   title={row.namespace}
                   subtitle={`${row.workloads} ${row.workloads === 1 ? 'workload' : 'workloads'} · ${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
                   gpus={row.gpus}
-                  confirmedExclusive={row.confirmedExclusive}
                   maxGpus={maxNamespaceGPUs}
                   product={row.product}
                   otherUnits={row.otherUnits}
@@ -1458,7 +1454,7 @@ export function GPUOverview({
                   }
                   const noun = holders.totalWorkloads === 1 ? 'workload' : 'workloads'
                   const mixedNote = holders.workloadMixedUnitFallback
-                    ? ' · non-GPU rows ranked by pod count'
+                    ? ' · non-exclusive rows ranked by pod count'
                     : ''
                   if (activeWorkloadHolders.length === holders.totalWorkloads) {
                     return `${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
@@ -1470,7 +1466,7 @@ export function GPUOverview({
                 }
                 const noun = holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'
                 const mixedNote = holders.namespaceMixedUnitFallback
-                  ? ' · non-GPU rows ranked by pod count'
+                  ? ' · non-exclusive rows ranked by pod count'
                   : ''
                 if (activeNamespaceHolders.length === holders.totalNamespaces) {
                   return `${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`

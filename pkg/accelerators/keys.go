@@ -112,7 +112,7 @@ const DRADeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
 // (gpu.intel.com/millicores, memory.max, tiles; nvidia.com/gpumem, gpucores)
 // and unverified DRA DeviceClass keys return false.
 func IsGPUCountKey(key string) bool {
-	if key == "" {
+	if key == "" || strings.HasPrefix(key, DRADeviceClassResourcePrefix) {
 		return false
 	}
 	if strings.HasSuffix(key, "/gpu") {
@@ -242,6 +242,8 @@ func DefaultUnitForKey(key string) Unit {
 		return UnitGaudiCard
 	case strings.HasPrefix(key, "dra:"):
 		return UnitDRADevice
+	case strings.HasPrefix(key, DRADeviceClassResourcePrefix):
+		return UnitUnknown
 	case strings.HasSuffix(key, "/gpu"), key == "gpu.intel.com/i915", key == "gpu.intel.com/xe":
 		return UnitGPU
 	default:

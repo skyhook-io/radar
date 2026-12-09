@@ -851,7 +851,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	if len(holders.ByWorkload) != 8 {
 		t.Fatalf("expected top-8 workload cap, got %d", len(holders.ByWorkload))
 	}
-	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].GPUs != 10 || !holders.ByWorkload[0].ConfirmedExclusive || holders.ByWorkload[0].Product == "" {
+	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].GPUs != 10 || holders.ByWorkload[0].Product == "" {
 		t.Errorf("expected train-10 (10 confirmed-exclusive GPUs, uniform product) ranked #1, got %+v", holders.ByWorkload[0])
 	}
 	for _, r := range holders.ByWorkload {
@@ -887,7 +887,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{NodesState: accelerators.SourceDenied, Pods: pods[:1], PodsState: accelerators.SourceFull}),
 	}
 	deniedHolders := computeGPUOverviewHolders(deniedSnap, roots, nil, false)
-	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].ConfirmedExclusive || deniedHolders.ByWorkload[0].Product != "" ||
+	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].Product != "" ||
 		len(deniedHolders.ByWorkload[0].OtherUnits) != 1 || deniedHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown ||
 		deniedHolders.ByWorkload[0].OtherUnits[0].UnitLabel != "nvidia.com/gpu" {
 		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu keyed in OtherUnits and omit Product, got %+v", deniedHolders.ByWorkload)
@@ -999,7 +999,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	for _, r := range uHolders.ByWorkload {
 		switch r.Ref.Name {
 		case "unlabeled-run":
-			if r.GPUs != 0 || r.ConfirmedExclusive || r.Product != "" ||
+			if r.GPUs != 0 || r.Product != "" ||
 				len(r.OtherUnits) != 1 || r.OtherUnits[0].UnitLabel != "GPU units" || r.OtherUnits[0].Quantity != 2 {
 				t.Errorf("unlabeled SharingUnknown GPU node holder must stay in OtherUnits ('GPU units') so it never shares bar scale with exclusive GPUs, got %+v", r)
 			}
@@ -1882,7 +1882,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}, nil, false)
 	if len(mixedExclHolders.ByWorkload) != 2 ||
 		mixedExclHolders.ByWorkload[0].Ref.Name != "excl-app" ||
-		mixedExclHolders.ByWorkload[0].GPUs != 8 || !mixedExclHolders.ByWorkload[0].ConfirmedExclusive ||
+		mixedExclHolders.ByWorkload[0].GPUs != 8 ||
 		mixedExclHolders.ByWorkload[1].Ref.Name != "unconf-app" ||
 		mixedExclHolders.ByWorkload[1].GPUs != 0 ||
 		len(mixedExclHolders.ByWorkload[1].OtherUnits) != 1 ||

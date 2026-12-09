@@ -8567,7 +8567,7 @@ export async function refreshAfterNamespaceSwitch(
 // while the newer one is in flight, in case that one is refused.
 const startedNamespaceSwitch = new Map<string, number>();
 const appliedNamespaceSwitch = new Map<string, number>();
-const inFlightNamespaceSwitches = new Map<string, number>();
+const newestPendingNamespaceSwitch = new Map<string, number>();
 let namespaceSwitchSettledGen = 0;
 const namespaceSwitchListeners = new Set<() => void>();
 
@@ -8578,9 +8578,10 @@ function notifyNamespaceSwitchSettled() {
   }
 }
 
-/** Reactive counter that increments whenever the last in-flight namespace switch
- *  settles (success or error), so App's scope-mirror effect still reconciles even
- *  when React Query structural sharing keeps the cached scope reference unchanged. */
+/** Reactive counter that increments whenever the newest started namespace switch
+ *  settles (success or error), so App's scope-mirror effect reconciles immediately
+ *  even when an older switch is still in flight or React Query structural sharing
+ *  keeps the cached scope reference unchanged. */
 export function useNamespaceSwitchSettledGen(): number {
   return useSyncExternalStore(
     (cb) => {
@@ -8605,24 +8606,17 @@ export function isAppliedNamespaceSwitch(start: NamespaceSwitchStart | undefined
   return !start || appliedNamespaceSwitch.get(start.apiBase) === start.seq;
 }
 
-/** True while a newer namespace-switch POST for the active apiBase has not yet applied. */
+/** True while the newest namespace-switch POST for the active apiBase has not yet settled. */
 export function hasNewerPendingNamespaceSwitch(): boolean {
   const apiBase = getApiBase();
-  const started = startedNamespaceSwitch.get(apiBase) ?? 0;
-  if (started === 0) return false;
-  return (
-    (appliedNamespaceSwitch.get(apiBase) ?? 0) < started &&
-    (inFlightNamespaceSwitches.get(apiBase) ?? 0) > 0
-  );
+  const pending = newestPendingNamespaceSwitch.get(apiBase) ?? 0;
+  return pending > 0 && (appliedNamespaceSwitch.get(apiBase) ?? 0) < pending;
 }
 
-function finishNamespaceSwitch(apiBase: string) {
-  const next = Math.max(0, (inFlightNamespaceSwitches.get(apiBase) ?? 0) - 1);
-  if (next === 0) {
-    inFlightNamespaceSwitches.delete(apiBase);
+function finishNamespaceSwitch(start: NamespaceSwitchStart) {
+  if (newestPendingNamespaceSwitch.get(start.apiBase) === start.seq) {
+    newestPendingNamespaceSwitch.delete(start.apiBase);
     notifyNamespaceSwitchSettled();
-  } else {
-    inFlightNamespaceSwitches.set(apiBase, next);
   }
 }
 
@@ -8721,12 +8715,12 @@ export function useSetActiveNamespace() {
       const apiBase = getApiBase();
       const seq = (startedNamespaceSwitch.get(apiBase) ?? 0) + 1;
       startedNamespaceSwitch.set(apiBase, seq);
-      inFlightNamespaceSwitches.set(apiBase, (inFlightNamespaceSwitches.get(apiBase) ?? 0) + 1);
+      newestPendingNamespaceSwitch.set(apiBase, seq);
       const context = queryClient.getQueryData<NamespaceScope>(["namespace-scope"])?.context;
       return { seq, apiBase, context };
     },
     onSuccess: (response, { namespaces }, start) => {
-      finishNamespaceSwitch(start.apiBase);
+      finishNamespaceSwitch(start);
       let scope = response;
       if (ownsTabPick(response)) {
         // The response renders the server's stored pick after the write, which
@@ -8760,7 +8754,7 @@ export function useSetActiveNamespace() {
       debugNamespaceLog("mutation:success-after-scope-cache-write");
     },
     onError: (_error, _vars, start) => {
-      if (start) finishNamespaceSwitch(start.apiBase);
+      if (start) finishNamespaceSwitch(start);
       // A failed switch can leave the server's stored pick out of sync
       // with the cached scope (network timeout after the server wrote;
       // partial mutation). Refetch so the displayed picker matches what

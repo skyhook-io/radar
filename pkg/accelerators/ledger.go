@@ -193,7 +193,10 @@ type WorkspaceModel struct {
 	AttentionLowerBound    bool
 	DeviceAttentionCount   int
 	WorkloadAttentionCount int
-	Waiting                WaitingSummary
+	// WorkloadAttentionByNS counts folded workload attention items per namespace
+	// so namespace-scoped tab badges match the filtered Workloads destination.
+	WorkloadAttentionByNS map[string]int
+	Waiting               WaitingSummary
 	// NodeClassByKey maps (nodeName + "\x00" + resourceKey) -> classID from
 	// readable Node classification (or Pod-inferred fallback when Nodes are
 	// unreadable) so workload aggregation can tag pod requests with their class.
@@ -323,7 +326,7 @@ func isNodeReady(node *corev1.Node) *bool {
 // together. Pool completeness (observed slices vs spec.pool.resourceSliceCount)
 // is measured across ALL slices of the winning generation — including slices
 // with zero retained GPU devices — before returning only populated GPU slices.
-func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bool) {
+func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bool, bool) {
 	type poolKey struct {
 		driver string
 		pool   string
@@ -350,6 +353,7 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 	kept := make([]DRASliceInfo, 0, len(entries))
 	countByPool := map[poolKey]int64{}
 	expectedByPool := map[poolKey]int64{}
+	hasUnquantifiedMIG := false
 	for _, e := range entries {
 		if e.gen != maxGen[e.pk] {
 			continue
@@ -360,6 +364,8 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 		}
 		if info, ok := ClassifyResourceSlice(e.raw); ok {
 			kept = append(kept, info)
+		} else if hasDRAMIGDevices(e.raw) {
+			hasUnquantifiedMIG = true
 		}
 	}
 	incomplete := false
@@ -368,18 +374,19 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bo
 			incomplete = true
 		}
 	}
-	return kept, incomplete
+	return kept, incomplete, hasUnquantifiedMIG
 }
 
 // BuildWorkspace builds the pure GPU/accelerator workspace model.
 func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	model := WorkspaceModel{
-		DiscoverySources: []DiscoverySource{},
-		Classes:          []AcceleratorClass{},
-		Devices:          []DeviceRow{},
-		Attention:        []AttentionItem{},
-		NodeClassByKey:   map[string]string{},
-		ClaimClassByKey:  map[string]string{},
+		DiscoverySources:      []DiscoverySource{},
+		Classes:               []AcceleratorClass{},
+		Devices:               []DeviceRow{},
+		Attention:             []AttentionItem{},
+		WorkloadAttentionByNS: map[string]int{},
+		NodeClassByKey:        map[string]string{},
+		ClaimClassByKey:       map[string]string{},
 	}
 
 	hasGPU := false
@@ -498,7 +505,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		info  DRASliceInfo
 		entry NodeAcceleratorEntry
 	}
-	draSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
+	draSlices, draIncomplete, draUnquantifiedMIG := latestDRASlices(in.ResourceSlices)
+	if draUnquantifiedMIG {
+		hasGPU = true
+		addSource(DiscoveryResourceSlices)
+		hasUnmappedDRASupply = true
+	}
 	draRecords := make([]draSliceRecord, 0, len(draSlices))
 	type draDeviceKey struct {
 		driver string
@@ -1088,6 +1100,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			model.DeviceAttentionCount++
 		} else {
 			model.WorkloadAttentionCount++
+			if iss.Namespace != "" {
+				model.WorkloadAttentionByNS[iss.Namespace]++
+			}
 		}
 		matchedAttention = append(matchedAttention, iss)
 	}
