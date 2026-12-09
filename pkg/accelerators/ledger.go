@@ -735,7 +735,19 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			continue
 		}
 
+		// Extended resource requests satisfied via DRA (status.extendedResourceClaimStatus)
+		// do not consume Node extended-resource allocatable counters and must not
+		// trigger synthetic 0-allocatable classes or overflow warnings.
+		draBacked := DRABackedExtendedKeys(pod)
 		for k, qty := range reqs {
+			if draBacked[k] {
+				if IsGPUCountKey(k) && nodesReadable && !gpuNodeNames[pod.Spec.NodeName] {
+					gpuNodeNames[pod.Spec.NodeName] = true
+					observedGPUNodes++
+					unprovableNodes++
+				}
+				continue
+			}
 			pair := nodeKeyPair{node: pod.Spec.NodeName, key: k}
 			requestedByNodeKey[pair] += qty
 			podsByNodeKey[pair]++

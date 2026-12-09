@@ -1355,5 +1355,30 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				t.Errorf("pod on absent node must not fabricate ExcessRequested, got %+v on %s", c.ExcessRequested, c.ID)
 			}
 		}
+
+		// Healthy DRA-backed extended-resource Pod (status.extendedResourceClaimStatus)
+		// must NOT fabricate a 0-allocatable extended-resource class or ExcessRequested.
+		draNode := makeNode("dra-gpu-node", nil, nil, nil, true)
+		draBackedPod := makePod("ml", "dra-ext-pod", "dra-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})
+		draBackedPod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{
+			ResourceClaimName: "dra-ext-claim",
+			RequestMappings: []corev1.ContainerExtendedResourceRequest{
+				{ContainerName: "c", ResourceName: "nvidia.com/gpu", RequestName: "req-0"},
+			},
+		}
+		draBackedModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{draNode},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{draBackedPod},
+			PodsState:  SourceFull,
+		})
+		if !draBackedModel.Discovered {
+			t.Errorf("DRA-backed extended-resource Pod must still trigger GPU discovery")
+		}
+		for _, c := range draBackedModel.Classes {
+			if c.ResourceKey == "nvidia.com/gpu" || c.ExcessRequested != nil {
+				t.Errorf("DRA-backed extended-resource Pod must not fabricate extended class or ExcessRequested, got %+v", c)
+			}
+		}
 	})
 }

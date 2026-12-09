@@ -103,12 +103,13 @@ type GPUNamespaceHolderRow struct {
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
 // /gpus Overview. Omitted when Discovered is false.
 type GPUOverviewHolders struct {
-	ByWorkload        []GPUHolderRow          `json:"byWorkload"`
-	TotalWorkloads    int                     `json:"totalWorkloads"`
-	ByNamespace       []GPUNamespaceHolderRow `json:"byNamespace"`
-	TotalNamespaces   int                     `json:"totalNamespaces"`
-	LowerBound        bool                    `json:"lowerBound"`
-	MixedUnitFallback bool                    `json:"mixedUnitFallback,omitempty"`
+	ByWorkload                 []GPUHolderRow          `json:"byWorkload"`
+	TotalWorkloads             int                     `json:"totalWorkloads"`
+	ByNamespace                []GPUNamespaceHolderRow `json:"byNamespace"`
+	TotalNamespaces            int                     `json:"totalNamespaces"`
+	LowerBound                 bool                    `json:"lowerBound"`
+	WorkloadMixedUnitFallback  bool                    `json:"workloadMixedUnitFallback,omitempty"`
+	NamespaceMixedUnitFallback bool                    `json:"namespaceMixedUnitFallback,omitempty"`
 }
 
 // GPUWorkspaceResponse is GET /api/gpus/workspace.
@@ -254,6 +255,7 @@ func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
 type gpuSnapshotOptions struct {
 	includeTelemetry bool
 	resolveRoots     bool
+	nodesOnlyIssues  bool
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -435,7 +437,7 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 
 	// Surface caller-visible Radar Issues (memoized per cache identity, filtered
 	// down to GPU subjects before per-user authorization).
-	issuesList, issuesCoherent := s.loadGPUAttentionIssues(r, snap, workloadSubjects)
+	issuesList, issuesCoherent := s.loadGPUAttentionIssues(r, snap, workloadSubjects, opts.nodesOnlyIssues)
 	if !issuesCoherent {
 		return snap, false, true
 	}
@@ -592,6 +594,7 @@ func (s *Server) loadGPUAttentionIssues(
 	r *http.Request,
 	snap *gpuClusterSnapshot,
 	workloadSubjects map[string]bool,
+	nodesOnly bool,
 ) ([]accelerators.AttentionInput, bool) {
 	// Pre-filter to GPU-relevant subjects BEFORE running per-user SAR checks so
 	// unrelated cluster issues never burn authorization checks. Include both
@@ -621,17 +624,21 @@ func (s *Server) loadGPUAttentionIssues(
 			}
 		}
 		if hasGPU {
-			relevantSubjects[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
+			if !nodesOnly {
+				relevantSubjects[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
+			}
 			// Include the bound Node even when its device plugin stopped advertising
 			// extended GPU keys so NotReady/hardware findings on faulted GPU nodes
-			// never disappear from Needs attention.
+			// never disappear from Needs attention or Devices.
 			if pod.Spec.NodeName != "" && (snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial) {
 				relevantSubjects[accelerators.SubjectKey("", "Node", "", pod.Spec.NodeName)] = true
 			}
 		}
 	}
-	for key := range workloadSubjects {
-		relevantSubjects[key] = true
+	if !nodesOnly {
+		for key := range workloadSubjects {
+			relevantSubjects[key] = true
+		}
 	}
 	if len(relevantSubjects) == 0 {
 		return nil, true
@@ -853,7 +860,10 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true})
+	// Devices only renders Node-level issues on DeviceRows and uses Classes solely
+	// as its filter-dropdown catalog, so skip Pod issues and the fleet-wide owner
+	// walk to avoid duplicate work and guarantee zero cross-owner Pod correlation.
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{nodesOnlyIssues: true})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -884,6 +894,11 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
 		return
 	}
+	classesCatalog := make([]accelerators.AcceleratorClass, len(snap.model.Classes))
+	for i, c := range snap.model.Classes {
+		c.AttentionCount = 0
+		classesCatalog[i] = c
+	}
 	s.writeJSON(w, GPUDevicesResponse{
 		Context:     snap.clusterContext,
 		GeneratedAt: time.Now().UTC(),
@@ -892,7 +907,7 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 		Limit:       limit,
 		Offset:      offset,
 		HasMore:     hasMore,
-		Classes:     snap.model.Classes,
+		Classes:     classesCatalog,
 		Coverage:    snap.coverage,
 	})
 }
@@ -1134,7 +1149,26 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			}
 		}
 
+		draBacked := accelerators.DRABackedExtendedKeys(pod)
 		for k, qty := range reqs {
+			if draBacked[k] {
+				if len(draClaimKeys) > 0 {
+					continue
+				}
+				rk := reqKey{classID: "", resourceKey: k}
+				entry, found := a.reqs[rk]
+				if !found {
+					entry = &GPUWorkloadRequestEntry{
+						Sharing:     accelerators.SharingDRA,
+						ResourceKey: k,
+						Unit:        accelerators.UnitUnknown,
+						UnitLabel:   k,
+					}
+					a.reqs[rk] = entry
+				}
+				entry.Quantity += qty
+				continue
+			}
 			cid := ""
 			if pod.Spec.NodeName != "" {
 				cid = snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
@@ -1557,11 +1591,25 @@ func computeGPUOverviewHolders(
 		podOther := map[holderUnitKey]int64{}
 		hasGPUHolding := false
 
+		draBacked := accelerators.DRABackedExtendedKeys(pod)
 		for k, qty := range reqs {
 			if !accelerators.IsGPUCountKey(k) {
 				continue
 			}
 			hasGPUHolding = true
+			if draBacked[k] {
+				if len(draClaimKeys) > 0 {
+					continue
+				}
+				uk := holderUnitKey{
+					unit:        accelerators.UnitUnknown,
+					resourceKey: k,
+					unitLabel:   k,
+				}
+				podOther[uk] += qty
+				podProduct, podProductMixed = "", true
+				continue
+			}
 			unit := accelerators.DefaultUnitForKey(k)
 			product := ""
 			migProfile := ""
@@ -1840,11 +1888,12 @@ func computeGPUOverviewHolders(
 	}
 
 	return &GPUOverviewHolders{
-		ByWorkload:        topWorkloads,
-		TotalWorkloads:    len(byWorkload),
-		ByNamespace:       topNamespaces,
-		TotalNamespaces:   len(byNamespace),
-		LowerBound:        lowerBound,
-		MixedUnitFallback: wlMixedFallback || nsMixedFallback,
+		ByWorkload:                 topWorkloads,
+		TotalWorkloads:             len(byWorkload),
+		ByNamespace:                topNamespaces,
+		TotalNamespaces:            len(byNamespace),
+		LowerBound:                 lowerBound,
+		WorkloadMixedUnitFallback:  wlMixedFallback,
+		NamespaceMixedUnitFallback: nsMixedFallback,
 	}
 }

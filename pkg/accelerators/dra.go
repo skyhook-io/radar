@@ -237,10 +237,35 @@ func PodGPUClaimKeys(pod *corev1.Pod, claimDrivers map[string]string) map[string
 			}
 		}
 	}
+	if ext := pod.Status.ExtendedResourceClaimStatus; ext != nil && ext.ResourceClaimName != "" {
+		key := pod.Namespace + "/" + ext.ResourceClaimName
+		if drv, ok := claimDrivers[key]; ok {
+			seen[key] = drv
+		}
+	}
 	if len(seen) == 0 {
 		return nil
 	}
 	return seen
+}
+
+// DRABackedExtendedKeys returns the set of extended resource names on pod that
+// Kubernetes satisfied via DRA (status.extendedResourceClaimStatus.requestMappings)
+// rather than Node extended-resource allocatable counters.
+func DRABackedExtendedKeys(pod *corev1.Pod) map[string]bool {
+	if pod == nil || pod.Status.ExtendedResourceClaimStatus == nil || len(pod.Status.ExtendedResourceClaimStatus.RequestMappings) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, m := range pod.Status.ExtendedResourceClaimStatus.RequestMappings {
+		if m.ResourceName != "" {
+			out[m.ResourceName] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // PodGPUClaimDrivers returns the count of distinct readable GPU ResourceClaims

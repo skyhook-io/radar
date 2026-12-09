@@ -1245,8 +1245,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		}
 	}
 
-	// /api/gpus/devices must apply the exact same per-hop ownership authorization
-	// so its class AttentionCount matches Overview (2) and never correlates Pods
+	// /api/gpus/devices skips Pod issues and fleet-wide owner walks and zeros
+	// the unused filter-catalog AttentionCount so Devices never correlates Pods
 	// across the unreadable Deployment.
 	recDevRS := httptest.NewRecorder()
 	s.handleGPUsDevices(recDevRS, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "rs-only"}))
@@ -1257,8 +1257,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if err := json.Unmarshal(recDevRS.Body.Bytes(), &devRespRS); err != nil {
 		t.Fatalf("decode devRespRS: %v", err)
 	}
-	if len(devRespRS.Classes) == 0 || devRespRS.Classes[0].AttentionCount != respRS.Classes[0].AttentionCount {
-		t.Errorf("rs-only /api/gpus/devices class AttentionCount (%+v) must match Overview (%+v)", devRespRS.Classes, respRS.Classes)
+	if len(devRespRS.Classes) == 0 || devRespRS.Classes[0].AttentionCount != 0 {
+		t.Errorf("rs-only /api/gpus/devices class catalog must zero unused AttentionCount, got %+v", devRespRS.Classes)
 	}
 
 	// Reader 3: allowed get pods + get deployments, DENIED get replicasets → per-hop
@@ -1554,5 +1554,50 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}
 	if !foundNodeIssue {
 		t.Errorf("expected NotReady issue for faulted GPU node gpu-lost-plugin whose GPU key vanished, got attention=%+v", respLost.Attention)
+	}
+
+	// Regression: DRA-backed extended-resource Pod must never inflate holder GPUs
+	// and must report the backing DRA claim when readable.
+	draExtNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "dra-ext-node"}}
+	draExtPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-ext-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "dra-ext-node",
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
+				ResourceClaimName: "dra-ext-claim",
+				RequestMappings: []corev1.ContainerExtendedResourceRequest{
+					{ContainerName: "c", ResourceName: "nvidia.com/gpu", RequestName: "req-0"},
+				},
+			},
+		},
+	}
+	draExtSnap := &gpuClusterSnapshot{
+		nodes:           []*corev1.Node{draExtNode},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{draExtPod},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"ml/dra-ext-claim": "gpu.nvidia.com"},
+	}
+	draExtSnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      draExtSnap.nodes,
+		NodesState: accelerators.SourceFull,
+		Pods:       draExtSnap.pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	draExtHolders := computeGPUOverviewHolders(draExtSnap, map[string]GPUWorkloadRef{
+		"ml/dra-ext-pod": {Kind: "Pod", Namespace: "ml", Name: "dra-ext-pod"},
+	}, nil, false)
+	if len(draExtHolders.ByWorkload) != 1 || draExtHolders.ByWorkload[0].GPUs != 0 || len(draExtHolders.ByWorkload[0].OtherUnits) != 1 || draExtHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitDRAClaim {
+		t.Errorf("DRA-backed extended-resource Pod must report 1 DRA claim in OtherUnits with GPUs=0, got %+v", draExtHolders.ByWorkload)
 	}
 }

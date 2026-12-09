@@ -749,7 +749,9 @@ export function GPUOverview({
           <h1 className="text-lg font-semibold text-theme-text-primary">GPUs</h1>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-tertiary">
             <span>
-              Supply &amp; Attention: whole cluster · Holders &amp; Workloads:{' '}
+              Supply &amp; Attention:{' '}
+              {nodesDenied || podsIncomplete ? 'readable cluster scope' : 'whole cluster'} ·
+              Holders &amp; Workloads:{' '}
               <span className="text-theme-text-secondary">{workloadScopeLabel}</span>
             </span>
             {data.forcedNamespace && <span>· Pinned to namespace {data.forcedNamespace}</span>}
@@ -871,7 +873,7 @@ export function GPUOverview({
                       </span>
                     </>
                   )}
-                  {primarySummary.unallocated !== null && (
+                  {primarySummary.unallocated !== null ? (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
                       <Tooltip content="Advertised allocatable GPUs minus bound requests per node. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on node health, cordons, taints, and selectors.">
@@ -881,7 +883,22 @@ export function GPUOverview({
                         </span>
                       </Tooltip>
                     </>
-                  )}
+                  ) : primarySummary.requested !== null ? (
+                    <>
+                      <span className="text-theme-text-tertiary">·</span>
+                      <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
+                        <span>unallocated unavailable</span>
+                        <CertaintyGlyph
+                          certainty="unknown"
+                          title={
+                            podsIncomplete
+                              ? `Unallocated count unavailable because Pod visibility is limited (${podsCoverageText}).`
+                              : 'Unallocated count unavailable with current cluster coverage.'
+                          }
+                        />
+                      </span>
+                    </>
+                  ) : null}
                 </>
               ) : (
                 <span className="font-semibold text-theme-text-primary">
@@ -1049,9 +1066,10 @@ export function GPUOverview({
                   (row.affectedCount !== undefined && row.affectedCount > 1) ||
                   (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
                   Boolean(waitingLabel)
+                const isRedacted = row.id.startsWith('redacted:')
                 return (
                   <div
-                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}/${row.reason}/${row.title}`}
+                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}`}
                     className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
                       selected ? 'bg-accent/10' : ''
                     }`}
@@ -1115,13 +1133,13 @@ export function GPUOverview({
                       </Tooltip>
                     </button>
 
-                    <Tooltip content="See in Issues">
+                    <Tooltip content={isRedacted ? 'See issues for representative Pod' : 'See in Issues'}>
                       <button
                         type="button"
                         onClick={() => openIssues(row)}
                         className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
                       >
-                        <span>Issues</span>
+                        <span>{isRedacted ? 'Pod issues' : 'Issues'}</span>
                         <ExternalLink className="h-3 w-3" />
                       </button>
                     </Tooltip>
@@ -1299,12 +1317,14 @@ export function GPUOverview({
               {(() => {
                 if (!holders) return 'Bound GPU consumers'
                 const totalPrefix = holders.lowerBound ? '≥' : ''
-                const mixedNote = holders.mixedUnitFallback ? ' · mixed units ranked by pod count' : ''
                 if (holderView === 'workload') {
                   if (holders.totalWorkloads === 0) {
                     return holders.lowerBound ? 'None seen in readable scope' : 'No bound workloads'
                   }
                   const noun = holders.totalWorkloads === 1 ? 'workload' : 'workloads'
+                  const mixedNote = holders.workloadMixedUnitFallback
+                    ? ' · non-GPU rows ranked by pod count'
+                    : ''
                   if (activeWorkloadHolders.length === holders.totalWorkloads) {
                     return `${totalPrefix}${holders.totalWorkloads} bound ${noun}${mixedNote}`
                   }
@@ -1314,6 +1334,9 @@ export function GPUOverview({
                   return holders.lowerBound ? 'None seen in readable scope' : 'No bound namespaces'
                 }
                 const noun = holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'
+                const mixedNote = holders.namespaceMixedUnitFallback
+                  ? ' · non-GPU rows ranked by pod count'
+                  : ''
                 if (activeNamespaceHolders.length === holders.totalNamespaces) {
                   return `${totalPrefix}${holders.totalNamespaces} ${noun}${mixedNote}`
                 }

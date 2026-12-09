@@ -920,12 +920,16 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toBe('/issues')
 
       // 1. Clicking Issues on cluster-scoped Node preserves the active namespace filter.
-      const issueButtons = Array.from(container.querySelectorAll('button')).filter(
+      const nodeIssueBtn = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Issues',
       )
-      expect(issueButtons.length).toBe(2)
+      const podIssueBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Pod issues',
+      )
+      expect(nodeIssueBtn).toBeTruthy()
+      expect(podIssueBtn).toBeTruthy()
       act(() => {
-        issueButtons[1].click()
+        nodeIssueBtn!.click()
       })
       expect(latestLocation).toContain('/issues?')
       expect(latestLocation).toContain('namespaces=payments')
@@ -933,9 +937,9 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('resource=gpu-1')
       expect(latestLocation).toContain('issue=iss-node-1')
 
-      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget, includes ml alongside payments so Issues doesn't hide it, and omits synthetic redacted ID.
+      // 2. Clicking Pod issues on promoted ReplicaSet uses Pod issueTarget, includes ml alongside payments so Issues doesn't hide it, and omits synthetic redacted ID.
       act(() => {
-        issueButtons[0].click()
+        podIssueBtn!.click()
       })
       expect(latestLocation).toContain('kind=Pod')
       expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
@@ -1024,7 +1028,7 @@ describe('GPUView coverage-aware empty states', () => {
         totalWorkloads: 12,
         totalNamespaces: 1,
         lowerBound: true,
-        mixedUnitFallback: true,
+        workloadMixedUnitFallback: true,
       },
     }
     const faultedHtml = renderToStaticMarkup(
@@ -1047,8 +1051,9 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('(≥4 above node allocatable)')
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
+    expect(faultedHtml).toContain('unallocated unavailable')
     expect(faultedHtml).toContain('≥0 GPU pods pending')
-    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · mixed units ranked by pod count')
+    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads · non-GPU rows ranked by pod count')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,
