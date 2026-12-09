@@ -2634,10 +2634,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onOpenResource={navigateToResource}
             onCloseResource={() => setSelectedResource(null)}
             onClearNamespaces={clearAllNamespaces}
-            onSelectNamespaces={(ns) => {
-              setNamespaces(ns)
-              setActiveNamespace.mutate({ namespaces: ns })
-            }}
           />
         )}
 

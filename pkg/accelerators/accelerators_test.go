@@ -1,6 +1,7 @@
 package accelerators
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -1176,6 +1177,40 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if cid, exists := mixedDRA.NodeClassByKey["gpu-ok\x00dra:gpu.nvidia.com"]; exists {
 			t.Errorf("ambiguous mixed-product DRA node/driver must omit NodeClassByKey, got %q", cid)
+		}
+
+		// Folded sibling Pods sharing an owner & ID with different blockers must
+		// report a neutral mixed-issues summary instead of pinning Pod 1's cause
+		// onto all affected Pods.
+		mixedBlockers := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{healthy},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{pFault, pHealthy},
+			PodsState:  SourceFull,
+			Issues: []AttentionInput{
+				{
+					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Message: "0/1 nodes: Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
+					OwnerKind:      "Deployment",
+					OwnerGroup:     "apps",
+					OwnerNamespace: "ml",
+					OwnerName:      "train",
+				},
+				{
+					Item:           AttentionItem{ID: "sched-1", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "Node selector mismatch", Message: "0/1 nodes: didn't match nodeSelector", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
+					OwnerKind:      "Deployment",
+					OwnerGroup:     "apps",
+					OwnerNamespace: "ml",
+					OwnerName:      "train",
+				},
+			},
+		})
+		if len(mixedBlockers.Attention) != 1 || mixedBlockers.Attention[0].AffectedCount != 2 {
+			t.Fatalf("expected 1 folded row with AffectedCount=2, got %+v", mixedBlockers.Attention)
+		}
+		if !strings.Contains(mixedBlockers.Attention[0].Title, "mixed issues") || mixedBlockers.Attention[0].Message != "" {
+			t.Errorf("folded mixed blockers must use neutral summary and clear single-pod message, got %+v", mixedBlockers.Attention[0])
 		}
 	})
 }

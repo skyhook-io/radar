@@ -852,6 +852,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	// recordMatched before capping at 5.
 	matchedByID := map[string]AttentionItem{}
 	matchedPodsByID := map[string]map[string]struct{}{}
+	mixedCausesByID := map[string]bool{}
 	matchedOrder := make([]string, 0)
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
@@ -859,7 +860,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		key := iss.ID
 		if key == "" {
-			key = sub + "/" + iss.Reason
+			if inp.GroupKey != "" {
+				key = inp.GroupKey + "\x00" + iss.Reason
+			} else {
+				key = sub + "/" + iss.Reason
+			}
 		} else if inp.GroupKey != "" {
 			key = key + "\x00" + inp.GroupKey
 		}
@@ -872,6 +877,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					prev.RequestedGPUs += iss.RequestedGPUs
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
+					}
+					if !mixedCausesByID[key] && (iss.Reason != prev.Reason || iss.Title != prev.Title ||
+						(iss.Message != "" && prev.Message != "" && iss.Message != prev.Message)) {
+						mixedCausesByID[key] = true
+					}
+					if mixedCausesByID[key] && prev.AffectedCount > 1 {
+						prev.Title = fmt.Sprintf("%d pods have mixed issues — inspect individual pods in Issues", prev.AffectedCount)
+						prev.Message = ""
 					}
 				}
 			}

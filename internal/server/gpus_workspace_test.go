@@ -1092,6 +1092,48 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	if len(migHolders.ByWorkload) != 2 || migHolders.ByWorkload[0].Ref.Name != "big" {
 		t.Errorf("uniform MIG-only fleet must rank 7-slice workload ahead of 2-pod/2-slice workload, got %+v", migHolders.ByWorkload)
 	}
+
+	// Incompatible share types (whole-GPU time-sliced shares vs MIG 1g.10gb.shared)
+	// must stay separate in OtherUnits and never sum into a single "shares" bucket.
+	shareNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "share-node",
+			Labels: map[string]string{
+				"nvidia.com/gpu.sharing-strategy": "time-slicing",
+				"nvidia.com/gpu.replicas":         "4",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				"nvidia.com/gpu.shared":         resource.MustParse("8"),
+				"nvidia.com/mig-1g.10gb.shared": resource.MustParse("8"),
+			},
+			Allocatable: corev1.ResourceList{
+				"nvidia.com/gpu.shared":         resource.MustParse("8"),
+				"nvidia.com/mig-1g.10gb.shared": resource.MustParse("8"),
+			},
+		},
+	}
+	mixedSharePod := gpuTestPod("team-share", "mix-share-0", "share-node", corev1.PodRunning, map[string]string{
+		"nvidia.com/gpu.shared":         "2",
+		"nvidia.com/mig-1g.10gb.shared": "3",
+	}, nil)
+	shareSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{shareNode},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{mixedSharePod},
+		podsState:  accelerators.SourceFull,
+		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{shareNode}, NodesState: accelerators.SourceFull, Pods: []*corev1.Pod{mixedSharePod}, PodsState: accelerators.SourceFull}),
+	}
+	shareHolders := computeGPUOverviewHolders(shareSnap, map[string]GPUWorkloadRef{}, nil, false)
+	if len(shareHolders.ByWorkload) != 1 || len(shareHolders.ByWorkload[0].OtherUnits) != 2 {
+		t.Fatalf("incompatible share keys must stay in 2 separate OtherUnits entries, got %+v", shareHolders.ByWorkload)
+	}
+	for _, u := range shareHolders.ByWorkload[0].OtherUnits {
+		if u.Quantity == 5 {
+			t.Errorf("incompatible share types must never sum to 5 shares: %+v", shareHolders.ByWorkload[0].OtherUnits)
+		}
+	}
 }
 
 func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
@@ -1188,8 +1230,39 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		if item.Kind != "ReplicaSet" || strings.Contains(item.Name, "llm-deploy") {
 			t.Errorf("rs-only reader must see ReplicaSet without Deployment name, got %+v", item)
 		}
+		if item.ID != "" {
+			t.Errorf("rs-only reader must not receive hidden-owner-derived ID on split ReplicaSet row, got %+v", item)
+		}
 		if item.IssueTarget == nil || item.IssueTarget.Kind != "Pod" {
 			t.Errorf("rs-only promoted ReplicaSet item must carry Pod IssueTarget for /issues navigation, got %+v", item)
+		}
+	}
+
+	// Reader 3: allowed get pods + get deployments, DENIED get replicasets → per-hop
+	// chain stops at Pod, rows stay separate, and hidden Deployment-derived ID is omitted.
+	permsSkipRS := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsSkipRS.SetCanI("list", "", "nodes", "", true)
+	permsSkipRS.SetCanI("list", "", "pods", "ml", true)
+	permsSkipRS.SetCanI("get", "", "pods", "ml", true)
+	permsSkipRS.SetCanI("get", "apps", "replicasets", "ml", false)
+	permsSkipRS.SetCanI("get", "apps", "deployments", "ml", true)
+	s.seedUserPerms("skip-rs", nil, permsSkipRS)
+
+	recSkipRS := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recSkipRS, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "skip-rs"}))
+	if recSkipRS.Code != http.StatusOK {
+		t.Fatalf("skip-rs status = %d: %s", recSkipRS.Code, recSkipRS.Body.String())
+	}
+	var respSkipRS GPUWorkspaceResponse
+	if err := json.Unmarshal(recSkipRS.Body.Bytes(), &respSkipRS); err != nil {
+		t.Fatalf("decode respSkipRS: %v", err)
+	}
+	if len(respSkipRS.Attention) != 2 {
+		t.Fatalf("skip-rs reader must keep both Pods separate when ReplicaSet hop is denied, got %+v", respSkipRS.Attention)
+	}
+	for _, item := range respSkipRS.Attention {
+		if item.Kind != "Pod" || item.ID != "" {
+			t.Errorf("skip-rs reader must receive Pod subject with empty ID (no hidden Deployment-derived correlation ID), got %+v", item)
 		}
 	}
 }

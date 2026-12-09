@@ -40,7 +40,6 @@ export interface GPUOverviewProps {
   isRefetchError: boolean
   refetchError: Error | null
   namespaces: string[]
-  onSelectNamespaces?: (namespaces: string[]) => void
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
 }
@@ -136,7 +135,7 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
       reqSum += c.requested.value
       if (c.requested.certainty !== 'exact') reqLowerBound = true
     }
-    if (c.unallocated.certainty === 'exact' && c.unallocated.value !== null) {
+    if (c.unallocated?.certainty === 'exact' && c.unallocated.value !== null) {
       unallocSum += c.unallocated.value
     } else {
       unallocExact = false
@@ -172,7 +171,7 @@ function ClassAllocationRow({
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
   const req = row.requested.certainty !== 'unknown' ? row.requested.value : null
-  const unalloc = row.unallocated.certainty !== 'unknown' ? row.unallocated.value : null
+  const unalloc = row.unallocated?.certainty !== 'unknown' ? (row.unallocated?.value ?? null) : null
   // Derive bar occupancy strictly from per-node unallocated counts (alloc - unalloc)
   // so an over-requested faulted sibling node or partial Pod coverage never draws a
   // misleading 100% bar when healthy nodes still have free GPUs.
@@ -184,11 +183,19 @@ function ClassAllocationRow({
       ? (clampedOccupied / alloc) * 100
       : 0
   const hasBar = alloc !== null && alloc > 0 && clampedOccupied !== null
+  const excessOnUnavailable =
+    hasBar && clampedOccupied !== null && req !== null && req > clampedOccupied
+      ? req - clampedOccupied
+      : 0
 
   const reqDisplay =
     req === null
       ? '—'
       : `${row.requested.certainty !== 'exact' ? '≥' : ''}${req.toLocaleString()}`
+  const numeratorDisplay =
+    excessOnUnavailable > 0 && clampedOccupied !== null
+      ? clampedOccupied.toLocaleString()
+      : reqDisplay
   const allocDisplay =
     alloc === null
       ? '—'
@@ -209,7 +216,9 @@ function ClassAllocationRow({
           ? `Occupancy unavailable: Pod requests coverage is ${podsCoverageText}.`
           : !hasBar
             ? 'Per-node occupancy unavailable with current cluster coverage.'
-            : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel} (${reqDisplay} requested across bound Pods)`
+            : excessOnUnavailable > 0
+              ? `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel}; ${excessOnUnavailable.toLocaleString()} more requested on nodes with 0 allocatable ${row.unitLabel} (${reqDisplay} requested total).`
+              : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel} (${reqDisplay} requested across bound Pods)`
 
   return (
     <button
@@ -260,8 +269,8 @@ function ClassAllocationRow({
                 <div
                   className={
                     tone === 'whole'
-                      ? 'h-full rounded-full bg-accent transition-[width] duration-200'
-                      : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width] duration-200'
+                      ? 'h-full rounded-full bg-accent transition-[width]'
+                      : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width]'
                   }
                   style={{ width: `${pct}%` }}
                 />
@@ -278,7 +287,7 @@ function ClassAllocationRow({
 
       <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
         <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
-          <span className="font-semibold">{reqDisplay}</span>
+          <span className="font-semibold">{numeratorDisplay}</span>
           <span className="text-theme-text-tertiary">/</span>
           <span>{allocDisplay}</span>
           <span className="font-sans text-[11px] text-theme-text-tertiary">{row.unitLabel}</span>
@@ -293,6 +302,16 @@ function ClassAllocationRow({
             />
           )}
         </span>
+
+        {excessOnUnavailable > 0 && (
+          <Tooltip content={`${excessOnUnavailable.toLocaleString()} bound ${row.unitLabel} requested on nodes currently advertising 0 allocatable supply (${reqDisplay} requested total).`}>
+            <span>
+              <Badge tone="note" size="sm">
+                +{excessOnUnavailable.toLocaleString()} on unavailable nodes
+              </Badge>
+            </span>
+          </Tooltip>
+        )}
 
         <span className="min-w-[54px] text-right text-xs tabular-nums text-theme-text-tertiary">
           {nodesText}
@@ -399,7 +418,6 @@ export function GPUOverview({
   isRefetchError,
   refetchError,
   namespaces,
-  onSelectNamespaces,
   onInspect,
   inspected,
 }: GPUOverviewProps) {
@@ -421,11 +439,6 @@ export function GPUOverview({
         namespace: row.namespace ?? '',
         name: row.name,
       }
-      let viewNamespaces = currentNsParam
-      if (target.namespace && namespaces.length > 0 && !namespaces.includes(target.namespace)) {
-        viewNamespaces = target.namespace
-        onSelectNamespaces?.([target.namespace])
-      }
       const base = issuesPathForSubject(
         {
           kind: target.kind,
@@ -433,7 +446,7 @@ export function GPUOverview({
           namespace: target.namespace ?? '',
           name: target.name,
         },
-        viewNamespaces,
+        currentNsParam,
       )
       path = row.id ? `${base}&issue=${encodeURIComponent(row.id)}` : base
       const qIdx = path.indexOf('?')
@@ -449,9 +462,6 @@ export function GPUOverview({
   }
 
   const openNamespaceWorkloads = (ns: string) => {
-    if (namespaces.length !== 1 || namespaces[0] !== ns) {
-      onSelectNamespaces?.([ns])
-    }
     navigate(gpusWorkloadsPath(undefined, ns))
   }
 
@@ -489,11 +499,20 @@ export function GPUOverview({
   const pendingPods = data.waiting.unscheduledGpuPods
   const pendingReqs = data.waiting.unscheduledGpuRequests
   const kueueAwaiting = data.waiting.kueueAwaitingWorkloads
+  const kueueInstalled =
+    data.coverage.kueueWorkloads?.state !== undefined &&
+    data.coverage.kueueWorkloads.state !== 'notInstalled'
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
-  const hasPendingReqs = pendingReqs.value !== null && pendingReqs.value > 0
+  const hasPendingReqs =
+    pendingReqs !== undefined && pendingReqs.value !== null && pendingReqs.value > 0
+  const pendingUnknown = pendingPods.certainty === 'unknown'
   const hasKueueAwaiting =
     kueueAwaiting !== undefined && kueueAwaiting.value !== null && kueueAwaiting.value > 0
   const kueueUnknown = kueueAwaiting !== undefined && kueueAwaiting.certainty === 'unknown'
+  const kueuePartialZero =
+    kueueAwaiting !== undefined &&
+    kueueAwaiting.certainty === 'lower_bound' &&
+    kueueAwaiting.value === 0
 
   const hasCriticalAttention = data.attention.some((a) => a.severity === 'critical')
 
@@ -556,7 +575,7 @@ export function GPUOverview({
     (inspected.namespace ?? '') === (ns ?? '') &&
     inspected.name === name
 
-  const pendingDemandBadge = hasPendingReqs ? (
+  const pendingDemandBadge = hasPendingReqs && pendingReqs ? (
     <Tooltip content="Scheduling-effective neutral GPU requests (*/gpu, gpu.intel.com/i915, gpu.intel.com/xe) from unscheduled, ungated Pods. Final physical vs shared unit depends on the node they schedule onto; Kueue pre-Pod queues live in Capacity.">
       <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
         <span className="h-2 w-2 rounded-full bg-accent" />
@@ -581,7 +600,23 @@ export function GPUOverview({
         {pendingPods.value} {pendingPods.value === 1 ? 'GPU pod' : 'GPU pods'} pending
       </span>
     </span>
+  ) : pendingUnknown ? (
+    <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
+      <span>Pending demand unavailable</span>
+      <CertaintyGlyph
+        certainty="unknown"
+        title={`Unscheduled GPU Pod count unavailable (${podsCoverageText || 'limited Pod access'}).`}
+      />
+    </span>
   ) : null
+
+  const primaryExcessOnUnavailable =
+    primarySummary.allocatable !== null &&
+    primarySummary.requested !== null &&
+    primarySummary.unallocated !== null &&
+    primarySummary.requested > primarySummary.allocatable - primarySummary.unallocated
+      ? primarySummary.requested - (primarySummary.allocatable - primarySummary.unallocated)
+      : 0
 
   return (
     <ScreenBody>
@@ -649,12 +684,23 @@ export function GPUOverview({
                   {primarySummary.requested !== null && (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
-                      <Tooltip content="Requested counts come from bound Pod resource requests, not measured GPU utilization.">
+                      <Tooltip
+                        content={
+                          primaryExcessOnUnavailable > 0
+                            ? `Requested counts come from bound Pod requests, not measured GPU utilization. Includes ${primaryExcessOnUnavailable.toLocaleString()} requested on nodes currently advertising 0 allocatable GPUs.`
+                            : 'Requested counts come from bound Pod resource requests, not measured GPU utilization.'
+                        }
+                      >
                         <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-primary">
                           <span className="h-2 w-2 rounded-full bg-accent" />
                           <span>
                             {primarySummary.reqLowerBound ? '≥' : ''}
                             {primarySummary.requested.toLocaleString()} requested
+                            {primaryExcessOnUnavailable > 0 && (
+                              <span className="ml-1 text-xs font-normal text-theme-text-tertiary">
+                                ({primaryExcessOnUnavailable.toLocaleString()} on unavailable nodes)
+                              </span>
+                            )}
                           </span>
                         </span>
                       </Tooltip>
@@ -691,9 +737,9 @@ export function GPUOverview({
                 <button
                   type="button"
                   onClick={() => {
-                    document
-                      .getElementById('gpu-needs-attention')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                    const el = document.getElementById('gpu-needs-attention')
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                    el?.focus({ preventScroll: true })
                   }}
                   className="inline-flex items-center"
                 >
@@ -783,7 +829,8 @@ export function GPUOverview({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section
           id="gpu-needs-attention"
-          className="flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm"
+          tabIndex={-1}
+          className="flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm focus:outline-none"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
@@ -803,7 +850,7 @@ export function GPUOverview({
                   title={`Kueue GPU workload count unavailable (${kueueCoverageText || 'limited access'}).`}
                 />
               )}
-              {canOpenCapacity ? (
+              {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods || hasPendingReqs) ? (
                 <Tooltip content="Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity.">
                   <button
                     type="button"
@@ -813,7 +860,11 @@ export function GPUOverview({
                     <span>
                       {hasKueueAwaiting
                         ? `${kueueAwaiting.certainty !== 'exact' ? '≥' : ''}${kueueAwaiting.value} GPU ${kueueAwaiting.value === 1 ? 'workload' : 'workloads'} awaiting Kueue`
-                        : 'Queues in Capacity'}
+                        : kueuePartialZero
+                          ? '≥0 GPU workloads awaiting Kueue'
+                          : kueueInstalled
+                            ? 'Queues in Capacity'
+                            : 'Capacity'}
                     </span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
@@ -824,6 +875,8 @@ export function GPUOverview({
                   {kueueAwaiting.value} GPU {kueueAwaiting.value === 1 ? 'workload' : 'workloads'}{' '}
                   awaiting Kueue
                 </span>
+              ) : kueuePartialZero ? (
+                <span className="text-theme-text-tertiary">≥0 GPU workloads awaiting Kueue</span>
               ) : null}
             </div>
           </div>
@@ -851,7 +904,7 @@ export function GPUOverview({
                   Boolean(waitingLabel)
                 return (
                   <div
-                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}`}
+                    key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}/${row.reason}`}
                     className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
                       selected ? 'bg-accent/10' : ''
                     }`}
@@ -933,14 +986,26 @@ export function GPUOverview({
 
           {data.attentionTotal > data.attention.length && (
             <div className="border-t border-theme-border-subtle px-4 py-2 text-xs">
-              <button
-                type="button"
-                onClick={() => openIssues()}
-                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+              <Tooltip
+                content={
+                  namespaces.length > 0
+                    ? 'Opens Issues with your current namespace filter; cluster-wide GPU attention counts may include other namespaces.'
+                    : 'View all active issues in Issues.'
+                }
               >
-                <span>+{data.attentionTotal - data.attention.length} more in Issues</span>
-                <ArrowRight className="h-3 w-3" />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => openIssues()}
+                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                >
+                  <span>
+                    {namespaces.length > 0
+                      ? 'Open Issues'
+                      : `+${data.attentionTotal - data.attention.length} more in Issues`}
+                  </span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </Tooltip>
             </div>
           )}
         </section>

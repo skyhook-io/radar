@@ -847,19 +847,18 @@ describe('GPUView coverage-aware empty states', () => {
     expect(migHtml).toContain('grid-cols-[minmax(140px,1fr)_auto]')
   })
 
-  it('switches namespace scope atomically on holder drill-down and routes Issues via issueTarget while preserving namespace filter', () => {
+  it('navigates namespace drill-down via URL and routes Issues via issueTarget while preserving namespace filter', () => {
     let latestLocation = ''
     function LocationProbe() {
       const loc = useLocation()
       latestLocation = `${loc.pathname}${loc.search}`
       return null
     }
-    const selectedNamespaces: string[][] = []
     const attentionWithTarget: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       attention: [
         {
-          id: 'iss-rs-1',
+          id: '',
           severity: 'warning',
           reason: 'Unschedulable',
           title: 'Insufficient nvidia.com/gpu',
@@ -880,7 +879,7 @@ describe('GPUView coverage-aware empty states', () => {
           category: 'device',
         },
       ],
-      attentionTotal: 2,
+      attentionTotal: 6,
     }
 
     const container = document.createElement('div')
@@ -896,7 +895,6 @@ describe('GPUView coverage-aware empty states', () => {
               isRefetchError={false}
               refetchError={null}
               namespaces={['payments']}
-              onSelectNamespaces={(ns) => selectedNamespaces.push(ns)}
               onInspect={() => {}}
               inspected={null}
             />
@@ -904,6 +902,10 @@ describe('GPUView coverage-aware empty states', () => {
           </MemoryRouter>,
         )
       })
+
+      // Filtered view uses "Open Issues" rather than promising "+N more in Issues" for cluster-wide counts.
+      expect(container.textContent).toContain('Open Issues')
+      expect(container.textContent).not.toContain('+4 more in Issues')
 
       // 1. Clicking Issues on cluster-scoped Node preserves the active namespace filter.
       const issueButtons = Array.from(container.querySelectorAll('button')).filter(
@@ -917,17 +919,18 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('namespaces=payments')
       expect(latestLocation).toContain('kind=Node')
       expect(latestLocation).toContain('resource=gpu-1')
+      expect(latestLocation).toContain('issue=iss-node-1')
 
-      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget and updates scope when outside picker.
+      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget, preserves filter, and omits empty ID.
       act(() => {
         issueButtons[0].click()
       })
       expect(latestLocation).toContain('kind=Pod')
       expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
-      expect(latestLocation).toContain('namespaces=ml')
-      expect(selectedNamespaces[0]).toEqual(['ml'])
+      expect(latestLocation).toContain('namespaces=payments')
+      expect(latestLocation).not.toContain('issue=')
 
-      // 3. Switching to Namespace holders and clicking ml calls onSelectNamespaces and drills into /gpus/workloads?namespaces=ml.
+      // 3. Switching to Namespace holders and clicking ml navigates via URL to /gpus/workloads?namespaces=ml.
       const nsTab = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Namespace',
       )
@@ -943,10 +946,118 @@ describe('GPUView coverage-aware empty states', () => {
         mlRow!.click()
       })
       expect(latestLocation).toBe('/gpus/workloads?namespaces=ml')
-      expect(selectedNamespaces[selectedNamespaces.length - 1]).toEqual(['ml'])
     } finally {
       act(() => root.unmount())
       container.remove()
     }
+  })
+
+  it('reconciles over-requested faulted sibling nodes, renders unknown pending/Kueue coverage, and survives pre-redesign payloads', () => {
+    const faultedSibling: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          allocatable: { value: 4, certainty: 'exact' },
+          requested: { value: 4, certainty: 'exact' },
+          unallocated: { value: 2, certainty: 'exact' },
+          notAllocatable: 4,
+        },
+      ],
+    }
+    const faultedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={faultedSibling}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(faultedHtml).toContain('width:50%')
+    expect(faultedHtml).toContain('+2 on unavailable nodes')
+    expect(faultedHtml).toContain('(2 on unavailable nodes)')
+
+    const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'denied' },
+        kueueWorkloads: { state: 'partial' },
+      },
+      waiting: {
+        unscheduledGpuPods: { value: null, certainty: 'unknown' },
+        unscheduledGpuRequests: { value: null, certainty: 'unknown' },
+        kueueAwaitingWorkloads: { value: 0, certainty: 'lower_bound' },
+      },
+    }
+    const deniedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={podsDeniedAndKueuePartialZero}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(deniedHtml).toContain('Pending demand unavailable')
+    expect(deniedHtml).toContain('≥0 GPU workloads awaiting Kueue')
+
+    const noKueueNoPending: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        kueueWorkloads: { state: 'notInstalled' },
+      },
+      waiting: {
+        unscheduledGpuPods: { value: 0, certainty: 'exact' },
+        unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+      },
+    }
+    const noKueueHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={noKueueNoPending}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(noKueueHtml).not.toContain('Queues in Capacity')
+
+    // Intermediate main build payload lacking unallocated/unscheduledGpuRequests must not throw.
+    const minimalPayload = {
+      ...sampleWorkspace,
+      classes: [{ ...sampleWorkspace.classes[0], unallocated: undefined }],
+      waiting: { unscheduledGpuPods: { value: 0, certainty: 'exact' } },
+    } as unknown as GPUWorkspaceResponse
+    const minimalHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={minimalPayload}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(minimalHtml).toContain('NVIDIA A100 80GB')
+    expect(minimalHtml).not.toContain('role="meter"')
   })
 })
