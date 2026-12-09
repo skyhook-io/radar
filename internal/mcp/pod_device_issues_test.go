@@ -72,8 +72,8 @@ func TestPodDeviceIssuesMatchAcrossRESTAndMCP(t *testing.T) {
 	t.Cleanup(srv.Stop)
 
 	type row struct {
-		Category, Severity, Message string
-		Nodes                       []string
+		Category, Severity, Message, Cause string
+		Nodes                              []string
 	}
 	rows := func(resp issuesapi.Response) map[string]row {
 		out := map[string]row{}
@@ -81,7 +81,7 @@ func TestPodDeviceIssuesMatchAcrossRESTAndMCP(t *testing.T) {
 			if i.Category != issuesapi.CategoryDeviceUnhealthy {
 				continue
 			}
-			r := row{Category: string(i.Category), Severity: string(i.Severity), Message: i.Message}
+			r := row{Category: string(i.Category), Severity: string(i.Severity), Message: i.Message, Cause: i.Cause}
 			if i.DiagnosticContext != nil {
 				for _, f := range i.DiagnosticContext.Facts {
 					if f.Type != "device_node" {
@@ -151,9 +151,11 @@ func TestPodDeviceIssuesMatchAcrossRESTAndMCP(t *testing.T) {
 
 	pluginRow := row{Category: "device_unhealthy", Severity: "critical",
 		Message: "Container trainer: nvidia.com/gpu device GPU-1 is Unhealthy.",
+		Cause:   "Container trainer: nvidia.com/gpu device GPU-1 is Unhealthy. The kubelet reports this from the node's device plugin or DRA driver.",
 		Nodes:   []string{"Node/gpu-1"}}
 	draRow := row{Category: "device_unhealthy", Severity: "critical",
 		Message: "Container trainer: claim:gpu/single device gpu.nvidia.com/pool-a/gpu-0 is Unhealthy (ECC error count exceeded threshold).",
+		Cause:   "Container trainer: claim:gpu/single device gpu.nvidia.com/pool-a/gpu-0 is Unhealthy (ECC error count exceeded threshold). The kubelet reports this from the node's device plugin or DRA driver.",
 		Nodes:   []string{"Node/gpu-2"}}
 	check("unhealthy", map[string]row{"ml/plugin-trainer": pluginRow, "ml/dra-trainer": draRow})
 

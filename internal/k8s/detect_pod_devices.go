@@ -29,6 +29,9 @@ func podDeviceProblem(cache *ResourceCache, pod *corev1.Pod, now time.Time) (Det
 		}
 		parts = append(parts, part)
 	}
+	// The open Issue shows the cause in place of the message, so the cause
+	// carries the device facts.
+	message := strings.Join(parts, ". ") + "."
 	ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 	age := now.Sub(pod.CreationTimestamp.Time)
 	det := Detection{
@@ -37,9 +40,9 @@ func podDeviceProblem(cache *ResourceCache, pod *corev1.Pod, now time.Time) (Det
 		Name:              pod.Name,
 		Severity:          "critical",
 		Reason:            PodDeviceUnhealthyReason,
-		Message:           strings.Join(parts, ". ") + ".",
+		Message:           message,
 		MessageSource:     issuesapi.MessageSourceRadar,
-		Cause:             "The kubelet reports a device allocated to this Pod as Unhealthy, as its device plugin or DRA driver sees it.",
+		Cause:             message + " The kubelet reports this from the node's device plugin or DRA driver.",
 		Action:            "Recreate the Pod so it gets healthy devices, and check the node's device plugin or DRA driver and any GPU health monitor.",
 		DeviceNode:        pod.Spec.NodeName,
 		Age:               timeutil.FormatAgeShort(age),
