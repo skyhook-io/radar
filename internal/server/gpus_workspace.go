@@ -661,7 +661,7 @@ func (s *Server) loadGPUAttentionIssues(
 		if workloadsOnly && len(issueNamespaces) > 0 && !slices.Contains(issueNamespaces, pod.Namespace) {
 			continue
 		}
-		hasGPU := len(accelerators.PodGPUClaimDrivers(pod, snap.gpuClaimDrivers)) > 0
+		hasGPU := len(accelerators.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) > 0
 		if !hasGPU {
 			for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
 				if accelerators.IsGPUCountKey(k) {
@@ -1278,7 +1278,7 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(accelerators.PodGPUClaimDrivers(pod, snap.gpuClaimDrivers)) == 0 {
+		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(accelerators.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 {
 			continue
 		}
 		podRef := resourceid.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}

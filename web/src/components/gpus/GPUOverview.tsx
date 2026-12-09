@@ -1646,7 +1646,7 @@ export function GPUOverview({
                   const omittedNonExcl = holders.omittedNonExclusiveWorkloads ?? 0
                   const omittedNote =
                     omittedNonExcl > 0
-                      ? ` · ${omitted} more (incl. ${omittedNonExcl} MIG/shared/DRA)`
+                      ? ` · ${omitted} more (incl. ${omittedNonExcl} with other units)`
                       : ''
                   return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}${omittedNote}${mixedNote}`
                 }
@@ -1664,7 +1664,7 @@ export function GPUOverview({
                 const omittedNonExcl = holders.omittedNonExclusiveNamespaces ?? 0
                 const omittedNote =
                   omittedNonExcl > 0
-                    ? ` · ${omitted} more (incl. ${omittedNonExcl} MIG/shared/DRA)`
+                    ? ` · ${omitted} more (incl. ${omittedNonExcl} with other units)`
                     : ''
                 return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}${omittedNote}${mixedNote}`
               })()}

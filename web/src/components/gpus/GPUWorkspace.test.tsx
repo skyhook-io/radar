@@ -5,7 +5,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { GPUDevicesResponse, GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
+import {
+  normalizeGPUWorkspaceResponse,
+  type GPUDevicesResponse,
+  type GPUWorkspaceResponse,
+  type GPUWorkloadsResponse,
+} from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
 import { GPUOverview } from './GPUOverview'
 import { GPUView } from './GPUView'
@@ -2422,7 +2427,7 @@ describe('GPUView coverage-aware empty states', () => {
           </MemoryRouter>,
         )
       })
-      expect(host.textContent).toContain('incl. 2 MIG/shared/DRA')
+      expect(host.textContent).toContain('incl. 2 with other units')
       const seeBtn = [...host.querySelectorAll('button')].find((b) =>
         b.textContent?.includes('See in Issues'),
       )
@@ -2546,5 +2551,68 @@ describe('GPUView coverage-aware empty states', () => {
       host3.remove()
       wlClient.clear()
     }
+  })
+
+  it('normalizes baseline PR #3133 Hub GPU workspace responses without crashing Overview', () => {
+    // Baseline PR #3133 payload omits class.unallocated, waiting.unscheduledGpuRequests,
+    // workloadsInScope.attentionCount, holders, and prometheus while advertising gpuWorkspace: true.
+    const baselineRaw = {
+      context: 'hub-rolling-cluster',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      discoverySources: ['nodes', 'pods'],
+      capacityAccessible: true,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+      physicalInventory: { total: { value: 8, certainty: 'exact' }, provableNodes: 1, observedGpuNodes: 1 },
+      classes: [
+        {
+          id: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
+          family: 'gpu',
+          vendor: 'nvidia',
+          product: 'NVIDIA H100',
+          sharing: 'exclusive',
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          nodes: { value: 1, certainty: 'exact' },
+          allocatable: { value: 8, certainty: 'exact' },
+          requested: { value: 4, certainty: 'exact' },
+          attentionCount: 0,
+        },
+      ],
+      attention: [],
+      attentionTotal: 0,
+      attentionLowerBound: false,
+      deviceAttentionCount: 0,
+      workloadAttentionCount: 0,
+      waiting: {
+        unscheduledGpuPods: { value: 2, certainty: 'exact' },
+      },
+      telemetry: { state: 'not_queried', detail: 'Prometheus connected' },
+      workloadsInScope: { total: 3, lowerBound: false, selectedNamespaces: [] },
+    } as unknown as GPUWorkspaceResponse
+
+    const normalized = normalizeGPUWorkspaceResponse(baselineRaw)
+    expect(normalized.classes[0].unallocated).toEqual({ value: null, certainty: 'unknown' })
+    expect(normalized.waiting.unscheduledGpuRequests).toEqual({ value: null, certainty: 'unknown' })
+    expect(normalized.workloadsInScope?.attentionCount).toBe(0)
+
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={normalized}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(html).toContain('8 whole GPUs')
+    expect(html).toContain('4 requested')
+    expect(html).toContain('2 GPU pods pending')
+    expect(html).toContain('Bound Pod holder summary unavailable.')
   })
 })

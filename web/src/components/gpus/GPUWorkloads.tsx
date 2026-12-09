@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import {
@@ -68,21 +68,6 @@ export function GPUWorkloads({
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebouncedValue(search, 250, (v) => v === '')
   const [offsetState, setOffset] = useState(0)
-
-  // If the user explicitly changes the global Namespace Picker while viewing a
-  // local drill-down (?ns=... or ?scope=all), drop the local override so the
-  // header picker takes effect immediately.
-  const globalNsKey = [...namespaces].sort().join(',')
-  const prevGlobalNsKeyRef = useRef(globalNsKey)
-  useEffect(() => {
-    if (prevGlobalNsKeyRef.current === globalNsKey) return
-    prevGlobalNsKeyRef.current = globalNsKey
-    if (!params.has('ns') && !params.has('scope')) return
-    const next = new URLSearchParams(params)
-    next.delete('ns')
-    next.delete('scope')
-    setParams(next, { replace: true })
-  }, [globalNsKey, params, setParams])
 
   const effectiveNamespaces = useMemo(
     () => (localNamespace ? [localNamespace] : localScopeAll ? [] : namespaces),

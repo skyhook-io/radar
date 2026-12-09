@@ -353,3 +353,106 @@ it('uses phone-ready responsive container on mobile GPUs without forcing min-w-[
     vi.unstubAllGlobals()
   }
 })
+
+it('preserves bookmarked /gpus/workloads?ns=ml across delayed Namespace Picker hydration', async () => {
+  sessionStorage.clear()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  let resolveScope!: () => void
+  const delayedScope = new Promise<void>((resolve) => {
+    resolveScope = resolve
+  })
+  const workloadsUrls: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/capabilities')) {
+      return Response.json({ exec: false, logs: false, portForward: false, features: { gpuWorkspace: true } })
+    }
+    if (url.includes('/api/health')) {
+      return Response.json({ status: 'ok', connected: true, context: 'hydrate-cluster' })
+    }
+    if (url.includes('/api/connection')) {
+      return Response.json({ state: 'connected', context: 'hydrate-cluster' })
+    }
+    if (url.includes('/api/contexts')) {
+      return Response.json([{ name: 'hydrate-cluster', isCurrent: true }])
+    }
+    if (url.includes('/api/api-resources')) return Response.json([])
+    if (url.includes('/api/namespaces')) return Response.json([{ name: 'default' }, { name: 'ml' }])
+    if (url.includes('/api/cluster/namespace')) {
+      await delayedScope
+      return Response.json({
+        actives: ['default'],
+        accessibleNamespaces: ['default', 'ml'],
+        deniedNamespaces: [],
+        authoritative: true,
+        mode: 'namespace',
+        cacheScoped: false,
+        namespaceRescope: false,
+        canClearNamespace: true,
+        context: 'hydrate-cluster',
+        accessChecked: true,
+        kubeconfigNamespace: '',
+      })
+    }
+    if (url.includes('/api/gpus/workloads')) {
+      workloadsUrls.push(url)
+      return Response.json({
+        context: 'hydrate-cluster',
+        generatedAt: '2026-12-09T00:00:00Z',
+        discovered: true,
+        items: [],
+        total: 0,
+        visibleTotal: 1,
+        limit: 50,
+        offset: 0,
+        hasMore: false,
+        classes: [],
+        selectedNamespaces: ['ml'],
+        coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+      })
+    }
+    return Response.json({})
+  })
+
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('fetch', fetchMock)
+
+  window.history.replaceState({}, '', '/gpus/workloads?ns=ml')
+  try {
+    await act(async () => {
+      root.render(<RadarApp router="browser" queryClient={client} />)
+    })
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+    }
+    expect(workloadsUrls.some((u) => u.includes('namespaces=ml'))).toBe(true)
+
+    // Now the saved ['default'] picker scope resolves late — it must NOT erase ?ns=ml.
+    await act(async () => {
+      resolveScope()
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+    }
+    expect(new URLSearchParams(window.location.search).get('ns')).toBe('ml')
+    expect(workloadsUrls.some((u) => u.includes('namespaces=default'))).toBe(false)
+    expect(host.textContent).toContain('No GPU workloads in namespace ml')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.clear()
+    sessionStorage.clear()
+    vi.unstubAllGlobals()
+  }
+})

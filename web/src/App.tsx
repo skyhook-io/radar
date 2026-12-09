@@ -381,6 +381,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
   const location = useLocation()
+  const clearLocalGPUWorkloadsScope = useCallback((nextNamespaces?: string[]) => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('ns') && !params.has('scope')) return
+    params.delete('ns')
+    params.delete('scope')
+    if (nextNamespaces !== undefined) {
+      if (nextNamespaces.length > 0) params.set('namespaces', nextNamespaces.join(','))
+      else params.delete('namespaces')
+    }
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location.pathname, location.search, location.hash, location.state, navigate])
   const navigationType = useNavigationType()
   const [searchParams, setSearchParams] = useSearchParams()
   const capabilities = useCapabilitiesContext()
@@ -2092,7 +2103,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 variant="segment"
                 disabled={namespaceFilter.disabled}
                 disabledTooltip={namespaceFilter.tooltip}
-                onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
+                onApply={
+                  mainView === 'issues'
+                    ? clearLinkedIssue
+                    : mainView === 'gpus'
+                      ? () => clearLocalGPUWorkloadsScope()
+                      : undefined
+                }
               />
             </ScopePill>
             {/* Connection status: a fixed-size dot (state in the tooltip), an
@@ -2162,6 +2179,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSwitchContext={commandSwitch.requestSwitch}
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
+              if (mainView === 'gpus') clearLocalGPUWorkloadsScope(ns)
               setNamespaces(ns)
               setActiveNamespace.mutate({ namespaces: ns })
             }}

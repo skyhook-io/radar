@@ -299,6 +299,67 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
   })
 }
 
+const UNKNOWN_COUNT: CountFact = { value: null, certainty: 'unknown' }
+
+function normalizeAcceleratorClass(c: AcceleratorClass): AcceleratorClass {
+  return {
+    ...c,
+    nodes: c.nodes ?? UNKNOWN_COUNT,
+    allocatable: c.allocatable ?? UNKNOWN_COUNT,
+    requested: c.requested ?? UNKNOWN_COUNT,
+    unallocated: c.unallocated ?? UNKNOWN_COUNT,
+  }
+}
+
+/**
+ * Normalize `/api/gpus/workspace` payloads from Radar Hub clusters running
+ * the baseline `gpuWorkspace` contract (PR #3133, which advertises
+ * `features.gpuWorkspace: true` without `class.unallocated`,
+ * `waiting.unscheduledGpuRequests`, or `workloadsInScope.attentionCount`).
+ * Missing facts become explicit `unknown` counts so Overview degrades cleanly
+ * during rolling Hub upgrades instead of crashing.
+ */
+export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWorkspaceResponse {
+  return {
+    ...raw,
+    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
+    attention: raw.attention ?? [],
+    waiting: {
+      ...raw.waiting,
+      unscheduledGpuPods: raw.waiting?.unscheduledGpuPods ?? UNKNOWN_COUNT,
+      unscheduledGpuRequests: raw.waiting?.unscheduledGpuRequests ?? UNKNOWN_COUNT,
+    },
+    workloadsInScope: raw.workloadsInScope
+      ? {
+          ...raw.workloadsInScope,
+          attentionCount: raw.workloadsInScope.attentionCount ?? 0,
+        }
+      : undefined,
+  }
+}
+
+export function normalizeGPUDevicesResponse(raw: GPUDevicesResponse): GPUDevicesResponse {
+  return {
+    ...raw,
+    items: raw.items ?? [],
+    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
+  }
+}
+
+export function normalizeGPUWorkloadsResponse(raw: GPUWorkloadsResponse): GPUWorkloadsResponse {
+  return {
+    ...raw,
+    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
+    items: (raw.items ?? []).map((item) => ({
+      ...item,
+      requests: (item.requests ?? []).map((req, idx) => ({
+        ...req,
+        id: req.id || `${req.sharing}:${req.resourceKey}:${req.classId ?? ''}:${idx}`,
+      })),
+    })),
+  }
+}
+
 export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
@@ -311,7 +372,9 @@ export function useGPUWorkspace(
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
-        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
+        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base).then(
+          normalizeGPUWorkspaceResponse,
+        )
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
@@ -341,7 +404,9 @@ export function useGPUDevices(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
+        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base).then(
+          normalizeGPUDevicesResponse,
+        )
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
@@ -379,7 +444,9 @@ export function useGPUWorkloads(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
+        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base).then(
+          normalizeGPUWorkloadsResponse,
+        )
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
