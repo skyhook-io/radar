@@ -115,7 +115,7 @@ func TestMinifyDetail_TemplateKeepsDeclaredEvictionTolerations(t *testing.T) {
 	deploy := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "ml"},
-		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: gpuPod(kubeletDefaultTolerations(), "").Spec}},
+		Spec:       appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: gpuPod(kubeletDefaultTolerations(), "").Spec}},
 	}
 	out, err := Minify(deploy, LevelDetail)
 	if err != nil {
