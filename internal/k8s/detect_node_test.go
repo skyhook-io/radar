@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestDetectNodeProblems(t *testing.T) {
@@ -291,5 +292,30 @@ func TestDetectNodeFaultConditions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A namespace-filtered compose drops Node rows, so it must not pay for the
+// cluster-wide accelerator Pod scan; the cluster-wide compose still links them.
+func TestNodeFaultPodLinksOnlyOnClusterWideCompose(t *testing.T) {
+	defer ResetTestState()
+	if err := InitTestResourceCache(fake.NewClientset(NodeFaultTestObjects()...)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	scope := NewDetectScope()
+	DetectProblemsInScope(GetResourceCache(), "ml", scope)
+	if _, ok := scope.values["acceleratorPodsByNode"]; ok {
+		t.Fatal("a namespace-filtered compose built the accelerator Pod index")
+	}
+	var refs []string
+	for _, d := range DetectProblemsInScope(GetResourceCache(), "", scope) {
+		if d.Kind == "Node" && d.Name == "gpu-1" {
+			for _, r := range d.AffectedRefs {
+				refs = append(refs, r.Namespace+"/"+r.Name)
+			}
+		}
+	}
+	if fmt.Sprint(refs) != "[ml/trainer other/hidden-trainer]" {
+		t.Fatalf("gpu-1 affected Pods = %v", refs)
 	}
 }
