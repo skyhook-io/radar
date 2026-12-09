@@ -255,11 +255,15 @@ function ClassAllocationRow({
         <div className="w-full">
           <div
             className="h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
-            role="meter"
-            aria-label={`${row.product} allocation`}
-            aria-valuemin={0}
-            aria-valuemax={alloc ?? 0}
-            aria-valuenow={clampedOccupied ?? 0}
+            {...(hasBar && alloc !== null && clampedOccupied !== null
+              ? {
+                  role: 'meter',
+                  'aria-label': `${row.product} allocation`,
+                  'aria-valuemin': 0,
+                  'aria-valuemax': alloc,
+                  'aria-valuenow': clampedOccupied,
+                }
+              : {})}
           >
             {hasBar && clampedOccupied !== null && clampedOccupied > 0 && (
               <div

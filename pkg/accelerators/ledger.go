@@ -848,15 +848,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 					prev.WaitingSince = iss.WaitingSince
 				}
-				// Only promote to an owner if the representative hasn't already
-				// been promoted, so a folded Job-series issue keeps its first
-				// representative's message and target aligned.
-				if prev.Group == "" && prev.Kind == "Pod" && inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
-					prev.Kind = inp.OwnerKind
-					prev.Group = inp.OwnerGroup
-					prev.Namespace = inp.OwnerNamespace
-					prev.Name = inp.OwnerName
-				}
 			}
 			// Keep higher-severity or device-categorized representative.
 			if severityRank(iss.Severity) < severityRank(prev.Severity) ||

@@ -720,4 +720,31 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).not.toContain('Node unreadable')
     expect(html).not.toContain('1 node')
   })
+
+  it('omits role="meter" when faulted-node class occupancy is unknown under partial pod coverage', () => {
+    const unknownOcc: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          notAllocatable: 4,
+          unallocated: { value: null, certainty: 'unknown' },
+        },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={unknownOcc}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(html).not.toContain('role="meter"')
+  })
 })

@@ -1084,5 +1084,29 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(mirrorModel.Attention) != 1 || mirrorModel.Attention[0].Kind != "Node" || mirrorModel.Attention[0].Namespace != "" || mirrorModel.Attention[0].Name != "gpu-ok" {
 			t.Errorf("promoting Pod issue to cluster-scoped Node owner must clear Namespace, got %+v", mirrorModel.Attention)
 		}
+
+		// Folded issue whose first representative has no resolved owner keeps that
+		// first Pod target even if a later Pod in the same issue has a resolved owner.
+		foldedKeepFirst := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{healthy},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{pFault, pHealthy},
+			PodsState:  SourceFull,
+			Issues: []AttentionInput{
+				{
+					Item: AttentionItem{ID: "job-series-1", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-fault unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+				},
+				{
+					Item:           AttentionItem{ID: "job-series-1", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-ok unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					OwnerKind:      "Job",
+					OwnerGroup:     "batch",
+					OwnerNamespace: "ml",
+					OwnerName:      "train-job",
+				},
+			},
+		})
+		if len(foldedKeepFirst.Attention) != 1 || foldedKeepFirst.Attention[0].Kind != "Pod" || foldedKeepFirst.Attention[0].Name != "bound-fault" || foldedKeepFirst.Attention[0].AffectedCount != 2 {
+			t.Errorf("expected folded issue to keep first representative target Pod/bound-fault with count=2, got %+v", foldedKeepFirst.Attention)
+		}
 	})
 }
