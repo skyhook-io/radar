@@ -9,7 +9,7 @@ import {
   type RadarUpgradeRequirement,
   type SelectedResource,
   type SveltosClusterRef,
-  type SveltosHostAdapter,
+  type SveltosProfileDetailHost,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
@@ -24,7 +24,7 @@ import {
 } from '../../api/sveltos'
 import { useOptionalTheme } from '../../context/ThemeContext'
 import { withCrossViewParams } from '../../utils/navigation'
-import { SveltosProfilePause } from './SveltosProfilePause'
+import { SveltosProfilePause, sveltosPauseOutcomeMessage } from './SveltosProfilePause'
 import { useGitOpsDetailNav } from './gitops-navigation'
 
 const DEFAULT_LIMIT = 50
@@ -56,7 +56,7 @@ export function SveltosProfileDetail({
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const theme = useOptionalTheme()
-  const { detailLink, openOwner } = useGitOpsDetailNav()
+  const { detailLink, navigateToDetail, openOwner } = useGitOpsDetailNav()
   const selectedTarget = searchParams.get('target') ?? undefined
   const [query, setQuery] = useState('')
   const [stateFilter, setStateFilter] = useState<SveltosTargetState | undefined>()
@@ -96,17 +96,30 @@ export function SveltosProfileDetail({
 
   const backHref = withCrossViewParams('/gitops', searchParams.toString())
 
-  const adapter: SveltosHostAdapter = {
+  const host: SveltosProfileDetailHost = {
     backHref,
     onNavigateBack: () => navigate(backHref),
     codeTheme: theme,
     onOpenResource,
     onOpenOwner: openOwner,
     resolveDetailLink: detailLink,
+    onNavigateDetail: navigateToDetail,
     pauseAction: sveltosSupport === 'supported'
       ? {
           renderControl: profile => (
-            <SveltosProfilePause profile={profile} disabledReason={pauseDisabledReason} onOpenOwner={openOwner} />
+            <SveltosProfilePause
+              profile={profile}
+              disabledReason={pauseDisabledReason}
+              skipProfileRefetch
+              onWritten={result => {
+                void detailQuery.refreshAfterWrite({
+                  uid: result.uid || profile.uid,
+                  resourceVersion: result.resourceVersion,
+                  outcomeMessage: sveltosPauseOutcomeMessage(result.pauseAnnotationPresent, result.outcome),
+                })
+              }}
+              onOpenOwner={openOwner}
+            />
           ),
           disabledReason: pauseDisabledReason,
           deniedPermissions,
@@ -172,59 +185,57 @@ export function SveltosProfileDetail({
         unsupportedNote,
       }
     },
-    targetingAdapter: {
-      useProfileCandidates: (filter, enabled) => {
-        const targetingFeature = useRadarFeature('sveltos')
-        const candidatesQuery = useSveltosProfileExplainCandidates(
-          kind,
-          namespace,
-          name,
-          { q: filter, limit: 50, namespaces },
-          { enabled },
-        )
-        const regCoverage = candidatesQuery.data?.coverage?.sveltosclusters
-        const capiCoverage = candidatesQuery.data?.coverage?.clusters
-        const coverageNotice =
-          resourceCoverageNotice(regCoverage, 'cluster registrations') ??
-          resourceNarrowedNotice(regCoverage) ??
-          resourceCoverageNotice(capiCoverage, 'Cluster API clusters') ??
-          resourceNarrowedNotice(capiCoverage)
-        const candidates = candidatesQuery.data?.explainCandidates ?? []
-        return {
-          candidates,
-          total: candidatesQuery.data?.explainCandidatesTotal ?? candidates.length,
-          truncated: candidatesQuery.data?.explainCandidatesTruncated,
-          coverageNotice,
-          loading: candidatesQuery.isLoading && !candidatesQuery.data,
-          filtering: candidatesQuery.isFetching && candidatesQuery.isPlaceholderData,
-          error: candidatesQuery.isError ? (candidatesQuery.error?.message ?? 'Error') : undefined,
-          support: targetingFeature.support,
-          unsupportedNote: formatUnsupportedNote(
-            targetingFeature.support,
-            candidatesQuery.error,
-            targetingFeature.upgrade,
-            'Targeting explanations need a newer Radar.',
-          ),
-        }
-      },
-      useExplainTarget: (profile, targetApiKey, enabled) => {
-        const targetingFeature = useRadarFeature('sveltos')
-        const explainQuery = useSveltosProfileExplain(profile.kind, profile.namespace, profile.name, targetApiKey ? [targetApiKey] : [], {
-          enabled: enabled && targetingFeature.support === 'supported',
-        })
-        return {
-          explanation: explainQuery.data?.targeting?.[0],
-          loading: explainQuery.isLoading,
-          error: explainQuery.error?.message,
-          support: targetingFeature.support,
-          unsupportedNote: formatUnsupportedNote(
-            targetingFeature.support,
-            explainQuery.error,
-            targetingFeature.upgrade,
-            'Targeting explanations need a newer Radar.',
-          ),
-        }
-      },
+    useProfileCandidates: (filter, enabled) => {
+      const targetingFeature = useRadarFeature('sveltos')
+      const candidatesQuery = useSveltosProfileExplainCandidates(
+        kind,
+        namespace,
+        name,
+        { q: filter, limit: 50, namespaces },
+        { enabled },
+      )
+      const regCoverage = candidatesQuery.data?.coverage?.sveltosclusters
+      const capiCoverage = candidatesQuery.data?.coverage?.clusters
+      const coverageNotice =
+        resourceCoverageNotice(regCoverage, 'cluster registrations') ??
+        resourceNarrowedNotice(regCoverage) ??
+        resourceCoverageNotice(capiCoverage, 'Cluster API clusters') ??
+        resourceNarrowedNotice(capiCoverage)
+      const candidates = candidatesQuery.data?.explainCandidates ?? []
+      return {
+        candidates,
+        total: candidatesQuery.data?.explainCandidatesTotal ?? candidates.length,
+        truncated: candidatesQuery.data?.explainCandidatesTruncated,
+        coverageNotice,
+        loading: candidatesQuery.isLoading && !candidatesQuery.data,
+        filtering: candidatesQuery.isFetching && candidatesQuery.isPlaceholderData,
+        error: candidatesQuery.isError ? (candidatesQuery.error?.message ?? 'Error') : undefined,
+        support: targetingFeature.support,
+        unsupportedNote: formatUnsupportedNote(
+          targetingFeature.support,
+          candidatesQuery.error,
+          targetingFeature.upgrade,
+          'Targeting explanations need a newer Radar.',
+        ),
+      }
+    },
+    useExplainTarget: (profile, targetApiKey, enabled) => {
+      const targetingFeature = useRadarFeature('sveltos')
+      const explainQuery = useSveltosProfileExplain(profile.kind, profile.namespace, profile.name, targetApiKey ? [targetApiKey] : [], {
+        enabled: enabled && targetingFeature.support === 'supported',
+      })
+      return {
+        explanation: explainQuery.data?.targeting?.[0],
+        loading: explainQuery.isLoading,
+        error: explainQuery.error?.message,
+        support: targetingFeature.support,
+        unsupportedNote: formatUnsupportedNote(
+          targetingFeature.support,
+          explainQuery.error,
+          targetingFeature.upgrade,
+          'Targeting explanations need a newer Radar.',
+        ),
+      }
     },
   }
 
@@ -244,22 +255,6 @@ export function SveltosProfileDetail({
       detail={detail}
       targets={detailQuery.targets}
       targetsTotal={detailQuery.targetsTotal}
-      cleanup={detailQuery.cleanupItems}
-      cleanupTotal={detailQuery.cleanupTotal}
-      cleanupTruncated={detailQuery.cleanupTruncated}
-      cleanupHasMore={detailQuery.cleanupHasMore}
-      cleanupPageReset={detailQuery.cleanupPageReset}
-      cleanupPageResetPaused={detailQuery.cleanupPageResetPaused}
-      onLoadMoreCleanup={detailQuery.loadMoreCleanup}
-      loadingMoreCleanup={detailQuery.loadingMoreCleanup}
-      removalPreviews={detailQuery.removalPreviewItems}
-      removalPreviewsTotal={detailQuery.removalPreviewsTotal}
-      removalPreviewsTruncated={detailQuery.removalPreviewsTruncated}
-      removalPreviewsHasMore={detailQuery.removalPreviewsHasMore}
-      removalPreviewsPageReset={detailQuery.removalPreviewsPageReset}
-      removalPreviewsPageResetPaused={detailQuery.removalPreviewsPageResetPaused}
-      onLoadMoreRemovalPreviews={detailQuery.loadMoreRemovalPreviews}
-      loadingMoreRemovalPreviews={detailQuery.loadingMoreRemovalPreviews}
       selectedTarget={selectedTarget}
       selectedTargetEnvelope={detail?.selectedTarget}
       onSelectTarget={(ref: SveltosClusterRef) => {
@@ -275,20 +270,22 @@ export function SveltosProfileDetail({
       tooLargeMessage={detailQuery.error?.message}
       limit={limit}
       onReduceLimit={setLimit}
-      hasMore={Boolean(detailQuery.hasNextPage)}
+      hasMore={detailQuery.hasNextPage}
       onLoadMore={() => {
-        if (detailQuery.isPlaceholderData || detailQuery.isFetchingNextPage || !detailQuery.hasNextPage) return
         void detailQuery.fetchNextPage()
       }}
       loadingMore={detailQuery.isFetchingNextPage}
       pageReset={detailQuery.pageReset}
-      pageResetPaused={detailQuery.pageResetPaused}
-      onReloadPages={detailQuery.reloadPages}
+      loadMoreError={detailQuery.loadMoreError?.message}
+      writeRefreshNotice={detailQuery.writeRefreshFailure ? {
+        ...detailQuery.writeRefreshFailure,
+        onReload: () => { void detailQuery.reloadPages() },
+      } : undefined}
       query={query}
       onQueryChange={setQuery}
       stateFilter={stateFilter}
       onStateFilterChange={setStateFilter}
-      adapter={adapter}
+      host={host}
     />
   )
 }

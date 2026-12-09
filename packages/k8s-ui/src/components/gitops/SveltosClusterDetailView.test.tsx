@@ -8,7 +8,7 @@ import {
   type SveltosClusterDetail,
   type SveltosClusterRef,
 } from './sveltos-display'
-import type { SveltosHostAdapter } from './sveltos-host-adapter'
+import type { SveltosClusterDetailHost } from './sveltos-host-adapter'
 import { SveltosClusterDetailView } from './SveltosClusterDetailView'
 import { getSeverityColorClass } from '../ui/Badge'
 
@@ -68,7 +68,7 @@ function makeClusterDetail(overrides: Partial<SveltosClusterDetail> = {}): Svelt
   }
 }
 
-function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAdapter {
+function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClusterDetailHost {
   return {
     backHref: '/gitops',
     onNavigateBack: vi.fn(),
@@ -90,6 +90,7 @@ function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAd
     loadRawYaml: vi.fn((enabled) => ({
       data: enabled ? { kind: 'SveltosCluster', metadata: { namespace: 'fleet', name: 'prod-eks' } } : undefined,
     })),
+    useTargetEvidence: vi.fn(() => ({})),
     useClusterApplied: vi.fn((enabled) => ({
       support: 'supported' as const,
       data: enabled
@@ -116,43 +117,41 @@ function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAd
           }
         : undefined,
     })),
-    targetingAdapter: {
-      useExplainTarget: vi.fn(() => ({
-        support: 'supported' as const,
+    useExplainTarget: vi.fn(() => ({
+      support: 'supported' as const,
+      explanation: {
+        ref: targetRef,
+        verdict: 'match' as const,
+        recorded: 'match' as const,
+        reason: 'Matched env=prod',
+        checks: [],
+      },
+    })),
+    useClusterNonTargeting: vi.fn(() => ({
+      support: 'supported' as const,
+      loaded: true,
+      total: 1,
+      items: [{
+        kind: 'ClusterProfile' as const,
+        namespace: '',
+        name: 'staging-only',
         explanation: {
           ref: targetRef,
-          verdict: 'match' as const,
-          recorded: 'match' as const,
-          reason: 'Matched env=prod',
+          verdict: 'no-match' as const,
+          recorded: 'no-match' as const,
+          reason: 'Label env=staging did not match',
           checks: [],
         },
-      })),
-      useClusterNonTargeting: vi.fn(() => ({
-        support: 'supported' as const,
-        loaded: true,
-        total: 1,
-        items: [{
-          kind: 'ClusterProfile' as const,
-          namespace: '',
-          name: 'staging-only',
-          explanation: {
-            ref: targetRef,
-            verdict: 'no-match' as const,
-            recorded: 'no-match' as const,
-            reason: 'Label env=staging did not match',
-            checks: [],
-          },
-        }],
-      })),
-    },
+      }],
+    })),
     ...overrides,
   }
 }
 
 describe('SveltosClusterDetailView', () => {
-  it('renders header, breadcrumbs, glance strip, profile links, Applied tab links, Non-targeting panel, and lazy YAML via SveltosHostAdapter', async () => {
+  it('renders header, breadcrumbs, glance strip, profile links, Applied tab links, Non-targeting panel, and lazy YAML', async () => {
     const detail = makeClusterDetail()
-    const adapter = makeAdapter({
+    const detailHost = makeHost({
       contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
     })
 
@@ -167,7 +166,7 @@ describe('SveltosClusterDetailView', () => {
           <SveltosClusterDetailView
             target={targetRef}
             detail={detail}
-            adapter={adapter}
+            host={detailHost}
           />,
         )
       })
@@ -186,7 +185,7 @@ describe('SveltosClusterDetailView', () => {
       expect(host.textContent).toContain('staging-only')
       expect(host.textContent).toContain('Label env=staging did not match')
 
-      // Switch to Applied tab and verify profile links + resource/chart links route through adapter.
+      // Switch to Applied tab and verify profile links + resource/chart links route through host.
       const appliedTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('Applied'))!
       await act(async () => {
         appliedTab.click()
@@ -200,7 +199,7 @@ describe('SveltosClusterDetailView', () => {
       await act(async () => {
         yamlTab.click()
       })
-      expect(adapter.loadRawYaml).toHaveBeenLastCalledWith(true)
+      expect(detailHost.loadRawYaml).toHaveBeenLastCalledWith(true)
       expect(host.querySelector('[data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
     } finally {
       await act(async () => {
@@ -243,10 +242,10 @@ describe('SveltosClusterDetailView', () => {
     const root = createRoot(host)
     try {
       await act(async () => {
-        root.render(<SveltosClusterDetailView target={targetRef} detail={detail} adapter={makeAdapter()} />)
+        root.render(<SveltosClusterDetailView target={targetRef} detail={detail} host={makeHost()} />)
       })
       const headerVerdict = [...host.querySelectorAll('header .badge-sm')].find(el => el.textContent?.includes('Drifted'))!
-      expect(headerVerdict.textContent).toBe('Drifted · 1 delivered')
+      expect(headerVerdict.textContent).toBe('Drifted')
       expect(headerVerdict.className).toContain(getSeverityColorClass('warning'))
       const cardVerdict = [...host.querySelectorAll('.badge-sm')].find(el => el.textContent === 'Drifted')!
       expect(cardVerdict.className).toContain(getSeverityColorClass('warning'))
@@ -289,7 +288,7 @@ describe('SveltosClusterDetailView', () => {
 
     try {
       await act(async () => {
-        root.render(<SveltosClusterDetailView target={targetRef} detail={truncatedDetail} adapter={makeAdapter()} />)
+        root.render(<SveltosClusterDetailView target={targetRef} detail={truncatedDetail} host={makeHost()} />)
       })
 
       expect(host.textContent).toContain('Shown rows:')
@@ -310,7 +309,7 @@ describe('SveltosClusterDetailView', () => {
         profilesTruncated: false,
       })
       await act(async () => {
-        root.render(<SveltosClusterDetailView target={targetRef} detail={partialUntruncated} adapter={makeAdapter()} />)
+        root.render(<SveltosClusterDetailView target={targetRef} detail={partialUntruncated} host={makeHost()} />)
       })
       expect(host.textContent).not.toContain('Shown rows:')
       const fullGroup = host.querySelector('[role="group"][aria-label="Filter targeting profiles by delivery state"]')

@@ -108,11 +108,6 @@ export interface SveltosProfileContext {
   partial?: boolean
 }
 
-export interface SveltosSourceSummary {
-  kinds?: string[]
-  count: number
-}
-
 export interface SveltosModeNote {
   code: string
   text: string
@@ -755,7 +750,7 @@ export interface SveltosProfileDrawerFacts {
   pauseState: SveltosPauseState
   reconciliationLabel?: string
   sourceSummary?: SveltosSourceSummary
-  specSummary: SveltosSpecSummary
+  specSummary?: SveltosSpecSummary
   maxUpdate?: string
   tier?: number
   dependsOn?: string[]
@@ -938,12 +933,8 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): Git
     badgeSeverity: rollup.badgeSeverity,
     breakdown: rollup.breakdown,
     reason: rollup.reason,
-    certainty: rollup.certainty,
-    coverageStatus: rollup.coverageStatus,
-    totalTargets: targetTotal,
     driftTargets: rollup.driftTargets,
     rolloutHalted: rollup.rolloutHalted,
-    rolloutHaltedBy: rollup.rolloutHaltedBy,
     lastApplied: rollup.lastApplied,
   }
   return {
@@ -1128,73 +1119,6 @@ export function formatSveltosChartLabel(chart: SveltosHelmChartSummary): string 
   return [repoPrefix, version].filter(Boolean).join(' ')
 }
 
-export function formatSveltosDeploysSummary(
-  specSummary: SveltosSpecSummary | undefined,
-  source?: SveltosProfileSource,
-): string | undefined {
-  const charts = specSummary?.helmCharts ?? []
-  const chartsTotal = specSummary?.helmChartsTotal ?? charts.length
-  const policyRefs = specSummary?.policyRefs ?? []
-  const policyTotal = specSummary?.policyRefsTotal ?? policyRefs.length
-  const kustomizeRefs = specSummary?.kustomizationRefs ?? []
-  const kustomizeTotal = specSummary?.kustomizationRefsTotal ?? kustomizeRefs.length
-
-  const totalItems = chartsTotal + policyTotal + kustomizeTotal
-  if (totalItems === 0) {
-    return source?.label || undefined
-  }
-
-  if (chartsTotal > 0) {
-    const first = charts[0] ? formatSveltosChartLabel(charts[0]) : ''
-    const head = first ? `chart ${first}` : `${chartsTotal} Helm ${chartsTotal === 1 ? 'chart' : 'charts'}`
-    const rest = totalItems - (first ? 1 : chartsTotal)
-    return rest > 0 ? `${head} +${rest}` : head
-  }
-  if (policyTotal > 0) {
-    const head = `${policyTotal} ConfigMap/Secret ${policyTotal === 1 ? 'ref' : 'refs'}`
-    const rest = kustomizeTotal
-    return rest > 0 ? `${head} +${rest}` : head
-  }
-  return `${kustomizeTotal} Kustomize ${kustomizeTotal === 1 ? 'source' : 'sources'}`
-}
-
-export function formatSveltosCompactTargets(specSummary: SveltosSpecSummary | undefined): string | undefined {
-  if (!specSummary) return undefined
-  const parts: string[] = []
-  const selector = specSummary.clusterSelector
-  if (selector) {
-    const entries: string[] = []
-    for (const [k, v] of Object.entries(selector.matchLabels ?? {})) {
-      entries.push(`${k}=${v}`)
-    }
-    for (const expr of selector.matchExpressions ?? []) {
-      const vals = expr.values?.length ? ` [${expr.values.join(', ')}]` : ''
-      entries.push(`${expr.key} ${expr.operator}${vals}`)
-    }
-    const total = (selector.matchLabelsTotal ?? Object.keys(selector.matchLabels ?? {}).length) +
-      (selector.matchExpressionsTotal ?? (selector.matchExpressions ?? []).length)
-    if (entries.length > 0) {
-      const shown = entries.slice(0, 2)
-      const extra = Math.max(0, total - shown.length)
-      parts.push(extra > 0 ? `${shown.join(', ')} +${extra}` : shown.join(', '))
-    } else if (total > 0) {
-      parts.push(`${total} selector ${total === 1 ? 'rule' : 'rules'}`)
-    }
-  }
-  const refsTotal = specSummary.clusterRefsTotal ?? specSummary.clusterRefs?.length ?? 0
-  if (refsTotal > 0) {
-    parts.push(`${refsTotal} cluster ${refsTotal === 1 ? 'ref' : 'refs'}`)
-  }
-  const sets = specSummary.setRefs ?? []
-  const setsTotal = specSummary.setRefsTotal ?? sets.length
-  if (setsTotal > 0) {
-    const head = sets[0] ? `Set: ${sets[0]}` : `${setsTotal} ${setsTotal === 1 ? 'set' : 'sets'}`
-    const extra = sets[0] ? Math.max(0, setsTotal - 1) : 0
-    parts.push(extra > 0 ? `${head} +${extra}` : head)
-  }
-  return parts.length > 0 ? parts.join(' · ') : undefined
-}
-
 export function sveltosSyncModeLabel(syncMode: string | undefined): string | undefined {
   switch (syncMode) {
     case 'Continuous':
@@ -1286,72 +1210,6 @@ export function sveltosClusterGitOpsPath(
   const params = new URLSearchParams({ apiGroup: group })
   return `/gitops/detail/${plural}/${encodeURIComponent(ref.namespace || '_')}/${encodeURIComponent(ref.name)}?${params}`
 }
-
-export interface SveltosDeliverySegment {
-  state: SveltosRowTargetState
-  count: number
-  text: string
-  severity: BadgeSeverity
-}
-
-export function sveltosClusterDeliverySegments(
-  row: Pick<SveltosRegistrationOverview, 'delivery' | 'partial' | 'profilesPartial'>,
-): SveltosDeliverySegment[] {
-  const delivery = row.delivery
-  const counts = delivery?.counts
-  if (!delivery || !counts) return []
-  const incomplete = Boolean(
-    delivery.certainty === 'lowerBound' ||
-    delivery.coverageStatus === 'partial' ||
-    row.partial ||
-    row.profilesPartial,
-  )
-  const segments: SveltosDeliverySegment[] = []
-  const push = (state: SveltosRowTargetState, count: number | undefined, label: string, severity: BadgeSeverity, allowPrefix = true) => {
-    if (!count || count <= 0) return
-    const prefix = incomplete && allowPrefix ? '≥' : ''
-    segments.push({
-      state,
-      count,
-      text: `${prefix}${count} ${label}`,
-      severity,
-    })
-  }
-  push('failed', counts.failed, 'failed', 'error')
-  push('wouldConflict', counts.wouldConflict, 'would conflict', 'warning')
-  push('waiting', counts.waiting, 'waiting for rollout', 'info')
-  push('provisioning', counts.progressing, 'in progress', 'info')
-  push('not-started', counts.awaitingStatus, 'not started', 'neutral')
-  push('unknown', counts.unread, 'unknown', 'neutral', false)
-  push('paused', counts.paused, 'paused', 'info')
-  push('dry-run', counts.dryRun, 'dry run', 'neutral')
-  push('delivered', counts.delivered, 'delivered', 'success')
-  push('cleanup', counts.cleanup, 'cleaning up', 'warning')
-  return segments
-}
-
-export function sveltosClusterProfilesTooltip(
-  row: Pick<SveltosRegistrationOverview, 'profileCount' | 'profilesPartial' | 'unevaluatedProfiles'>,
-): string | undefined {
-  const parts: string[] = []
-  const unevaluated = row.unevaluatedProfiles ?? 0
-  if (unevaluated > 0) {
-    parts.push(
-      unevaluated === 1
-        ? "1 paused profile's targets were not evaluated"
-        : `${unevaluated} paused profiles' targets were not evaluated`,
-    )
-  }
-  if (row.profilesPartial) {
-    parts.push("Radar couldn't read all ClusterProfiles or Profiles")
-  }
-  if (parts.length === 0) return undefined
-  const suffix = (row.profileCount ?? 0) > 0
-    ? ' — actual count may be higher.'
-    : ' — targeting could not be fully determined.'
-  return `${parts.join('; ')}${suffix}`
-}
-
 
 export function resolveSveltosDetailPath(detailTarget: SveltosDrawerDetailTarget): string {
   if (detailTarget.kind === 'ClusterProfile' || detailTarget.kind === 'Profile') {

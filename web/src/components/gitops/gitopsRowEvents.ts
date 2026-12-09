@@ -1,3 +1,4 @@
+import type { InfiniteData } from '@tanstack/react-query'
 import { isGitOpsCountGroup, SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
@@ -138,9 +139,24 @@ export const SVELTOS_CANDIDATES_INVALIDATION_KEYS: readonly (readonly string[])[
   ['sveltos', 'profile-explain-candidates'],
 ]
 
-type QueryInvalidator = { invalidateQueries: (opts: { queryKey: readonly unknown[] }) => unknown }
+type QueryInvalidator = {
+  invalidateQueries: (opts: { queryKey: readonly unknown[] }) => unknown
+  setQueriesData?: <T>(
+    filters: { queryKey: readonly unknown[] },
+    updater: (old: T | undefined) => T | undefined,
+  ) => unknown
+}
+
+function trimFirstPageIfSupported(invalidator: QueryInvalidator, queryKey: readonly unknown[]) {
+  invalidator.setQueriesData?.<InfiniteData<unknown>>({ queryKey }, data =>
+    data && data.pages.length > 1
+      ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
+      : data,
+  )
+}
 
 export function invalidateSveltosProfileQueries(invalidator: QueryInvalidator) {
+  trimFirstPageIfSupported(invalidator, ['sveltos', 'profile'])
   for (const queryKey of SVELTOS_PROFILE_INVALIDATION_KEYS) {
     invalidator.invalidateQueries({ queryKey })
   }
@@ -163,6 +179,7 @@ export function invalidateSveltosQueries(
     }
   }
   if (flags.profile) {
+    trimFirstPageIfSupported(invalidator, ['sveltos', 'profile'])
     add([
       ['sveltos', 'profile'],
       ['sveltos', 'profile-evidence'],

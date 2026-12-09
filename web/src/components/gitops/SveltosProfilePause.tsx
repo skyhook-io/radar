@@ -84,6 +84,13 @@ export function sveltosOverviewToPauseData(profile: SveltosProfileOverview): Sve
   }
 }
 
+export function sveltosPauseOutcomeMessage(pause: boolean, outcome: SveltosProfilePauseResult['outcome']): string {
+  if (outcome === 'already_in_desired_state') {
+    return pause ? 'Profile was already paused.' : 'Profile was already resumed.'
+  }
+  return pause ? 'Profile pause request accepted.' : 'Profile resume request accepted.'
+}
+
 export interface SveltosProfilePauseProps {
   profile: SveltosProfilePauseData
   /** Reason the Pause/Resume action is disabled (e.g. RBAC preflight denial). */
@@ -97,6 +104,8 @@ export interface SveltosProfilePauseProps {
   apiBase?: string
   /** Called after a pause/resume write succeeds so a host can invalidate its own queries. */
   onWritten?: (result: SveltosProfilePauseResult) => void
+  /** Skip automatic active profile-detail refetch when the caller issues its own scoped fresh read. */
+  skipProfileRefetch?: boolean
   /**
    * Opens a GitOps owner or manager named in the confirmation's revert warning.
    * Hosts whose routes differ from Radar's (Radar Hub's fleet pages carry the
@@ -107,7 +116,7 @@ export interface SveltosProfilePauseProps {
 
 type SveltosPauseOwnerRef = Parameters<typeof gitOpsRouteForOwner>[0]
 
-export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritten, onOpenOwner }: SveltosProfilePauseProps) {
+export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritten, skipProfileRefetch, onOpenOwner }: SveltosProfilePauseProps) {
   const [reviewed, setReviewed] = useState<ReviewedSveltosProfile | null>(null)
   const reasonId = useId()
   const globalApiBase = useSyncExternalStore(subscribeApiBase, getApiBase, getApiBase)
@@ -163,6 +172,7 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
           reviewed={reviewed}
           changed={resourceVersion !== reviewed.resourceVersion}
           onWritten={onWritten}
+          skipProfileRefetch={skipProfileRefetch}
           onOpenOwner={onOpenOwner}
           onClose={() => setReviewed(null)}
         />
@@ -175,6 +185,7 @@ export interface SveltosProfilePauseDialogProps {
   reviewed: ReviewedSveltosProfile
   changed: boolean
   onWritten?: (result: SveltosProfilePauseResult) => void
+  skipProfileRefetch?: boolean
   onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
   onClose: () => void
 }
@@ -210,6 +221,7 @@ function SveltosProfilePauseDialogInner({
   reviewed,
   changed,
   onWritten,
+  skipProfileRefetch,
   onOpenOwner,
   onClose,
   permissionDeniedReason,
@@ -223,7 +235,7 @@ function SveltosProfilePauseDialogInner({
   const targetCount = delivery.counts.total
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
-  const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten })
+  const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten, skipProfileRefetch })
   const navigate = useWorkspaceNavigate()
   const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const openDefaultOwner = (owner: SveltosPauseOwnerRef) => {

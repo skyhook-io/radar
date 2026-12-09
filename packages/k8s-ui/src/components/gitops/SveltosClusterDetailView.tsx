@@ -29,7 +29,6 @@ import {
   firstSveltosReasonLine,
   sveltosActiveCleanupBehaviorLabel,
   sveltosClusterConnectionStatus,
-  sveltosClusterDeliverySegments,
   sveltosTargetApiKey,
   sveltosTargetParam,
   type SveltosClusterDetail,
@@ -40,14 +39,9 @@ import {
 } from './sveltos-display'
 import {
   SveltosHostLinkElement,
-  activateHostLink,
   createHostAppliedChartRenderer,
   createHostAppliedResourceRenderer,
-  useNoopClusterApplied,
-  useNoopClusterNonTargeting,
-  useNoopExplainTarget,
-  useNoopTargetEvidence,
-  type SveltosHostAdapter,
+  type SveltosClusterDetailHost,
 } from './sveltos-host-adapter'
 
 export type SveltosClusterDetailTab = 'Profiles' | 'Applied' | 'YAML'
@@ -62,7 +56,7 @@ export interface SveltosClusterDetailViewProps {
   unsupportedNote?: string
   tooLarge?: boolean
   tooLargeMessage?: string
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }
 
 function formatUnevaluatedProfiles(count: number): string {
@@ -215,7 +209,7 @@ export function SveltosClusterDetailView({
   unsupportedNote,
   tooLarge = false,
   tooLargeMessage,
-  adapter,
+  host,
 }: SveltosClusterDetailViewProps) {
   const { namespace, name } = target
   const capi = target.kind === 'Cluster'
@@ -229,9 +223,8 @@ export function SveltosClusterDetailView({
   const [expandedProfiles, setExpandedProfiles] = useState<ReadonlySet<string>>(new Set())
   const targetPanelBase = useId()
 
-  const useClusterApplied = adapter.useClusterApplied ?? useNoopClusterApplied
-  const appliedState = useClusterApplied(tab === 'Applied' && Boolean(detail))
-  const rawYaml = adapter.loadRawYaml(tab === 'YAML' && Boolean(detail))
+  const appliedState = host.useClusterApplied(tab === 'Applied' && Boolean(detail))
+  const rawYaml = host.loadRawYaml(tab === 'YAML' && Boolean(detail))
 
   const unread = useMemo(() => {
     if (!detail) return []
@@ -261,18 +254,13 @@ export function SveltosClusterDetailView({
 
   const labelEntries = Object.entries(reg?.labels ?? {})
   const deliveryIncomplete = Boolean(reg?.partial || reg?.profilesPartial || unread.length > 0)
-  const worstDelivery = reg ? sveltosClusterDeliverySegments({
-    delivery: reg.delivery,
-    partial: reg.partial || unread.length > 0,
-    profilesPartial: reg.profilesPartial,
-  })[0] : undefined
 
   const headerBadges = reg ? (
     <>
       <SveltosClusterConnectionBadges registration={reg} />
       {reg.delivery?.badgeLabel && (
         <Badge severity={reg.delivery.badgeSeverity} size="sm">
-          {worstDelivery ? `${reg.delivery.badgeLabel} · ${worstDelivery.text}` : reg.delivery.badgeLabel}
+          {reg.delivery.badgeLabel}
         </Badge>
       )}
     </>
@@ -305,10 +293,10 @@ export function SveltosClusterDetailView({
     </div>
   ) : undefined
 
-  const headerActions = adapter.onOpenResource ? (
+  const headerActions = host.onOpenResource ? (
     <button
       type="button"
-      onClick={() => adapter.onOpenResource!({
+      onClick={() => host.onOpenResource!({
         kind: capi ? 'clusters' : 'sveltosclusters',
         group: target.group,
         namespace,
@@ -378,16 +366,16 @@ export function SveltosClusterDetailView({
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       <GitOpsDetailHeader
         onNavigateRoot={() => {
-          if (adapter.onNavigateBack) adapter.onNavigateBack()
-          else window.location.assign(adapter.backHref)
+          if (host.onNavigateBack) host.onNavigateBack()
+          else window.location.assign(host.backHref)
         }}
         breadcrumbs={[{
           label: 'Clusters',
           onClick: () => {
-            if (adapter.onNavigateClustersBack) adapter.onNavigateClustersBack()
-            else if (adapter.clustersBackHref) window.location.assign(adapter.clustersBackHref)
-            else if (adapter.onNavigateBack) adapter.onNavigateBack()
-            else window.location.assign(adapter.backHref)
+            if (host.onNavigateClustersBack) host.onNavigateClustersBack()
+            else if (host.clustersBackHref) window.location.assign(host.clustersBackHref)
+            else if (host.onNavigateBack) host.onNavigateBack()
+            else window.location.assign(host.backHref)
           },
           title: 'Back to managed clusters',
         }]}
@@ -395,7 +383,7 @@ export function SveltosClusterDetailView({
         badges={headerBadges}
         toolLabel="Sveltos"
         kindLabel={capi ? 'Cluster API' : 'SveltosCluster'}
-        afterChip={adapter.contextChip}
+        afterChip={host.contextChip}
         freshness={reg?.pullMode && reg.agentLastReportTime ? (
           <>Agent reported <TimeValue timestamp={reg.agentLastReportTime} /></>
         ) : undefined}
@@ -567,7 +555,7 @@ export function SveltosClusterDetailView({
                   <NonTargetingProfilesPanel
                     open={nonTargetingOpen}
                     onClose={() => setNonTargetingOpen(false)}
-                    adapter={adapter}
+                    host={host}
                   />
 
                   {detail.profilesTruncated && (
@@ -613,7 +601,7 @@ export function SveltosClusterDetailView({
                               open={open}
                               panelId={panelId}
                               onToggle={() => toggleProfile(key)}
-                              adapter={adapter}
+                              host={host}
                             />
                           )
                         })}
@@ -628,7 +616,7 @@ export function SveltosClusterDetailView({
                   appliedState={appliedState}
                   namespace={namespace}
                   target={target}
-                  adapter={adapter}
+                  host={host}
                 />
               )}
 
@@ -636,11 +624,11 @@ export function SveltosClusterDetailView({
                 rawYaml.loading ? (
                   <PaneLoader label="Loading cluster YAML…" />
                 ) : rawYaml.data ? (
-                  <div className={adapter.sensitiveClassName}>
+                  <div className={host.sensitiveClassName}>
                     <CodeViewer
                       code={yaml.stringify(rawYaml.data, { lineWidth: 0 })}
                       language="yaml"
-                      theme={adapter.codeTheme}
+                      theme={host.codeTheme}
                       showLineNumbers
                     />
                   </div>
@@ -663,7 +651,7 @@ function ClusterProfileRow({
   open,
   panelId,
   onToggle,
-  adapter,
+  host,
 }: {
   profile: SveltosClusterProfileTargeting
   target: SveltosClusterRef
@@ -671,9 +659,9 @@ function ClusterProfileRow({
   open: boolean
   panelId: string
   onToggle: () => void
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }) {
-  const profileLink = adapter.resolveDetailLink?.(profileRouteTarget(profile.kind, profile.namespace, profile.name, target))
+  const profileLink = host.resolveDetailLink?.(profileRouteTarget(profile.kind, profile.namespace, profile.name, target))
   const [whyOpen, setWhyOpen] = useState(false)
   const whyDisclosure = useDisclosure(whyOpen)
 
@@ -731,7 +719,7 @@ function ClusterProfileRow({
               profile={profile}
               target={target}
               isOpen={open}
-              adapter={adapter}
+              host={host}
             />
             <div className="border-t border-theme-border-subtle pt-2">
               <button
@@ -745,7 +733,7 @@ function ClusterProfileRow({
               </button>
               <Collapse open={whyOpen} id={whyDisclosure.panelId} unmountOnExit>
                 <div className="mt-2">
-                  <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} adapter={adapter} />
+                  <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} host={host} />
                 </div>
               </Collapse>
             </div>
@@ -760,17 +748,16 @@ function ClusterProfileDeliveryDiagnostics({
   profile,
   target,
   isOpen,
-  adapter,
+  host,
 }: {
   profile: SveltosClusterProfileTargeting
   target: SveltosClusterRef
   isOpen: boolean
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }) {
   const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const dryRun = profile.syncMode === 'DryRun'
-  const useTargetEvidence = adapter.useTargetEvidence ?? useNoopTargetEvidence
-  const evidence = useTargetEvidence(
+  const evidence = host.useTargetEvidence(
     { kind: kindPlural, namespace: profile.namespace, name: profile.name },
     target,
     { enabled: isOpen, isOpen, dryRun },
@@ -779,10 +766,10 @@ function ClusterProfileDeliveryDiagnostics({
   const unsupportedNote = evidence.unsupportedNote
   const evidenceError = unsupportedNote ? undefined : evidence.error
 
-  const summaryAction = profile.summaryRef && adapter.onOpenResource ? (
+  const summaryAction = profile.summaryRef && host.onOpenResource ? (
     <button
       type="button"
-      onClick={() => adapter.onOpenResource!({
+      onClick={() => host.onOpenResource!({
         kind: 'clustersummaries',
         group: SVELTOS_CONFIG_GROUP,
         namespace: profile.summaryRef!.namespace ?? '',
@@ -795,14 +782,12 @@ function ClusterProfileDeliveryDiagnostics({
     </button>
   ) : undefined
 
-  const renderAppliedResource = createHostAppliedResourceRenderer(adapter, target, linkClass)
-  const renderAppliedChart = createHostAppliedChartRenderer(adapter, target, linkClass)
+  const renderAppliedResource = createHostAppliedResourceRenderer(host, target, linkClass)
+  const renderAppliedChart = createHostAppliedChartRenderer(host, target, linkClass)
 
   if (resolved) {
-    const targetMeta = adapter.resolveTargetMeta?.(target, resolved)
     return (
       <div className="space-y-2.5">
-        {targetMeta?.renderWorkloadHealth?.(resolved)}
         {resolved.summaryRef ? (
           <SveltosTargetDiagnostics
             facts={{
@@ -821,9 +806,15 @@ function ClusterProfileDeliveryDiagnostics({
               truncated: resolved.truncated,
             }}
             paused={profile.paused}
-            onOpenDependency={dep =>
-              activateHostLink(adapter.resolveDetailLink?.(profileRouteTarget(profile.kind, profile.namespace, dep, target)))
-            }
+            onOpenDependency={dep => {
+              const route = profileRouteTarget(profile.kind, profile.namespace, dep, target)
+              if (host.onNavigateDetail) {
+                host.onNavigateDetail(route)
+                return
+              }
+              const href = host.resolveDetailLink?.(route)?.href
+              if (href) window.location.assign(href)
+            }}
             summaryAction={summaryAction}
           />
         ) : (
@@ -836,7 +827,7 @@ function ClusterProfileDeliveryDiagnostics({
             )}
           </div>
         )}
-        <div className={dryRun ? adapter.sensitiveClassName : undefined}>
+        <div className={dryRun ? host.sensitiveClassName : undefined}>
           <SveltosTargetEvidence
             target={target}
             dryRun={dryRun}
@@ -916,12 +907,12 @@ function ClusterAppliedTab({
   appliedState,
   namespace,
   target,
-  adapter,
+  host,
 }: {
-  appliedState: ReturnType<NonNullable<SveltosHostAdapter['useClusterApplied']>>
+  appliedState: ReturnType<SveltosClusterDetailHost['useClusterApplied']>
   namespace: string
   target: SveltosClusterRef
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }) {
   if (appliedState.unsupportedNote) {
     return (
@@ -952,8 +943,8 @@ function ClusterAppliedTab({
   const configCoverage = appliedData?.coverage?.clusterconfigurations
   const configGap = hasCoverageGap(configCoverage)
   const groups = appliedData?.applied ?? []
-  const renderAppliedResource = createHostAppliedResourceRenderer(adapter, target, linkClass)
-  const renderAppliedChart = createHostAppliedChartRenderer(adapter, target, linkClass)
+  const renderAppliedResource = createHostAppliedResourceRenderer(host, target, linkClass)
+  const renderAppliedChart = createHostAppliedChartRenderer(host, target, linkClass)
 
   const populatedGroups: typeof groups = []
   const specialGroups: typeof groups = []
@@ -1014,7 +1005,7 @@ function ClusterAppliedTab({
           {cardGroups.length > 0 && (
             <ul className="space-y-3">
               {cardGroups.map(group => {
-                const profileLink = adapter.resolveDetailLink?.(
+                const profileLink = host.resolveDetailLink?.(
                   profileRouteTarget(group.kind, group.namespace ?? '', group.name, target),
                 )
                 const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
@@ -1095,7 +1086,7 @@ function ClusterAppliedTab({
               profiles={emptyGroups}
               label="Nothing recorded for:"
               renderProfile={group => {
-                const profileLink = adapter.resolveDetailLink?.(
+                const profileLink = host.resolveDetailLink?.(
                   profileRouteTarget(group.kind, group.namespace ?? '', group.name, target),
                 )
                 const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
@@ -1116,15 +1107,14 @@ function ClusterAppliedTab({
 function RecordedProfileTargeting({
   profile,
   targetApiKey,
-  adapter,
+  host,
 }: {
   profile: SveltosClusterProfileTargeting
   targetApiKey: string
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }) {
   const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
-  const useExplainTarget = adapter.targetingAdapter.useExplainTarget ?? useNoopExplainTarget
-  const explain = useExplainTarget(
+  const explain = host.useExplainTarget(
     { kind: kindPlural, namespace: profile.namespace, name: profile.name },
     targetApiKey,
     true,
@@ -1153,16 +1143,15 @@ function RecordedProfileTargeting({
 function NonTargetingProfilesPanel({
   open,
   onClose,
-  adapter,
+  host,
 }: {
   open: boolean
   onClose: () => void
-  adapter: SveltosHostAdapter
+  host: SveltosClusterDetailHost
 }) {
   const { panelId } = useDisclosure(open)
   const [query, setQuery] = useState('')
-  const useClusterNonTargeting = adapter.targetingAdapter.useClusterNonTargeting ?? useNoopClusterNonTargeting
-  const state = useClusterNonTargeting(query, open)
+  const state = host.useClusterNonTargeting(query, open)
   const items = state.items
   const total = state.total ?? items.length
   const pageLimit = state.limit ?? 50

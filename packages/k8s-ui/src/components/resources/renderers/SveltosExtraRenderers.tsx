@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Boxes, Code2, ExternalLink, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
+import { Boxes, Code2, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import { SEVERITY_BADGE } from '../../../utils/badge-colors'
 import { apiVersionToGroup } from '../../../utils/navigation'
@@ -8,11 +8,9 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
-  resolveSveltosDetailPath,
   sveltosClusterKey,
   type SveltosClusterRef,
   type SveltosConfigurationDrawerFacts,
-  type SveltosDrawerDetailTarget,
   type SveltosReportDrawerFacts,
 } from '../../gitops/sveltos-display'
 import {
@@ -25,7 +23,7 @@ import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
 import { SveltosTargetLink } from './SveltosRenderers'
-import { SveltosActionButton, SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
+import { SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -121,9 +119,6 @@ export function SveltosClusterConfigurationRenderer({
   sidebar,
   extraFooter,
   onNavigate,
-  onNavigateGitOpsPath,
-  onOpenSveltosDetail,
-  headerHasGitOpsLink,
 }: {
   data?: any
   facts?: SveltosConfigurationDrawerFacts
@@ -131,9 +126,6 @@ export function SveltosClusterConfigurationRenderer({
   sidebar?: ReactNode
   extraFooter?: ReactNode
   onNavigate?: Navigate
-  onNavigateGitOpsPath?: (path: string) => void
-  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
-  headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
     return (
@@ -160,23 +152,6 @@ export function SveltosClusterConfigurationRenderer({
     namespace: data?.metadata?.namespace ?? '',
     name: data?.metadata?.name ?? '',
   }
-
-  const openDetail = facts.detailTarget && !headerHasGitOpsLink
-    ? onOpenSveltosDetail
-      ? () => onOpenSveltosDetail(facts.detailTarget!)
-      : onNavigateGitOpsPath
-        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
-        : undefined
-    : undefined
-
-  const actions = openDetail ? (
-    <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={openDetail}>
-        <ExternalLink className="h-3.5 w-3.5" />
-        {facts.detailLabel || 'Open in GitOps'}
-      </SveltosActionButton>
-    </div>
-  ) : undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
@@ -215,7 +190,6 @@ export function SveltosClusterConfigurationRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
-      actions={actions}
       glance={glance}
     >
       <SveltosCard
@@ -301,9 +275,6 @@ export function SveltosClusterReportRenderer({
   sidebar,
   extraFooter,
   onNavigate,
-  onNavigateGitOpsPath,
-  onOpenSveltosDetail,
-  headerHasGitOpsLink,
 }: {
   data?: any
   facts?: SveltosReportDrawerFacts
@@ -311,9 +282,6 @@ export function SveltosClusterReportRenderer({
   sidebar?: ReactNode
   extraFooter?: ReactNode
   onNavigate?: Navigate
-  onNavigateGitOpsPath?: (path: string) => void
-  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
-  headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
     return (
@@ -332,23 +300,6 @@ export function SveltosClusterReportRenderer({
   const excludedNoAction = plan?.entriesExcludedNoAction ?? 0
   const structureOnly = plan?.detail === 'structure'
   const actionSummary = plan?.summary || (entries.length === 0 ? 'Not reported yet' : undefined)
-
-  const openDetail = facts.detailTarget && !headerHasGitOpsLink
-    ? onOpenSveltosDetail
-      ? () => onOpenSveltosDetail(facts.detailTarget!)
-      : onNavigateGitOpsPath
-        ? () => onNavigateGitOpsPath(resolveSveltosDetailPath(facts.detailTarget!))
-        : undefined
-    : undefined
-
-  const actions = openDetail ? (
-    <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={openDetail}>
-        <FileDiff className="h-3.5 w-3.5" />
-        {facts.detailLabel || 'Open in GitOps'}
-      </SveltosActionButton>
-    </div>
-  ) : undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
@@ -400,7 +351,6 @@ export function SveltosClusterReportRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
-      actions={actions}
       glance={glance}
     >
       <SveltosCard

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
 import { CONNECTION_HEADER, observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
+import { trimInfinitePages } from '../../api/sveltos'
 import { GitOpsView } from './GitOpsView'
 import { SveltosProfilePause } from './SveltosProfilePause'
 
@@ -30,6 +31,17 @@ function createTestClient(sveltos = true) {
   client.setQueryData(['capabilities'], { features: sveltos ? { sveltos: true } : {} })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   return client
+}
+
+function seedProfileDetail(client: QueryClient, key: readonly unknown[], detail: SveltosProfileDetail) {
+  client.setQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(key, {
+    pages: [detail],
+    pageParams: [undefined],
+  })
+}
+
+function readProfileDetail(client: QueryClient, key: readonly unknown[]): SveltosProfileDetail | undefined {
+  return client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(key)?.pages[0]
 }
 
 function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfileDetail {
@@ -220,7 +232,8 @@ it.each([
 ])('shows the controller suspension reason $reason and $reconciliationLabel label when targets were not evaluated', ({ reason, pauseState, reconciliationLabel, pauseAnnotationPresent }) => {
   const name = 'experimental-flags'
   const client = createTestClient(true)
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', name, '', '', 50, '', ''],
     makeDetail({
       name,
@@ -343,7 +356,6 @@ it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTar
     })
     // Converted browser URL param fleet/spoke-b -> server API param target=sveltos/fleet/spoke-b.
     expect(requestedUrls[0]).toBe('/api/sveltos/profiles/clusterprofiles/_/canary-config?target=sveltos%2Ffleet%2Fspoke-b')
-    expect(host.textContent).toContain('List shortened')
     expect(host.textContent).not.toContain('No label selector specified')
     expect(host.textContent).toContain('Some profile metadata lists were shortened to fit the response size limit.')
     // Selected out-of-page target (spoke-b) appears before regular page target (spoke-a).
@@ -443,7 +455,8 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
     },
   ]) {
     const client = createTestClient(true)
-    client.setQueryData(
+    seedProfileDetail(
+      client,
       ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'cov-test', '', '', 50, '', ''],
       makeDetail({ name: 'cov-test', ...tc.overrides }),
     )
@@ -537,9 +550,10 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
     })
 
     // Simulate SSE invalidation after targets crossed page boundaries:
-    // the changed page-zero revision drops the old tail so stale gen1 rows never linger.
+    // trimming accumulated pages before invalidation drops the old tail so stale gen1 rows never linger.
     generation = 2
     await act(async () => {
+      trimInfinitePages(client, ['sveltos', 'profile'])
       await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
     })
     await vi.waitFor(async () => {
@@ -698,11 +712,12 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('1 update reported on 2 clusters')
-      expect(host.textContent).toContain('Same reported plan on 2 clusters')
+      expect(host.textContent).toContain('Inspect fleet/spoke-a')
+      expect(host.textContent).toContain('+1 more')
     })
-    // DryRun defaults to the Plan tab and shows entries inline.
+    // DryRun defaults to the Plan tab with compact overview cards; full entries load per cluster on expand.
     expect(host.querySelector('[role="tablist"][aria-label="Profile view"] [role="tab"][aria-selected="true"]')?.textContent).toBe('Plan')
-    expect(host.textContent).toContain('apps/quotas')
+    expect(host.textContent).not.toContain('apps/quotas')
     // Before expanding a target row, no per-target include=evidence fetch happens.
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
 
@@ -711,6 +726,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('Dry-run plan: 1 update')
+      expect(host.textContent).toContain('apps/quotas')
     })
     expect(requests.some(u => u.includes('target=sveltos%2Ffleet%2Fspoke-a&include=evidence'))).toBe(true)
   } finally {
@@ -948,7 +964,7 @@ it.each([
       await act(async () => {})
       expect(detailReads).toBeGreaterThan(1)
       expect(client.getQueryState(detailQueryKey)?.fetchStatus).toBe('idle')
-      const cached = client.getQueryData<SveltosProfileDetail>(detailQueryKey)
+      const cached = readProfileDetail(client, detailQueryKey)
       if (writeMismatch) {
         expect(cached?.resourceVersion).toBe('7')
         expect(dialog.textContent).toContain(isPausedAnn ? 'with the pause annotation still set' : 'without the pause annotation')
@@ -987,7 +1003,7 @@ it.each([
       await vi.waitFor(async () => {
         await act(async () => {})
         expect(host.querySelector('header')?.textContent).not.toContain('Resume requested')
-        expect(client.getQueryData<SveltosProfileDetail>(detailQueryKey)?.resourceVersion).toBe('9')
+        expect(readProfileDetail(client, detailQueryKey)?.resourceVersion).toBe('9')
       })
     }
   } finally {
@@ -1307,7 +1323,7 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
-      expect(client.getQueryData<SveltosProfileDetail>(detailQueryKey)?.syncMode).toBe('OneTime')
+      expect(readProfileDetail(client, detailQueryKey)?.syncMode).toBe('OneTime')
       expect(button(host, 'Resume')?.disabled).toBe(false)
     })
     await act(async () => button(host, 'Resume')!.click())
@@ -1499,7 +1515,7 @@ it('closes an open confirmation dialog when the API base or profile UID changes'
   }
 })
 
-it('keeps written paused fields authoritative until an equal RV arrives across Load more and filter changes', async () => {
+it('issues one scoped fresh read after pause without sticky query hints, and surfaces a Reload banner if that read fails', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets']['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -1508,8 +1524,9 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
   })
   const pageZeroTarget = makeTarget('spoke-a', 'failed')
   const pageOneTarget = makeTarget('spoke-b', 'delivered')
-  const expectedRequests: Array<{ uid: string | null; rv: string | null; cursor: string | null }> = []
+  const expectedRequests: Array<{ uid: string | null; rv: string | null; refresh: string | null; cursor: string | null }> = []
   let serverRV = '7'
+  let failPostWriteRefresh = false
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
@@ -1520,8 +1537,13 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
         expectedRequests.push({
           uid: url.searchParams.get('expectedUid'),
           rv: url.searchParams.get('expectedResourceVersion'),
+          refresh: url.searchParams.get('refresh'),
           cursor,
         })
+      }
+      if (failPostWriteRefresh && url.searchParams.get('refresh') === '1') {
+        failPostWriteRefresh = false
+        return Response.json({ error: 'fresh read timed out' }, { status: 503 })
       }
       const items = state === 'failed'
         ? [pageZeroTarget]
@@ -1567,12 +1589,13 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
     if (url.pathname === '/api/gitops/write-evidence') {
       return Response.json({
         uid: 'paging-lag-uid',
-        resourceVersion: '7',
+        resourceVersion: serverRV,
         paths: [],
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'paging-lag' } } },
       })
     }
     if (url.pathname === '/api/sveltos/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
+      serverRV = '8'
       return Response.json({
         outcome: 'applied',
         uid: 'paging-lag-uid',
@@ -1611,8 +1634,8 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
       expect(button(host, 'Pause')).toBeDefined()
     })
 
-    // Pause the profile while reads still return stale RV 7: the write response
-    // stays authoritative for paused fields and requests send expectedUid + expectedResourceVersion.
+    // Pause fails its post-write refresh once -> surfaces notice + Reload button, then Reload recovers.
+    failPostWriteRefresh = true
     await act(async () => button(host, 'Pause')!.click())
     const dialog = document.querySelector('[role="dialog"]')!
     await vi.waitFor(async () => {
@@ -1622,44 +1645,32 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
     await act(async () => button(dialog, 'Pause profile')!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(button(host, 'Resume')).toBeDefined()
-      expect(host.querySelector('header')?.textContent).toContain('Pause requested')
+      expect(host.textContent).toContain('fresh read timed out')
+      expect(button(host, 'Reload')).toBeDefined()
+    })
+    expect(expectedRequests.at(-1)).toEqual({
+      uid: 'paging-lag-uid',
+      rv: '8',
+      refresh: '1',
+      cursor: null,
     })
 
-    // Load more while still stale sends expectedUid + expectedResourceVersion and keeps paused state.
+    await act(async () => button(host, 'Reload')!.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(button(host, 'Resume')).toBeDefined()
+      expect(host.querySelector('header')?.textContent).toContain('Pause requested')
+      expect(host.textContent).not.toContain('fresh read timed out')
+    })
+
+    // Subsequent pagination and filter reads do NOT carry expectedUid / expectedResourceVersion.
     const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
     await act(async () => loadMoreBtn.click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-b')
     })
-    expect([...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))).toBeUndefined()
-    expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(button(host, 'Resume')).toBeDefined()
-
-    // Once the server returns equal RV 8 on filter switch, the pending write clears.
-    serverRV = '8'
-    const failedChip = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('1 failed'))!
-    await act(async () => failedChip.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).not.toContain('fleet/spoke-b')
-      expect(host.textContent).toContain('fleet/spoke-a')
-    })
-    expect(expectedRequests.slice(1).every(r => r.uid === 'paging-lag-uid' && r.rv === '8')).toBe(true)
-    expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(button(host, 'Resume')).toBeDefined()
-
-    // Subsequent reads stop sending expectedResourceVersion and accept newer server state (RV 9).
-    const beforeCount = expectedRequests.length
-    serverRV = '9'
-    await act(async () => { await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] }) })
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(expectedRequests.length).toBeGreaterThan(beforeCount)
-      expect(button(host, 'Pause')).toBeDefined()
-    })
-    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null, cursor: null })
+    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null, refresh: null, cursor: 'cursor-page-2' })
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -2180,7 +2191,8 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
 
   // Zero-target profile leads with "No cluster matches this profile" and Explain targeting action.
   const emptyClient = createTestClient(true)
-  emptyClient.setQueryData(
+  seedProfileDetail(
+    emptyClient,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'prod-only', '', '', 50, '', ''],
     makeDetail({
       name: 'prod-only',
@@ -2387,11 +2399,13 @@ it('honors unknown and partial delivery counts in profile tiles without printing
   })
 
   const client = createTestClient(true)
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'unreadable-profile', 'fleet', '', 50, '', ''],
     unknownDetail,
   )
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'partial-fail-profile', 'fleet', '', 50, '', ''],
     partialFailDetail,
   )
@@ -2482,7 +2496,8 @@ it('shows exact profile tile counts when every matched target was read despite e
   })
 
   const client = createTestClient(true)
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'scoped-complete-profile', 'fleet', '', 50, '', ''],
     scopedCompleteDetail,
   )
@@ -2516,7 +2531,8 @@ it('shows exact profile tile counts when every matched target was read despite e
 
 it('shows neutral None headline on healthy profiles in the Needs attention tile instead of 0 issues', () => {
   const client = createTestClient(true)
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'platform-guardrails', '', '', 50, '', ''],
     makeDetail({
       name: 'platform-guardrails',
@@ -2552,7 +2568,8 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
 
 it('labels dry-run profile header freshness as Last evaluated and titles the Plan tab cluster list as Per-cluster plans', () => {
   const client = createTestClient(true)
-  client.setQueryData(
+  seedProfileDetail(
+    client,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
     makeDetail({
       name: 'guardrails-next',
@@ -2603,7 +2620,8 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
 
   // Dry-run profile with Would conflict shows a neutral "Dry run" badge next to "Would conflict" in the header.
   const conflictClient = createTestClient(true)
-  conflictClient.setQueryData(
+  seedProfileDetail(
+    conflictClient,
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
     makeDetail({
       name: 'guardrails-next',
@@ -2727,9 +2745,11 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Same reported plan on 2 clusters')
+      expect(host.textContent).toContain('1 conflict · 2 creates reported on 2 clusters')
+      expect(host.textContent).toContain('Inspect fleet/spoke-a')
+      expect(host.textContent).toContain('+1 more')
     })
-    // Per-cluster plan rows must stay collapsed when every cluster shares the summary plan.
+    // Per-cluster plan rows stay collapsed on initial load with zero eager evidence fetches.
     expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(0)
     expect(host.querySelectorAll('button[aria-expanded="false"][aria-label^="Show details for"]').length).toBe(2)
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
@@ -2741,7 +2761,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
   }
 })
 
-it('replaces accumulated target pages on pageReset and pauses after 2 consecutive resets with a Reload control', async () => {
+it('replaces accumulated target pages on pageReset and keeps Show more available for the fresh cursor', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeTarget = (name: string): SveltosProfileDetail['targets']['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -2780,7 +2800,6 @@ it('replaces accumulated target pages on pageReset and pauses after 2 consecutiv
         }))
       }
       if (callIndex === 2) {
-        // First pageReset: replaces accumulated slice with fresh page 0.
         return Response.json(makeDetail({
           name: 'reset-profile',
           targets: {
@@ -2793,25 +2812,11 @@ it('replaces accumulated target pages on pageReset and pauses after 2 consecutiv
           },
         }))
       }
-      if (callIndex === 3) {
-        // Second consecutive pageReset: pauses paging and offers Reload.
-        return Response.json(makeDetail({
-          name: 'reset-profile',
-          targets: {
-            items: [makeTarget('spoke-fresh-2')],
-            total: 2,
-            limit: 1,
-            hasMore: true,
-            pageReset: true,
-            nextCursor: 'cursor-3',
-          },
-        }))
-      }
       return Response.json(makeDetail({
         name: 'reset-profile',
         targets: {
-          items: [makeTarget('spoke-reloaded')],
-          total: 1,
+          items: [makeTarget('spoke-fresh-2')],
+          total: 2,
           limit: 1,
           hasMore: false,
           pageReset: false,
@@ -2838,29 +2843,23 @@ it('replaces accumulated target pages on pageReset and pauses after 2 consecutiv
       expect(host.textContent).toContain('fleet/spoke-old-1')
     })
 
-    // First Load more receives pageReset: true -> replaces old page without duplicating/mixing.
+    // First Show more receives pageReset: true -> replaces old page without duplicating/mixing.
     const loadMore1 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
     await act(async () => loadMore1.click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-fresh-1')
       expect(host.textContent).not.toContain('fleet/spoke-old-1')
+      expect(host.textContent).toContain('Targets changed — showing the updated first page.')
     })
 
-    // Second consecutive pageReset -> pauses paging and surfaces a Reload targets control.
+    // Next Show more continues cleanly from the reset cursor.
     const loadMore2 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
     await act(async () => loadMore2.click())
     await vi.waitFor(async () => {
       await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-fresh-1')
       expect(host.textContent).toContain('fleet/spoke-fresh-2')
-      expect(host.textContent).toContain('Reload targets')
-    })
-
-    const reloadBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Reload targets'))!
-    await act(async () => reloadBtn.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('fleet/spoke-reloaded')
     })
   } finally {
     await act(async () => root.unmount())

@@ -9,7 +9,7 @@ import {
   type SveltosProfileDetail,
   type SveltosTargetDetail,
 } from './sveltos-display'
-import type { SveltosHostAdapter } from './sveltos-host-adapter'
+import type { SveltosProfileDetailHost } from './sveltos-host-adapter'
 import { SveltosProfileDetailView } from './SveltosProfileDetailView'
 
 vi.mock('../ui/CodeViewer', () => ({
@@ -87,7 +87,7 @@ function makeProfileDetail(overrides: Partial<SveltosProfileDetail> = {}): Svelt
   }
 }
 
-function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAdapter {
+function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosProfileDetailHost {
   return {
     backHref: '/gitops',
     onNavigateBack: vi.fn(),
@@ -103,28 +103,29 @@ function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAd
       href: `/host/detail/${target.kind}/${target.namespace ?? '_'}/${target.name}${target.target ? `?target=${target.target}` : ''}`,
       onClick: vi.fn((e) => e.preventDefault()),
     })),
+    onNavigateDetail: vi.fn(),
     onOpenResource: vi.fn(),
     onOpenOwner: vi.fn(),
     loadRawYaml: vi.fn(() => ({ data: { kind: 'ClusterProfile', metadata: { name: 'podinfo' }, spec: { syncMode: 'Continuous' } } })),
-    targetingAdapter: {
-      useProfileCandidates: vi.fn(() => ({ candidates: [spokeB], total: 1, support: 'supported' as const })),
-      useExplainTarget: vi.fn(() => ({
-        support: 'supported' as const,
-        explanation: {
-          ref: spokeB,
-          verdict: 'no-match' as const,
-          recorded: 'no-match' as const,
-          reason: 'Label env=prod did not match',
-          checks: [],
-        },
-      })),
-    },
+    useTargetEvidence: vi.fn(() => ({})),
+    usePlanOverview: vi.fn(() => ({})),
+    useProfileCandidates: vi.fn(() => ({ candidates: [spokeB], total: 1, support: 'supported' as const })),
+    useExplainTarget: vi.fn(() => ({
+      support: 'supported' as const,
+      explanation: {
+        ref: spokeB,
+        verdict: 'no-match' as const,
+        recorded: 'no-match' as const,
+        reason: 'Label env=prod did not match',
+        checks: [],
+      },
+    })),
     ...overrides,
   }
 }
 
 describe('SveltosProfileDetailView', () => {
-  it('renders header, contextChip, banners, glance strip, target evidence with isOpen, and host links via SveltosHostAdapter', async () => {
+  it('renders header, contextChip, banners, glance strip, lazy target evidence on expand, and host links', async () => {
     const detail = makeProfileDetail()
     const onSelectTarget = vi.fn()
     const onStateFilterChange = vi.fn()
@@ -132,16 +133,12 @@ describe('SveltosProfileDetailView', () => {
     const loadRawYaml = vi.fn((enabled: boolean) => ({
       data: enabled ? { kind: 'ClusterProfile', metadata: { name: 'podinfo' }, spec: { syncMode: 'Continuous' } } : undefined,
     }))
-    const adapter = makeAdapter({
+    const profileHost = makeHost({
       contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
-      targetListHeaderExtra: <div data-testid="wh-legend">Workload health legend</div>,
       pauseAction: {
         renderControl: () => <button type="button">Pause</button>,
       },
-      resolveTargetMeta: (ref) => ({
-        renderDetails: () => <span>Matched to Hub cluster {ref.name}</span>,
-        renderWorkloadHealth: () => <div data-testid={`wh-${ref.name}`}>Degraded · ImagePullBackOff</div>,
-      }),
+      renderTarget: (ref) => <a href={`/c/spoke/${ref.name}`}>{ref.namespace}/{ref.name}</a>,
       loadRawYaml,
       useTargetEvidence: (_profile, target, opts) => {
         evidenceCalls.push({ name: target.name, isOpen: opts.isOpen, enabled: opts.enabled })
@@ -177,7 +174,7 @@ describe('SveltosProfileDetailView', () => {
             onQueryChange={() => {}}
             onStateFilterChange={onStateFilterChange}
             onSelectTarget={onSelectTarget}
-            adapter={adapter}
+            host={profileHost}
           />,
         )
       })
@@ -188,11 +185,15 @@ describe('SveltosProfileDetailView', () => {
       expect(host.textContent).toContain('1 cluster is waiting for a rollout slot.')
       expect(host.textContent).toContain('1 drifted')
       expect(host.textContent).toContain('1/2 delivered · 1 failed')
-      expect(host.querySelector('[data-testid="wh-legend"]')).not.toBeNull()
+      expect(host.querySelector('a[href="/c/spoke/spoke-a"]')).not.toBeNull()
 
-      // Failed row starts open; useTargetEvidence receives isOpen: true and renders workload health + host links.
+      // Rows start collapsed without implicit evidence reads; expanding fetches lazily.
+      expect(evidenceCalls).toHaveLength(0)
+      const openToggle = host.querySelector<HTMLButtonElement>('button[aria-label="Show details for fleet/spoke-a"]')!
+      await act(async () => {
+        openToggle.click()
+      })
       expect(evidenceCalls.find(c => c.name === 'spoke-a')?.isOpen).toBe(true)
-      expect(host.querySelector('[data-testid="wh-spoke-a"]')?.textContent).toContain('ImagePullBackOff')
       const appliedBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Applied (recorded by Sveltos)'))!
       await act(async () => {
         appliedBtn.click()
@@ -200,10 +201,10 @@ describe('SveltosProfileDetailView', () => {
       expect(host.querySelector('a[href="/resources/Deployment/edge/podinfo"]')).not.toBeNull()
       expect(host.querySelector('a[href="/helm/edge/podinfo"]')).not.toBeNull()
 
-      // Closing the row flips isOpen to false without any MutationObserver.
-      const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Hide details for fleet/spoke-a"]')!
+      // Closing the row flips isOpen to false.
+      const closeToggle = host.querySelector<HTMLButtonElement>('button[aria-label="Hide details for fleet/spoke-a"]')!
       await act(async () => {
-        toggle.click()
+        closeToggle.click()
       })
       expect(evidenceCalls.filter(c => c.name === 'spoke-a').at(-1)).toEqual({
         name: 'spoke-a',
@@ -227,7 +228,7 @@ describe('SveltosProfileDetailView', () => {
     }
   })
 
-  it('defaults DryRun profiles to the Plan tab and renders grouped plans + Explain targeting via adapter', async () => {
+  it('defaults DryRun profiles to the Plan tab and renders compact grouped plan summaries + Explain targeting', async () => {
     const dryDetail = makeProfileDetail({
       syncMode: 'DryRun',
       delivery: {
@@ -244,7 +245,8 @@ describe('SveltosProfileDetailView', () => {
       },
       stateCounts: { total: 1, wouldConflict: 1 },
     })
-    const adapter = makeAdapter({
+    const onSelectTarget = vi.fn()
+    const profileHost = makeHost({
       usePlanOverview: enabled => ({
         support: 'supported',
         groups: enabled
@@ -253,20 +255,6 @@ describe('SveltosProfileDetailView', () => {
               previewState: 'wouldConflict',
               summary: '1 conflict',
               targets: [spokeA],
-              plan: {
-                state: 'reported',
-                detail: 'full',
-                previewState: 'wouldConflict',
-                actionCounts: { create: 0, update: 0, delete: 0, conflict: 1, noAction: 0, error: 0, other: 0 },
-                entries: [{
-                  source: 'resources',
-                  category: 'resource',
-                  action: 'Conflict',
-                  ref: { group: '', kind: 'ServiceAccount', namespace: 'ops', name: 'guardrails' },
-                  note: 'Already owned',
-                }],
-                entriesTotal: 1,
-              },
             }]
           : undefined,
       }),
@@ -290,15 +278,22 @@ describe('SveltosProfileDetailView', () => {
             query=""
             onQueryChange={() => {}}
             onStateFilterChange={() => {}}
-            adapter={adapter}
+            onSelectTarget={onSelectTarget}
+            host={profileHost}
           />,
         )
       })
 
       expect(host.textContent).toContain('Per-cluster plans')
-      expect(host.textContent).toContain('guardrails')
+      expect(host.textContent).toContain('1 conflict reported on 1 cluster')
+      const inspectBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Inspect fleet/spoke-a')!
+      expect(inspectBtn).not.toBeUndefined()
+      await act(async () => {
+        inspectBtn.click()
+      })
+      expect(onSelectTarget).toHaveBeenCalledWith(spokeA)
 
-      // Open Explain targeting panel and pick a cluster via targetingAdapter.
+      // Open Explain targeting panel and pick a cluster via host.useProfileCandidates.
       const explainBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Explain targeting'))!
       await act(async () => {
         explainBtn.click()
@@ -356,7 +351,7 @@ describe('SveltosProfileDetailView', () => {
             query=""
             onQueryChange={() => {}}
             onStateFilterChange={() => {}}
-            adapter={makeAdapter()}
+            host={makeHost()}
           />,
         )
       })

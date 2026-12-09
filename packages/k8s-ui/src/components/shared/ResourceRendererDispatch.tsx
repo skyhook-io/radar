@@ -16,7 +16,6 @@ import {
   SVELTOS_STATE_TONE,
   sveltosClusterConnectionStatus,
   sveltosPauseLabel,
-  type SveltosDrawerDetailTarget,
   type SveltosResourceFacts,
 } from '../gitops/sveltos-display'
 import { getCRDStatus } from '../resources/resource-utils-crd'
@@ -724,10 +723,6 @@ interface ResourceRendererDispatchProps {
   onCopy: (text: string, key: string) => void
   copied: string | null
   onNavigate?: (ref: ResourceRef) => void
-  onNavigateGitOpsPath?: (path: string) => void
-  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
-  /** True when the host header already renders an "Open in GitOps" affordance for this resource. */
-  headerHasGitOpsLink?: boolean
   onSaveSecretValue?: (yaml: string) => Promise<void>
   isSavingSecret?: boolean
   /** Set to false to skip common trailing sections (events, labels, annotations, metadata, metrics, related) */
@@ -789,9 +784,6 @@ export function ResourceRendererDispatch({
   onCopy,
   copied,
   onNavigate,
-  onNavigateGitOpsPath,
-  onOpenSveltosDetail,
-  headerHasGitOpsLink,
   onSaveSecretValue,
   isSavingSecret,
   showCommonSections = true,
@@ -1160,9 +1152,6 @@ export function ResourceRendererDispatch({
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1175,9 +1164,6 @@ export function ResourceRendererDispatch({
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1190,9 +1176,6 @@ export function ResourceRendererDispatch({
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1205,9 +1188,6 @@ export function ResourceRendererDispatch({
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1220,9 +1200,6 @@ export function ResourceRendererDispatch({
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1336,9 +1313,6 @@ export function ResourceRendererDispatch({
             facts={sveltos?.profile}
             expanded={expanded}
             onNavigate={onNavigate}
-            onNavigateGitOpsPath={onNavigateGitOpsPath}
-            onOpenSveltosDetail={onOpenSveltosDetail}
-            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosSummary && (
@@ -1347,9 +1321,6 @@ export function ResourceRendererDispatch({
             facts={sveltos?.summary}
             expanded={expanded}
             onNavigate={onNavigate}
-            onNavigateGitOpsPath={onNavigateGitOpsPath}
-            onOpenSveltosDetail={onOpenSveltosDetail}
-            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosCluster && (
@@ -1358,9 +1329,6 @@ export function ResourceRendererDispatch({
             facts={sveltos?.cluster}
             expanded={expanded}
             onNavigate={onNavigate}
-            onNavigateGitOpsPath={onNavigateGitOpsPath}
-            onOpenSveltosDetail={onOpenSveltosDetail}
-            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterConfig && (
@@ -1369,9 +1337,6 @@ export function ResourceRendererDispatch({
             facts={sveltos?.configuration}
             expanded={expanded}
             onNavigate={onNavigate}
-            onNavigateGitOpsPath={onNavigateGitOpsPath}
-            onOpenSveltosDetail={onOpenSveltosDetail}
-            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterReport && (
@@ -1380,9 +1345,6 @@ export function ResourceRendererDispatch({
             facts={sveltos?.report}
             expanded={expanded}
             onNavigate={onNavigate}
-            onNavigateGitOpsPath={onNavigateGitOpsPath}
-            onOpenSveltosDetail={onOpenSveltosDetail}
-            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterSet && (

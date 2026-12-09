@@ -190,12 +190,8 @@ export interface MultiTargetDelivery {
   badgeSeverity: BadgeSeverity
   breakdown?: string
   reason?: string
-  certainty?: 'exact' | 'lowerBound' | 'unknown'
-  coverageStatus?: 'complete' | 'partial'
-  totalTargets: number
   driftTargets?: number
   rolloutHalted?: boolean
-  rolloutHaltedBy?: Array<{ namespace: string; name: string }>
   lastApplied?: string
 }
 
@@ -325,6 +321,8 @@ export interface GitOpsTableViewProps<ClusterRow = unknown> {
   // Optional host content shown inside the scrolling table area above the
   // rows (Radar's Flux Operator card). Hosts that don't pass it are unchanged.
   headerSlot?: ReactNode
+  // Optional host content shown below the applications table/tiles (e.g. Load more pagination).
+  footerSlot?: ReactNode
   // Row click — caller routes to its own detail page. When the host also
   // passes `rowHrefFor`, the callback receives the MouseEvent so it can
   // `preventDefault()` for same-tree nav (e.g. react-router) or skip the
@@ -439,6 +437,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   partialCoverageMessage,
   freshnessSlot,
   headerSlot,
+  footerSlot,
   onRowClick,
   rowHrefFor,
   onDestinationClick,
@@ -1039,25 +1038,31 @@ export function GitOpsTableView<ClusterRow = unknown>({
               )}
             </div>
           ) : viewMode === 'tiles' ? (
-            <GitOpsTiles rows={filteredRows} onOpen={onRowClick} hrefFor={rowHrefFor} />
+            <>
+              <GitOpsTiles rows={filteredRows} onOpen={onRowClick} hrefFor={rowHrefFor} />
+              {footerSlot}
+            </>
           ) : (
-            <GitOpsTable
-              rows={filteredRows}
-              sort={sort}
-              onSort={onSort}
-              onOpen={onRowClick}
-              hrefFor={rowHrefFor}
-              showDestination={showDestination}
-              onDestinationClick={onDestinationClick}
-              destinationHrefFor={destinationHrefFor}
-              onWorkloadHealthClick={onWorkloadHealthClick}
-              renderRowActions={renderRowActions}
-              onRowAction={onRowAction}
-              pendingRowActions={pendingRowActions}
-              argoResumeUpgrade={argoResumeUpgrade}
-              argoResumeBlockedReason={argoResumeBlockedReason}
-              sveltosPauseUpgrade={sveltosPauseUpgrade}
-            />
+            <>
+              <GitOpsTable
+                rows={filteredRows}
+                sort={sort}
+                onSort={onSort}
+                onOpen={onRowClick}
+                hrefFor={rowHrefFor}
+                showDestination={showDestination}
+                onDestinationClick={onDestinationClick}
+                destinationHrefFor={destinationHrefFor}
+                onWorkloadHealthClick={onWorkloadHealthClick}
+                renderRowActions={renderRowActions}
+                onRowAction={onRowAction}
+                pendingRowActions={pendingRowActions}
+                argoResumeUpgrade={argoResumeUpgrade}
+                argoResumeBlockedReason={argoResumeBlockedReason}
+                sveltosPauseUpgrade={sveltosPauseUpgrade}
+              />
+              {footerSlot}
+            </>
           )}
         </div>
         </>}

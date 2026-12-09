@@ -20,15 +20,13 @@ import { gapReasonText } from '../../utils/read-actions'
 import { boundedCountLabel } from '../../utils/resource-coverage'
 import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
 import { SveltosProfileConfigView } from './SveltosProfileConfigView'
-import { SveltosPlanOverview, SveltosTargetEvidence, isSveltosPlanSameAcrossClusters } from './SveltosTargetEvidence'
+import { SveltosPlanOverview, SveltosTargetEvidence } from './SveltosTargetEvidence'
 import { SveltosTargetBadge, SveltosTargetList } from './SveltosTargetList'
 import { SveltosTargetingEvidence } from './SveltosTargetingEvidence'
 import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
-  formatSveltosCompactTargets,
-  formatSveltosDeploysSummary,
   isSveltosClusterTarget,
   sveltosClusterKey,
   sveltosPauseLabel,
@@ -36,7 +34,6 @@ import {
   sveltosSyncModeLabel,
   sveltosTargetApiKey,
   sveltosTargetParam,
-  type SveltosCleanupRecord,
   type SveltosClusterRef,
   type SveltosProfileDetail,
   type SveltosSelectedTarget,
@@ -45,14 +42,9 @@ import {
 } from './sveltos-display'
 import {
   SveltosHostLinkElement,
-  activateHostLink,
   createHostAppliedChartRenderer,
   createHostAppliedResourceRenderer,
-  useNoopExplainTarget,
-  useNoopPlanOverview,
-  useNoopProfileCandidates,
-  useNoopTargetEvidence,
-  type SveltosHostAdapter,
+  type SveltosProfileDetailHost,
 } from './sveltos-host-adapter'
 
 export type SveltosProfileDetailTab = 'Clusters' | 'Plan' | 'Config' | 'YAML'
@@ -83,22 +75,6 @@ export interface SveltosProfileDetailViewProps {
   detail?: SveltosProfileDetail
   targets: SveltosTargetDetail[]
   targetsTotal?: number
-  cleanup?: SveltosCleanupRecord[]
-  cleanupTotal?: number
-  cleanupTruncated?: boolean
-  cleanupHasMore?: boolean
-  cleanupPageReset?: boolean
-  cleanupPageResetPaused?: boolean
-  onLoadMoreCleanup?: () => void
-  loadingMoreCleanup?: boolean
-  removalPreviews?: SveltosTargetDetail[]
-  removalPreviewsTotal?: number
-  removalPreviewsTruncated?: boolean
-  removalPreviewsHasMore?: boolean
-  removalPreviewsPageReset?: boolean
-  removalPreviewsPageResetPaused?: boolean
-  onLoadMoreRemovalPreviews?: () => void
-  loadingMoreRemovalPreviews?: boolean
   selectedTarget?: string
   selectedTargetEnvelope?: SveltosSelectedTarget
   onSelectTarget?: (ref: SveltosClusterRef) => void
@@ -114,14 +90,17 @@ export interface SveltosProfileDetailViewProps {
   onLoadMore?: () => void
   loadingMore?: boolean
   pageReset?: boolean
-  pageResetPaused?: boolean
-  onReloadPages?: () => void
   loadMoreError?: string
+  writeRefreshNotice?: {
+    outcomeMessage: string
+    errorMessage: string
+    onReload: () => void
+  }
   query: string
   onQueryChange: (q: string) => void
   stateFilter?: SveltosTargetState
   onStateFilterChange: (state: SveltosTargetState | undefined) => void
-  adapter: SveltosHostAdapter
+  host: SveltosProfileDetailHost
 }
 
 function SveltosProfileTargetEvidenceRow({
@@ -129,44 +108,39 @@ function SveltosProfileTargetEvidenceRow({
   dryRun,
   target,
   isOpen,
-  adapter,
+  host,
 }: {
   profile: { kind: string; namespace: string; name: string }
   dryRun: boolean
   target: SveltosTargetDetail
   isOpen: boolean
-  adapter: SveltosHostAdapter
+  host: SveltosProfileDetailHost
 }) {
   const alreadyLoaded = target.applied !== undefined || target.plan !== undefined
-  const useTargetEvidence = adapter.useTargetEvidence ?? useNoopTargetEvidence
-  const evidence = useTargetEvidence(profile, target.ref, {
+  const evidence = host.useTargetEvidence(profile, target.ref, {
     enabled: !alreadyLoaded && isOpen,
     isOpen,
     dryRun,
     targetDetail: target,
   })
   const resolved = evidence.target ?? target
-  const targetMeta = adapter.resolveTargetMeta?.(target.ref, resolved)
-  const renderAppliedResource = createHostAppliedResourceRenderer(adapter, target.ref)
-  const renderAppliedChart = createHostAppliedChartRenderer(adapter, target.ref)
+  const renderAppliedResource = createHostAppliedResourceRenderer(host, target.ref)
+  const renderAppliedChart = createHostAppliedChartRenderer(host, target.ref)
 
   return (
-    <div className="space-y-2.5">
-      {targetMeta?.renderWorkloadHealth?.(resolved)}
-      <div className={dryRun ? adapter.sensitiveClassName : undefined}>
-        <SveltosTargetEvidence
-          target={target.ref}
-          dryRun={dryRun}
-          rolloutPosition={resolved.rolloutPosition}
-          applied={resolved.applied}
-          plan={resolved.plan}
-          loading={!alreadyLoaded && Boolean(evidence.loading)}
-          error={evidence.unsupportedNote ? undefined : evidence.error}
-          unsupportedNote={alreadyLoaded ? undefined : evidence.unsupportedNote}
-          renderAppliedResource={renderAppliedResource}
-          renderAppliedChart={renderAppliedChart}
-        />
-      </div>
+    <div className={dryRun ? host.sensitiveClassName : undefined}>
+      <SveltosTargetEvidence
+        target={target.ref}
+        dryRun={dryRun}
+        rolloutPosition={resolved.rolloutPosition}
+        applied={resolved.applied}
+        plan={resolved.plan}
+        loading={!alreadyLoaded && Boolean(evidence.loading)}
+        error={evidence.unsupportedNote ? undefined : evidence.error}
+        unsupportedNote={alreadyLoaded ? undefined : evidence.unsupportedNote}
+        renderAppliedResource={renderAppliedResource}
+        renderAppliedChart={renderAppliedChart}
+      />
     </div>
   )
 }
@@ -346,22 +320,6 @@ export function SveltosProfileDetailView({
   detail,
   targets,
   targetsTotal: targetsTotalProp,
-  cleanup,
-  cleanupTotal: cleanupTotalProp,
-  cleanupTruncated: cleanupTruncatedProp,
-  cleanupHasMore,
-  cleanupPageReset,
-  cleanupPageResetPaused,
-  onLoadMoreCleanup,
-  loadingMoreCleanup,
-  removalPreviews,
-  removalPreviewsTotal: removalPreviewsTotalProp,
-  removalPreviewsTruncated: removalPreviewsTruncatedProp,
-  removalPreviewsHasMore,
-  removalPreviewsPageReset,
-  removalPreviewsPageResetPaused,
-  onLoadMoreRemovalPreviews,
-  loadingMoreRemovalPreviews,
   selectedTarget,
   selectedTargetEnvelope,
   onSelectTarget,
@@ -377,14 +335,13 @@ export function SveltosProfileDetailView({
   onLoadMore,
   loadingMore = false,
   pageReset = false,
-  pageResetPaused = false,
-  onReloadPages,
   loadMoreError,
+  writeRefreshNotice,
   query,
   onQueryChange,
   stateFilter,
   onStateFilterChange,
-  adapter,
+  host,
 }: SveltosProfileDetailViewProps) {
   const [userTab, setUserTab] = useState<SveltosProfileDetailTab | null>(null)
   const [specYamlOpen, setSpecYamlOpen] = useState(false)
@@ -399,23 +356,13 @@ export function SveltosProfileDetailView({
     ? (userTab === 'Plan' && !isDryRun ? 'Clusters' : userTab)
     : (isDryRun ? 'Plan' : 'Clusters')
 
-  const rawYaml = adapter.loadRawYaml((activeTab === 'YAML' || (activeTab === 'Config' && specYamlOpen)) && Boolean(detail))
+  const rawYaml = host.loadRawYaml((activeTab === 'YAML' || (activeTab === 'Config' && specYamlOpen)) && Boolean(detail))
 
   const totalTargetCount = detail?.delivery.counts.total ?? 0
   const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && totalTargetCount > 0)
-  const usePlanOverview = adapter.usePlanOverview ?? useNoopPlanOverview
-  const planOverview = usePlanOverview(planOverviewEnabled)
-  const planOverviewPending =
-    planOverviewEnabled && (planOverview.support === 'unknown' || Boolean(planOverview.loading))
-  const planSameAcrossClusters =
-    planOverviewEnabled &&
-    isSveltosPlanSameAcrossClusters({
-      groups: planOverview.groups,
-      omittedGroups: planOverview.omittedGroups,
-      unavailableCount: planOverview.unavailableCount,
-    })
+  const planOverview = host.usePlanOverview(planOverviewEnabled)
 
-  const pauseAction = adapter.pauseAction
+  const pauseAction = host.pauseAction
   const pauseDisabledReason = pauseAction?.disabledReason
   const deniedPermissions = useMemo(
     () => uniqueGitOpsPermissions([...(pauseAction?.deniedPermissions ?? [])]),
@@ -432,9 +379,9 @@ export function SveltosProfileDetailView({
   )
   const bindingKind = expectedKind === 'ClusterProfile' ? 'ClusterRoleBinding' : 'RoleBinding'
 
-  const openRef = adapter.onOpenResource
+  const openRef = host.onOpenResource
     ? (ref: ResourceRef) =>
-        adapter.onOpenResource!({
+        host.onOpenResource!({
           kind: kindToPluralWithGroup(ref.kind, ref.group ?? ''),
           namespace: ref.namespace,
           name: ref.name,
@@ -442,17 +389,25 @@ export function SveltosProfileDetailView({
         })
     : undefined
 
+  const dependencyRouteTarget = (dependency: string, target?: SveltosClusterRef) => ({
+    kind: expectedKind,
+    group: SVELTOS_CONFIG_GROUP,
+    namespace,
+    name: dependency,
+    target: target ? sveltosTargetParam(target) : undefined,
+  })
+
   const dependencyLink = (dependency: string, target?: SveltosClusterRef) =>
-    adapter.resolveDetailLink?.({
-      kind: expectedKind,
-      group: SVELTOS_CONFIG_GROUP,
-      namespace,
-      name: dependency,
-      target: target ? sveltosTargetParam(target) : undefined,
-    })
+    host.resolveDetailLink?.(dependencyRouteTarget(dependency, target))
 
   const openDependency = (dependency: string, target?: SveltosClusterRef) => {
-    activateHostLink(dependencyLink(dependency, target))
+    const route = dependencyRouteTarget(dependency, target)
+    if (host.onNavigateDetail) {
+      host.onNavigateDetail(route)
+      return
+    }
+    const href = host.resolveDetailLink?.(route)?.href
+    if (href) window.location.assign(href)
   }
 
   const summariesCoverage = detail?.coverage?.clustersummaries
@@ -496,7 +451,7 @@ export function SveltosProfileDetailView({
   const pauseLabel = detail ? sveltosPauseLabel(detail.pauseState, detail.reconciliationLabel) : undefined
   const unreconciledDrift = detail?.delivery.driftTargets ?? 0
   const rolloutHaltedBy = detail?.delivery.rolloutHaltedBy
-  const cleanupTotal = detail ? (cleanupTotalProp ?? detail.cleanupTotal ?? detail.cleanup.length) : 0
+  const cleanupTotal = detail ? (detail.cleanupTotal ?? detail.cleanup.length) : 0
   const title = namespace ? `${namespace}/${name}` : name
 
   const deliveryIncomplete = Boolean(
@@ -542,20 +497,23 @@ export function SveltosProfileDetailView({
     </>
   ) : undefined
 
-  const compactTargets = detail ? formatSveltosCompactTargets(detail.specSummary) : undefined
-  const compactDeploys = detail ? formatSveltosDeploysSummary(detail.specSummary, detail.source) : undefined
+  const headerSourceSummary = detail
+    ? (detail.sourceSummary?.label ||
+        detail.source?.label ||
+        [detail.source?.chartName, detail.source?.chartVersion].filter(Boolean).join(' ') ||
+        (detail.sourceSummary && detail.sourceSummary.count > 0
+          ? `${pluralize(detail.sourceSummary.count, 'source')}${detail.sourceSummary.kinds?.length ? ` (${detail.sourceSummary.kinds.join(', ')})` : ''}`
+          : undefined))
+    : undefined
+  const headerModeNote = detail?.modeNote?.text
   const hasHeaderFacts = Boolean(
-    detail && (compactTargets || hasSelectorTruncated || compactDeploys || (detail.dependsOn && detail.dependsOn.length > 0)),
+    detail && (headerSourceSummary || headerModeNote || (detail.dependsOn && detail.dependsOn.length > 0)),
   )
 
   const headerFacts = hasHeaderFacts && detail ? (
     <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
-      {compactTargets ? (
-        <GitOpsDetailFact label="Targets" value={compactTargets} />
-      ) : hasSelectorTruncated ? (
-        <GitOpsDetailFact label="Targets" value="List shortened" />
-      ) : null}
-      {compactDeploys && <GitOpsDetailFact label="Deploys" value={compactDeploys} />}
+      {headerSourceSummary && <GitOpsDetailFact label="Deploys" value={headerSourceSummary} />}
+      {headerModeNote && <GitOpsDetailFact label="Mode" value={headerModeNote} />}
       {detail.dependsOn && detail.dependsOn.length > 0 && (
         <GitOpsDetailFact
           label="Depends on"
@@ -580,10 +538,10 @@ export function SveltosProfileDetailView({
     <>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {pauseAction?.renderControl(detail)}
-        {adapter.onOpenResource && (
+        {host.onOpenResource && (
           <button
             type="button"
-            onClick={() => adapter.onOpenResource!({ kind, group: SVELTOS_CONFIG_GROUP, namespace, name })}
+            onClick={() => host.onOpenResource!({ kind, group: SVELTOS_CONFIG_GROUP, namespace, name })}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
@@ -691,35 +649,23 @@ export function SveltosProfileDetailView({
   const targetListElement = detail ? (
     <SveltosTargetList
       heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
-      autoExpandProblems={!planSameAcrossClusters}
       targets={targets}
       targetsTotal={targetsTotalProp ?? detail.targets.total}
       counts={detail.stateCounts}
       countsLowerBound={deliveryIncomplete}
-      cleanup={cleanup ?? detail.cleanup}
-      cleanupTotal={cleanupTotalProp ?? detail.cleanupTotal}
-      cleanupTruncated={cleanupTruncatedProp ?? detail.cleanupTruncated}
-      cleanupHasMore={cleanupHasMore}
-      cleanupPageReset={cleanupPageReset}
-      cleanupPageResetPaused={cleanupPageResetPaused}
-      onLoadMoreCleanup={onLoadMoreCleanup}
-      loadingMoreCleanup={loadingMoreCleanup}
-      removalPreviews={removalPreviews ?? detail.removalPreviews}
-      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviewsTotal}
-      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? detail.removalPreviewsTruncated}
-      removalPreviewsHasMore={removalPreviewsHasMore}
-      removalPreviewsPageReset={removalPreviewsPageReset}
-      removalPreviewsPageResetPaused={removalPreviewsPageResetPaused}
-      onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
-      loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
+      cleanup={detail.cleanup}
+      cleanupTotal={detail.cleanupTotal}
+      cleanupTruncated={detail.cleanupTruncated}
+      removalPreviews={detail.removalPreviews}
+      removalPreviewsTotal={detail.removalPreviewsTotal}
+      removalPreviewsTruncated={detail.removalPreviewsTruncated}
       selectedTarget={isPlaceholderData ? undefined : selectedTargetEnvelope}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}
-      loading={loading || planOverviewPending}
+      loading={loading}
       hasMore={!isPlaceholderData && hasMore}
       pageReset={pageReset}
-      pageResetPaused={pageResetPaused}
-      onReloadPages={onReloadPages}
+      loadMoreError={loadMoreError}
       limit={detail.targets.limit}
       onLoadMore={onLoadMore}
       loadingMore={loadingMore}
@@ -727,7 +673,6 @@ export function SveltosProfileDetailView({
       onQueryChange={onQueryChange}
       stateFilter={stateFilter}
       onStateFilterChange={onStateFilterChange}
-      targetSearchText={ref => adapter.resolveTargetMeta?.(ref)?.searchText}
       missingSelectedAction={
         <button
           type="button"
@@ -760,10 +705,9 @@ export function SveltosProfileDetailView({
         </div>
       }
       renderTarget={(ref, target) => {
-        const meta = adapter.resolveTargetMeta?.(ref, target)
-        if (meta?.renderName) return meta.renderName(ref, target)
+        if (host.renderTarget) return host.renderTarget(ref, target)
         if (isSveltosClusterTarget(ref)) {
-          const clusterLink = adapter.resolveDetailLink?.({
+          const clusterLink = host.resolveDetailLink?.({
             kind: ref.kind,
             group: ref.group,
             namespace: ref.namespace,
@@ -777,14 +721,11 @@ export function SveltosProfileDetailView({
         }
         return <SveltosTargetLink target={ref} onNavigate={openRef} />
       }}
-      renderTargetDetails={adapter.resolveTargetMeta
-        ? target => adapter.resolveTargetMeta?.(target.ref, target)?.renderDetails?.(target)
-        : undefined}
-      renderTargetSummary={adapter.onOpenResource
+      renderTargetSummary={host.onOpenResource
         ? target => target.summaryRef ? (
             <button
               type="button"
-              onClick={() => adapter.onOpenResource!({
+              onClick={() => host.onOpenResource!({
                 kind: 'clustersummaries',
                 group: SVELTOS_CONFIG_GROUP,
                 namespace: target.summaryRef!.namespace ?? '',
@@ -803,14 +744,14 @@ export function SveltosProfileDetailView({
           dryRun={detail.syncMode === 'DryRun'}
           target={target}
           isOpen={isOpen}
-          adapter={adapter}
+          host={host}
         />
       )}
-      renderCleanupSummary={adapter.onOpenResource
+      renderCleanupSummary={host.onOpenResource
         ? record => (
             <button
               type="button"
-              onClick={() => adapter.onOpenResource!({
+              onClick={() => host.onOpenResource!({
                 kind: 'clustersummaries',
                 group: SVELTOS_CONFIG_GROUP,
                 namespace: record.summaryRef.namespace ?? '',
@@ -851,13 +792,13 @@ export function SveltosProfileDetailView({
     )
   }
 
-  const afterChip = (adapter.contextChip || manager) ? (
+  const afterChip = (host.contextChip || manager) ? (
     <span className="inline-flex flex-wrap items-center gap-2">
-      {adapter.contextChip}
+      {host.contextChip}
       {manager && (
         <ManagedByChip
           manager={manager}
-          onOpen={adapter.onOpenOwner}
+          onOpen={host.onOpenOwner}
         />
       )}
     </span>
@@ -874,11 +815,11 @@ export function SveltosProfileDetailView({
         className="mb-0"
       />
     ) : (
-      <div className={adapter.sensitiveClassName}>
+      <div className={host.sensitiveClassName}>
         <CodeViewer
           code={yaml.stringify(value, { lineWidth: 0 })}
           language="yaml"
-          theme={adapter.codeTheme}
+          theme={host.codeTheme}
           showLineNumbers
         />
       </div>
@@ -888,8 +829,8 @@ export function SveltosProfileDetailView({
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       <GitOpsDetailHeader
         onNavigateRoot={() => {
-          if (adapter.onNavigateBack) adapter.onNavigateBack()
-          else window.location.assign(adapter.backHref)
+          if (host.onNavigateBack) host.onNavigateBack()
+          else window.location.assign(host.backHref)
         }}
         title={title}
         badges={headerBadges}
@@ -955,6 +896,25 @@ export function SveltosProfileDetailView({
         </div>
       ) : (
         <>
+          {writeRefreshNotice && (
+            <AlertBanner
+              variant="info"
+              title={writeRefreshNotice.outcomeMessage}
+              message={
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>Could not refresh profile details: {writeRefreshNotice.errorMessage}</span>
+                  <button
+                    type="button"
+                    onClick={writeRefreshNotice.onReload}
+                    className="font-medium text-accent-text hover:underline"
+                  >
+                    Reload
+                  </button>
+                </span>
+              }
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
           {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
             <AlertBanner
               variant="alert"
@@ -1013,13 +973,13 @@ export function SveltosProfileDetailView({
               onClose={() => setExplainOpen(false)}
               profile={{ kind, namespace, name }}
               preselected={explainPreselect}
-              adapter={adapter}
+              host={host}
             />
             <div className="space-y-4">
               {activeTab === 'Plan' && isDryRun && (
                 <>
                   {totalTargetCount > 0 && planOverview.support !== 'unknown' && (
-                    <div className={adapter.sensitiveClassName}>
+                    <div className={host.sensitiveClassName}>
                       <SveltosPlanOverview
                         groups={planOverview.groups}
                         omittedGroups={planOverview.omittedGroups}
@@ -1043,15 +1003,7 @@ export function SveltosProfileDetailView({
                     stateFilter={stateFilter}
                     onSelectStateFilter={onStateFilterChange}
                   />
-                  {adapter.targetListHeaderExtra}
                   {targetListElement}
-                  {loadMoreError && (
-                    <AlertBanner
-                      variant="error"
-                      title="Could not load more target clusters"
-                      message={loadMoreError}
-                    />
-                  )}
                 </>
               )}
 
@@ -1079,13 +1031,13 @@ function SveltosProfileTargetingPanel({
   onClose,
   profile,
   preselected,
-  adapter,
+  host,
 }: {
   open: boolean
   onClose: () => void
   profile: { kind: string; namespace: string; name: string }
   preselected?: { apiKey: string; label: string } | null
-  adapter: SveltosHostAdapter
+  host: SveltosProfileDetailHost
 }) {
   const { panelId } = useDisclosure(open)
   const [selectedCandidate, setSelectedCandidate] = useState<{ apiKey: string; label: string } | null>(preselected ?? null)
@@ -1096,10 +1048,7 @@ function SveltosProfileTargetingPanel({
     if (preselected) setSelectedCandidate(preselected)
   }
 
-  const useProfileCandidates = adapter.targetingAdapter.useProfileCandidates ?? useNoopProfileCandidates
-  const useExplainTarget = adapter.targetingAdapter.useExplainTarget ?? useNoopExplainTarget
-
-  const candidatesState = useProfileCandidates(filter, open)
+  const candidatesState = host.useProfileCandidates(filter, open)
   const candidates = useMemo(() => {
     if (candidatesState.error) return []
     return candidatesState.candidates
@@ -1112,7 +1061,7 @@ function SveltosProfileTargetingPanel({
   }, [candidatesState.candidates, candidatesState.error])
 
   const selectedApiKey = selectedCandidate?.apiKey ?? ''
-  const explainState = useExplainTarget(
+  const explainState = host.useExplainTarget(
     profile,
     selectedApiKey,
     open && Boolean(selectedApiKey) && candidatesState.support !== 'unsupported' && candidatesState.support !== 'unknown',
