@@ -896,6 +896,9 @@ func actionForSchedClass(r SchedulingReason) string {
 // already tolerates on every target node carrying it, or that no target node
 // carries (the scheduler checks taints before node affinity), gets no sentence.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
+	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
+		return ""
+	}
 	targets := placementNodes(pod, nodes)
 	var blocking []corev1.Taint
 	seen := map[string]bool{}
