@@ -305,6 +305,17 @@ Response objects are additive-only and response enums on the wire (including err
   - Kubernetes v1.34.12 (representative of EKS 1.34 eviction handler semantics): [pkg/registry/core/pod/storage/eviction.go#L268-L341](https://github.com/kubernetes/kubernetes/blob/v1.34.12/pkg/registry/core/pod/storage/eviction.go#L268-L341) and [pkg/registry/core/pod/storage/eviction.go#L378-L402](https://github.com/kubernetes/kubernetes/blob/v1.34.12/pkg/registry/core/pod/storage/eviction.go#L378-L402).
   - Kubernetes v1.37.2 (adds typed `DisruptionBudget` cause to `403 Forbidden` responses): [pkg/registry/core/pod/storage/eviction.go#L379-L431](https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/registry/core/pod/storage/eviction.go#L379-L431).
 
+## Issue Pointers
+
+An Issue can carry `reviewed_actions`: pointers to catalog actions its evidence supports, each with `action_id`, the `target` body that action's `/preview` takes, and `evidence` codes (`<source>:<detail>`). A pointer is not an approval; running it still takes `/preview` and `/execute` under the caller. Pointers are part of the Issue, so they appear wherever the caller can read the Issue (REST `/api/issues` and the MCP `issues` tool alike) and never elsewhere; the target is the Issue's own subject.
+
+| Issue | Actions | Evidence |
+| --- | --- | --- |
+| `node_fault`, critical | `core/Node/cordon`, unless the node is already unschedulable | `node_condition:<Type>=<Status>` |
+| `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due | same |
+
+A warning `node_fault` (AKS NVLink inactive) carries none.
+
 ## Frozen Legacy Routes and Installed MCP Compatibility
 
 Existing per-action HTTP routes (`/api/workloads/...`, `/api/rollouts/...`, `/api/cronjobs/...`, `/api/flux/...`, `/api/workflows/{namespace}/{name}/stop`, `/api/nodes/{name}/cordon`, `/api/nodes/{name}/uncordon`, `/api/nodes/{name}/drain`) and installed MCP tools (`manage_workload`, `manage_rollout`, `manage_cronjob`, `manage_gitops`, `manage_node`) remain frozen aliases (`pkg/k8score` and `pkg/rollouts` share underlying write builders; Flux Resource Actions reuse `pkg/k8score`'s scalar patch builder and `pkg/gitops`'s kind catalog while legacy Flux routes and `manage_gitops` stay untouched in `pkg/gitops`; `/api/workflows/{namespace}/{name}/stop` shares `pkg/k8score`'s shutdown constants and field path and uses the common `internal/k8s.IsWorkflowTerminal` predicate while preserving `Stop` + `Terminate`, escalation, optional `resourceVersion` pin, 4-attempt retry, RV-only merge patch, and legacy JSON wire shape). Callers that historically PATCH without a GET (scale, pause/resume, CronJob suspend/resume, Node cordon/uncordon strategic merge patches with `true`/`null`, and unconditional StatefulSet/DaemonSet restart) and legacy Rollout/Flux routes and MCP tools keep their existing permission footprint, scopes, request/response shapes, and explicit legacy restart preconditions (`workloadRestartPreconditions`).

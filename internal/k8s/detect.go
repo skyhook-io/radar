@@ -191,6 +191,7 @@ type Detection struct {
 	ActionSecondary      []string
 	RemediationKind      string
 	RemediationTarget    string
+	ReviewedActions      []issuesapi.ReviewedAction
 	// OperationRetryCount / Stuck describe a controller operation that keeps
 	// failing: the retry count parsed from a GitOps controller's message and
 	// whether it has crossed the "no longer transient" threshold. Named
@@ -1087,6 +1088,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			if namespace == "" && np.Fault != nil && np.Fault.Accelerator {
 				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
+			detection.ReviewedActions = np.ReviewedActions
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)
 		}
