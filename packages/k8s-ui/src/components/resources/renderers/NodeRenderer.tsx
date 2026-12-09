@@ -5,6 +5,7 @@ import { Badge } from '../../ui/Badge'
 import { CertaintyGlyph, type Certainty } from '../../facts/certainty'
 import { MetricsChart } from '../../ui/MetricsChart'
 import { ResourceBar } from '../../ui/ResourceBar'
+import { WithTooltip } from '../../ui/Tooltip'
 import {
   formatCPUString,
   formatMemoryString,
@@ -38,6 +39,7 @@ interface NodeRendererProps {
   metricsUnavailable?: boolean
   hideMetricsServer?: boolean
   allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
   allocatedUnavailable?: boolean
   allocatedError?: string
   allocatedUnsupported?: boolean
@@ -244,6 +246,175 @@ function DeviceMeter({
   )
 }
 
+// Format a CPU/memory lower bound without ever rounding upward (so "≥ X" is
+// always mathematically <= the visible sum) and without emitting "<0.01 cores"
+// beside "≥". Integer step division avoids IEEE-754 scaling drift (e.g. 0.29 * 100 = 28.999999999999996).
+function formatLowerBoundCPU(raw: string): string {
+  const nanocores = parseCPUToNanocores(raw)
+  if (!Number.isFinite(nanocores) || nanocores <= 0) return '0 cores'
+  if (nanocores >= 1_000_000_000) {
+    const tenths = Math.floor(nanocores / 100_000_000)
+    const formatted = tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1)
+    return `${formatted} cores`
+  }
+  if (nanocores >= 10_000_000) {
+    const hundredths = Math.floor(nanocores / 10_000_000)
+    return `${(hundredths / 100).toFixed(2)} cores`
+  }
+  return raw
+}
+
+function formatLowerBoundMemory(raw: string): string {
+  const bytes = parseMemoryToBytes(raw)
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const gib = 1024 ** 3
+  const mib = 1024 ** 2
+  if (bytes >= gib) {
+    if (bytes >= 10 * gib) {
+      const tenths = bytes <= Number.MAX_SAFE_INTEGER / 10
+        ? Math.floor((bytes * 10) / gib)
+        : Math.floor((bytes / gib) * 10)
+      return `${(tenths / 10).toFixed(1)} GiB`
+    }
+    const hundredths = bytes <= Number.MAX_SAFE_INTEGER / 100
+      ? Math.floor((bytes * 100) / gib)
+      : Math.floor((bytes / gib) * 100)
+    return `${(hundredths / 100).toFixed(2)} GiB`
+  }
+  if (bytes >= mib) {
+    return `${Math.floor(bytes / mib)} MiB`
+  }
+  if (bytes >= 1024) {
+    return `${Math.floor(bytes / 1024)} KiB`
+  }
+  return `${Math.floor(bytes)} B`
+}
+
+// Preserve the 0% and 100% scheduling boundaries so rounding never hides a
+// small positive request as "0%" (or rounds <1% up to "1%") or conflates
+// under-allocatable (<100%) and overcommitted (>100%) totals with an exact 100% fit.
+function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
+  if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
+  if (reqVal === 0) return '0%'
+  const pct = (reqVal / allocVal) * 100
+  if (pct < 1) return '<1%'
+  const rounded = Math.round(pct)
+  if (reqVal < allocVal && rounded >= 100) return '<100%'
+  if (reqVal > allocVal && rounded <= 100) return '>100%'
+  return `${rounded}%`
+}
+
+function NodeCapacityRequestedRow({
+  allocated,
+  allocatedLoading,
+  allocatedUnavailable,
+  allocatedError,
+  allocatedUnsupported,
+  resourceKey,
+  allocValue,
+  parseValue,
+  formatValue,
+  formatLowerBound,
+}: {
+  allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
+  allocatedUnavailable?: boolean
+  allocatedError?: string
+  allocatedUnsupported?: boolean
+  resourceKey: 'cpu' | 'memory'
+  allocValue: number
+  parseValue: (value: string) => number
+  formatValue: (value: string) => string
+  formatLowerBound: (value: string) => string
+}) {
+  // Omit cleanly on older Radar servers (allocatedUnsupported), or when the
+  // caller did not supply allocated state at all.
+  if (allocatedUnsupported || (!allocated && !allocatedUnavailable && !allocatedLoading)) return null
+
+  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+  const errorTitle = allocatedError
+    ? `Pod requests unavailable: ${allocatedError}`
+    : 'Pod requests unavailable — failed to load scheduled requests.'
+  const coverageDetail = allocated && allocated.certainty !== 'exact'
+    ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
+    : undefined
+
+  let valueNode: React.ReactNode
+  if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    valueNode = (
+      <span className="font-mono font-medium text-theme-text-tertiary tabular-nums">
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">{resourceLabel} requested: loading</span>
+      </span>
+    )
+  } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
+    const unavailableTitle = allocatedUnavailable ? errorTitle : coverageDetail
+    valueNode = (
+      <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+        <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
+        <span>Unavailable</span>
+      </span>
+    )
+  } else if (allocated.certainty === 'lower_bound') {
+    const rawRequested = allocated.requests[resourceKey] ?? '0'
+    const reqVal = parseValue(rawRequested)
+    if (!Number.isFinite(reqVal) || reqVal <= 0) {
+      const zeroBoundTitle = coverageDetail
+        ? `${resourceLabel} requested: none observed in scope. ${coverageDetail}`
+        : `${resourceLabel} requested: none observed in scope.`
+      valueNode = (
+        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+          <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
+          <span>None in scope</span>
+        </span>
+      )
+    } else {
+      const lowerFmt = formatLowerBound(rawRequested)
+      const lowerBoundTitle = coverageDetail
+        ? `${resourceLabel} requested: at least ${lowerFmt}. ${coverageDetail}`
+        : `${resourceLabel} requested: at least ${lowerFmt}.`
+      valueNode = (
+        <span className="inline-flex items-center gap-1 font-mono font-medium text-theme-text-primary tabular-nums">
+          <CertaintyGlyph certainty="lower_bound" title={lowerBoundTitle} />
+          <span>{lowerFmt}</span>
+        </span>
+      )
+    }
+  } else {
+    const rawRequested = allocated.requests[resourceKey] ?? '0'
+    const reqFmt = formatValue(rawRequested)
+    const reqVal = parseValue(rawRequested)
+    const reqPct = formatExactRequestPercent(reqVal, allocValue)
+    const podCount = allocated.requestingPods?.[resourceKey] ?? (reqVal === 0 ? 0 : undefined)
+    const pctPart = reqPct !== null ? ` · ${reqPct} of allocatable` : ''
+    const podPart = podCount !== undefined ? ` (${pluralize(podCount, 'Pod')})` : ''
+    const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
+    const exactAriaLabel = `${resourceLabel} requested: ${reqFmt} (${exactTitle})`
+    valueNode = (
+      <WithTooltip tip={exactTitle}>
+        <span
+          tabIndex={0}
+          role="note"
+          aria-label={exactAriaLabel}
+          className="cursor-help rounded font-mono font-medium text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+        >
+          {reqFmt}
+          {reqPct !== null && (
+            <span className="font-normal text-theme-text-tertiary"> ({reqPct})</span>
+          )}
+        </span>
+      </WithTooltip>
+    )
+  }
+
+  return (
+    <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+      <span className="text-theme-text-tertiary">Requested</span>
+      {valueNode}
+    </div>
+  )
+}
+
 function AcceleratorCapacityCard({
   row,
   nodeLabels,
@@ -422,6 +593,7 @@ export function NodeRenderer({
   metricsUnavailable,
   hideMetricsServer,
   allocated,
+  allocatedLoading,
   allocatedUnavailable,
   allocatedError,
   allocatedUnsupported,
@@ -460,6 +632,7 @@ export function NodeRenderer({
   const currentAllocated = !allocatedUnavailable && !allocatedUnsupported && allocated?.node === metadata.name && nodeUidMatches
     ? allocated
     : undefined
+  const allocatedRefreshing = Boolean(allocatedLoading) || (Boolean(allocated) && !currentAllocated && !allocatedUnavailable && !allocatedUnsupported)
 
   // Extract platform info from labels
   const instanceType = labels['node.kubernetes.io/instance-type']
@@ -470,7 +643,7 @@ export function NodeRenderer({
 
   const cpuUsedRaw = currentMetrics?.usage?.cpu
   const cpuUsedFmt = cpuUsedRaw ? formatCPUString(cpuUsedRaw) : undefined
-  const cpuAllocFmt = allocatable.cpu ? formatCPUString(allocatable.cpu) : (capacity.cpu ? formatCPUString(capacity.cpu) : '-')
+  const cpuAllocFmt = allocatable.cpu ? formatCPUString(allocatable.cpu) : '-'
   const cpuCapFmt = capacity.cpu ? formatCPUString(capacity.cpu) : '-'
   const cpuAllocNano = allocatable.cpu ? parseCPUToNanocores(allocatable.cpu) : 0
   const cpuPct = cpuUsedRaw && cpuAllocNano > 0 ? (parseCPUToNanocores(cpuUsedRaw) / cpuAllocNano) * 100 : null
@@ -554,34 +727,80 @@ export function NodeRenderer({
         <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-2')}>
           {/* CPU */}
           <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">CPU</span>
-              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {cpuCapFmt}</span>
-            </div>
-            {cpuPct !== null && cpuUsedFmt ? (
-              <ResourceBar used={cpuUsedFmt} total={cpuAllocFmt} percent={cpuPct} />
-            ) : (
-              <div>
-                <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{cpuAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
-                <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">CPU</span>
+                <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {cpuCapFmt}</span>
               </div>
-            )}
+              {cpuPct !== null && cpuUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <ResourceBar used={cpuUsedFmt} total={cpuAllocFmt} percent={cpuPct} />
+                </div>
+              ) : cpuUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{cpuUsedFmt}</div>
+                  <div className="text-[11px] text-theme-text-tertiary">{cpuAllocFmt} alloc</div>
+                </div>
+              ) : (
+                <div>
+                  <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{cpuAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
+                  <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+                </div>
+              )}
+            </div>
+            <NodeCapacityRequestedRow
+              allocated={currentAllocated}
+              allocatedLoading={allocatedRefreshing}
+              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+              allocatedError={allocatedError}
+              allocatedUnsupported={allocatedUnsupported}
+              resourceKey="cpu"
+              allocValue={cpuAllocNano}
+              parseValue={parseCPUToNanocores}
+              formatValue={formatCPUString}
+              formatLowerBound={formatLowerBoundCPU}
+            />
           </div>
 
           {/* Memory */}
           <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Memory</span>
-              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {memCapFmt}</span>
-            </div>
-            {memPct !== null && memUsedFmt ? (
-              <ResourceBar used={memUsedFmt} total={memAllocFmt} percent={memPct} />
-            ) : (
-              <div>
-                <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{memAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
-                <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Memory</span>
+                <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {memCapFmt}</span>
               </div>
-            )}
+              {memPct !== null && memUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <ResourceBar used={memUsedFmt} total={memAllocFmt} percent={memPct} />
+                </div>
+              ) : memUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{memUsedFmt}</div>
+                  <div className="text-[11px] text-theme-text-tertiary">{memAllocFmt} alloc</div>
+                </div>
+              ) : (
+                <div>
+                  <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{memAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
+                  <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+                </div>
+              )}
+            </div>
+            <NodeCapacityRequestedRow
+              allocated={currentAllocated}
+              allocatedLoading={allocatedRefreshing}
+              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+              allocatedError={allocatedError}
+              allocatedUnsupported={allocatedUnsupported}
+              resourceKey="memory"
+              allocValue={memAllocBytes}
+              parseValue={parseMemoryToBytes}
+              formatValue={formatMemoryString}
+              formatLowerBound={formatLowerBoundMemory}
+            />
           </div>
 
           {/* Pods — honest observed count, never overstated as exact cluster-wide occupancy */}

@@ -125,8 +125,9 @@ export const RADAR_FEATURES = {
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
-  // Never blocks a control: on an older Radar, Node detail leaves extended-resource
-  // Allocated as "–" rather than fabricating 0 or hitting a 404.
+  // Never blocks a control: on an older Radar, Node detail omits CPU/Memory
+  // Requested rows and marks Accelerator Requested as "Needs newer Radar"
+  // rather than fabricating 0 or hitting a 404.
   nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },

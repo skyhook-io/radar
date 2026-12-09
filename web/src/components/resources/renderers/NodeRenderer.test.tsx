@@ -20,7 +20,7 @@ vi.mock('../../../api/client', async () => {
 
 import { NodeRenderer } from './NodeRenderer'
 
-describe('web NodeRenderer /allocated polling gate', () => {
+describe('web NodeRenderer /allocated polling', () => {
   beforeEach(() => {
     useNodeAllocatedMock.mockReset()
     useNodeAllocatedMock.mockReturnValue({
@@ -29,10 +29,13 @@ describe('web NodeRenderer /allocated polling gate', () => {
       error: null,
       unsupported: false,
       upgrade: null,
+      checking: false,
+      unavailable: false,
+      errorMessage: undefined,
     })
   })
 
-  it('does not fetch /allocated on CPU-only nodes with attachable-volumes-aws-ebs or hugepages-*', () => {
+  it('fetches /allocated on CPU-only nodes as well as nodes with non-accelerator extended resources', () => {
     const eksCpuNode = {
       metadata: { name: 'ip-10-0-26-7.ec2.internal', uid: 'uid-eks-cpu', labels: {} },
       spec: {},
@@ -50,10 +53,10 @@ describe('web NodeRenderer /allocated polling gate', () => {
       </MemoryRouter>,
     )
 
-    expect(useNodeAllocatedMock).toHaveBeenCalledWith('ip-10-0-26-7.ec2.internal', 'uid-eks-cpu', false)
+    expect(useNodeAllocatedMock).toHaveBeenCalledWith('ip-10-0-26-7.ec2.internal', 'uid-eks-cpu')
   })
 
-  it('enables /allocated with nodeUid on accelerator nodes', () => {
+  it('fetches /allocated with nodeUid on accelerator nodes', () => {
     const gpuNode = {
       metadata: { name: 'demo-a100-1', uid: 'uid-a100-1', labels: {} },
       spec: {},
@@ -71,6 +74,55 @@ describe('web NodeRenderer /allocated polling gate', () => {
       </MemoryRouter>,
     )
 
-    expect(useNodeAllocatedMock).toHaveBeenCalledWith('demo-a100-1', 'uid-a100-1', true)
+    expect(useNodeAllocatedMock).toHaveBeenCalledWith('demo-a100-1', 'uid-a100-1')
+  })
+
+  it('forwards loading and capability/fetch unavailable states to CPU and Memory Requested rows', () => {
+    const cpuNode = {
+      metadata: { name: 'cpu-node-1', uid: 'uid-cpu-1', labels: {} },
+      spec: {},
+      status: {
+        nodeInfo: {},
+        capacity: { cpu: '4', memory: '8Gi', pods: '110' },
+        allocatable: { cpu: '4', memory: '7Gi', pods: '110' },
+        conditions: [],
+      },
+    }
+
+    useNodeAllocatedMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      error: null,
+      unsupported: false,
+      upgrade: null,
+      checking: true,
+      unavailable: false,
+      errorMessage: undefined,
+    })
+    const loadingHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <NodeRenderer data={cpuNode} />
+      </MemoryRouter>,
+    )
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">CPU requested: loading</span>')
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">Memory requested: loading</span>')
+
+    useNodeAllocatedMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      error: null,
+      unsupported: false,
+      upgrade: null,
+      checking: false,
+      unavailable: true,
+      errorMessage: 'Failed to check server capabilities',
+    })
+    const capErrHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <NodeRenderer data={cpuNode} />
+      </MemoryRouter>,
+    )
+    expect(capErrHtml).toContain('Unavailable')
+    expect(capErrHtml).toContain('Pod requests unavailable: Failed to check server capabilities')
   })
 })
