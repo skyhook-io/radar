@@ -770,6 +770,32 @@ described in [Historical Pods and existing resource queries](#historical-pods-an
 See [what each chart needs](#what-each-chart-needs) before
 treating backend compatibility as automatic chart availability.
 
+## HTTP responses before and after a fix
+
+`GET /api/prometheus/workload/Deployment/{namespace}/{name}/http-recovery?fixedAt=<RFC3339>`
+reads `http_requests_total` by HTTP status from a single Prometheus scrape job on
+the Deployment's pods. This read uses the same Deployment and pod permissions
+as workload metrics. The job name in the response identifies the observer.
+Application, probe, and in-cluster traffic can all contribute. An ingress or
+external endpoint has a different observation point.
+
+The baseline covers the five minutes ending at `fixedAt` (within the past 24
+hours). The second window covers the latest five full minutes after the fix,
+with 30 seconds for scrapes to arrive. An early check returns `pending` and the
+earliest `availableAt`. Running the query again later keeps the same baseline
+and measures a fresh window.
+
+An available response includes the Deployment UID, both observation intervals,
+and estimated requests and 5xx responses from Prometheus counter increases.
+Both intervals require verified cluster scope, historical controller ownership,
+a single consistent scrape job and replica, and a sample in each minute for
+each counted series while its owning pod was observed. A new pod can omit a
+5xx counter until its first error. If a previously failing status disappears,
+the response includes the observed request totals and leaves the post-fix
+error count unknown. Missing series, gaps, or a different observer return
+`unavailable` with a reason. This read reports counts. The consumer decides
+whether the measured change meets its recovery criterion.
+
 ## Reproduce the validation
 
 The [workload metrics demo](../scripts/workload-metrics-demo/README.md) documents
