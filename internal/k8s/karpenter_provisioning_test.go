@@ -776,6 +776,58 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 		t.Errorf("cordoned drift node matching pod's full placement (tier=v2) must fail closed, got %+v", got)
 	}
 
+	// Nested UnhealthyDependents on NodeClassReady (the common EC2NodeClass SG/AMI/subnet
+	// failure shape in Karpenter v1) surfaces "NodeClassReady: SecurityGroupsReady=False"
+	// instead of repeating "UnhealthyDependents", and NodeClassNotFound recommends creating
+	// the missing class or updating nodeClassRef.
+	nestedMsg, nestedCause, nestedAction := formatKarpenterPinnedPoolDiagnosis(&KarpenterPinnedPoolDiagnosis{
+		Kind: capacitymodel.PinnedNodePoolNotReady,
+		Pools: []capacitymodel.PinnedNodePoolBlocker{{
+			PoolName:           "gpu-sg",
+			ReadyConditionType: "NodeClassReady",
+			ReadyReason:        "UnhealthyDependents",
+			ReadyMessage:       "SecurityGroupsReady=False",
+			NodeClassRef:       &karpenter.NodeClassRef{Group: "karpenter.k8s.aws", Kind: "EC2NodeClass", Name: "gpu-nc"},
+		}},
+	}, 3)
+	if strings.Contains(nestedMsg, "UnhealthyDependents") || !strings.Contains(nestedMsg, "NodeClassReady: SecurityGroupsReady=False") {
+		t.Errorf("nested UnhealthyDependents headline = %q, want NodeClassReady: SecurityGroupsReady=False", nestedMsg)
+	}
+	if strings.Contains(nestedCause, "UnhealthyDependents") || !strings.Contains(nestedCause, "NodeClassReady: SecurityGroupsReady=False") {
+		t.Errorf("nested UnhealthyDependents cause = %q, want NodeClassReady: SecurityGroupsReady=False", nestedCause)
+	}
+	if !strings.Contains(nestedAction, `EC2NodeClass "gpu-nc"`) {
+		t.Errorf("nested UnhealthyDependents action = %q, want referenced EC2NodeClass name", nestedAction)
+	}
+	_, _, notFoundAction := formatKarpenterPinnedPoolDiagnosis(&KarpenterPinnedPoolDiagnosis{
+		Kind: capacitymodel.PinnedNodePoolNotReady,
+		Pools: []capacitymodel.PinnedNodePoolBlocker{{
+			PoolName:           "gpu-missing",
+			ReadyConditionType: "NodeClassReady",
+			ReadyReason:        "NodeClassNotFound",
+			ReadyMessage:       "NodeClass not found on cluster",
+			NodeClassRef:       &karpenter.NodeClassRef{Group: "karpenter.k8s.aws", Kind: "EC2NodeClass", Name: "gpu-nc"},
+		}},
+	}, 3)
+	if !strings.Contains(notFoundAction, `Create EC2NodeClass "gpu-nc"`) || !strings.Contains(notFoundAction, "nodeClassRef") {
+		t.Errorf("NodeClassNotFound action = %q, want create-or-update-nodeClassRef guidance", notFoundAction)
+	}
+	fourTaintMsg, fourTaintCause, _ := formatKarpenterPinnedPoolDiagnosis(&KarpenterPinnedPoolDiagnosis{
+		Kind: capacitymodel.PinnedNodePoolUntoleratedTaint,
+		Pools: []capacitymodel.PinnedNodePoolBlocker{{
+			PoolName: "gpu-4",
+			UntoleratedTaints: []corev1.Taint{
+				{Key: "a", Effect: corev1.TaintEffectNoSchedule},
+				{Key: "b", Effect: corev1.TaintEffectNoSchedule},
+				{Key: "c", Effect: corev1.TaintEffectNoSchedule},
+				{Key: "d", Effect: corev1.TaintEffectNoSchedule},
+			},
+		}},
+	}, 3)
+	if !strings.Contains(fourTaintMsg, "(+1 more)") || !strings.Contains(fourTaintCause, "d:NoSchedule") {
+		t.Errorf("4-taint formatting should keep headline compact and include 4th taint in cause: msg=%q cause=%q", fourTaintMsg, fourTaintCause)
+	}
+
 	// Zero-node cluster ("no nodes available to schedule pods") diagnoses pinned NotReady / untolerated pools without node reads.
 	zeroTotal, zeroReasons := parseSchedulerMessage("no nodes available to schedule pods")
 	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, zeroTotal, zeroReasons, nil, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || checkedNodes {

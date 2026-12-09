@@ -204,6 +204,44 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		if !matched[g.ID] || !canReadSubject(g) {
 			continue
 		}
+		// When a precomposed unfiltered memo folded a mixed Karpenter group
+		// whose required reads are denied to this caller, re-project its flat
+		// members and refold them so denied callers see the exact absent-pool
+		// baseline instead of a "mixed scheduling blockers" side channel.
+		if g.MixedSchedulingGroup && len(flat) > 0 &&
+			ViewEvidence(g.RequiredReads, g.Degraded, g.ExpectedWhenVerified, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
+			var members []Issue
+			for _, f := range flat {
+				if f.ID != g.ID || !canReadSubject(f) || !CanReadIssueRelatedRefs(f, opts.CanReadRelated) {
+					continue
+				}
+				if shown, ok := forEvidence(f); ok {
+					members = append(members, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
+				}
+			}
+			if len(members) > 0 {
+				rebuilt := foldGroup(members)
+				if g.IncidentParent != nil && rebuilt.IncidentParent == nil {
+					rebuilt.IncidentParent = g.IncidentParent
+				}
+				if g.DiagnosticContext != nil && rebuilt.DiagnosticContext == nil {
+					var kept []issuesapi.DiagnosticFact
+					for _, fact := range g.DiagnosticContext.Facts {
+						if fact.Type == factOwnerRollup {
+							kept = append(kept, fact)
+						}
+					}
+					if len(kept) > 0 {
+						rebuilt.DiagnosticContext = &issuesapi.DiagnosticContext{
+							Role:  issuesapi.DiagnosticRoleRollup,
+							Facts: kept,
+						}
+					}
+				}
+				out = append(out, RedactIssueRelatedRefs(rebuilt, opts.CanReadRelated))
+				continue
+			}
+		}
 		target := g
 		// When a workload scheduling rollup was neutralized because sibling
 		// pods disagree ("inspect individual pods for details"), drilling into
@@ -368,21 +406,23 @@ func foldGroup(members []Issue) Issue {
 	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
 	// failure. Carry it onto the grouped row only when it is true for the
-	// entire group: a single-member group carries its own diagnosis, but a
-	// workload rollup omits diagnosis unless every folded member has the same
-	// tuple.
-	if dg, ok := agreedDiagnosis(members); ok {
-		g.Cause = dg.Cause
-		g.Action = dg.Action
-		g.Hazard = dg.Hazard
-		g.ConditionalCleanup = dg.ConditionalCleanup
-		g.ActionPrimary = dg.ActionPrimary
-		g.ActionSecondaryTitle = dg.ActionSecondaryTitle
-		g.ActionSecondary = dg.ActionSecondary
-		g.RemediationKind = dg.RemediationKind
-		g.RemediationTarget = dg.RemediationTarget
-		g.OperationRetryCount = dg.OperationRetryCount
-		g.Stuck = dg.Stuck
+	// entire group and the group was not neutralized as mixed: a single-member
+	// group carries its own diagnosis, but a workload rollup omits diagnosis
+	// unless every folded member agrees on the exact underlying diagnosis.
+	if !g.MixedSchedulingGroup {
+		if dg, ok := agreedDiagnosis(members); ok {
+			g.Cause = dg.Cause
+			g.Action = dg.Action
+			g.Hazard = dg.Hazard
+			g.ConditionalCleanup = dg.ConditionalCleanup
+			g.ActionPrimary = dg.ActionPrimary
+			g.ActionSecondaryTitle = dg.ActionSecondaryTitle
+			g.ActionSecondary = dg.ActionSecondary
+			g.RemediationKind = dg.RemediationKind
+			g.RemediationTarget = dg.RemediationTarget
+			g.OperationRetryCount = dg.OperationRetryCount
+			g.Stuck = dg.Stuck
+		}
 	}
 
 	var refs []Ref

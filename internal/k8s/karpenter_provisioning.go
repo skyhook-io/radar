@@ -615,9 +615,10 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 			inspectTarget := notReadyInspectTarget(p)
 			if len(p.UntoleratedTaints) > 0 {
 				taintWord, tolPhrase := taintPhrasing(len(p.UntoleratedTaints))
-				taintsText := FormatOperatorTaints(p.UntoleratedTaints, 3)
-				cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on this pool.", taintWord, taintsText)
-				action = fmt.Sprintf("First %s, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", inspectTarget, tolPhrase, taintsText)
+				causeTaintsText := FormatOperatorTaints(p.UntoleratedTaints, 8)
+				actionTaintsText := FormatOperatorTaints(p.UntoleratedTaints, 3)
+				cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on this pool.", taintWord, causeTaintsText)
+				action = fmt.Sprintf("First %s, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", inspectTarget, tolPhrase, actionTaintsText)
 			} else {
 				action = fmt.Sprintf("%s; keep the pod's placement unless you intend to move it to another pool.", capitalizeFirst(inspectTarget))
 			}
@@ -635,11 +636,12 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 		}
 		if sharedTaints := sharedUntoleratedTaints(diag.Pools); len(sharedTaints) > 0 {
 			taintWord, tolPhrase := taintPhrasing(len(sharedTaints))
-			taintsText := FormatOperatorTaints(sharedTaints, 3)
-			cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on these pools.", taintWord, taintsText)
-			action = fmt.Sprintf("First inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady, then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", tolPhrase, taintsText)
+			causeTaintsText := FormatOperatorTaints(sharedTaints, 8)
+			actionTaintsText := FormatOperatorTaints(sharedTaints, 3)
+			cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on these pools.", taintWord, causeTaintsText)
+			action = fmt.Sprintf("First inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady (restoring any eligible pool unblocks provisioning), then add %s for %s to the pod spec (or workload template); keep the pod's placement unless you intend to move it to another pool.", tolPhrase, actionTaintsText)
 		} else {
-			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady; keep the pod's placement unless you intend to move it to another pool."
+			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady (restoring any eligible pool unblocks provisioning); keep the pod's placement unless you intend to move it to another pool."
 		}
 		return message, cause, action
 
@@ -647,16 +649,17 @@ func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, tota
 		taints := diag.Pools[0].UntoleratedTaints
 		taintWord, tolPhrase := taintPhrasing(len(taints))
 		taintsText := FormatOperatorTaints(taints, 3)
+		causeTaintsText := FormatOperatorTaints(taints, 8)
 		if len(diag.Pools) == 1 {
 			pool := diag.Pools[0].PoolName
 			message = fmt.Sprintf("Pod targets Karpenter NodePool %q but does not tolerate %s %s%s", pool, taintWord, taintsText, nodesSuffix)
-			cause = fmt.Sprintf("Karpenter NodePool %q is Ready and matches the pod's declared selector/affinity, but declares permanent %s %s that the pod does not tolerate.", pool, taintWord, taintsText)
+			cause = fmt.Sprintf("Karpenter NodePool %q is Ready and matches the pod's declared selector/affinity, but declares permanent %s %s that the pod does not tolerate.", pool, taintWord, causeTaintsText)
 			action = fmt.Sprintf("Add %s for %s to the pod spec (or workload template) if this workload is intended for Karpenter NodePool %q; otherwise update its placement to target another pool.", tolPhrase, taintsText, pool)
 			return message, cause, action
 		}
 		allPoolsText := quotePoolNamesLimited(poolNames, 3)
 		message = fmt.Sprintf("Pod targets Karpenter NodePools (%s) but does not tolerate %s %s%s", allPoolsText, taintWord, taintsText, nodesSuffix)
-		cause = fmt.Sprintf("Karpenter NodePools (%s) are Ready and match the pod's declared selector/affinity, but declare permanent %s %s that the pod does not tolerate.", allPoolsText, taintWord, taintsText)
+		cause = fmt.Sprintf("Karpenter NodePools (%s) are Ready and match the pod's declared selector/affinity, but declare permanent %s %s that the pod does not tolerate.", allPoolsText, taintWord, causeTaintsText)
 		action = fmt.Sprintf("Add %s for %s to the pod spec (or workload template) if this workload is intended for the targeted Karpenter NodePools; otherwise update its placement to target another pool.", tolPhrase, taintsText)
 		return message, cause, action
 	}
@@ -691,16 +694,46 @@ func taintPhrasing(count int) (taintWord, tolPhrase string) {
 	return "taints", "matching tolerations"
 }
 
-func pinnedPoolHeadlineReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
-	if reason := compactSingleLine(p.ReadyReason, 80); reason != "" {
+// FormatPinnedPoolReadyDetail renders a concise NotReady detail for headlines
+// and diagnostic facts. When a dependent condition (such as NodeClassReady)
+// itself carries a generic aggregate reason like UnhealthyDependents alongside
+// a concrete message (e.g. "SecurityGroupsReady=False"), it surfaces
+// "<ConditionType>: <message>" rather than repeating "UnhealthyDependents".
+func FormatPinnedPoolReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
+	reason := compactSingleLine(p.ReadyReason, 80)
+	msg := compactSingleLine(p.ReadyMessage, 100)
+	if isGenericNotReadyReason(reason) && msg != "" {
+		if p.ReadyConditionType != "" && p.ReadyConditionType != "Ready" &&
+			!strings.HasPrefix(strings.ToLower(msg), strings.ToLower(p.ReadyConditionType)+":") {
+			return p.ReadyConditionType + ": " + msg
+		}
+		return msg
+	}
+	if reason != "" {
 		return reason
 	}
-	return compactSingleLine(p.ReadyMessage, 100)
+	return msg
+}
+
+func pinnedPoolHeadlineReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
+	return FormatPinnedPoolReadyDetail(p)
+}
+
+func isGenericNotReadyReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "", "unhealthydependents", "notready", "false":
+		return true
+	default:
+		return false
+	}
 }
 
 func notReadyInspectTarget(p capacitymodel.PinnedNodePoolBlocker) string {
 	if p.ReadyConditionType == "ValidationSucceeded" {
 		return fmt.Sprintf("inspect NodePool %q and fix its spec validation error to resolve why the pool is NotReady", p.PoolName)
+	}
+	if strings.EqualFold(strings.TrimSpace(p.ReadyReason), "NodeClassNotFound") && p.NodeClassRef != nil && p.NodeClassRef.Kind != "" && p.NodeClassRef.Name != "" {
+		return fmt.Sprintf("create %s %q or update NodePool %q spec.template.spec.nodeClassRef to reference an existing %s", p.NodeClassRef.Kind, p.NodeClassRef.Name, p.PoolName, p.NodeClassRef.Kind)
 	}
 	if p.NodeClassRef != nil && p.NodeClassRef.Kind != "" && p.NodeClassRef.Name != "" {
 		return fmt.Sprintf("inspect NodePool %q and its referenced %s %q to resolve why the pool is NotReady", p.PoolName, p.NodeClassRef.Kind, p.NodeClassRef.Name)
@@ -718,6 +751,13 @@ func capitalizeFirst(s string) string {
 func pinnedPoolCauseReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
 	reason := compactSingleLine(p.ReadyReason, 80)
 	msg := compactSingleLine(p.ReadyMessage, 160)
+	if isGenericNotReadyReason(reason) && msg != "" {
+		if p.ReadyConditionType != "" && p.ReadyConditionType != "Ready" &&
+			!strings.HasPrefix(strings.ToLower(msg), strings.ToLower(p.ReadyConditionType)+":") {
+			return p.ReadyConditionType + ": " + msg
+		}
+		return msg
+	}
 	switch {
 	case reason != "" && msg != "":
 		if strings.EqualFold(reason, msg) || strings.HasPrefix(strings.ToLower(msg), strings.ToLower(reason)+":") {

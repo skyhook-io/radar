@@ -371,17 +371,25 @@ func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
 				}
 			}
 		}
-		shown, ok := ForEvidence(grouped[0], func(read EvidenceRead) bool { return read.Group != karpenter.Group }, false)
-		if !ok {
-			t.Fatalf("denied caller had mixed Deployment issue withheld when generic sibling won representative")
+		// Precomposed unfiltered memo -> RelatedIssuesFrom with denied NodePools must
+		// refold from degraded flat members to match the absent-pool baseline byte-for-byte
+		// (zero "mixed scheduling blockers" side channel on workload OR pod queries).
+		denyNodePools := func(read EvidenceRead) bool { return read.Group != karpenter.Group }
+		denyOpts := RelatedIssueOptions{
+			CanReadEvidence: denyNodePools,
+			CanReadRelated:  func(Ref) bool { return true },
 		}
-		if !strings.Contains(shown.Message, "mixed scheduling blockers") {
-			t.Errorf("denied mixed message = %q, want neutral mixed headline", shown.Message)
+		memoDeniedDep := RelatedIssuesFrom(flat, grouped, denyOpts, "apps", "Deployment", "ml", "train")
+		if len(memoDeniedDep) != 1 || strings.Contains(memoDeniedDep[0].Message, "mixed scheduling blockers") {
+			t.Fatalf("memoized RelatedIssuesFrom(Deployment, denied) leaked mixed headline: %+v", memoDeniedDep)
+		}
+		memoDeniedPod := RelatedIssuesFrom(flat, grouped, denyOpts, "", "Pod", "ml", "train-zzz99")
+		if len(memoDeniedPod) != 1 || strings.Contains(memoDeniedPod[0].Message, "mixed scheduling blockers") || strings.Contains(memoDeniedPod[0].Message, "nvidia.com/gpu") {
+			t.Fatalf("memoized RelatedIssuesFrom(Pod, denied) leaked pool or mixed headline: %+v", memoDeniedPod)
 		}
 
 		// On the standard Compose path (which authorizes flat members BEFORE GroupIssues),
 		// a caller denied NodePools sees exact byte-for-byte parity with the absent-pool baseline.
-		denyNodePools := func(read EvidenceRead) bool { return read.Group != karpenter.Group }
 		deniedGrouped := Compose(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, Filters{
 			Grouped:         true,
 			CanReadEvidence: denyNodePools,
@@ -415,6 +423,23 @@ func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
 		aBytes, _ := json.Marshal(absentGrouped[0])
 		if string(dBytes) != string(aBytes) {
 			t.Errorf("Compose mixed-group denied JSON differs from absent-pool baseline:\ndenied: %s\nabsent: %s", dBytes, aBytes)
+		}
+
+		// Also verify memoized RelatedIssuesFrom matches absent-pool RelatedIssuesFrom byte-for-byte.
+		absentFlat := Compose(&fakeProvider{scheduling: []k8s.Detection{absentSibling, genericSibling}}, Filters{
+			Grouped:                 false,
+			AllowUnfilteredEvidence: true,
+		})
+		absentMemoDep := RelatedIssuesFrom(absentFlat, GroupIssues(absentFlat), denyOpts, "apps", "Deployment", "ml", "train")
+		if len(absentMemoDep) != 1 {
+			t.Fatalf("absentMemoDep = %d, want 1", len(absentMemoDep))
+		}
+		memoDeniedDep[0].LastSeen = now
+		absentMemoDep[0].LastSeen = now
+		mBytes, _ := json.Marshal(memoDeniedDep[0])
+		amBytes, _ := json.Marshal(absentMemoDep[0])
+		if string(mBytes) != string(amBytes) {
+			t.Errorf("memoized RelatedIssuesFrom denied JSON differs from absent-pool baseline:\nmemo:   %s\nabsent: %s", mBytes, amBytes)
 		}
 
 		// Caller with list nodepools (passes CanReadEvidence) but without get nodepools
@@ -522,9 +547,36 @@ func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
 		if len(depRelated) != 1 || !strings.Contains(depRelated[0].Message, "mixed scheduling blockers") {
 			t.Fatalf("Deployment RelatedIssues = %+v, want neutralized mixed scheduling blockers", depRelated)
 		}
+		if depRelated[0].Cause != "" || depRelated[0].Action != "" {
+			t.Errorf("neutralized mixed Deployment row must not keep shared Cause/Action: cause=%q action=%q", depRelated[0].Cause, depRelated[0].Action)
+		}
 		podDRelated := RelatedIssues(&fakeProvider{scheduling: []k8s.Detection{podD, podE}}, allowAll, "", "Pod", "ml", "train-d")
 		if len(podDRelated) != 1 || podDRelated[0].Name != "train-d" || strings.Contains(podDRelated[0].Message, "mixed scheduling blockers") {
 			t.Fatalf("Pod drilldown = %+v, want train-d's own diagnosis", podDRelated)
+		}
+	})
+
+	t.Run("nested UnhealthyDependents on NodeClassReady surfaces concrete condition detail in DiagnosticContext fact", func(t *testing.T) {
+		nested := notReadyDet
+		nested.KarpenterPinnedPool = &k8s.KarpenterPinnedPoolDiagnosis{
+			Kind: capacitymodel.PinnedNodePoolNotReady,
+			Pools: []capacitymodel.PinnedNodePoolBlocker{{
+				PoolName:           "gpu-sg",
+				ReadyConditionType: "NodeClassReady",
+				ReadyReason:        "UnhealthyDependents",
+				ReadyMessage:       "SecurityGroupsReady=False",
+			}},
+		}
+		got := Compose(&fakeProvider{scheduling: []k8s.Detection{nested}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+		})
+		if len(got) != 1 || got[0].DiagnosticContext == nil || len(got[0].DiagnosticContext.Facts) == 0 {
+			t.Fatalf("expected karpenter_pinned_pool fact, got %+v", got)
+		}
+		factMsg := got[0].DiagnosticContext.Facts[0].Message
+		if strings.Contains(factMsg, "UnhealthyDependents") || !strings.Contains(factMsg, "NodeClassReady: SecurityGroupsReady=False") {
+			t.Errorf("fact message = %q, want NodeClassReady: SecurityGroupsReady=False", factMsg)
 		}
 	})
 }

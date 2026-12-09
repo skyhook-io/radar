@@ -982,15 +982,44 @@ func TestDiagnosePinnedNodePools(t *testing.T) {
 			t.Fatalf("mismatching implicit ec2nodeclass label got %+v, want nil", got)
 		}
 
-		// Matching NodeClass label (green == green) on Ready tainted pool diagnoses the taint cleanly.
+		// Matching undeclared NodeClass label stays unknown on Ready pools (Karpenter v1.0 does not stamp it).
 		rightClassPod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				karpenter.NodePoolLabelKey:       "gpu-green-tainted",
 				"karpenter.k8s.aws/ec2nodeclass": "green",
 			},
 		}}
-		if got := DiagnosePinnedNodePools(rightClassPod, inputs); got == nil || got.Kind != PinnedNodePoolUntoleratedTaint {
-			t.Fatalf("matching implicit ec2nodeclass label got %+v, want UntoleratedTaint", got)
+		if got := DiagnosePinnedNodePools(rightClassPod, inputs); got != nil {
+			t.Fatalf("undeclared matching ec2nodeclass label on Ready pool got %+v, want nil (v1.0-safe unknown)", got)
+		}
+	})
+
+	t.Run("matchFields in any required nodeAffinity term fails closed even when that term has a label contradiction", func(t *testing.T) {
+		pod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{"tier": "gpu"},
+			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{
+						{MatchExpressions: []corev1.NodeSelectorRequirement{
+							{Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{"broken-pool"}},
+						}},
+						{
+							MatchExpressions: []corev1.NodeSelectorRequirement{
+								{Key: "tier", Operator: corev1.NodeSelectorOpIn, Values: []string{"cpu"}},
+							},
+							MatchFields: []corev1.NodeSelectorRequirement{
+								{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"node-1"}},
+							},
+						},
+					},
+				},
+			}},
+		}}
+		if got := DiagnosePinnedNodePools(pod, pools); got != nil {
+			t.Fatalf("DiagnosePinnedNodePools with contradictory matchFields branch got %+v, want nil", got)
+		}
+		if matched := MatchingReadyNodePools(pod, pools); len(matched) != 0 {
+			t.Fatalf("MatchingReadyNodePools with contradictory matchFields branch got %v, want empty", matched)
 		}
 	})
 

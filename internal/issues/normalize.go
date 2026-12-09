@@ -398,9 +398,9 @@ func karpenterPinnedPoolContext(diag *k8s.KarpenterPinnedPoolDiagnosis) *issuesa
 	case capacitymodel.PinnedNodePoolNotReady:
 		if len(diag.Pools) == 1 {
 			p := diag.Pools[0]
-			reason := strings.Join(strings.Fields(p.ReadyReason), " ")
-			if reason != "" {
-				message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", p.PoolName, reason)
+			detail := k8s.FormatPinnedPoolReadyDetail(p)
+			if detail != "" {
+				message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", p.PoolName, detail)
 			} else {
 				message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady.", p.PoolName)
 			}

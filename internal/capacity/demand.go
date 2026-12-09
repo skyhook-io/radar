@@ -306,7 +306,7 @@ func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput) []string {
 	}
 	requests := EffectivePodRequests(pod)
 	model := demandSchedulingModelForPod(pod, requests)
-	if hasUnevaluatedPlacementConstraint(model.Unknown) {
+	if hasUnevaluatedPlacementConstraint(model.Unknown) || hasRequiredMatchFields(model) {
 		return nil
 	}
 	ordered := sortedDemandPoolInputs(pools)
@@ -344,6 +344,19 @@ func hasUnevaluatedPlacementConstraint(unknown []string) bool {
 	for _, u := range unknown {
 		switch u {
 		case "toleration.operator", "schedulerName", "dynamicResourceAllocation":
+			return true
+		}
+	}
+	return false
+}
+
+// hasRequiredMatchFields reports whether any required nodeAffinity term uses
+// matchFields. Karpenter validates every required term up front and rejects
+// the entire Pod if any term contains matchFields, even when another OR term
+// is satisfiable or has a label contradiction.
+func hasRequiredMatchFields(model demandSchedulingModel) bool {
+	for _, term := range model.AffinityTerms {
+		if len(term.Unknown) > 0 {
 			return true
 		}
 	}
@@ -426,7 +439,7 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 	}
 	requests := EffectivePodRequests(pod)
 	model := demandSchedulingModelForPod(pod, requests)
-	if hasUnevaluatedPlacementConstraint(model.Unknown) {
+	if hasUnevaluatedPlacementConstraint(model.Unknown) || hasRequiredMatchFields(model) {
 		return nil
 	}
 	pinnedNames := pinnedKarpenterNodePools(model)
@@ -464,7 +477,7 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 
 		switch readiness {
 		case karpenter.ReadinessNotReady:
-			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) {
+			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) || podContradictsNodeClassRef(model, spec) {
 				return nil
 			}
 			condType, readyReason, readyMessage := extractNodePoolNotReadyDetail(pool)
@@ -776,6 +789,53 @@ func isUniversalNodeResource(name corev1.ResourceName) bool {
 	default:
 		return false
 	}
+}
+
+// podContradictsNodeClassRef reports whether every viable placement branch on
+// model requires a Karpenter NodeClass label (<group>/<lowercase(kind)>) that
+// contradicts spec.NodeClassRef.Name. Because neither Karpenter v1.0 (which
+// omits the label) nor v1.1+ (which stamps spec.NodeClassRef.Name) can satisfy
+// a different class name, a NotReady pool referencing another NodeClass cannot
+// unblock the Pod even if repaired.
+func podContradictsNodeClassRef(model demandSchedulingModel, spec karpenter.NodePoolSpec) bool {
+	if spec.NodeClassRef == nil || spec.NodeClassRef.Group == "" || spec.NodeClassRef.Kind == "" || spec.NodeClassRef.Name == "" {
+		return false
+	}
+	classLabel := strings.ToLower(spec.NodeClassRef.Group + "/" + spec.NodeClassRef.Kind)
+	poolClassReq := demandRequirement{
+		Key: classLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{spec.NodeClassRef.Name},
+	}
+	terms := model.AffinityTerms
+	if !model.HasRequiredAffinity {
+		terms = []demandAffinityTerm{{Requirements: []demandRequirement{}}}
+	}
+	checkedAny := false
+	for _, term := range terms {
+		if term.Empty || !termCombinedRequirementsFeasible(model.NodeSelector, term.Requirements) {
+			continue
+		}
+		var classReqs []demandRequirement
+		for _, req := range model.NodeSelector {
+			if req.Key == classLabel {
+				classReqs = append(classReqs, req)
+			}
+		}
+		for _, req := range term.Requirements {
+			if req.Key == classLabel {
+				classReqs = append(classReqs, req)
+			}
+		}
+		if len(classReqs) == 0 {
+			return false
+		}
+		checkedAny = true
+		combined := append(append([]demandRequirement{}, classReqs...), poolClassReq)
+		feasible, supported := demandRequirementsFeasible(combined)
+		if !supported || feasible {
+			return false
+		}
+	}
+	return checkedAny
 }
 
 func untoleratedPermanentTaints(tolerations []corev1.Toleration, taints []corev1.Taint) []corev1.Taint {
@@ -1271,14 +1331,6 @@ func evaluateDemandSelectors(model demandSchedulingModel, spec karpenter.NodePoo
 		Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{poolName}, SourcePath: "metadata.name",
 	})
 	fixedLabels[karpenter.NodePoolLabelKey] = true
-	// Karpenter stamps every launched node with <nodeClassRef.group>/<lowercase(kind)>=<name>.
-	if spec.NodeClassRef != nil && spec.NodeClassRef.Group != "" && spec.NodeClassRef.Kind != "" && spec.NodeClassRef.Name != "" {
-		classLabel := strings.ToLower(spec.NodeClassRef.Group + "/" + spec.NodeClassRef.Kind)
-		poolRequirements[classLabel] = append(poolRequirements[classLabel], demandRequirement{
-			Key: classLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{spec.NodeClassRef.Name}, SourcePath: "spec.template.spec.nodeClassRef",
-		})
-		fixedLabels[classLabel] = true
-	}
 	for key, value := range spec.TemplateLabels {
 		poolRequirements[key] = append(poolRequirements[key], demandRequirement{
 			Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{value}, SourcePath: "spec.template.metadata.labels." + key,
