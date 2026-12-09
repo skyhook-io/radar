@@ -1,6 +1,7 @@
 package capacity
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -564,6 +565,49 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 		}
 		if _, ok := got["ready-only-pool"]; ok {
 			t.Fatalf("Ready-rollup condition failure must not be counted as a launch failure: %+v", got["ready-only-pool"])
+		}
+	})
+
+	t.Run("extracts concrete AWS, Azure, and GCP cloud provider error tokens ahead of InsufficientCapacityError", func(t *testing.T) {
+		cases := []struct {
+			message string
+			want    string
+		}{
+			{"CreateFleet: MaxSpotInstanceCountExceeded: Max spot instance count exceeded", "MaxSpotInstanceCountExceeded"},
+			{"CreateFleet: MaxFleetCountExceeded: limit reached", "MaxFleetCountExceeded"},
+			{"SpotMaxPriceTooLow: max price below current spot price", "SpotMaxPriceTooLow"},
+			{"ReservationCapacityExceeded: capacity reservation full", "ReservationCapacityExceeded"},
+			{"InvalidCapacityReservationState.Unavailable: reservation unavailable", "InvalidCapacityReservationState.Unavailable"},
+			{"Not enough free addresses in subnet subnet-123", "InsufficientFreeAddressesInSubnet"},
+			{"There aren't sufficient free IPv4 addresses or prefixes in subnet", "InsufficientFreeAddressesInSubnet"},
+			{"UserDataSizeLimitExceeded: user data exceeds 16KB", "UserDataSizeLimitExceeded"},
+			{"SubnetResolutionFailed: no matching subnets", "SubnetResolutionFailed"},
+			{"SpotSLRCreationFailed: cannot create service-linked role", "SpotSLRCreationFailed"},
+			{"AMIAuthorizationFailure: not authorized for ami-123", "AMIAuthorizationFailure"},
+			{"SubscriptionQuotaReached: quota exceeded for Standard_NC24ads_A100_v4", "SubscriptionQuotaReached"},
+			{"RegionalQuotaReached: regional vCPU quota limit reached", "RegionalQuotaReached"},
+			{"SKUNotAvailable: Standard_ND96asr_v4 unavailable in zone 1", "SKUNotAvailable"},
+			{"InvalidAvailabilityZone: zone not supported", "InvalidAvailabilityZone"},
+			{"ZonalAllocationFailure: unable to allocate VM", "AllocationFailure"},
+			{"googleapi: Error 503: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS", "ZONE_RESOURCE_POOL_EXHAUSTED"},
+			{"googleapi: Error 400: IP_SPACE_EXHAUSTED in subnetwork", "IP_SPACE_EXHAUSTED"},
+			{"MACHINE_TYPE_UNSUPPORTED in zone us-central1-a", "MACHINE_TYPE_UNSUPPORTED"},
+			{"googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS", "QUOTA_EXCEEDED"},
+		}
+		for i, tc := range cases {
+			poolName := fmt.Sprintf("cloud-pool-%d", i)
+			events := []timeline.TimelineEvent{{
+				ID: fmt.Sprintf("ev-%d", i), Timestamp: now.Add(-2 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: fmt.Sprintf("nc-%d", i), UID: fmt.Sprintf("uid-%d", i), EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: tc.message,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: poolName},
+			}}
+			got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
+			summary, ok := got[poolName]
+			if !ok || summary.LatestReason != tc.want {
+				t.Errorf("message %q => reason %q (ok=%v), want %q", tc.message, summary.LatestReason, ok, tc.want)
+			}
 		}
 	})
 }

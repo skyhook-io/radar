@@ -10,7 +10,7 @@ import {
   parseQuantityToNumber,
 } from "@skyhook-io/k8s-ui/utils/format";
 import { LinkButton, SectionCard, formatQuantity, quantityResourceRank, resourceLabel } from "./shared";
-import { CertaintyGlyph, certaintyGlyph, certaintyValueLabel } from "@skyhook-io/k8s-ui";
+import { CertaintyGlyph, Collapse, certaintyGlyph, certaintyValueLabel } from "@skyhook-io/k8s-ui";
 
 // Karpenter scheduling capacity — the fleet-level "how full is Karpenter, and
 // how much is knocking at the door" bar. Karpenter-pooled nodes only: on mixed
@@ -288,15 +288,14 @@ export function ClusterSchedulingCard({
     [scheduling, pending],
   );
   const [expanded, setExpanded] = useState(false);
-  const rowsId = useId();
+  const overflowId = useId();
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
   // Never collapse for a single orphan row ("+1 more resource" takes as much
   // space as the row itself); only fold when at least 2 rows would be hidden.
   const collapsible = rows.length > VISIBLE_ROW_LIMIT + 1;
-  const visible =
-    expanded || !collapsible ? rows : rows.slice(0, VISIBLE_ROW_LIMIT);
-  const hidden = rows.length - visible.length;
+  const primaryRows = collapsible ? rows.slice(0, VISIBLE_ROW_LIMIT) : rows;
+  const overflowRows = collapsible ? rows.slice(VISIBLE_ROW_LIMIT) : [];
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
   // self-describing, so the swatch would describe nothing.
@@ -324,19 +323,28 @@ export function ClusterSchedulingCard({
       actions={<LinkButton onClick={onExplain}>How to read →</LinkButton>}
       bodyClassName="flex flex-col gap-3 px-4 py-3"
     >
-      <div id={rowsId} className="flex flex-col gap-3">
-        {visible.map((row) => (
-          <SchedulingBarRowView key={row.resource} row={row} />
-        ))}
-      </div>
+      {primaryRows.map((row) => (
+        <SchedulingBarRowView key={row.resource} row={row} />
+      ))}
       {collapsible && (
-        <LinkButton
-          ariaExpanded={expanded}
-          ariaControls={rowsId}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {expanded ? "Show less ▴" : `+${hidden} more resources ▾`}
-        </LinkButton>
+        <div className="flex flex-col">
+          <LinkButton
+            ariaExpanded={expanded}
+            ariaControls={overflowId}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded
+              ? "Show less ▴"
+              : `+${overflowRows.length} more resources ▾`}
+          </LinkButton>
+          <Collapse id={overflowId} open={expanded} mountLazily>
+            <div className="flex flex-col gap-3 pt-3">
+              {overflowRows.map((row) => (
+                <SchedulingBarRowView key={row.resource} row={row} />
+              ))}
+            </div>
+          </Collapse>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-theme-border-subtle pt-2 text-[11px] text-theme-text-tertiary">
         <span className="flex items-center gap-1.5">

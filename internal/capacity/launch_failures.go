@@ -85,13 +85,25 @@ var knownFailureTokens = []struct {
 	needle    string
 	canonical string
 }{
+	// AWS EC2 / karpenter-provider-aws concrete quota, capacity, networking, and config errors.
 	{"vcpulimitexceeded", "VcpuLimitExceeded"},
 	{"insufficientinstancecapacity", "InsufficientInstanceCapacity"},
 	{"unfulfillablecapacity", "UnfulfillableCapacity"},
 	{"fleetquotaexceeded", "FleetQuotaExceeded"},
+	{"maxfleetcountexceeded", "MaxFleetCountExceeded"},
 	{"spotquotaexceeded", "SpotQuotaExceeded"},
+	{"maxspotinstancecountexceeded", "MaxSpotInstanceCountExceeded"},
+	{"spotmaxpricetoolow", "SpotMaxPriceTooLow"},
+	{"reservationcapacityexceeded", "ReservationCapacityExceeded"},
+	{"invalidcapacityreservationstate.unavailable", "InvalidCapacityReservationState.Unavailable"},
 	{"requestlimitexceeded", "RequestLimitExceeded"},
 	{"insufficientfreeaddressesinsubnet", "InsufficientFreeAddressesInSubnet"},
+	{"not enough free addresses in subnet", "InsufficientFreeAddressesInSubnet"},
+	{"sufficient free ipv4 addresses or prefixes", "InsufficientFreeAddressesInSubnet"},
+	{"subnetresolutionfailed", "SubnetResolutionFailed"},
+	{"userdatasizelimitexceeded", "UserDataSizeLimitExceeded"},
+	{"spotslrcreationfailed", "SpotSLRCreationFailed"},
+	{"amiauthorizationfailure", "AMIAuthorizationFailure"},
 	{"nodeclassnotready", "NodeClassNotReady"},
 	{"launchtemplatenotfound", "LaunchTemplateNotFound"},
 	{"securitygroupsubnetvpcmismatch", "SecurityGroupSubnetVPCMismatch"},
@@ -101,6 +113,18 @@ var knownFailureTokens = []struct {
 	{"freetierineligible", "FreeTierIneligible"},
 	{"accountpendingverification", "AccountPendingVerification"},
 	{"unauthorizedoperation", "UnauthorizedOperation"},
+	// Azure AKS / karpenter-provider-azure concrete quota, SKU, zone, and allocation errors.
+	{"subscriptionquotareached", "SubscriptionQuotaReached"},
+	{"regionalquotareached", "RegionalQuotaReached"},
+	{"skunotavailable", "SKUNotAvailable"},
+	{"invalidavailabilityzone", "InvalidAvailabilityZone"},
+	{"allocationfailure", "AllocationFailure"},
+	// GCP / karpenter-provider-gcp concrete capacity, IP, machine-type, and quota errors.
+	{"zone_resource_pool_exhausted", "ZONE_RESOURCE_POOL_EXHAUSTED"},
+	{"ip_space_exhausted", "IP_SPACE_EXHAUSTED"},
+	{"machine_type_unsupported", "MACHINE_TYPE_UNSUPPORTED"},
+	{"quota_exceeded", "QUOTA_EXCEEDED"},
+	// Generic Karpenter wrapper/block reasons last so concrete cloud errors above always win.
 	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
 	{"insufficientcapacityerror", "InsufficientCapacityError"},
 }

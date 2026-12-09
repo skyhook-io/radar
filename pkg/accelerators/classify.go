@@ -20,6 +20,9 @@ const (
 	labelNVIDIAMIGStrategy        = "nvidia.com/mig.strategy"
 	labelGKEAccelerator           = "cloud.google.com/gke-accelerator"
 	labelGKETPUAccelerator        = "cloud.google.com/gke-tpu-accelerator"
+	labelGKEGPUSharingStrategy    = "cloud.google.com/gke-gpu-sharing-strategy"
+	labelGKEMaxSharedClients      = "cloud.google.com/gke-max-shared-clients-per-gpu"
+	labelGKEGPUPartitionSize      = "cloud.google.com/gke-gpu-partition-size"
 	labelKarpenterGPUName         = "karpenter.k8s.aws/instance-gpu-name"
 	labelAMDProduct               = "amd.com/gpu.product-name"
 	labelBetaAMDProduct           = "beta.amd.com/gpu.product-name"
@@ -131,23 +134,15 @@ func ClassifyNode(node *corev1.Node) []NodeAcceleratorEntry {
 
 func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 	alloc := int64(0)
-	var capVal int64
 	if node != nil {
 		if qty, ok := node.Status.Allocatable[corev1.ResourceName(key)]; ok && qty.Value() > 0 {
 			alloc = qty.Value()
 		}
-		if qty, ok := node.Status.Capacity[corev1.ResourceName(key)]; ok && qty.Value() > 0 {
-			capVal = qty.Value()
-		}
 	}
 	family, _ := FamilyForKey(key)
 	vendor := VendorForKey(key)
-	refCount := alloc
-	if refCount == 0 {
-		refCount = capVal
-	}
-	sharing, factor, migProfile, unit := resolveNodeSharing(node, key, refCount)
-	product := resolveNodeProduct(node, key, vendor, family, migProfile)
+	res := classifyNodeResourceSharing(node, key)
+	product := resolveNodeProduct(node, key, vendor, family, res.MIGProfile)
 	nodeName := ""
 	if node != nil {
 		nodeName = node.Name
@@ -157,18 +152,13 @@ func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 		Family:        family,
 		Vendor:        vendor,
 		Product:       product,
-		Sharing:       sharing,
-		SharingFactor: factor,
-		MIGProfile:    migProfile,
+		Sharing:       res.Mode,
+		SharingFactor: res.SharingFactor,
+		MIGProfile:    res.MIGProfile,
 		ResourceKey:   key,
-		Unit:          unit,
+		Unit:          res.Unit,
 		Allocatable:   alloc,
 	}
-}
-
-func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode, int, string, Unit) {
-	res := ClassifyNodeResourceSharing(node, key, alloc)
-	return res.Mode, res.SharingFactor, res.MIGProfile, res.Unit
 }
 
 func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, migProfile string) string {
@@ -229,7 +219,13 @@ func extractMIGProfileFromProduct(product string) string {
 	if before, _, ok := strings.Cut(profile, "-"); ok {
 		profile = before
 	}
-	return strings.ToLower(profile)
+	profile = strings.ToLower(profile)
+	// GFD newInvalidMigStrategyLabeler emits "<MODEL>-MIG-INVALID" when single-mode
+	// MIG is misconfigured; never treat the sentinel as a valid MIG profile.
+	if profile == "" || profile == "invalid" {
+		return ""
+	}
+	return profile
 }
 
 func stripMIGSuffixFromProduct(product string) string {
@@ -271,19 +267,25 @@ func humanizeProductName(raw string) string {
 	return strings.Join(parts, " ")
 }
 
-// nodePhysicalGPUs resolves provable physical GPU count for a single Node,
-// independently of class rows, so mixed-MIG or multi-key nodes are never
-// double-counted. Non-GPU accelerators never contribute.
+// NodePhysicalGPUCount resolves the provable physical GPU count for a single
+// Node, shared by the /gpus inventory ledger and DCGM telemetry co-residency
+// checks so mixed-MIG or heterogeneous nodes never disagree across surfaces.
+// Non-GPU accelerators never contribute.
 //   - exact=true when every GPU vendor on the node is provably accounted for.
 //   - exact=false, provable=true when NVIDIA physical cards are proven but
 //     another GPU vendor (e.g. AMD or Intel) is also advertised on the same node,
 //     so the proven NVIDIA subtotal is a valid lower bound rather than exact.
+func NodePhysicalGPUCount(node *corev1.Node) (count int64, exact bool, provable bool) {
+	return nodePhysicalGPUs(node)
+}
+
 func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool) {
 	if node == nil {
 		return 0, false, false
 	}
 	hasNVIDIAGPU := false
 	hasOtherVendorGPU := false
+	hasMIGKeys := false
 	var wholeGPUAlloc, wholeGPUCap int64
 	inspectMap := func(rl corev1.ResourceList, sumAlloc bool) {
 		for name, qty := range rl {
@@ -299,6 +301,8 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 					} else {
 						wholeGPUCap += qty.Value()
 					}
+				} else if _, ok := ParseMIGProfile(k); ok {
+					hasMIGKeys = true
 				}
 			} else {
 				hasOtherVendorGPU = true
@@ -320,16 +324,31 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	if nvidiaCount == 0 {
 		// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
 		// the number of MIG instances rather than physical cards, so do not claim
-		// a physical card count from it. Also withhold gpu.count when an explicit
-		// nvidia.com/gpu.replicas label cannot account for all advertised whole
-		// GPUs (e.g. GFD's per-model gpu.count on a heterogeneous node).
+		// a physical card count from it. Also withhold gpu.count when it cannot
+		// account for the minimum physical cards implied by advertised whole
+		// GPUs and MIG partitions (e.g. GFD's per-model gpu.count=1 on a
+		// heterogeneous L4 + A100-MIG node).
 		if !IsSingleModeMIG(node) {
 			replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
+			if replicas == 0 {
+				replicas = parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
+			}
 			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
-				if replicas == 0 || wholeGPUObserved <= c*replicas {
+				var minCards int64
+				if wholeGPUObserved > 0 {
+					minWhole := int64(1)
+					if replicas >= 1 {
+						minWhole = (wholeGPUObserved + replicas - 1) / replicas
+					}
+					minCards += minWhole
+				}
+				if hasMIGKeys {
+					minCards++
+				}
+				if c >= minCards {
 					nvidiaCount = c
 				}
-			} else if wholeGPUAlloc > 0 {
+			} else if wholeGPUAlloc > 0 && !hasMIGKeys {
 				if replicas >= 1 && wholeGPUAlloc%replicas == 0 {
 					nvidiaCount = wholeGPUAlloc / replicas
 				}

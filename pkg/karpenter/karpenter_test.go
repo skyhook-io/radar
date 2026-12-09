@@ -483,7 +483,10 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		"LaunchTemplateNotFound", "InvalidAMIID", "AMINotFound", "RequestLimitExceeded",
 		"InternalError", "FreeTierIneligible", "FleetQuotaExceeded",
 		"AccountPendingVerification", "SpotQuotaExceeded", "VCPULimitExceeded",
-		"InsufficientFreeAddressesInSubnet",
+		"InsufficientFreeAddressesInSubnet", "UserDataSizeLimitExceeded",
+		// azure provider (pkg/providers/instance/offerings CreateError reasons)
+		"SubscriptionQuotaReached", "RegionalQuotaReached",
+		"SKUNotAvailable", "InvalidAvailabilityZone",
 	}
 	reasons := append([]string{}, documented...)
 	for reason := range nodeClaimFailureReasons {

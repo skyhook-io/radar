@@ -2874,7 +2874,14 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(toggle?.getAttribute("aria-expanded")).toBe("false");
       const controlsId = toggle?.getAttribute("aria-controls");
       expect(controlsId).toBeTruthy();
-      expect(container.querySelector(`[id="${controlsId}"]`)).not.toBeNull();
+      const panel = container.querySelector<HTMLElement>(`[id="${controlsId}"]`);
+      expect(panel).not.toBeNull();
+      // Overflow panel follows the trigger in DOM reading order so screen-reader
+      // users advancing from the button land directly on the newly revealed rows.
+      expect(
+        toggle!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(panel?.textContent).not.toContain("hugepages-2Mi");
 
       toggle?.focus();
       expect(document.activeElement).toBe(toggle);
@@ -2884,7 +2891,9 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(document.activeElement).toBe(toggle);
       expect(toggle?.getAttribute("aria-expanded")).toBe("true");
       expect(toggle?.textContent).toContain("Show less");
-      expect(container.textContent).toContain("hugepages-2Mi");
+      expect(panel?.textContent).toContain("hugepages-2Mi");
+      expect(panel?.style.gridTemplateRows).toBe("1fr");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(false);
 
       act(() => {
         toggle?.click();
@@ -2892,7 +2901,8 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       expect(document.activeElement).toBe(toggle);
       expect(toggle?.getAttribute("aria-expanded")).toBe("false");
       expect(toggle?.textContent).toContain("+2 more resources");
-      expect(container.textContent).not.toContain("hugepages-2Mi");
+      expect(panel?.style.gridTemplateRows).toBe("0fr");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
     } finally {
       act(() => root.unmount());
       container.remove();

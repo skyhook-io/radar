@@ -477,9 +477,20 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if mixedRes.Mode != SharingUnknown || !mixedRes.Shared || !mixedRes.MIG {
 			t.Fatalf("unmatched DCGM profile against mixed MIG candidates = %+v, want SharingUnknown + Shared=true + MIG=true", mixedRes)
 		}
+
+		// Stale label-only MIG profile must not bypass advertised shared capacity.
+		staleLabel := makeNode("mig-stale-label-mismatch", map[string]string{
+			"nvidia.com/mig-7g.79gb.replicas": "1",
+		}, nil, map[string]string{
+			"nvidia.com/mig-7g.80gb.shared": "4",
+		}, true)
+		staleRes := ClassifyNodeGPUSharing(staleLabel, "7g.79gb", true)
+		if staleRes.Mode != SharingTimeSliced || !staleRes.Shared || !staleRes.MIG || staleRes.MIGProfile != "7g.79gb" {
+			t.Fatalf("stale label-only MIG profile bypassed advertised shared key: %+v", staleRes)
+		}
 	})
 
-	t.Run("heterogeneous node with gpu.replicas=1 and capacity > gpu.count stays unknown and withholds physical count", func(t *testing.T) {
+	t.Run("heterogeneous node with gpu.replicas=1 and capacity > gpu.count stays unknown+shared and withholds physical count", func(t *testing.T) {
 		node := makeNode("hetero-node", map[string]string{
 			"nvidia.com/gpu.count":    "1",
 			"nvidia.com/gpu.replicas": "1",
@@ -488,9 +499,55 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingUnknown || entries[0].Unit != UnitGPU {
 			t.Fatalf("heterogeneous node = %+v, want SharingUnknown/UnitGPU", entries)
 		}
-		phys, exact, provable := nodePhysicalGPUs(node)
+		gpuRes := ClassifyNodeGPUSharing(node, "", false)
+		if gpuRes.Mode != SharingUnknown || !gpuRes.Shared {
+			t.Fatalf("heterogeneous node ClassifyNodeGPUSharing = %+v, want SharingUnknown + Shared=true", gpuRes)
+		}
+		phys, exact, provable := NodePhysicalGPUCount(node)
 		if provable || exact || phys != 0 {
-			t.Fatalf("nodePhysicalGPUs on heterogeneous node = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+			t.Fatalf("NodePhysicalGPUCount on heterogeneous node = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+		}
+
+		// Heterogeneous node with time-sliced L4 (gpu=4, replicas=4, gpu.count=1) + A100 MIG must also withhold physical count.
+		heteroMixed := makeNode("hetero-l4-a100-mig", map[string]string{
+			"nvidia.com/gpu.count":            "1",
+			"nvidia.com/gpu.replicas":         "4",
+			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+		}, nil, map[string]string{
+			"nvidia.com/gpu":         "4",
+			"nvidia.com/mig-1g.10gb": "7",
+		}, true)
+		phys, exact, provable = NodePhysicalGPUCount(heteroMixed)
+		if provable || exact || phys != 0 {
+			t.Fatalf("NodePhysicalGPUCount on heterogeneous L4+A100-MIG node = (%d, %v, %v), want (0, false, false)", phys, exact, provable)
+		}
+	})
+
+	t.Run("generic hami handshake does not override explicit NVIDIA sharing, while strong HAMi conflict fails closed", func(t *testing.T) {
+		staleHandshake := makeNode("gpu-shared-stale-hami", map[string]string{
+			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+			"nvidia.com/gpu.replicas":         "4",
+		}, map[string]string{
+			"hami.io/node-handshake": "2026-01-01",
+		}, map[string]string{"nvidia.com/gpu.shared": "4"}, true)
+		entries := ClassifyNode(staleHandshake)
+		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].Unit != UnitShare || entries[0].SharingFactor != 4 {
+			t.Fatalf("stale hami handshake overrode explicit time-slicing: %+v", entries)
+		}
+		gpuRes := ClassifyNodeGPUSharing(staleHandshake, "", false)
+		if gpuRes.Mode != SharingTimeSliced || !gpuRes.Shared {
+			t.Fatalf("ClassifyNodeGPUSharing stale hami handshake = %+v, want SharingTimeSliced + Shared=true", gpuRes)
+		}
+
+		strongConflict := makeNode("gpu-shared-strong-hami-conflict", map[string]string{
+			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+			"nvidia.com/gpu.replicas":         "4",
+		}, map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"GPU-aaa","count":10,"devmem":16384}]`,
+		}, map[string]string{"nvidia.com/gpu.shared": "4"}, true)
+		conflictRes := ClassifyNodeGPUSharing(strongConflict, "", false)
+		if conflictRes.Mode != SharingUnknown || !conflictRes.Shared {
+			t.Fatalf("strong HAMi + explicit time-slicing conflict = %+v, want SharingUnknown + Shared=true", conflictRes)
 		}
 	})
 
@@ -518,7 +575,7 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-3g.40gb",
 			"nvidia.com/gpu.replicas": "bogus",
 		}, nil, map[string]string{"nvidia.com/gpu.shared": "16"}, true)
-		res := ClassifyNodeResourceSharing(node, "nvidia.com/gpu.shared", 16)
+		res := classifyNodeResourceSharing(node, "nvidia.com/gpu.shared")
 		if res.Mode != SharingUnknown || !res.Shared || !res.MIG || res.Unit != UnitShare {
 			t.Fatalf("single-mode MIG bad replicas = %+v, want SharingUnknown + Shared=true + MIG=true + UnitShare", res)
 		}
@@ -528,6 +585,73 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		res := ClassifyNodeGPUSharing(nil, "1g.10gb", true)
 		if res.Mode != SharingUnknown || res.Shared || !res.MIG || res.MIGProfile != "1g.10gb" {
 			t.Fatalf("nil node MIG = %+v, want SharingUnknown + Shared=false + MIG=true", res)
+		}
+	})
+
+	t.Run("GKE managed GPU sharing and MIG labels classify accurately and prove physical count", func(t *testing.T) {
+		tsNode := makeNode("gke-time-sharing", map[string]string{
+			"cloud.google.com/gke-accelerator":                "nvidia-l4",
+			"cloud.google.com/gke-gpu-sharing-strategy":       "time-sharing",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "4",
+		}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+		entries := ClassifyNode(tsNode)
+		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].SharingFactor != 4 || entries[0].Unit != UnitShare {
+			t.Fatalf("GKE time-sharing = %+v, want SharingTimeSliced 4x UnitShare", entries)
+		}
+		if phys, exact, provable := NodePhysicalGPUCount(tsNode); !provable || !exact || phys != 2 {
+			t.Fatalf("GKE time-sharing NodePhysicalGPUCount = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
+		}
+
+		mpsNode := makeNode("gke-mps", map[string]string{
+			"cloud.google.com/gke-accelerator":                "nvidia-h100-80gb",
+			"cloud.google.com/gke-gpu-sharing-strategy":       "mps",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "8",
+		}, nil, map[string]string{"nvidia.com/gpu": "16"}, true)
+		entries = ClassifyNode(mpsNode)
+		if len(entries) != 1 || entries[0].Sharing != SharingMPS || entries[0].SharingFactor != 8 || entries[0].Unit != UnitShare {
+			t.Fatalf("GKE MPS = %+v, want SharingMPS 8x UnitShare", entries)
+		}
+
+		migNode := makeNode("gke-mig", map[string]string{
+			"cloud.google.com/gke-accelerator":        "nvidia-tesla-a100",
+			"cloud.google.com/gke-gpu-partition-size": "1g.5gb",
+		}, nil, map[string]string{"nvidia.com/gpu": "7"}, true)
+		entries = ClassifyNode(migNode)
+		if len(entries) != 1 || entries[0].Sharing != SharingMIG || entries[0].MIGProfile != "1g.5gb" || entries[0].Unit != UnitMIGSlice {
+			t.Fatalf("GKE MIG = %+v, want SharingMIG 1g.5gb UnitMIGSlice", entries)
+		}
+		if phys, exact, provable := NodePhysicalGPUCount(migNode); provable || exact || phys != 0 {
+			t.Fatalf("GKE MIG NodePhysicalGPUCount = (%d, %v, %v), want unprovable (0, false, false)", phys, exact, provable)
+		}
+	})
+
+	t.Run("GFD v0.20.2 replicas=0 with sharing-strategy=none on all-MIG node stays unshared MIG and -MIG-INVALID is rejected", func(t *testing.T) {
+		allMIG := makeNode("gfd-all-mig-zero-replicas", map[string]string{
+			"nvidia.com/gpu.count":            "4",
+			"nvidia.com/gpu.replicas":         "0",
+			"nvidia.com/gpu.sharing-strategy": "none",
+		}, nil, map[string]string{"nvidia.com/mig-1g.10gb": "28"}, true)
+		entries := ClassifyNode(allMIG)
+		if len(entries) != 1 || entries[0].Sharing != SharingMIG || entries[0].MIGProfile != "1g.10gb" || entries[0].Unit != UnitMIGSlice {
+			t.Fatalf("GFD all-MIG with replicas=0 & strategy=none = %+v, want SharingMIG 1g.10gb", entries)
+		}
+		gpuRes := ClassifyNodeGPUSharing(allMIG, "1g.10gb", true)
+		if gpuRes.Mode != SharingMIG || gpuRes.Shared || !gpuRes.MIG {
+			t.Fatalf("ClassifyNodeGPUSharing all-MIG replicas=0 = %+v, want SharingMIG unshared", gpuRes)
+		}
+
+		invalidMIG := makeNode("gfd-mig-invalid", map[string]string{
+			"nvidia.com/mig.strategy": "single",
+			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-INVALID",
+			"nvidia.com/gpu.count":    "0",
+			"nvidia.com/gpu.replicas": "0",
+		}, nil, map[string]string{"nvidia.com/gpu": "1"}, true)
+		if IsSingleModeMIG(invalidMIG) {
+			t.Fatalf("IsSingleModeMIG must reject -MIG-INVALID sentinel")
+		}
+		entries = ClassifyNode(invalidMIG)
+		if len(entries) != 1 || entries[0].Sharing != SharingUnknown || entries[0].MIGProfile != "" {
+			t.Fatalf("-MIG-INVALID node = %+v, want SharingUnknown with empty MIGProfile", entries)
 		}
 	})
 }
