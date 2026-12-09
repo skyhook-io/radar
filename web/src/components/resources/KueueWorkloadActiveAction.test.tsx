@@ -7,6 +7,7 @@ import { RESOURCE_ACTION_IDS, ResourceActionsBar, type ResourceActionPreviewResp
 import { getApiBase, setApiBase } from '../../api/config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
 import { useResourceActionAdapter } from '../../api/resourceActions'
+import { showApiSuccess } from '../ui/Toast'
 import { KueueWorkloadActiveAction, isKueueWorkloadActionEligible, type KueueWorkloadTarget } from './KueueWorkloadActiveAction'
 
 vi.mock('../ui/Toast', async (importOriginal) => {
@@ -141,7 +142,7 @@ describe('KueueWorkloadActiveAction', () => {
     stubFetch((url) => {
       if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
       if (url.endsWith('/stop/preview')) return Response.json(preview(STOP))
-      return Response.json({ executionId: 'x', outcome: 'applied', effects: [] })
+      return Response.json({ executionId: calls.at(-1)?.body?.executionId, outcome: 'applied', executedAs: { user: 'alice@example.com' }, effects: [] })
     })
     await render(active)
     await vi.waitFor(() => expect(buttons('Stop')).toHaveLength(1))
@@ -149,5 +150,9 @@ describe('KueueWorkloadActiveAction', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('Kueue evicts it if admitted'))
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
     expect(calls.find((c) => c.url.endsWith('/stop/preview'))?.body).toMatchObject({ target: { namespace: 'kueue-demo', name: 'job-train' } })
+    await vi.waitFor(() => expect(buttons('Stop').at(-1)!.disabled).toBe(false))
+    await act(async () => buttons('Stop').at(-1)!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Workload stopping'))
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
   })
 })
