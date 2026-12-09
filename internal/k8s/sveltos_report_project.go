@@ -231,12 +231,18 @@ func (p *SveltosReportProjector) resolveOwnerState(ctx context.Context, report *
 		return reportOwnerUnresolved
 	}
 
+	// The report's text may come from an earlier render, so a plain current profile is not enough:
+	// at least one matching ClusterSummary must also carry a plain embedded spec.
 	checkUID := ownerUID
 	if checkUID == "" {
 		checkUID = string(prof.GetUID())
 	}
-	if checkUID != "" {
-		summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, checkUID)
+	hasPlainSummary := false
+	for _, uid := range []string{checkUID, ""} {
+		if uid == "" && checkUID != "" && hasPlainSummary {
+			continue
+		}
+		summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, uid)
 		if !conclusive {
 			return reportOwnerUnresolved
 		}
@@ -244,16 +250,13 @@ func (p *SveltosReportProjector) resolveOwnerState(ctx context.Context, report *
 			if sveltos.ProfileReadsSecret(s) {
 				return reportOwnerSecretSource
 			}
+			if sveltos.HasEmbeddedProfileSpec(s) {
+				hasPlainSummary = true
+			}
 		}
 	}
-	summaries, conclusive := p.lookupMatchingSummaries(ctx, dc, report, ownerKind, ownerNS, ownerName, "")
-	if !conclusive {
+	if !hasPlainSummary {
 		return reportOwnerUnresolved
-	}
-	for _, s := range summaries {
-		if sveltos.ProfileReadsSecret(s) {
-			return reportOwnerSecretSource
-		}
 	}
 	return reportOwnerPlain
 }

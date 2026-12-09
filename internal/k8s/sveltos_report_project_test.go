@@ -181,7 +181,15 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 			"metadata":   map[string]any{"name": "app-secret", "namespace": "fleet", "uid": "prof-secret-uid"},
 			"spec":       secretSpec,
 		}}
-		conn := setupSveltosProjectorCache(t, allGVRs, plainProf, secretProf)
+		// A plain profile without any matching ClusterSummary stays structure-only: the report may predate it.
+		noSumConn := setupSveltosProjectorCache(t, allGVRs, plainProf)
+		noSumRep := makeTestClusterReport("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", "plain-cm-val", "plain-err-msg")
+		if gotNoSum, d := NewSveltosReportProjectorWithPolicy(noSumConn, "get", summaryOnlyChecker).ProjectWithDetail(context.Background(), noSumRep); d == sveltos.PlanDetailFull || strings.Contains(marshalJSON(t, gotNoSum.Object), "plain-cm-val") {
+			t.Fatalf("plain Profile with no ClusterSummary: detail=%q, want structure without diff text", d)
+		}
+
+		plainSum := makeTestClusterSummary("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", plainSpec)
+		conn := setupSveltosProjectorCache(t, allGVRs, plainProf, secretProf, plainSum)
 		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		plainRep := makeTestClusterReport("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", "plain-cm-val", "plain-err-msg")
