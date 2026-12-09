@@ -3,12 +3,14 @@ import { useSearchParams } from 'react-router-dom'
 import { Cpu, Search, X } from 'lucide-react'
 import {
   Badge,
+  RadarUpgradeNote,
   StatusDot,
   TruncatedText,
   formatUpdatedAgo,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
+import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import {
   FilterChips,
@@ -79,6 +81,13 @@ export function GPUWorkloads({
     [data?.classes, classFilter],
   )
   if (query.isError && !data) {
+    if (query.error instanceof RadarFeatureUnsupportedError) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={query.error.radarUpgrade} />
+        </div>
+      )
+    }
     return (
       <ScreenEmptyState
         icon={Cpu}

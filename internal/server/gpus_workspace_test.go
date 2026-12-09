@@ -1811,8 +1811,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		if row.Ref.Name == "bound-only" && matched {
 			t.Errorf("bound unresolved DRA claim must NOT match unrelated class %q via resource-key fallback", h100ClassID)
 		}
-		if row.Ref.Name == "pending-only" && !matched {
-			t.Errorf("pending DRA claim SHOULD match class %q sharing driver key", h100ClassID)
+		if row.Ref.Name == "pending-only" && matched {
+			t.Errorf("already-allocated DRA claim with missing slice must NOT falsely match unrelated class %q even while Pod is Pending", h100ClassID)
 		}
 	}
 
@@ -1962,5 +1962,34 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	})
 	if migFaultModel.AttentionTotal != 1 || migFaultModel.DeviceAttentionCount != 1 {
 		t.Errorf("idle faulted MIG-only DRA node must surface its NodeNotReady finding, got total=%d device=%d", migFaultModel.AttentionTotal, migFaultModel.DeviceAttentionCount)
+	}
+
+	// 3. Denied-node unsuffixed MIG profiles must retain their distinct resource
+	// keys in Workloads UnitLabel rather than collapsing to generic "units".
+	mig1Pod := gpuTestPod("ml", "mig-1", "hidden-n", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
+	mig3Pod := gpuTestPod("ml", "mig-3", "hidden-n", corev1.PodRunning, map[string]string{"nvidia.com/mig-3g.20gb": "1"}, nil)
+	deniedMIGModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		NodesState: accelerators.SourceDenied,
+		Pods:       []*corev1.Pod{mig1Pod, mig3Pod},
+		PodsState:  accelerators.SourceFull,
+	})
+	deniedMIGRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodesState: accelerators.SourceDenied,
+		pods:       []*corev1.Pod{mig1Pod, mig3Pod},
+		podsState:  accelerators.SourceFull,
+		model:      deniedMIGModel,
+	}, map[string]GPUWorkloadRef{
+		"ml/mig-1": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mig-app"},
+		"ml/mig-3": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mig-app"},
+	}, nil)
+	if len(deniedMIGRows) != 1 || len(deniedMIGRows[0].Requests) != 2 {
+		t.Fatalf("expected 2 distinct MIG request entries under denied Nodes, got %+v", deniedMIGRows)
+	}
+	labels := map[string]bool{}
+	for _, req := range deniedMIGRows[0].Requests {
+		labels[req.UnitLabel] = true
+	}
+	if !labels["nvidia.com/mig-1g.5gb"] || !labels["nvidia.com/mig-3g.20gb"] {
+		t.Errorf("denied-node unsuffixed MIG requests must preserve resource keys as UnitLabel, got %+v", deniedMIGRows[0].Requests)
 	}
 }

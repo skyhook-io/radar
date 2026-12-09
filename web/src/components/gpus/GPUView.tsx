@@ -1,8 +1,10 @@
+import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
+import { useRadarFeature } from '../../api/client'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import { ScreenBody, ScreenEmptyState } from '../workspace/layout'
@@ -38,11 +40,23 @@ export function GPUView({
     onCloseResource,
   })
   const isOverview = route.screen === 'overview'
+  const [attentionExpanded, setAttentionExpanded] = useState(false)
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
   // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
   // own bounded endpoints without duplicating fleet-wide ledger or holder work.
-  const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
+  const workspaceQuery = useGPUWorkspace(namespaces, {
+    enabled: isOverview,
+    attentionLimit: attentionExpanded ? 50 : 5,
+  })
 
   const renderContent = () => {
+    if (gpuWorkspaceFeature.support === 'unsupported' && gpuWorkspaceFeature.upgrade) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={gpuWorkspaceFeature.upgrade} />
+        </div>
+      )
+    }
     if (workspaceQuery.isError) {
       if (workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
         return (
@@ -95,9 +109,12 @@ export function GPUView({
     if (isOverview && (!data || !data.discovered)) {
       const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
       const syncing = coverageStates.some((s) => s === 'syncing')
-      const incomplete = coverageStates.some(
-        (s) => s === 'denied' || s === 'partial' || s === 'uncached' || s === 'error',
-      )
+      const incomplete =
+        coverageStates.some(
+          (s) => s === 'denied' || s === 'partial' || s === 'uncached' || s === 'error',
+        ) ||
+        data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
+        data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'
       if (syncing) {
         return (
           <ScreenEmptyState
@@ -199,6 +216,8 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
             onNavigateWithNamespaces={onNavigateWithNamespaces}
+            attentionExpanded={attentionExpanded}
+            onToggleAttentionExpanded={() => setAttentionExpanded((v) => !v)}
           />
         ) : null}
       </>

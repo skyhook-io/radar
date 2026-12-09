@@ -8567,6 +8567,7 @@ export async function refreshAfterNamespaceSwitch(
 // while the newer one is in flight, in case that one is refused.
 const startedNamespaceSwitch = new Map<string, number>();
 const appliedNamespaceSwitch = new Map<string, number>();
+const appliedNamespacePick = new Map<string, string[]>();
 const newestPendingNamespaceSwitch = new Map<string, number>();
 let namespaceSwitchSettledGen = 0;
 const namespaceSwitchListeners = new Set<() => void>();
@@ -8732,12 +8733,35 @@ export function useSetActiveNamespace() {
         // A context switch landed meanwhile: the tab starts again from the
         // server's pick for the new context.
         if (getApiBase() !== start.apiBase || (cached && cached.context !== context) || response.context !== context) return;
-        if (!claimNamespaceSwitch(start)) return;
+        if (!claimNamespaceSwitch(start)) {
+          // A slower earlier POST finished AFTER a newer switch already landed
+          // and may have overwritten the server's saved preference (which a
+          // fresh tab would inherit). Replay the latest applied pick if the
+          // server's returned actives disagree and no newer switch is in flight.
+          const latest = appliedNamespacePick.get(start.apiBase);
+          if (latest && !hasNewerPendingNamespaceSwitch()) {
+            const serverActives = cleanPick(response.actives);
+            const same =
+              serverActives.length === latest.length &&
+              serverActives.every((ns, i) => ns === latest[i]);
+            if (!same) {
+              void apiFetch(`${start.apiBase}/cluster/namespace`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ namespaces: latest }),
+              }).catch(() => {});
+            }
+          }
+          return;
+        }
         const picked = pruneTabPick(response, cleanPick(namespaces));
+        appliedNamespacePick.set(start.apiBase, picked);
         writeTabPick(start.apiBase, context, picked);
         scope = withActives(response, picked);
       } else {
-        claimNamespaceSwitch(start);
+        if (claimNamespaceSwitch(start)) {
+          appliedNamespacePick.set(start.apiBase, cleanPick(namespaces));
+        }
       }
       debugNamespaceLog("mutation:success-before-scope-cache-write", {
         actives: scope.actives,

@@ -153,14 +153,15 @@ type GPUDevicesResponse struct {
 // GPUWorkloadRequestEntry carries one unit-honest accelerator request on a workload.
 // ClassID and Product are omitted when no class resolved (e.g. unscheduled Pods).
 type GPUWorkloadRequestEntry struct {
-	ClassID     string                   `json:"classId,omitempty"`
-	Product     string                   `json:"product,omitempty"`
-	Sharing     accelerators.SharingMode `json:"sharing"`
-	ResourceKey string                   `json:"resourceKey"`
-	Unit        accelerators.Unit        `json:"unit"`
-	UnitLabel   string                   `json:"unitLabel"` // plural display noun for Unit
-	Quantity    int64                    `json:"quantity"`
-	pending     bool                     // unexported: true only when at least one unbound/unallocated Pod contributed
+	ClassID         string                   `json:"classId,omitempty"`
+	Product         string                   `json:"product,omitempty"`
+	Sharing         accelerators.SharingMode `json:"sharing"`
+	ResourceKey     string                   `json:"resourceKey"`
+	Unit            accelerators.Unit        `json:"unit"`
+	UnitLabel       string                   `json:"unitLabel"` // plural display noun for Unit
+	Quantity        int64                    `json:"quantity"`
+	pending         bool                     // unexported: true only when an unscheduled extended-resource Pod contributed
+	matchedClassIDs []string                 // unexported: all proven class IDs for multi-class DRA claims
 }
 
 // GPUWorkloadRef identifies the highest readable controller root of a GPU workload.
@@ -232,6 +233,7 @@ type gpuClusterSnapshot struct {
 	kueueWorkloadsState accelerators.SourceState
 	resourceSlices      []*unstructured.Unstructured
 	resourceSlicesState accelerators.SourceState
+	parsedDRA           *accelerators.DRAInventory
 	resourceClaims      []*unstructured.Unstructured
 	resourceClaimsState accelerators.SourceState
 	gpuClaimDrivers     map[string]string
@@ -258,6 +260,7 @@ type gpuSnapshotOptions struct {
 	resolveRoots     bool
 	nodesOnlyIssues  bool
 	includeDevices   bool
+	attentionLimit   int
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -355,7 +358,8 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
 
 	slicesList, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
-	if accelerators.HasCurrentDRAGPUSlices(slicesList) || accelerators.HasIncompleteDRAPools(slicesList) {
+	parsedDRA := accelerators.ParseDRASlices(slicesList)
+	if parsedDRA.HasSlices() || parsedDRA.Incomplete {
 		return resp(true)
 	}
 
@@ -397,7 +401,8 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 
 	snap.kueueWorkloads, snap.kueueWorkloadsState, snap.coverage["kueueWorkloads"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
 	snap.resourceSlices, snap.resourceSlicesState, snap.coverage["resourceSlices"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
-	if snap.resourceSlicesState == accelerators.SourceFull && accelerators.HasIncompleteDRAPools(snap.resourceSlices) {
+	snap.parsedDRA = accelerators.ParseDRASlices(snap.resourceSlices)
+	if snap.resourceSlicesState == accelerators.SourceFull && snap.parsedDRA.Incomplete {
 		snap.resourceSlicesState = accelerators.SourceSyncing
 		snap.coverage["resourceSlices"] = integration.KindCoverage{State: integration.KindCoverageSyncing}
 	}
@@ -413,9 +418,11 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		KueueWorkloadsState: snap.kueueWorkloadsState,
 		ResourceSlices:      snap.resourceSlices,
 		ResourceSlicesState: snap.resourceSlicesState,
+		ParsedDRA:           snap.parsedDRA,
 		ResourceClaims:      snap.resourceClaims,
 		ResourceClaimsState: snap.resourceClaimsState,
 		SkipDevices:         !opts.includeDevices,
+		AttentionLimit:      opts.attentionLimit,
 	}
 
 	// Fast discovery gate: CPU-only clusters skip issue composition, telemetry
@@ -612,8 +619,10 @@ func (s *Server) loadGPUAttentionIssues(
 			relevantSubjects[accelerators.SubjectKey("", "Node", "", node.Name)] = true
 		}
 	}
-	for _, nodeName := range accelerators.CurrentDRAGPUNodeNames(snap.resourceSlices) {
-		relevantSubjects[accelerators.SubjectKey("", "Node", "", nodeName)] = true
+	if snap.parsedDRA != nil {
+		for _, nodeName := range snap.parsedDRA.NodeNames {
+			relevantSubjects[accelerators.SubjectKey("", "Node", "", nodeName)] = true
+		}
 	}
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -799,9 +808,22 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, resp)
 		return
 	}
+	attentionLimit := 5
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("attentionLimit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			if parsed < 5 {
+				parsed = 5
+			}
+			if parsed > 50 {
+				parsed = 50
+			}
+			attentionLimit = parsed
+		}
+	}
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
 		includeTelemetry: true,
 		resolveRoots:     true,
+		attentionLimit:   attentionLimit,
 	})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
@@ -1100,9 +1122,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		sharing     accelerators.SharingMode
 	}
 	type draClaimInfo struct {
-		driver  string
-		classID string
-		pending bool
+		driver   string
+		classIDs []string
 	}
 	type agg struct {
 		ref       GPUWorkloadRef
@@ -1213,7 +1234,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			sharing := accelerators.SharingUnknown
 			if cls, ok := classByID[cid]; ok {
 				unit = cls.Unit
-				unitLabel = accelerators.UnitPlural(unit)
+				if cls.UnitLabel != "" {
+					unitLabel = cls.UnitLabel
+				} else {
+					unitLabel = accelerators.UnitPlural(unit)
+				}
 				product = cls.Product
 				sharing = cls.Sharing
 			}
@@ -1244,14 +1269,13 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 
 		// Collect distinct DRA GPU ResourceClaims per workload root, resolving
-		// classID strictly via the model's exact (driver, pool, device) join so
-		// pool-scoped claims never inherit a different node-local slice's product.
+		// all proven classIDs strictly via the model's exact (driver, pool, device)
+		// join so pool-scoped claims never inherit a different node-local slice's
+		// product and multi-class claims match every class they hold.
 		for claimKey, driver := range draClaimKeys {
-			prev := a.draClaims[claimKey]
 			a.draClaims[claimKey] = draClaimInfo{
-				driver:  driver,
-				classID: snap.model.ClaimClassByKey[claimKey],
-				pending: prev.pending || pod.Spec.NodeName == "",
+				driver:   driver,
+				classIDs: snap.model.ClaimClassesByKey[claimKey],
 			}
 		}
 	}
@@ -1260,25 +1284,33 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	for rootKey, a := range byRoot {
 		for _, info := range a.draClaims {
 			resKey := "dra:" + info.driver
-			rk := reqKey{classID: info.classID, resourceKey: resKey, sharing: accelerators.SharingDRA}
+			singleClassID := ""
+			groupKey := ""
+			if len(info.classIDs) == 1 {
+				singleClassID = info.classIDs[0]
+				groupKey = singleClassID
+			} else if len(info.classIDs) > 1 {
+				groupKey = strings.Join(info.classIDs, "\x00")
+			}
+			rk := reqKey{classID: groupKey, resourceKey: resKey, sharing: accelerators.SharingDRA}
 			entry, found := a.reqs[rk]
 			if !found {
 				product := ""
-				if cls, ok := classByID[info.classID]; ok {
-					product = cls.Product
+				if singleClassID != "" {
+					if cls, ok := classByID[singleClassID]; ok {
+						product = cls.Product
+					}
 				}
 				entry = &GPUWorkloadRequestEntry{
-					ClassID:     info.classID,
-					Product:     product,
-					Sharing:     accelerators.SharingDRA,
-					ResourceKey: resKey,
-					Unit:        accelerators.UnitDRAClaim,
-					UnitLabel:   accelerators.UnitPlural(accelerators.UnitDRAClaim),
+					ClassID:         singleClassID,
+					Product:         product,
+					Sharing:         accelerators.SharingDRA,
+					ResourceKey:     resKey,
+					Unit:            accelerators.UnitDRAClaim,
+					UnitLabel:       accelerators.UnitPlural(accelerators.UnitDRAClaim),
+					matchedClassIDs: info.classIDs,
 				}
 				a.reqs[rk] = entry
-			}
-			if info.pending {
-				entry.pending = true
 			}
 			entry.Quantity++
 		}
@@ -1389,13 +1421,14 @@ func deviceMatchesSearch(dev accelerators.DeviceRow, q string) bool {
 
 func workloadMatchesClass(row GPUWorkloadRow, classID, classResourceKey string) bool {
 	for _, req := range row.Requests {
-		if req.ClassID == classID {
+		if req.ClassID == classID || slices.Contains(req.matchedClassIDs, classID) {
 			return true
 		}
-		// Unscheduled pending pods have no node/device-resolved classID; match
-		// only pending demand against classes sharing the requested resource key
-		// so bound-but-unresolved DRA claims never leak into unrelated classes.
-		if req.ClassID == "" && req.pending && classResourceKey != "" && req.ResourceKey == classResourceKey {
+		// Unscheduled pending extended-resource pods have no node-resolved classID;
+		// match only non-DRA pending demand against classes sharing the requested
+		// resource key so already-allocated DRA claims with missing slices never
+		// falsely match unrelated classes of the same driver.
+		if req.ClassID == "" && len(req.matchedClassIDs) == 0 && req.pending && req.Sharing != accelerators.SharingDRA && classResourceKey != "" && req.ResourceKey == classResourceKey {
 			return true
 		}
 	}

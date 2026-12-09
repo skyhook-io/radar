@@ -46,6 +46,8 @@ export interface GPUOverviewProps {
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
   onNavigateWithNamespaces?: (path: string, namespaces: string[]) => void
+  attentionExpanded?: boolean
+  onToggleAttentionExpanded?: () => void
 }
 
 type HolderView = 'workload' | 'namespace'
@@ -99,6 +101,7 @@ interface PrimaryGPUSummary {
   requested: number | null
   reqLowerBound: boolean
   unallocated: number | null
+  unavailableUnallocated: number
   excessRequested: number
   excessLowerBound: boolean
   allExclusive: boolean
@@ -112,6 +115,7 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
       requested: null,
       reqLowerBound: false,
       unallocated: null,
+      unavailableUnallocated: 0,
       excessRequested: 0,
       excessLowerBound: false,
       allExclusive: false,
@@ -125,6 +129,7 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
   let reqLowerBound = false
   let unallocSum = 0
   let unallocExact = true
+  let unavailableUnallocSum = 0
   let excessSum = 0
   let excessLowerBound = false
   let allExclusive = true
@@ -147,6 +152,9 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
     }
     if (c.unallocated.certainty === 'exact' && c.unallocated.value !== null) {
       unallocSum += c.unallocated.value
+      if (c.unavailableUnallocated && c.unavailableUnallocated > 0) {
+        unavailableUnallocSum += c.unavailableUnallocated
+      }
     } else {
       unallocExact = false
     }
@@ -170,8 +178,10 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
     requested: reqKnown ? reqSum : null,
     reqLowerBound,
     // Use server-computed per-node unallocated totals so an over-requested
-    // faulted node never erases genuinely unallocated GPUs on healthy nodes.
+    // faulted node never erases genuinely unallocated GPUs on healthy nodes
+    // and cordoned/NotReady nodes never inflate schedulable headroom.
     unallocated: unallocExact ? unallocSum : null,
+    unavailableUnallocated: unallocExact ? unavailableUnallocSum : 0,
     excessRequested: excessSum,
     excessLowerBound,
     allExclusive,
@@ -326,6 +336,7 @@ function ClassAllocationRow({
 
   const hasStatusBadges =
     excessAboveAllocatable > 0 ||
+    (row.unavailableUnallocated !== undefined && row.unavailableUnallocated > 0) ||
     (row.notAllocatable !== undefined && row.notAllocatable > 0) ||
     row.attentionCount > 0
 
@@ -403,7 +414,7 @@ function ClassAllocationRow({
           </div>
         </Tooltip>
 
-        <div className="flex items-center justify-between gap-2 sm:justify-end">
+        <div className="flex items-center justify-between gap-2 @[720px]/gpus:justify-end">
           <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
             {verifiedOccupancy ? (
               <>
@@ -470,6 +481,16 @@ function ClassAllocationRow({
               </span>
             </Tooltip>
           )}
+
+          {row.unavailableUnallocated && row.unavailableUnallocated > 0 ? (
+            <Tooltip content="Unrequested units on cordoned or NotReady nodes; excluded from schedulable unallocated headroom.">
+              <span>
+                <Badge severity="warning" size="sm">
+                  {row.unavailableUnallocated.toLocaleString()} cordoned/NotReady
+                </Badge>
+              </span>
+            </Tooltip>
+          ) : null}
 
           {row.notAllocatable && row.notAllocatable > 0 ? (
             <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
@@ -585,6 +606,8 @@ export function GPUOverview({
   onInspect,
   inspected,
   onNavigateWithNamespaces,
+  attentionExpanded = false,
+  onToggleAttentionExpanded,
 }: GPUOverviewProps) {
   const [holderView, setHolderView] = useState<HolderView>('workload')
   const location = useLocation()
@@ -979,12 +1002,25 @@ export function GPUOverview({
                   {primarySummary.unallocated !== null ? (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
-                      <Tooltip content="Advertised allocatable GPUs minus bound requests per node. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on node health, cordons, taints, and selectors.">
+                      <Tooltip content="Advertised allocatable GPUs minus bound requests on Ready, schedulable nodes. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on taints and selectors.">
                         <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
                           <span className="h-2 w-2 rounded-full bg-theme-border" />
                           <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
                         </span>
                       </Tooltip>
+                      {primarySummary.unavailableUnallocated > 0 && (
+                        <>
+                          <span className="text-theme-text-tertiary">·</span>
+                          <Tooltip content="Unrequested GPUs on cordoned or NotReady nodes; excluded from schedulable unallocated headroom.">
+                            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-theme-text-tertiary">
+                              <span>
+                                {primarySummary.unavailableUnallocated.toLocaleString()} on
+                                cordoned/NotReady nodes
+                              </span>
+                            </span>
+                          </Tooltip>
+                        </>
+                      )}
                     </>
                   ) : primarySummary.requested !== null ? (
                     <>
@@ -1042,7 +1078,13 @@ export function GPUOverview({
                   </Badge>
                 </button>
               )}
-              <Tooltip content="Supply is cluster-wide. Requested counts are from bound Pod requests, not measured GPU utilization. Click any class to inspect its devices.">
+              <Tooltip
+                content={
+                  nodesIncomplete
+                    ? 'Supply covers readable cluster nodes. Requested counts are from bound Pod requests, not measured GPU utilization. Click any class to inspect its devices.'
+                    : 'Supply is cluster-wide. Requested counts are from bound Pod requests, not measured GPU utilization. Click any class to inspect its devices.'
+                }
+              >
                 <span className="inline-flex cursor-help items-center gap-1 text-xs text-theme-text-tertiary hover:text-theme-text-secondary">
                   <span>Kubernetes allocation</span>
                   <Info className="h-3.5 w-3.5" />
@@ -1303,13 +1345,28 @@ export function GPUOverview({
             )}
           </div>
 
-          {data.attentionTotal > data.attention.length && (
+          {(data.attentionTotal > data.attention.length || (attentionExpanded && data.attentionTotal > 5)) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
               <span className="text-theme-text-tertiary">
                 Showing {data.attention.length} of {data.attentionLowerBound ? '≥' : ''}
                 {data.attentionTotal} GPU issues
               </span>
               <div className="flex flex-wrap items-center gap-3">
+                {onToggleAttentionExpanded && data.attentionTotal > 5 && (
+                  <button
+                    type="button"
+                    onClick={onToggleAttentionExpanded}
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                  >
+                    <span>
+                      {attentionExpanded
+                        ? 'Show top 5'
+                        : data.attentionTotal <= 50
+                          ? `Show all ${data.attentionLowerBound ? '≥' : ''}${data.attentionTotal} GPU issues`
+                          : 'Show up to 50 GPU issues'}
+                    </span>
+                  </button>
+                )}
                 {data.deviceAttentionCount > 0 && !nodesDenied && (
                   <button
                     type="button"

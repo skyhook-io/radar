@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu, Search, X } from 'lucide-react'
-import { Badge, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
+import { Badge, RadarUpgradeNote, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
+import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import {
   BreakText,
@@ -100,6 +101,13 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   }, [data?.items])
 
   if (query.isError && !data) {
+    if (query.error instanceof RadarFeatureUnsupportedError) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={query.error.radarUpgrade} />
+        </div>
+      )
+    }
     return (
       <ScreenEmptyState
         icon={Cpu}

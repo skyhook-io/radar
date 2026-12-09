@@ -1918,23 +1918,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // release lands on the release list with no drawer.
     // (drawerExpanded is URL-derived from ?full=1, so leaving /resources drops it
     // automatically — no explicit reset needed.)
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(memoryRouter ? locationRef.current.search : window.location.search)
     if (!navigatingToResources && !params.has('resource')) {
       setSelectedResource(null)
     }
     if (!params.has('release')) {
       setSelectedHelmRelease(null)
     }
-  }, [mainView])
+  }, [mainView, memoryRouter])
 
   // Clear resource selection when namespaces change — but keep a selection the
   // URL still asserts (deep link, or a release/resource the user is viewing
   // while they adjust the namespace scope filter).
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(memoryRouter ? locationRef.current.search : window.location.search)
     if (!params.has('resource')) setSelectedResource(null)
     if (!params.has('release')) setSelectedHelmRelease(null)
-  }, [namespacesKey])
+  }, [namespacesKey, memoryRouter])
 
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
@@ -2795,7 +2795,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           rightInset={contentGutter}
           onClose={() => {
             setSelectedHelmRelease(null)
-            const params = new URLSearchParams(window.location.search)
+            const params = new URLSearchParams(memoryRouter ? locationRef.current.search : window.location.search)
             params.delete('release')
             params.delete('releaseStorage')
             setSearchParams(params, { replace: true })

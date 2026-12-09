@@ -71,6 +71,7 @@ export interface AcceleratorClass {
   allocatable: CountFact
   requested: CountFact
   unallocated: CountFact
+  unavailableUnallocated?: number
   excessRequested?: CountFact
   notAllocatable?: number
   attentionCount: number
@@ -278,17 +279,23 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
 
 export function useGPUWorkspace(
   namespaces: string[] = [],
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; attentionLimit?: number },
 ) {
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...namespaces].sort().join(',')
+  const attentionLimit = options?.attentionLimit && options.attentionLimit > 5 ? options.attentionLimit : undefined
   return useQuery<GPUWorkspaceResponse>({
-    queryKey: ['gpus', 'workspace', base, nsKey, ...gatedKey],
+    queryKey: attentionLimit
+      ? ['gpus', 'workspace', base, nsKey, attentionLimit, ...gatedKey]
+      : ['gpus', 'workspace', base, nsKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => {
-        const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
-        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
+        const params = new URLSearchParams()
+        if (nsKey) params.set('namespaces', nsKey)
+        if (attentionLimit) params.set('attentionLimit', String(attentionLimit))
+        const qs = params.toString()
+        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs ? `?${qs}` : ''}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,

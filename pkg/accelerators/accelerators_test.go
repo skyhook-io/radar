@@ -1549,10 +1549,11 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				{Item: AttentionItem{ID: "l4-pod-crash", Severity: issuesapi.SeverityWarning, Reason: "CrashLoopBackOff", Title: "Crash loop", Kind: "Pod", Namespace: "ml", Name: "l4-on-h100-node"}},
 			},
 		})
-		l4CID := l4Model.ClaimClassByKey["ml/"+l4ClaimName]
-		if l4CID == "" {
-			t.Fatalf("expected ClaimClassByKey to resolve L4 pool claim, got empty")
+		l4CIDs := l4Model.ClaimClassesByKey["ml/"+l4ClaimName]
+		if len(l4CIDs) != 1 || l4CIDs[0] == "" {
+			t.Fatalf("expected ClaimClassesByKey to resolve L4 pool claim, got %v", l4CIDs)
 		}
+		l4CID := l4CIDs[0]
 		for _, c := range l4Model.Classes {
 			if strings.Contains(c.Product, "H100") && c.AttentionCount != 0 {
 				t.Errorf("H100 class must not receive AttentionCount from L4 pool claim pod, got %+v", c)
@@ -1706,15 +1707,15 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			ResourceClaims:      []*unstructured.Unstructured{migClaim},
 			ResourceClaimsState: SourceFull,
 		})
-		resolvedMIGClassID := mixedDynModel.ClaimClassByKey["ml/dyn-mig-claim"]
+		resolvedMIGClassIDs := mixedDynModel.ClaimClassesByKey["ml/dyn-mig-claim"]
 		expectedMIGClassID := ""
 		for _, c := range mixedDynModel.Classes {
 			if c.Unit == UnitMIGSlice {
 				expectedMIGClassID = c.ID
 			}
 		}
-		if expectedMIGClassID == "" || resolvedMIGClassID != expectedMIGClassID {
-			t.Errorf("allocated MIG device in mixed DRA slice must resolve to DRA MIG class %q, got %q (classes=%+v)", expectedMIGClassID, resolvedMIGClassID, mixedDynModel.Classes)
+		if expectedMIGClassID == "" || len(resolvedMIGClassIDs) != 1 || resolvedMIGClassIDs[0] != expectedMIGClassID {
+			t.Errorf("allocated MIG device in mixed DRA slice must resolve to DRA MIG class %q, got %v (classes=%+v)", expectedMIGClassID, resolvedMIGClassIDs, mixedDynModel.Classes)
 		}
 
 		// CurrentDRAGPUNodeNames must include MIG-only DRA nodes and exclude stale generations.
@@ -1782,6 +1783,168 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if len(skippedDevices.Classes) != 1 || len(skippedDevices.Devices) != 0 {
 			t.Errorf("SkipDevices must preserve Classes and omit DeviceRows, got classes=%d devices=%d", len(skippedDevices.Classes), len(skippedDevices.Devices))
+		}
+
+		// Cordoned and NotReady nodes must NOT inflate schedulable Unallocated;
+		// their unrequested GPUs surface in UnavailableUnallocated instead.
+		healthyFull := makeNode("gpu-full-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"}, map[string]string{"nvidia.com/gpu": "8"}, map[string]string{"nvidia.com/gpu": "8"}, true)
+		cordonedEmpty := makeNode("gpu-cordoned-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"}, map[string]string{"nvidia.com/gpu": "8"}, map[string]string{"nvidia.com/gpu": "8"}, true)
+		cordonedEmpty.Spec.Unschedulable = true
+		notReadyEmpty := makeNode("gpu-notready-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"}, map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, false)
+		fullPod := makePod("ml", "full-job", "gpu-full-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "8"})
+		unschedModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{healthyFull, cordonedEmpty, notReadyEmpty},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{fullPod},
+			PodsState:  SourceFull,
+		})
+		if len(unschedModel.Classes) != 1 ||
+			unschedModel.Classes[0].Unallocated.Value == nil || *unschedModel.Classes[0].Unallocated.Value != 0 ||
+			unschedModel.Classes[0].UnavailableUnallocated != 12 {
+			t.Errorf("cordoned (8) + NotReady (4) nodes must report Unallocated=0 and UnavailableUnallocated=12, got %+v", unschedModel.Classes)
+		}
+
+		// Static DRA MIG slice (explicit profile, no sharedCounters/consumesCounters)
+		// must count exact per-profile supply, while dynamic MIG with consumesCounters
+		// stays unquantified. Also verify a multi-class claim resolves BOTH classes.
+		staticMIGSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-static-mig"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-static-mig-1",
+				"pool":     map[string]any{"name": "gpu-static-mig-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "mig-a", "basic": map[string]any{"attributes": map[string]any{
+						"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
+					}}},
+					map[string]any{"name": "mig-b", "basic": map[string]any{"attributes": map[string]any{
+						"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
+					}}},
+				},
+			},
+		}}
+		dynamicMIGSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-dynamic-mig"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dyn-mig-1",
+				"pool":     map[string]any{"name": "gpu-dyn-mig-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "dyn-0", "basic": map[string]any{
+						"attributes":       map[string]any{"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "3g.40gb"}, "productName": map[string]any{"string": "NVIDIA H100"}},
+						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0"}},
+					}},
+				},
+			},
+		}}
+		multiClassClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": "multi-class-claim", "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{
+							map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-static-mig-1", "device": "mig-a"},
+							map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-mig-1", "device": "dyn-0"},
+						},
+					},
+				},
+			},
+		}}
+		migModesModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-static-mig-1", nil, nil, nil, true), makeNode("gpu-dyn-mig-1", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{staticMIGSlice, dynamicMIGSlice},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{multiClassClaim},
+			ResourceClaimsState: SourceFull,
+		})
+		var sawStaticExact, sawDynamicUnknown bool
+		for _, c := range migModesModel.Classes {
+			if c.MIGProfile == "1g.10gb" && c.Allocatable.Certainty == CertaintyExact && c.Allocatable.Value != nil && *c.Allocatable.Value == 2 {
+				sawStaticExact = true
+			}
+			if c.MIGProfile == "" && c.Unit == UnitMIGSlice && c.Allocatable.Certainty == CertaintyUnknown {
+				sawDynamicUnknown = true
+			}
+		}
+		if !sawStaticExact || !sawDynamicUnknown {
+			t.Errorf("static DRA MIG must count exact 2 by profile while dynamic MIG stays unquantified, got %+v", migModesModel.Classes)
+		}
+		if got := migModesModel.ClaimClassesByKey["ml/multi-class-claim"]; len(got) != 2 {
+			t.Errorf("multi-class DRA claim must resolve both classes, got %v", got)
+		}
+
+		// Active Kueue Workload awaiting admission with native DeviceClass key must
+		// downgrade KueueAwaitingWorkloads from exact 0 to lower_bound 0.
+		dcKueueWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-dc", "namespace": "ml"},
+			"spec": map[string]any{
+				"queueName": "gpu-queue",
+				"podSets": []any{
+					map[string]any{
+						"name":  "main",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{
+									map[string]any{
+										"name":      "train",
+										"resources": map[string]any{"requests": map[string]any{"deviceclass.resource.kubernetes.io/gpu": "1"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
+				},
+			},
+		}}
+		dcKueueModel := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			KueueWorkloads:      []*unstructured.Unstructured{dcKueueWL},
+			KueueWorkloadsState: SourceFull,
+		})
+		if dcKueueModel.Waiting.KueueAwaitingWorkloads == nil ||
+			dcKueueModel.Waiting.KueueAwaitingWorkloads.Certainty != CertaintyLowerBound ||
+			*dcKueueModel.Waiting.KueueAwaitingWorkloads.Value != 0 {
+			t.Errorf("unresolved DeviceClass Kueue workload must downgrade KueueAwaitingWorkloads to lower_bound 0, got %+v", dcKueueModel.Waiting.KueueAwaitingWorkloads)
+		}
+
+		// Mixed node-local + pool-scoped DRA slices in the same class must not set SingleNodeName.
+		nodeLocalH100 := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-node-h100"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-n1",
+				"pool":     map[string]any{"name": "pool-n1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "g0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
+			},
+		}}
+		poolScopedH100 := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-pool-h100"},
+			"spec": map[string]any{
+				"driver":  "gpu.nvidia.com",
+				"pool":    map[string]any{"name": "pool-shared", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{map[string]any{"name": "g1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
+			},
+		}}
+		mixedScopeDRA := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-n1", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{nodeLocalH100, poolScopedH100},
+			ResourceSlicesState: SourceFull,
+		})
+		if len(mixedScopeDRA.Classes) != 1 || mixedScopeDRA.Classes[0].SingleNodeName != "" {
+			t.Errorf("DRA class fed by both node-local and pool-scoped slices must not set SingleNodeName, got %+v", mixedScopeDRA.Classes)
 		}
 	})
 }

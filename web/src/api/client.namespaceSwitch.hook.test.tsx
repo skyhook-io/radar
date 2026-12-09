@@ -114,6 +114,47 @@ it("ignores a switch that answers after a newer one", async () => {
   unmount();
 });
 
+it("reconciles server-saved preference when a slower older POST overwrites a newer Back POST", async () => {
+  sessionStorage.clear();
+  let serverSaved: string[] = [];
+  const gates: Array<() => void> = [];
+  const postedBodies: string[][] = [];
+  vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      return Promise.resolve(new Response(JSON.stringify({ ...tabScope, actives: serverSaved }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    }
+    const parsed = JSON.parse(String(init.body ?? "{}")) as { namespaces?: string[] };
+    const reqNs = parsed.namespaces ?? [];
+    postedBodies.push(reqNs);
+    // Gate the first two concurrent writes; immediately commit the 3rd reconciling write.
+    if (postedBodies.length <= 2) {
+      return new Promise<Response>((resolve) => gates.push(() => {
+        serverSaved = reqNs;
+        resolve(new Response(JSON.stringify({ ...tabScope, actives: serverSaved }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }));
+    }
+    serverSaved = reqNs;
+    return Promise.resolve(new Response(JSON.stringify({ ...tabScope, actives: serverSaved }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  }));
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  client.setQueryData(["namespace-scope"], tabScope);
+  const { mutate, unmount } = mountSwitcher(client);
+  const drillDown = mutate(["ml"]);
+  const backClear = mutate([]);
+  await vi.waitFor(() => expect(gates).toHaveLength(2));
+  // Back commits first, then the slow drill-down commits late and clobbers serverSaved to ["ml"].
+  gates[1]();
+  await backClear;
+  expect(serverSaved).toEqual([]);
+  gates[0]();
+  await drillDown;
+  // Reconciling write must restore serverSaved back to [] so a fresh tab inherits [].
+  await vi.waitFor(() => expect(serverSaved).toEqual([]));
+  expect(postedBodies).toEqual([["ml"], [], []]);
+  expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual([]);
+  unmount();
+});
+
 it("doesn't record a pick whose answer lands after a context switch", async () => {
   sessionStorage.clear();
   const gates = serveSwitches(() => []);

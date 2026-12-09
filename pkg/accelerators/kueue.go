@@ -2,6 +2,7 @@ package accelerators
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -11,20 +12,30 @@ import (
 )
 
 // kueueWorkloadGPUState classifies workload once and reports whether it is an
-// active (non-finished) Kueue Workload requesting GPU count keys and whether
-// it is actively awaiting Kueue admission.
-func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU bool, activelyAwaiting bool) {
+// active (non-finished) Kueue Workload requesting GPU count keys, whether it is
+// actively awaiting Kueue admission, and whether an actively-awaiting non-GPU
+// workload references an unresolved native DRA deviceclass.resource.kubernetes.io/*
+// extended-resource key (which could back GPUs via DRA).
+func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU bool, activelyAwaiting bool, unresolvedDRAAwaiting bool) {
 	if workload == nil {
-		return false, false
+		return false, false, false
 	}
 	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
 	if (ok && classified.Phase == resourcecontext.KueuePhaseFinished) || (!ok && kueueWorkloadFinished(workload)) {
-		return false, false
+		return false, false, false
 	}
-	if !workloadSpecOrAdmissionRequestsGPU(workload) {
-		return false, false
+	awaiting := ok && classified.ActivelyAwaitingAdmission()
+	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey) {
+		return true, awaiting, false
 	}
-	return true, ok && classified.ActivelyAwaitingAdmission()
+	if awaiting && workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey) {
+		return false, false, true
+	}
+	return false, false, false
+}
+
+func isUnresolvedDRADeviceClassKey(key string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "deviceclass.resource.kubernetes.io/")
 }
 
 func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {
@@ -51,11 +62,11 @@ func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {
 // recorded admission assignments. Finished workloads return false so historical
 // completed jobs never keep /gpus open on CPU clusters.
 func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
-	requestsGPU, _ := kueueWorkloadGPUState(workload)
+	requestsGPU, _, _ := kueueWorkloadGPUState(workload)
 	return requestsGPU
 }
 
-func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) bool {
+func workloadSpecOrAdmissionMatches(workload *unstructured.Unstructured, match func(string) bool) bool {
 	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
 	if found {
 		for _, rawPS := range podSets {
@@ -66,8 +77,8 @@ func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) boo
 			if podSetCountZero(ps) {
 				continue
 			}
-			if containerListRequestsGPU(ps, []string{"template", "spec", "containers"}) ||
-				containerListRequestsGPU(ps, []string{"template", "spec", "initContainers"}) {
+			if containerListMatchesKey(ps, []string{"template", "spec", "containers"}, match) ||
+				containerListMatchesKey(ps, []string{"template", "spec", "initContainers"}, match) {
 				return true
 			}
 		}
@@ -82,7 +93,7 @@ func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) boo
 			if podSetCountZero(a) {
 				continue
 			}
-			if usage, ok, _ := unstructured.NestedMap(a, "resourceUsage"); ok && resourceMapRequestsGPU(usage) {
+			if usage, ok, _ := unstructured.NestedMap(a, "resourceUsage"); ok && resourceMapMatchesKey(usage, match) {
 				return true
 			}
 		}
@@ -107,7 +118,7 @@ func podSetCountZero(ps map[string]any) bool {
 	}
 }
 
-func containerListRequestsGPU(root map[string]any, path []string) bool {
+func containerListMatchesKey(root map[string]any, path []string, match func(string) bool) bool {
 	containers, found, _ := unstructured.NestedSlice(root, path...)
 	if !found {
 		return false
@@ -117,19 +128,19 @@ func containerListRequestsGPU(root map[string]any, path []string) bool {
 		if !ok {
 			continue
 		}
-		if req, found, _ := unstructured.NestedMap(c, "resources", "requests"); found && resourceMapRequestsGPU(req) {
+		if req, found, _ := unstructured.NestedMap(c, "resources", "requests"); found && resourceMapMatchesKey(req, match) {
 			return true
 		}
-		if lim, found, _ := unstructured.NestedMap(c, "resources", "limits"); found && resourceMapRequestsGPU(lim) {
+		if lim, found, _ := unstructured.NestedMap(c, "resources", "limits"); found && resourceMapMatchesKey(lim, match) {
 			return true
 		}
 	}
 	return false
 }
 
-func resourceMapRequestsGPU(res map[string]any) bool {
+func resourceMapMatchesKey(res map[string]any, match func(string) bool) bool {
 	for k, rawVal := range res {
-		if IsGPUCountKey(k) && positiveUnstructuredQuantity(rawVal) {
+		if match(k) && positiveUnstructuredQuantity(rawVal) {
 			return true
 		}
 	}

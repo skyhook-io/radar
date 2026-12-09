@@ -9,46 +9,77 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// DRASliceInfo captures classified GPU inventory advertised by a populated
-// Kubernetes DRA ResourceSlice (resource.k8s.io). Empty slices and slices
-// containing only non-GPU typed devices are excluded.
+// DRASliceInfo captures classified GPU or MIG inventory advertised by a
+// populated Kubernetes DRA ResourceSlice (resource.k8s.io). Empty slices and
+// slices containing only non-GPU typed devices are excluded.
 //
 // NodeName is empty when spec.nodeName is not set (e.g. pool- or selector-
 // scoped slices). PoolName falls back to NodeName or slice Name when
 // spec.pool.name is absent.
 type DRASliceInfo struct {
-	Name        string
-	NodeName    string
-	PoolName    string
-	Driver      string
-	Product     string
-	DeviceCount int64
-	DeviceNames []string
+	Name         string
+	NodeName     string
+	PoolName     string
+	Driver       string
+	Product      string
+	MIGProfile   string
+	DeviceCount  int64
+	DeviceNames  []string
+	Unquantified bool
 }
 
-// ClassifyResourceSlice returns (info, true) only when slice is a populated
-// GPU DRA ResourceSlice (known GPU driver AND at least one retained device
-// after excluding entries whose explicit `type` attribute is non-"gpu"; untyped
-// devices from a known GPU driver are retained).
-func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
-	if slice == nil {
-		return DRASliceInfo{}, false
+// DRAInventory is the single-pass, winning-generation inventory parsed from a
+// cluster's DRA ResourceSlices. Reuse it across discovery, issue prefiltering,
+// and BuildWorkspace so each request parses ResourceSlices at most once.
+type DRAInventory struct {
+	WholeGPUSlices []DRASliceInfo
+	MIGSlices      []DRASliceInfo
+	Incomplete     bool
+	NodeNames      []string
+}
+
+// HasSlices reports whether the winning pool generations contain at least one
+// populated GPU or MIG DRA ResourceSlice.
+func (inv *DRAInventory) HasSlices() bool {
+	return inv != nil && (len(inv.WholeGPUSlices) > 0 || len(inv.MIGSlices) > 0)
+}
+
+type rawDRASlice struct {
+	name             string
+	driver           string
+	nodeName         string
+	poolName         string
+	generation       int64
+	sliceCount       int64
+	devices          []any
+	hasSharedCounter bool
+}
+
+// extractRawDRASlice reads a GPU DRA ResourceSlice's fields directly from its
+// map without deep-copying spec.devices. Returns ok=false for nil or non-GPU drivers.
+func extractRawDRASlice(slice *unstructured.Unstructured) (rawDRASlice, bool) {
+	if slice == nil || slice.Object == nil {
+		return rawDRASlice{}, false
 	}
-	driver, _, _ := unstructured.NestedString(slice.Object, "spec", "driver")
+	spec, ok := slice.Object["spec"].(map[string]any)
+	if !ok {
+		return rawDRASlice{}, false
+	}
+	driver, _ := spec["driver"].(string)
 	driver = strings.TrimSpace(driver)
 	if !isGPUDRADriver(driver) {
-		return DRASliceInfo{}, false
+		return rawDRASlice{}, false
 	}
-	devices, found, _ := unstructured.NestedSlice(slice.Object, "spec", "devices")
-	if !found || len(devices) == 0 {
-		return DRASliceInfo{}, false
+	nodeName, _ := spec["nodeName"].(string)
+	nodeName = strings.TrimSpace(nodeName)
+	poolName := ""
+	var generation, sliceCount int64
+	if pool, ok := spec["pool"].(map[string]any); ok {
+		poolName, _ = pool["name"].(string)
+		poolName = strings.TrimSpace(poolName)
+		generation = anyInt64(pool["generation"])
+		sliceCount = anyInt64(pool["resourceSliceCount"])
 	}
-	gpuDevices := filterDRAGPUDevices(devices)
-	if len(gpuDevices) == 0 {
-		return DRASliceInfo{}, false
-	}
-	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
-	poolName, _, _ := unstructured.NestedString(slice.Object, "spec", "pool", "name")
 	if poolName == "" {
 		if nodeName != "" {
 			poolName = nodeName
@@ -56,16 +87,234 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 			poolName = slice.GetName()
 		}
 	}
-	product := extractDRAProduct(gpuDevices, driver)
-	deviceNames := extractDRADeviceNames(gpuDevices)
+	devices, _ := spec["devices"].([]any)
+	sharedCounters, _ := spec["sharedCounters"].([]any)
+	return rawDRASlice{
+		name:             slice.GetName(),
+		driver:           driver,
+		nodeName:         nodeName,
+		poolName:         poolName,
+		generation:       generation,
+		sliceCount:       sliceCount,
+		devices:          devices,
+		hasSharedCounter: len(sharedCounters) > 0,
+	}, true
+}
+
+func anyInt64(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	default:
+		return 0
+	}
+}
+
+func draDeviceAttrs(dev map[string]any) map[string]any {
+	if basic, ok := dev["basic"].(map[string]any); ok {
+		if attrs, ok := basic["attributes"].(map[string]any); ok {
+			return attrs
+		}
+	}
+	if attrs, ok := dev["attributes"].(map[string]any); ok {
+		return attrs
+	}
+	return nil
+}
+
+func draDeviceConsumesCounters(dev map[string]any) bool {
+	if basic, ok := dev["basic"].(map[string]any); ok {
+		if cc, ok := basic["consumesCounters"].([]any); ok && len(cc) > 0 {
+			return true
+		}
+	}
+	if cc, ok := dev["consumesCounters"].([]any); ok && len(cc) > 0 {
+		return true
+	}
+	return false
+}
+
+// ParseDRASlices parses rawSlices in a single pass, retaining only the highest
+// spec.pool.generation per (driver, pool), classifying both whole-GPU devices
+// and static/dynamic MIG devices, detecting incomplete pool publications, and
+// collecting unique current-generation GPU Node names.
+func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
+	inv := &DRAInventory{}
+	if len(rawSlices) == 0 {
+		return inv
+	}
+	type poolKey struct {
+		driver string
+		pool   string
+	}
+	maxGen := map[poolKey]int64{}
+	parsed := make([]rawDRASlice, 0, len(rawSlices))
+	for _, raw := range rawSlices {
+		s, ok := extractRawDRASlice(raw)
+		if !ok {
+			continue
+		}
+		pk := poolKey{driver: s.driver, pool: s.poolName}
+		if prev, exists := maxGen[pk]; !exists || s.generation > prev {
+			maxGen[pk] = s.generation
+		}
+		parsed = append(parsed, s)
+	}
+	if len(parsed) == 0 {
+		return inv
+	}
+
+	countByPool := map[poolKey]int64{}
+	expectedByPool := map[poolKey]int64{}
+	poolHasSharedCounters := map[poolKey]bool{}
+	winning := make([]rawDRASlice, 0, len(parsed))
+	for _, s := range parsed {
+		pk := poolKey{driver: s.driver, pool: s.poolName}
+		if s.generation != maxGen[pk] {
+			continue
+		}
+		winning = append(winning, s)
+		countByPool[pk]++
+		if s.sliceCount > expectedByPool[pk] {
+			expectedByPool[pk] = s.sliceCount
+		}
+		if s.hasSharedCounter {
+			poolHasSharedCounters[pk] = true
+		}
+	}
+	for pk, expected := range expectedByPool {
+		if expected > 0 && countByPool[pk] < expected {
+			inv.Incomplete = true
+			break
+		}
+	}
+
+	nodeSeen := map[string]struct{}{}
+	for _, s := range winning {
+		if len(s.devices) == 0 {
+			continue
+		}
+		pk := poolKey{driver: s.driver, pool: s.poolName}
+		hasShared := poolHasSharedCounters[pk]
+		var gpuDevices []any
+		staticMIGByProfile := map[string][]any{}
+		var unquantifiedMIG []any
+		for _, rawDev := range s.devices {
+			dev, ok := rawDev.(map[string]any)
+			if !ok {
+				continue
+			}
+			attrs := draDeviceAttrs(dev)
+			devType := strings.ToLower(firstAttributeString(attrs, "type"))
+			if devType == "" || devType == "gpu" {
+				gpuDevices = append(gpuDevices, rawDev)
+				continue
+			}
+			if devType == "mig" {
+				profile := firstAttributeString(attrs, "profile", "migProfile")
+				if !hasShared && !draDeviceConsumesCounters(dev) && profile != "" {
+					staticMIGByProfile[profile] = append(staticMIGByProfile[profile], rawDev)
+				} else {
+					unquantifiedMIG = append(unquantifiedMIG, rawDev)
+				}
+			}
+		}
+		if len(gpuDevices) > 0 {
+			inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
+				Name:        s.name,
+				NodeName:    s.nodeName,
+				PoolName:    s.poolName,
+				Driver:      s.driver,
+				Product:     extractDRAProduct(gpuDevices, s.driver),
+				DeviceCount: int64(len(gpuDevices)),
+				DeviceNames: extractDRADeviceNames(gpuDevices),
+			})
+			if s.nodeName != "" {
+				nodeSeen[s.nodeName] = struct{}{}
+			}
+		}
+		if len(staticMIGByProfile) > 0 {
+			profiles := make([]string, 0, len(staticMIGByProfile))
+			for p := range staticMIGByProfile {
+				profiles = append(profiles, p)
+			}
+			sort.Strings(profiles)
+			for _, profile := range profiles {
+				devs := staticMIGByProfile[profile]
+				product := extractDRAProduct(devs, s.driver)
+				if !strings.Contains(strings.ToLower(product), "mig") {
+					product = fmt.Sprintf("%s MIG %s", product, profile)
+				}
+				inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+					Name:        s.name,
+					NodeName:    s.nodeName,
+					PoolName:    s.poolName,
+					Driver:      s.driver,
+					Product:     product,
+					MIGProfile:  profile,
+					DeviceCount: int64(len(devs)),
+					DeviceNames: extractDRADeviceNames(devs),
+				})
+			}
+			if s.nodeName != "" {
+				nodeSeen[s.nodeName] = struct{}{}
+			}
+		}
+		if len(unquantifiedMIG) > 0 {
+			product := extractDRAProduct(unquantifiedMIG, s.driver)
+			if !strings.Contains(strings.ToLower(product), "mig") {
+				product = product + " (DRA MIG)"
+			}
+			inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+				Name:         s.name,
+				NodeName:     s.nodeName,
+				PoolName:     s.poolName,
+				Driver:       s.driver,
+				Product:      product,
+				DeviceCount:  0,
+				DeviceNames:  extractDRADeviceNames(unquantifiedMIG),
+				Unquantified: true,
+			})
+			if s.nodeName != "" {
+				nodeSeen[s.nodeName] = struct{}{}
+			}
+		}
+	}
+	if len(nodeSeen) > 0 {
+		inv.NodeNames = make([]string, 0, len(nodeSeen))
+		for n := range nodeSeen {
+			inv.NodeNames = append(inv.NodeNames, n)
+		}
+		sort.Strings(inv.NodeNames)
+	}
+	return inv
+}
+
+// ClassifyResourceSlice returns (info, true) only when slice is a populated
+// GPU DRA ResourceSlice (known GPU driver AND at least one retained device
+// after excluding entries whose explicit `type` attribute is non-"gpu"; untyped
+// devices from a known GPU driver are retained).
+func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
+	s, ok := extractRawDRASlice(slice)
+	if !ok || len(s.devices) == 0 {
+		return DRASliceInfo{}, false
+	}
+	gpuDevices := filterDRAGPUDevices(s.devices)
+	if len(gpuDevices) == 0 {
+		return DRASliceInfo{}, false
+	}
 	return DRASliceInfo{
-		Name:        slice.GetName(),
-		NodeName:    strings.TrimSpace(nodeName),
-		PoolName:    strings.TrimSpace(poolName),
-		Driver:      driver,
-		Product:     product,
+		Name:        s.name,
+		NodeName:    s.nodeName,
+		PoolName:    s.poolName,
+		Driver:      s.driver,
+		Product:     extractDRAProduct(gpuDevices, s.driver),
 		DeviceCount: int64(len(gpuDevices)),
-		DeviceNames: deviceNames,
+		DeviceNames: extractDRADeviceNames(gpuDevices),
 	}, true
 }
 
@@ -95,11 +344,7 @@ func filterDRAGPUDevices(devices []any) []any {
 		if !ok {
 			continue
 		}
-		attrs, found, _ := unstructured.NestedMap(dev, "basic", "attributes")
-		if !found {
-			attrs, _, _ = unstructured.NestedMap(dev, "attributes")
-		}
-		devType := strings.ToLower(firstAttributeString(attrs, "type"))
+		devType := strings.ToLower(firstAttributeString(draDeviceAttrs(dev), "type"))
 		if devType != "" && devType != "gpu" {
 			continue
 		}
@@ -115,11 +360,7 @@ func extractDRAProduct(devices []any, driver string) string {
 		if !ok {
 			continue
 		}
-		attrs, found, _ := unstructured.NestedMap(dev, "basic", "attributes")
-		if !found {
-			attrs, _, _ = unstructured.NestedMap(dev, "attributes")
-		}
-		candidate := firstAttributeString(attrs, "productName", "model", "name")
+		candidate := firstAttributeString(draDeviceAttrs(dev), "productName", "model", "name")
 		if candidate == "" {
 			continue
 		}
@@ -153,106 +394,17 @@ func firstAttributeString(attrs map[string]any, keys ...string) string {
 	return ""
 }
 
-// draPoolSliceMeta returns (driver, poolName, generation, resourceSliceCount, ok)
-// for any ResourceSlice belonging to a known GPU DRA driver, including slices
-// that contain zero retained GPU devices so pool generation completeness counts
-// all slices in the pool rather than falsely marking mixed pools incomplete.
-func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string, generation, sliceCount int64, ok bool) {
-	if slice == nil {
-		return "", "", 0, 0, false
-	}
-	driver, _, _ = unstructured.NestedString(slice.Object, "spec", "driver")
-	driver = strings.TrimSpace(driver)
-	if !isGPUDRADriver(driver) {
-		return "", "", 0, 0, false
-	}
-	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
-	poolName, _, _ = unstructured.NestedString(slice.Object, "spec", "pool", "name")
-	generation, _, _ = unstructured.NestedInt64(slice.Object, "spec", "pool", "generation")
-	sliceCount, _, _ = unstructured.NestedInt64(slice.Object, "spec", "pool", "resourceSliceCount")
-	if poolName == "" {
-		if nodeName != "" {
-			poolName = nodeName
-		} else {
-			poolName = slice.GetName()
-		}
-	}
-	return driver, strings.TrimSpace(poolName), generation, sliceCount, true
-}
-
-// classifyDRAMIGSlice returns (info, true) when slice belongs to a known GPU
-// DRA driver and contains partitionable MIG device entries (`type: mig`),
-// whether published alone or alongside whole-GPU entries in a dynamic-MIG slice.
-// DeviceCount is 0 (unquantified) so overlapping MIG placements are never added
-// to whole-GPU totals while preserving supply discovery, Node association, and
-// exact (driver, pool, device) ResourceClaim attribution.
-func classifyDRAMIGSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
-	if slice == nil {
-		return DRASliceInfo{}, false
-	}
-	driver, _, _ := unstructured.NestedString(slice.Object, "spec", "driver")
-	driver = strings.TrimSpace(driver)
-	if !isGPUDRADriver(driver) {
-		return DRASliceInfo{}, false
-	}
-	devices, found, _ := unstructured.NestedSlice(slice.Object, "spec", "devices")
-	if !found || len(devices) == 0 {
-		return DRASliceInfo{}, false
-	}
-	migDevices := make([]any, 0)
-	for _, raw := range devices {
-		dev, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		attrs, found, _ := unstructured.NestedMap(dev, "basic", "attributes")
-		if !found {
-			attrs, _, _ = unstructured.NestedMap(dev, "attributes")
-		}
-		if strings.ToLower(firstAttributeString(attrs, "type")) == "mig" {
-			migDevices = append(migDevices, raw)
-		}
-	}
-	if len(migDevices) == 0 {
-		return DRASliceInfo{}, false
-	}
-	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
-	poolName, _, _ := unstructured.NestedString(slice.Object, "spec", "pool", "name")
-	if poolName == "" {
-		if nodeName != "" {
-			poolName = nodeName
-		} else {
-			poolName = slice.GetName()
-		}
-	}
-	product := extractDRAProduct(migDevices, driver)
-	if !strings.Contains(strings.ToLower(product), "mig") {
-		product = product + " (DRA MIG)"
-	}
-	return DRASliceInfo{
-		Name:        slice.GetName(),
-		NodeName:    strings.TrimSpace(nodeName),
-		PoolName:    strings.TrimSpace(poolName),
-		Driver:      driver,
-		Product:     product,
-		DeviceCount: 0,
-		DeviceNames: extractDRADeviceNames(migDevices),
-	}, true
-}
-
 // HasCurrentDRAGPUSlices reports whether rawSlices contains at least one
 // populated GPU or MIG ResourceSlice in the winning (highest) spec.pool.generation
 // per (driver, pool) — matching BuildWorkspace's generation deduplication.
 func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
-	slices, migSlices, _ := latestDRASlices(rawSlices)
-	return len(slices) > 0 || len(migSlices) > 0
+	return ParseDRASlices(rawSlices).HasSlices()
 }
 
 // HasIncompleteDRAPools reports whether any known GPU DRA driver's winning
 // pool generation has fewer observed ResourceSlices than spec.pool.resourceSliceCount.
 func HasIncompleteDRAPools(rawSlices []*unstructured.Unstructured) bool {
-	_, _, incomplete := latestDRASlices(rawSlices)
-	return incomplete
+	return ParseDRASlices(rawSlices).Incomplete
 }
 
 // CurrentDRAGPUNodeNames returns the sorted unique Node names advertising any
@@ -260,27 +412,7 @@ func HasIncompleteDRAPools(rawSlices []*unstructured.Unstructured) bool {
 // DRA inventory so Node issue prefiltering never drops MIG-only DRA nodes or
 // leaks stale generations.
 func CurrentDRAGPUNodeNames(rawSlices []*unstructured.Unstructured) []string {
-	slices, migSlices, _ := latestDRASlices(rawSlices)
-	seen := map[string]struct{}{}
-	for _, info := range slices {
-		if info.NodeName != "" {
-			seen[info.NodeName] = struct{}{}
-		}
-	}
-	for _, info := range migSlices {
-		if info.NodeName != "" {
-			seen[info.NodeName] = struct{}{}
-		}
-	}
-	if len(seen) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(seen))
-	for name := range seen {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
+	return ParseDRASlices(rawSlices).NodeNames
 }
 
 // IsGPUResourceClaim reports whether claim has an allocated device from a known

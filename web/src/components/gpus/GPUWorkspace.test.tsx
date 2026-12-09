@@ -1474,5 +1474,70 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(devicesTabHtml).not.toContain('>3<')
     expect(devicesTabHtml).not.toContain('>2<')
+
+    // Cordoned/NotReady unrequested GPUs surface transparently in headline and class
+    // row without inflating schedulable unallocated headroom; overflow GPU issues
+    // offer an inline continuation button ("Show all 7 GPU issues").
+    const cordonedAndOverflowHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                allocatable: { value: 16, certainty: 'exact' },
+                requested: { value: 8, certainty: 'exact' },
+                unallocated: { value: 0, certainty: 'exact' },
+                unavailableUnallocated: 8,
+              },
+            ],
+            attentionTotal: 7,
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+          onToggleAttentionExpanded={() => {}}
+        />
+      </MemoryRouter>,
+    )
+    expect(cordonedAndOverflowHtml).toContain('0 unallocated')
+    expect(cordonedAndOverflowHtml).toContain('8 on cordoned/NotReady nodes')
+    expect(cordonedAndOverflowHtml).toContain('8 cordoned/NotReady')
+    expect(cordonedAndOverflowHtml).toContain('Show all 7 GPU issues')
+
+    // Direct /gpus with discovered: false and unresolved DRA pending demand
+    // (lower_bound) must report "Could not verify GPU inventory" instead of "No GPUs detected".
+    const unresolvedEmptyClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    unresolvedEmptyClient.setQueryData(['gpus', 'workspace', '/api', ''], {
+      ...sampleWorkspace,
+      discovered: false,
+      discoverySources: [],
+      classes: [],
+      attention: [],
+      attentionTotal: 0,
+      waiting: {
+        unscheduledGpuPods: { value: 0, certainty: 'lower_bound' },
+        unscheduledGpuRequests: { value: 0, certainty: 'lower_bound' },
+      },
+    })
+    const unresolvedEmptyHtml = renderToStaticMarkup(
+      <QueryClientProvider client={unresolvedEmptyClient}>
+        <MemoryRouter initialEntries={['/gpus']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(unresolvedEmptyHtml).toContain('Could not verify GPU inventory')
+    expect(unresolvedEmptyHtml).not.toContain('No GPUs detected')
   })
 })
