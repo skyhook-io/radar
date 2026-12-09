@@ -61,7 +61,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Badge, gitOpsRouteForOwner, type GitOpsOwnerRef, type GitOpsWrite } from "@skyhook-io/k8s-ui";
+import { Badge, Collapse, CollapseChevron, gitOpsRouteForOwner, useDisclosure, type GitOpsOwnerRef, type GitOpsWrite } from "@skyhook-io/k8s-ui";
 import { useResource } from "../../api/client";
 import { getApiBase } from "../../api/config";
 import { kindToPluralWithGroup } from "../../utils/navigation";
@@ -119,7 +119,7 @@ import {
 } from "./InvestigationEvidencePane";
 import { partitionInvestigationEvidence } from "./investigationEvidencePartition";
 import type { DiagnosisResourceRef } from "./diagnoseEvidenceTypes";
-import { OriginalIssueStatus } from "./OriginalIssueStatus";
+import { OriginalIssueStatus, useOriginalIssueStatus } from "./OriginalIssueStatus";
 import { QuestionFocus } from "./QuestionFocus";
 import { focusFromCase } from "./investigationFocus";
 import {
@@ -947,10 +947,41 @@ export function InvestigationView({
   const readOnly = unavailable || !canContinue;
   const endedEarly = investigationEndedBeforeConclusion(run.status, lastTurn);
   const rebuildingReplay = !streamReady && turns.length === 0;
+  // Initial and explicit verification turns update Findings, as do completed
+  // follow-ups that revise the verdict. Other answers stay in Activity.
+  const assessmentIndexes = investigationAssessmentTurnIndexes(turns);
+  const currentAssessmentIdx = assessmentIndexes.at(-1) ?? -1;
+  const initialAssessmentIdx = assessmentIndexes[0] ?? -1;
+  const hasMultipleAssessments = assessmentIndexes.length > 1;
+  const currentAssessment =
+    currentAssessmentIdx >= 0 ? turns[currentAssessmentIdx] : undefined;
   // Mount a host footer after replay so inserting the restored Findings above
   // it cannot move a deep-link landing. A permanent history error is settled.
   const findingsSettled =
-    !rebuildingReplay || (historyUnavailable && !historyUnavailable.retryable);
+    !rebuildingReplay || historyUnavailable?.retryable === false;
+  const tracksOriginalIssue =
+    !example && !gone && !stale && originalIssueRecovery && !!run.issueId;
+  const showOriginalIssue =
+    tracksOriginalIssue && findingsSettled && (maximized || narrowPane === "evidence");
+  const originalIssue = useOriginalIssueStatus(run.id, showOriginalIssue);
+  const originalIssueCleared = !originalIssue.isError && originalIssue.data?.status === "cleared";
+  const originalIssueChanged =
+    originalIssue.data?.reason === "detected_again" ||
+    originalIssue.data?.reason === "different_occurrence" ||
+    originalIssue.data?.reason === "target_changed";
+  const superseded = tracksOriginalIssue && (originalIssueCleared || originalIssueChanged);
+  const [supersededRunId, setSupersededRunId] = useState<string>();
+  // Once the original incident is superseded, this run is useful as a
+  // record. A fresh investigation binds a new repair to the current issue.
+  const earlierRecommendations =
+    tracksOriginalIssue && (superseded || supersededRunId === run.id);
+  const applyRecommendationAllowed =
+    !earlierRecommendations && !(showOriginalIssue && originalIssue.isPending);
+  if (superseded && supersededRunId !== run.id) {
+    setSupersededRunId(run.id);
+  }
+  const [earlierRecommendationsOpen, setEarlierRecommendationsOpen] = useState(false);
+  const earlierRecommendationsDisclosure = useDisclosure(earlierRecommendationsOpen);
   const historyUnavailablePresentation = historyUnavailable
     ? investigationHistoryUnavailablePresentation(historyUnavailable)
     : null;
@@ -1059,6 +1090,10 @@ export function InvestigationView({
   // Apply: a user-confirmed remediation turn. Any step is applyable; the chosen
   // step's text is sent so the server binds the apply to it.
   const [confirmApply, setConfirmApply] = useState(false);
+  const applyDialogOpen = confirmApply && !earlierRecommendations;
+  useEffect(() => {
+    if (earlierRecommendations) setConfirmApply(false);
+  }, [earlierRecommendations]);
   // The agent's change can touch any field of the target, so the guard
   // classifies an unknown spec write.
   const { guard: applyGitOpsGuard, ownership: applyOwnership } =
@@ -1066,14 +1101,14 @@ export function InvestigationView({
       target: { kind, group: run.group, namespace, name },
       writes: APPLY_WRITES,
       declaredManager: run.managedBy,
-      enabled: confirmApply,
+      enabled: applyDialogOpen,
     });
   const applyTarget = useResource<unknown>(
-    confirmApply ? kindToPluralWithGroup(kind, run.group) : "",
+    applyDialogOpen ? kindToPluralWithGroup(kind, run.group) : "",
     namespace,
     name,
     run.group || undefined,
-    { enabled: confirmApply, cacheScope: getApiBase() },
+    { enabled: applyDialogOpen, cacheScope: getApiBase() },
   );
   const navigateRouter = useNavigate();
   const {
@@ -1114,13 +1149,13 @@ export function InvestigationView({
   );
   const [pendingFix, setPendingFix] = useState("");
   const requestApply = (fix: string) => {
-    if (interactionsBlocked) return;
+    if (interactionsBlocked || !applyRecommendationAllowed) return;
     setPendingFix(fix);
     setConfirmApply(true);
   };
   const runApply = () => {
     setConfirmApply(false);
-    if (interactionsBlocked) return;
+    if (interactionsBlocked || !applyRecommendationAllowed) return;
     setActionError(null);
     setActionRefusal(null);
     setVerificationError(null);
@@ -1199,16 +1234,6 @@ export function InvestigationView({
       lastApplyOutcome = t.applyOutcome;
     }
   });
-
-  // Initial and explicit verification turns update the Findings assessment,
-  // and so does a question whose verdict revises it and is complete. Other
-  // questions remain conversational answers in Activity.
-  const assessmentIndexes = investigationAssessmentTurnIndexes(turns);
-  const currentAssessmentIdx = assessmentIndexes.at(-1) ?? -1;
-  const initialAssessmentIdx = assessmentIndexes[0] ?? -1;
-  const hasMultipleAssessments = assessmentIndexes.length > 1;
-  const currentAssessment =
-    currentAssessmentIdx >= 0 ? turns[currentAssessmentIdx] : undefined;
 
   const laterVerificationRecorded = investigationApplyAttemptVerified({
     localApplyAttemptAssessmentIdx,
@@ -2030,8 +2055,64 @@ export function InvestigationView({
     </div>
   ) : null;
 
+  const recommendationContent = hasNextSteps && currentAssessment?.diagnosis ? (
+    <ResultCard
+      diagnosis={currentAssessment.diagnosis}
+      section="actions"
+      compactActions
+      actionNotice={
+        earlierRecommendations
+          ? undefined
+          : earlierPlan
+            ? assessmentNeedsCurrentStateVerification
+              ? "Proposed before the apply attempt. Current state has not been verified."
+              : "Proposed before the latest evidence. Reassess before applying."
+            : questionOnly
+              ? "To apply a fix, investigate the resource it changes from Focused on above."
+              : undefined
+      }
+      onApply={
+        applyRecommendationAllowed &&
+        canOfferInvestigationApply({
+          currentAssessmentIdx,
+          lastRemediationIdx,
+          lastApplyAttemptIdx,
+          localApplyAttemptAssessmentIdx,
+          interactionsBlocked,
+          canApply,
+          hasNewerEvidence: hasEvidenceCollectedAfterAssessment,
+        })
+          ? requestApply
+          : undefined
+      }
+      animate={!earlierRecommendations && currentAssessment.animateResult !== false}
+      showDisclaimer={false}
+    />
+  ) : undefined;
   const nextStepsSection =
-    hasNextSteps && currentAssessment?.diagnosis ? (
+    earlierRecommendations && recommendationContent ? (
+      <section className="rounded-xl border border-theme-border bg-theme-surface">
+        <button
+          type="button"
+          {...earlierRecommendationsDisclosure.buttonProps}
+          onClick={() => setEarlierRecommendationsOpen(open => !open)}
+          className="flex w-full items-start gap-2 rounded-xl p-3 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <CollapseChevron open={earlierRecommendationsOpen} className="mt-0.5 size-4" />
+          <span className="min-w-0">
+            {hasMultipleAssessments ? "Recommendations for reference" : "Earlier recommendations"}
+            <span className="mt-0.5 block text-xs font-normal text-theme-text-secondary">
+              {originalIssueCleared
+                ? "The original issue cleared. These steps are kept for reference."
+                : "These steps were for the original issue. Start a new investigation before applying a fix."}
+            </span>
+          </span>
+        </button>
+        <Collapse open={earlierRecommendationsOpen} id={earlierRecommendationsDisclosure.panelId} mountLazily>
+          <div className="px-3 pb-3">{recommendationContent}</div>
+        </Collapse>
+      </section>
+    ) : recommendationContent ? (
       <section
         ref={nextStepsRef}
         tabIndex={-1}
@@ -2044,35 +2125,7 @@ export function InvestigationView({
         >
           {earlierPlan ? "Earlier proposed steps" : "Next steps"}
         </h2>
-        <ResultCard
-          diagnosis={currentAssessment.diagnosis}
-          section="actions"
-          compactActions
-          actionNotice={
-            earlierPlan
-              ? assessmentNeedsCurrentStateVerification
-                ? "Proposed before the apply attempt. Current state has not been verified."
-                : "Proposed before the latest evidence. Reassess before applying."
-              : questionOnly
-                ? "To apply a fix, investigate the resource it changes from Focused on above."
-                : undefined
-          }
-          onApply={
-            canOfferInvestigationApply({
-              currentAssessmentIdx,
-              lastRemediationIdx,
-              lastApplyAttemptIdx,
-              localApplyAttemptAssessmentIdx,
-              interactionsBlocked,
-              canApply,
-              hasNewerEvidence: hasEvidenceCollectedAfterAssessment,
-            })
-              ? requestApply
-              : undefined
-          }
-          animate={currentAssessment.animateResult !== false}
-          showDisclaimer={false}
-        />
+        {recommendationContent}
       </section>
     ) : undefined;
 
@@ -2609,6 +2662,9 @@ export function InvestigationView({
             className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]"
           >
             <div ref={evidenceContentRef} className="min-w-0 space-y-4">
+              {showOriginalIssue && (
+                <OriginalIssueStatus run={run} query={originalIssue} onOpenResource={onOpenResource} />
+              )}
               {rebuildingReplay ? (
                 <div className="flex min-h-28 flex-col items-center justify-center rounded-lg border border-dashed border-theme-border px-4 text-center">
                   {historyUnavailablePresentation &&
@@ -2651,7 +2707,9 @@ export function InvestigationView({
                           id={`${viewId}-assessment-heading`}
                           className="text-sm font-medium text-theme-text-secondary"
                         >
-                          {assessmentNeedsCurrentStateVerification
+                          {earlierRecommendations && currentAssessmentIdx === initialAssessmentIdx
+                            ? "Earlier assessment"
+                            : assessmentNeedsCurrentStateVerification
                             ? "Assessment before apply"
                             : hasEvidenceCollectedAfterAssessment
                               ? "Earlier assessment"
@@ -2715,7 +2773,7 @@ export function InvestigationView({
                             storyShape ? undefined : assessmentSourcesNode
                           }
                           assessmentAction={
-                            hasNextSteps ? (
+                            hasNextSteps && !earlierRecommendations ? (
                               <NextStepJump
                                 label={
                                   earlierPlan
@@ -2893,8 +2951,6 @@ export function InvestigationView({
                   />
                 </div>
               )}
-              {!example && !gone && !stale && findingsSettled && originalIssueRecovery && run.issueId && (showSidePanes || narrowPane === "evidence") &&
-                <OriginalIssueStatus run={run} onOpenResource={onOpenResource} />}
               {!example && !gone && findingsSettled &&
                 renderFindingsFooter?.({
                   run,
@@ -2911,7 +2967,7 @@ export function InvestigationView({
       </div>
 
       <ApplyDialog
-        open={confirmApply}
+        open={applyDialogOpen}
         onClose={() => setConfirmApply(false)}
         onConfirm={runApply}
         agentLabel={agentLabel}

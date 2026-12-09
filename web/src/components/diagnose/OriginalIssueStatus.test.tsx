@@ -2,10 +2,39 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunSummary } from "../../api/diagnose";
+import type { DiagnoseStreamEvent, RunSummary, SubscribeHandlers } from "../../api/diagnose";
 import { setApiBase } from "../../api/config";
-import { OriginalIssueStatus } from "./OriginalIssueStatus";
+import { InvestigationView } from "./InvestigationView";
+import transcript from "./exampleInvestigation.events.json";
+import { OriginalIssueStatus, useOriginalIssueStatus } from "./OriginalIssueStatus";
+
+let stream: SubscribeHandlers;
+const diagnosisEvents = transcript as unknown as DiagnoseStreamEvent[];
+vi.mock("../../api/diagnose", async (original) => ({
+  ...(await original<typeof import("../../api/diagnose")>()),
+  subscribeRun: (_id: string, handlers: SubscribeHandlers) => {
+    stream = handlers;
+    queueMicrotask(() => {
+      handlers.onReplayStart?.();
+      for (const [index, event] of diagnosisEvents.entries()) {
+        handlers.onEvent(event, index + 1);
+      }
+      handlers.onEvent({ type: "replay_complete" });
+    });
+    return () => {};
+  },
+}));
+vi.mock("./DiagnoseContext", () => ({
+  useDiagnose: () => ({ agents: [{ name: "claude", apply: true }], refreshRuns: vi.fn() }),
+}));
+vi.mock("../../context/ThemeContext", () => ({
+  useTheme: () => ({ theme: "light" }),
+}));
+vi.mock("../ui/Tooltip", () => ({
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 describe("original investigation issue", () => {
   const run: RunSummary = {
@@ -39,9 +68,13 @@ describe("original investigation issue", () => {
   });
 
   async function render(onOpenResource = vi.fn()) {
+    function TestIssueStatus() {
+      const query = useOriginalIssueStatus(run.id, true);
+      return <OriginalIssueStatus run={run} query={query} onOpenResource={onOpenResource} />;
+    }
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <OriginalIssueStatus run={run} onOpenResource={onOpenResource} />
+        <TestIssueStatus />
       </QueryClientProvider>,
     ));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -82,5 +115,66 @@ describe("original investigation issue", () => {
     await act(async () => focusManager.setFocused(true));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(host.querySelector("[role=status]")?.textContent).toBe("Unconfirmed");
+  });
+
+  it("puts recovery first and retires the earlier Apply, including an already open dialog", async () => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    let observation = active;
+    fetch.mockImplementation(async (url: string) => Response.json(
+      url.endsWith("/original-issue") ? observation : {},
+    ));
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InvestigationView run={{ ...run, agent: "claude", canContinue: true }} agentLabel="Claude" maximized />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ));
+    const findings = host.querySelector("[data-investigation-findings-scroll]")!;
+    const apply = () => [...findings.querySelectorAll("button")]
+      .find((button) => /^Apply/.test(button.textContent?.trim() ?? ""));
+    await vi.waitFor(() => expect(apply()).toBeDefined());
+    act(() => apply()!.click());
+    expect(document.body.textContent).toContain("Apply fix");
+
+    observation = { ...active, status: "cleared", reason: "healthy_target" };
+    await refresh();
+    const issue = findings.querySelector("[aria-label='Original issue']")!;
+    const assessment = findings.querySelector(".investigation-assessment")!;
+    expect(issue.compareDocumentPosition(assessment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(issue.querySelector("[role=status]")?.textContent).toBe("Cleared");
+    expect(assessment.textContent).toContain("Earlier assessment");
+    const earlier = [...findings.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Earlier recommendations"),
+    )!;
+    expect(earlier.getAttribute("aria-expanded")).toBe("false");
+    expect(earlier.textContent).toContain("kept for reference");
+    expect(document.body.textContent).not.toContain("Apply fix");
+    act(() => earlier.click());
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+    expect(apply()).toBeUndefined();
+
+    observation = { ...active, status: "unknown", reason: "incomplete_read" };
+    await refresh();
+    expect(issue.querySelector("[role=status]")?.textContent).toBe("Unconfirmed");
+    expect(apply()).toBeUndefined();
+
+    observation = { ...active, status: "cleared", reason: "healthy_target" };
+    await refresh();
+    act(() => {
+      stream.onEvent({ type: "turn", verify: true });
+      stream.onEvent(diagnosisEvents.at(-1)!);
+    });
+    expect(apply()).toBeUndefined();
+    expect(findings.querySelector(".investigation-assessment")?.textContent).toContain("Verification result");
   });
 });

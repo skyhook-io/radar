@@ -29,22 +29,26 @@ const pollInterval = 30_000;
 const pageFocused = () => focusManager.isFocused();
 const cannotRead = (error: unknown) => error instanceof DiagnoseError && [401, 403, 404].includes(error.status);
 
-export function OriginalIssueStatus({ run, onOpenResource }: {
-  run: RunSummary;
-  onOpenResource?: (resource: DiagnosisResourceRef) => void;
-}) {
+export function useOriginalIssueStatus(runId: string, enabled: boolean) {
   const base = getApiBase();
   const connection = useCurrentConnectionId(base);
   const foreground = useSyncExternalStore(focusManager.subscribe, pageFocused);
-  const query = useQuery({
-    queryKey: ["original-issue", base, connection, run.id],
-    queryFn: ({ signal }) => getOriginalIssue(run.id, signal),
-    enabled: foreground,
+  return useQuery({
+    queryKey: ["original-issue", base, connection, runId],
+    queryFn: ({ signal }) => getOriginalIssue(runId, signal),
+    enabled: enabled && foreground,
     staleTime: pollInterval,
     retry: false,
     refetchInterval: current => cannotRead(current.state.error) ? false : pollInterval,
     refetchIntervalInBackground: false,
   });
+}
+
+export function OriginalIssueStatus({ run, query, onOpenResource }: {
+  run: RunSummary;
+  query: ReturnType<typeof useOriginalIssueStatus>;
+  onOpenResource?: (resource: DiagnosisResourceRef) => void;
+}) {
   if (cannotRead(query.error)) return null;
   const observation = query.isError ? undefined : query.data;
   const { label, Icon, tone } = states[observation?.status ?? (query.isPending ? 'checking' : 'unknown')];
