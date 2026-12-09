@@ -59,6 +59,8 @@ export interface SveltosProfilePauseOptions {
   onWritten?: (result: SveltosProfilePauseResult) => void
   /** When the caller issues its own scoped fresh detail read, mark profile detail queries stale without double-fetching. */
   skipProfileRefetch?: boolean
+  /** When the caller settles overview rows from its own fresh readback, mark overview queries stale without double-fetching. */
+  skipOverviewRefetch?: boolean
 }
 
 export function resolveSveltosPauseApiBase(apiBase?: string): string {
@@ -133,8 +135,15 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       }
 
       if (sameTarget) {
-        trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
-        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+        if (!hookOptions?.skipOverviewRefetch) {
+          trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: ['sveltos', 'overview', resolvedApiBase],
+            refetchType: 'none',
+          })
+        }
         if (!hookOptions?.skipProfileRefetch) {
           trimInfinitePages(queryClient, ['sveltos', 'profile', resolvedApiBase, kind, namespace, name])
           void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })

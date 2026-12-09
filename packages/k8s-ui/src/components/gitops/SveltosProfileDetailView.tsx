@@ -132,8 +132,9 @@ function SveltosProfileTargetEvidenceRow({
   })
   const resolved = evidence.target ?? target
   const targetMeta = host.resolveTargetMeta?.(target.ref, resolved)
-  const renderAppliedResource = createHostAppliedResourceRenderer(host, target.ref)
-  const renderAppliedChart = createHostAppliedChartRenderer(host, target.ref)
+  const isHistorical = Boolean(resolved.historical || resolved.staleRegistration || resolved.applied?.historical)
+  const renderAppliedResource = isHistorical ? undefined : createHostAppliedResourceRenderer(host, target.ref)
+  const renderAppliedChart = isHistorical ? undefined : createHostAppliedChartRenderer(host, target.ref)
 
   return (
     <div className="space-y-2">
@@ -727,6 +728,9 @@ export function SveltosProfileDetailView({
         </div>
       }
       renderTarget={(ref, target) => {
+        if (target?.staleRegistration) {
+          return <span className="text-theme-text-secondary">{ref.namespace}/{ref.name}</span>
+        }
         const meta = host.resolveTargetMeta?.(ref, target)
         if (meta?.renderName) return meta.renderName(ref, target)
         if (isSveltosClusterTarget(ref)) {

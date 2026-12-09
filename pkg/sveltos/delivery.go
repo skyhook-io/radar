@@ -268,18 +268,17 @@ func readDeliveryIndexed(
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		pf := m.ProfileFailure
 		reg := m.Registration.Object
-		if m.Registration.UIDMismatch {
+		regCovered := registrationScopeCovers(ref, rolloutSCRead, rolloutCAPIRead)
+		regUnavailable := !regCovered && reg == nil
+		if m.Registration.UIDMismatch || regUnavailable {
 			partial = true
 		}
-		summaryHistorical := !m.Registration.UIDMismatch && SummaryPredatesRegistration(reg, summary)
+		summaryHistorical := m.Registration.UIDMismatch || SummaryPredatesRegistration(reg, summary)
 		if summaryHistorical {
 			partial = true
 		}
 		slotEligible := waveProvable && nsCovered && targetRegistrationEligible(reg, summary)
-		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, ref, summary, report, pf, read, redact)
-		if m.Registration.UIDMismatch {
-			td.Detail.StaleRegistration = true
-		}
+		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, m.Registration.UIDMismatch, regUnavailable, ref, summary, report, pf, read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -298,7 +297,7 @@ func readDeliveryIndexed(
 		summary := rp.Summary
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, ref, summary, report, "", read, redact)
+		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, false, false, ref, summary, report, "", read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -406,7 +405,7 @@ func evaluateTarget(
 	wave *rolloutWave,
 	waitingReason string,
 	slotEligible bool,
-	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical bool,
+	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical, staleRegistration, regUnavailable bool,
 	ref ClusterRef,
 	summary *unstructured.Unstructured,
 	report *unstructured.Unstructured,
@@ -424,6 +423,9 @@ func evaluateTarget(
 			}
 		}
 		reason := "ClusterSummary predates the current cluster registration; awaiting reconciliation"
+		if staleRegistration {
+			reason = "Recorded target predates the current cluster registration; awaiting reconciliation"
+		}
 		if profileFailure != "" {
 			reason = clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes)
 		}
@@ -438,6 +440,7 @@ func evaluateTarget(
 					State:             state,
 					HealthEligibility: HealthEligibilityNotDeployed,
 					Historical:        true,
+					StaleRegistration: staleRegistration,
 					Reason:            reason,
 					SummaryRef:        summaryRef,
 				},
@@ -516,6 +519,9 @@ func evaluateTarget(
 	blockers := dependencyBlockers(deps, evalDependsOn)
 
 	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
+	if regUnavailable && summary != nil && !targetDryRun && state == StateDelivered && reason == "" {
+		reason = "Last recorded delivery; current cluster registration could not be verified"
+	}
 
 	var targetLastApplied, targetLastAttempt string
 	var targetNonRetriable bool

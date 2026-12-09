@@ -548,7 +548,7 @@ func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
 	if det.Targets.Total != 1 || len(det.Targets.Items) != 1 || det.Targets.Items[0].Ref.Name != "spoke-a" {
 		t.Fatalf("profile detail leaked hidden targets: %+v", det.Targets)
 	}
-	if detHidden.SelectedTarget == nil || detHidden.SelectedTarget.Membership != sveltos.MembershipNotTargeted || detHidden.SelectedTarget.Target != nil {
+	if detHidden.SelectedTarget == nil || detHidden.SelectedTarget.Membership != sveltos.MembershipUnverified || detHidden.SelectedTarget.Target != nil {
 		t.Fatalf("hidden selectedTarget disclosed membership: %+v", detHidden.SelectedTarget)
 	}
 	for _, tc := range []struct {

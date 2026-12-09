@@ -511,3 +511,101 @@ it('paginates removal previews on demand via removalPreviewsCursor with retryabl
   await vi.waitFor(() => expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1']))
   expect(latest?.hasMoreRemovalPreviews).toBe(true)
 })
+
+it('cancels an in-flight pre-write detail read before installing refresh=1 readback and settles the board row via shared live readback', async () => {
+  let resolveSlowNormalRead!: (res: Response) => void
+  let normalReadCount = 0
+  let failBoardReadback = false
+
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') {
+      return Response.json(makeOverview({ profiles: [makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' })] }))
+    }
+    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/baseline') {
+      if (url.searchParams.get('refresh') === '1') {
+        if (failBoardReadback) {
+          return Response.json({ error: 'apiserver unreachable' }, { status: 503 })
+        }
+        return Response.json(makeProfileDetailPage({
+          resourceVersion: '11',
+          paused: true,
+          pauseAnnotationPresent: true,
+          pauseState: 'pause-requested',
+        }))
+      }
+      normalReadCount++
+      if (normalReadCount === 1) {
+        return Response.json(makeProfileDetailPage({
+          resourceVersion: '10',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+        }))
+      }
+      return new Promise<Response>((resolve, reject) => {
+        resolveSlowNormalRead = resolve
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      })
+    }
+    return Response.json({})
+  }))
+
+  let latestDetail: ReturnType<typeof useSveltosProfileDetail> | undefined
+  let latestOverview: ReturnType<typeof useSveltosOverview> | undefined
+  function Harness() {
+    latestDetail = useSveltosProfileDetail('clusterprofiles', '', 'baseline', {}, { refetchInterval: false })
+    latestOverview = useSveltosOverview([], { refetchInterval: false })
+    return null
+  }
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+  })
+
+  await vi.waitFor(() => {
+    expect(latestDetail?.detail?.resourceVersion).toBe('10')
+    expect(latestOverview?.data?.profiles?.[0]?.resourceVersion).toBe('10')
+  })
+
+  // Start a slow normal detail refetch that captured pre-write RV 10.
+  const slowRefetch = latestDetail!.refetch()
+  await vi.waitFor(() => expect(normalReadCount).toBe(2))
+
+  // Live refresh=1 readback cancels the in-flight read and installs RV 11 on both detail and overview.
+  await act(async () => {
+    await latestDetail!.refreshAfterWrite({ outcomeMessage: 'Pause requested on ClusterProfile baseline.' })
+  })
+  // Even if the slow response tries to resolve late, it cannot overwrite RV 11.
+  resolveSlowNormalRead(Response.json(makeProfileDetailPage({
+    resourceVersion: '10',
+    paused: false,
+    pauseAnnotationPresent: false,
+    pauseState: 'active',
+  })))
+  await slowRefetch.catch(() => {})
+
+  expect(latestDetail?.detail?.resourceVersion).toBe('11')
+  expect(latestDetail?.detail?.pauseAnnotationPresent).toBe(true)
+  expect(latestOverview?.data?.profiles?.[0]?.resourceVersion).toBe('11')
+  expect(latestOverview?.data?.profiles?.[0]?.pauseAnnotationPresent).toBe(true)
+
+  // Board-initiated live readback failure keeps the accepted outcome visible until reload.
+  failBoardReadback = true
+  await act(async () => {
+    await latestOverview!.refreshProfileAfterWrite({
+      kind: 'clusterprofiles',
+      namespace: '',
+      name: 'baseline',
+      outcomeMessage: 'Resume requested on ClusterProfile baseline.',
+    })
+  })
+  await vi.waitFor(() => expect(latestOverview?.writeRefreshFailure).toEqual({
+    outcomeMessage: 'Resume requested on ClusterProfile baseline.',
+    errorMessage: 'apiserver unreachable',
+  }))
+})

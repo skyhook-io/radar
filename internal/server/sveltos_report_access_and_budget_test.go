@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -921,8 +922,11 @@ func TestSveltosD1SameUIDEditedProfileParityAcrossWarmColdPartial(t *testing.T) 
 				if len(rawPlan.Entries) != 1 || rawPlan.Entries[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
 					t.Fatalf("%s raw entries = %+v, want secret_source_profile", mode, rawPlan.Entries)
 				}
-				if len(derivedGroup.Entries) != 1 || derivedGroup.Entries[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
-					t.Fatalf("%s derived entries = %+v, want secret_source_profile", mode, derivedGroup.Entries)
+				if len(derivedGroup.Entries) != 1 || derivedGroup.Entries[0].WithheldReason != "" || !slices.Contains(derivedGroup.WithheldReasons, sveltos.WithheldSecretSourceProfile) {
+					t.Fatalf("%s derived group = %+v, want outline entry without per-entry withheldReason and group withheldReasons=[secret_source_profile]", mode, derivedGroup)
+				}
+				if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Plan == nil || len(detail.Targets.Items[0].Plan.Entries) != 1 || detail.Targets.Items[0].Plan.Entries[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
+					t.Fatalf("%s per-target plan = %+v, want per-entry secret_source_profile", mode, detail.Targets.Items)
 				}
 			}
 		})

@@ -106,6 +106,8 @@ export interface SveltosProfilePauseProps {
   onWritten?: (result: SveltosProfilePauseResult) => void
   /** Skip automatic active profile-detail refetch when the caller issues its own scoped fresh read. */
   skipProfileRefetch?: boolean
+  /** Skip automatic active overview refetch when the caller settles overview rows from its own fresh read. */
+  skipOverviewRefetch?: boolean
   /**
    * Opens a GitOps owner or manager named in the confirmation's revert warning.
    * Hosts whose routes differ from Radar's (Radar Hub's fleet pages carry the
@@ -116,7 +118,7 @@ export interface SveltosProfilePauseProps {
 
 type SveltosPauseOwnerRef = Parameters<typeof gitOpsRouteForOwner>[0]
 
-export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritten, skipProfileRefetch, onOpenOwner }: SveltosProfilePauseProps) {
+export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritten, skipProfileRefetch, skipOverviewRefetch, onOpenOwner }: SveltosProfilePauseProps) {
   const [reviewed, setReviewed] = useState<ReviewedSveltosProfile | null>(null)
   const reasonId = useId()
   const globalApiBase = useSyncExternalStore(subscribeApiBase, getApiBase, getApiBase)
@@ -173,6 +175,7 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
           changed={resourceVersion !== reviewed.resourceVersion}
           onWritten={onWritten}
           skipProfileRefetch={skipProfileRefetch}
+          skipOverviewRefetch={skipOverviewRefetch}
           onOpenOwner={onOpenOwner}
           onClose={() => setReviewed(null)}
         />
@@ -186,6 +189,7 @@ export interface SveltosProfilePauseDialogProps {
   changed: boolean
   onWritten?: (result: SveltosProfilePauseResult) => void
   skipProfileRefetch?: boolean
+  skipOverviewRefetch?: boolean
   onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
   onClose: () => void
 }
@@ -222,6 +226,7 @@ function SveltosProfilePauseDialogInner({
   changed,
   onWritten,
   skipProfileRefetch,
+  skipOverviewRefetch,
   onOpenOwner,
   onClose,
   permissionDeniedReason,
@@ -235,7 +240,7 @@ function SveltosProfilePauseDialogInner({
   const targetCount = delivery.counts.total
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
-  const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten, skipProfileRefetch })
+  const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten, skipProfileRefetch, skipOverviewRefetch })
   const navigate = useWorkspaceNavigate()
   const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const openDefaultOwner = (owner: SveltosPauseOwnerRef) => {

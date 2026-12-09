@@ -1590,3 +1590,50 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews), first.RemovalPreviewsTruncated, first.RemovalPreviewsCursor)
 	}
 }
+
+func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntryWithheldReason(t *testing.T) {
+	entryRef := PlanEntryRef{Kind: "ConfigMap", Namespace: "apps", Name: "cfg"}
+	directPlan := TargetPlan{
+		Target: ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-a", Name: "spoke-a"},
+		Plan: Plan{
+			State:        PlanStateReported,
+			Detail:       PlanDetailFull,
+			PreviewState: PlanPreviewChanges,
+			Summary:      "1 update",
+			ActionCounts: &PlanActionCounts{Update: 1},
+			Entries: []PlanEntry{
+				{Source: "resources", Category: PlanEntryCategoryResource, Action: "Update", Ref: entryRef, Diff: "--- a\n+++ b\n"},
+			},
+			EntriesTotal: 1,
+		},
+	}
+	d1WithheldPlan := TargetPlan{
+		Target: ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		Plan: Plan{
+			State:           PlanStateReported,
+			Detail:          PlanDetailFull,
+			PreviewState:    PlanPreviewChanges,
+			Summary:         "1 update",
+			ActionCounts:    &PlanActionCounts{Update: 1},
+			WithheldReasons: []PlanWithheldReason{WithheldSecretSourceProfile},
+			Entries: []PlanEntry{
+				{Source: "resources", Category: PlanEntryCategoryResource, Action: "Update", Ref: entryRef, WithheldReason: WithheldSecretSourceProfile, WithheldContent: WithheldContentDiff},
+			},
+			EntriesTotal: 1,
+		},
+	}
+
+	gAB, _ := groupPlansByOutline([]TargetPlan{directPlan, d1WithheldPlan})
+	gBA, _ := groupPlansByOutline([]TargetPlan{d1WithheldPlan, directPlan})
+	for label, groups := range map[string][]PlanGroup{"direct-first": gAB, "withheld-first": gBA} {
+		if len(groups) != 1 || len(groups[0].Targets) != 2 {
+			t.Fatalf("%s: groups = %+v, want 1 merged group with 2 targets", label, groups)
+		}
+		if !slices.Equal(groups[0].WithheldReasons, []PlanWithheldReason{WithheldSecretSourceProfile}) {
+			t.Fatalf("%s: group WithheldReasons = %v, want [secret_source_profile]", label, groups[0].WithheldReasons)
+		}
+		if len(groups[0].Entries) != 1 || groups[0].Entries[0].WithheldReason != "" {
+			t.Fatalf("%s: outline entry retained per-target withheldReason: %+v", label, groups[0].Entries)
+		}
+	}
+}

@@ -36,10 +36,9 @@ type sveltosSummaryKey struct {
 // caller's authorized view under EvaluateClusterReportAccess while memoizing
 // policy decisions and owner profile/summary lookups across a single request.
 type SveltosReportProjector struct {
-	conn      *Connection
-	verb      string
-	checker   ReportAccessChecker
-	hasPolicy bool
+	conn    *Connection
+	verb    string
+	checker ReportAccessChecker
 
 	decisionByNS       map[string]ReportAccessDecision
 	profileByKey       map[sveltosOwnerKey]*unstructured.Unstructured
@@ -53,10 +52,9 @@ type SveltosReportProjector struct {
 // projector backed by EvaluateClusterReportAccess and the request's shared SAR budget.
 func NewSveltosReportProjectorWithPolicy(conn *Connection, verb string, checker ReportAccessChecker) *SveltosReportProjector {
 	return &SveltosReportProjector{
-		conn:      conn,
-		verb:      verb,
-		checker:   checker,
-		hasPolicy: true,
+		conn:    conn,
+		verb:    verb,
+		checker: checker,
 	}
 }
 
@@ -178,7 +176,7 @@ func (p *SveltosReportProjector) ProjectList(ctx context.Context, items []*unstr
 }
 
 func (p *SveltosReportProjector) decisionForNamespace(ctx context.Context, ns string) ReportAccessDecision {
-	if p == nil || !p.hasPolicy || p.checker.Unauthenticated {
+	if p == nil || p.checker.Unauthenticated {
 		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
 	}
 	if p.decisionByNS == nil {

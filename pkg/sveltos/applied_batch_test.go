@@ -610,7 +610,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 			ji, err := BuildJoinInventory(JoinInventoryInput{
 				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
 				SveltosClusters: sveltosRegs, CAPIClusters: capiRegs,
-				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+				SummariesRead:       allRead,
 				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
 			})
 			if err != nil || len(ji.Relations) != 1 || ji.Relations[0].RegistrationUID != "uid-A" ||
@@ -634,7 +634,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 			// 5. Absent registration (deleted before recreation): join keeps recorded intent with unverified coverage.
 			jiAbsent, err := BuildJoinInventory(JoinInventoryInput{
 				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
-				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+				SummariesRead:       allRead,
 				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
 			})
 			if err != nil || len(jiAbsent.Relations) != 1 || jiAbsent.Relations[0].RegistrationUID != "uid-A" ||

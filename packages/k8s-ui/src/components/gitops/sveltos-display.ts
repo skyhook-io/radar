@@ -246,6 +246,7 @@ export interface SveltosTargetSummary {
   driftReconciled?: boolean
   lastApplied?: string
   summaryRef?: SveltosObjectRef
+  historical?: boolean
   staleRegistration?: boolean
   helmTargets?: SveltosHelmTarget[]
   hubMatch?: SveltosHubMatch
@@ -396,6 +397,7 @@ export interface SveltosAppliedGroup {
   namespace?: string
   name: string
   uid?: string
+  historical?: boolean
   resources?: SveltosAppliedResource[]
   charts?: SveltosAppliedChart[]
   resourcesTotal?: number
@@ -408,6 +410,7 @@ export interface SveltosAppliedGroup {
 export interface SveltosAppliedEvidence {
   state?: SveltosAppliedState
   uid?: string
+  historical?: boolean
   resources?: SveltosAppliedResource[]
   charts?: SveltosAppliedChart[]
   resourcesTotal?: number

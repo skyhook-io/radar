@@ -68,6 +68,65 @@ function activePagesSinceReset<TPage>(pages: readonly TPage[], isReset: (page: T
   return pages
 }
 
+export function fetchSveltosProfileLiveReadback(
+  kind: string,
+  namespace: string,
+  name: string,
+  params?: URLSearchParams,
+  signal?: AbortSignal,
+): Promise<SveltosProfileDetail> {
+  const search = params ? new URLSearchParams(params) : new URLSearchParams()
+  search.set('refresh', '1')
+  const path = sveltosProfileApiPath(kind, namespace, name)
+  return fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal)
+}
+
+export function settleSveltosOverviewProfileRow(
+  queryClient: Pick<QueryClient, 'setQueriesData'>,
+  apiBase: string,
+  fresh: SveltosProfileDetail,
+): void {
+  queryClient.setQueriesData<InfiniteData<SveltosOverview, string | undefined>>(
+    { queryKey: ['sveltos', 'overview', apiBase] },
+    data => {
+      if (!data) return data
+      let changed = false
+      const pages = data.pages.map(page => {
+        if (!page.profiles?.length) return page
+        let pageChanged = false
+        const profiles = page.profiles.map(p => {
+          if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name) {
+            return p
+          }
+          pageChanged = true
+          return {
+            ...p,
+            uid: fresh.uid,
+            resourceVersion: fresh.resourceVersion,
+            deletionTimestamp: fresh.deletionTimestamp,
+            syncMode: fresh.syncMode,
+            modeNote: fresh.modeNote,
+            paused: fresh.paused,
+            pauseAnnotationPresent: fresh.pauseAnnotationPresent,
+            pauseState: fresh.pauseState,
+            reconciliationLabel: fresh.reconciliationLabel,
+            targetsNotEvaluated: fresh.targetsNotEvaluated,
+            source: fresh.source,
+            delivery: fresh.delivery,
+            partial: fresh.partial,
+            hasClusterPausedTarget: fresh.hasClusterPausedTarget,
+            hasNonRetriableFailure: fresh.hasNonRetriableFailure,
+          }
+        })
+        if (!pageChanged) return page
+        changed = true
+        return { ...page, profiles }
+      })
+      return changed ? { ...data, pages } : data
+    },
+  )
+}
+
 export function useSveltosOverview(
   namespaces: string[],
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: SveltosOverviewSection },
@@ -82,6 +141,19 @@ export function useSveltosOverview(
     () => ['sveltos', 'overview', base, ns, section, ...(connectionId ? [connectionId] : []), ...gatedKey] as const,
     [base, ns, section, connectionId, gatedKey],
   )
+  const scopeKey = `${base}|${connectionId ?? ''}|${ns}|${section}`
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const [writeRefreshFailure, setWriteRefreshFailure] = useState<{
+    scopeKey: string
+    failure: SveltosWriteRefreshFailure
+  } | null>(null)
+
+  useEffect(() => () => {
+    refreshAbortRef.current?.abort()
+    refreshAbortRef.current = null
+  }, [scopeKey])
 
   const query = useInfiniteQuery<
     SveltosOverview,
@@ -146,12 +218,59 @@ export function useSveltosOverview(
   }, [query])
 
   const refresh = useCallback(() => {
+    setWriteRefreshFailure(null)
     trimInfinitePages(queryClient, queryKey)
     return query.refetch()
   }, [query, queryClient, queryKey])
 
+  const refreshProfileAfterWrite = useCallback(
+    async (written: { kind: string; namespace: string; name: string; outcomeMessage: string }) => {
+      const requestScope = scopeKeyRef.current
+      refreshAbortRef.current?.abort()
+      const controller = new AbortController()
+      refreshAbortRef.current = controller
+      setWriteRefreshFailure(null)
+      const overviewPrefix = ['sveltos', 'overview', base] as const
+      const detailPrefix = ['sveltos', 'profile', base, written.kind, written.namespace, written.name] as const
+      try {
+        const params = new URLSearchParams()
+        if (ns && (written.kind.toLowerCase() === 'clusterprofile' || written.kind.toLowerCase() === 'clusterprofiles')) {
+          params.set('namespaces', ns)
+        }
+        const fresh = await guard(() =>
+          fetchSveltosProfileLiveReadback(written.kind, written.namespace, written.name, params, controller.signal),
+        )
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        await Promise.all([
+          queryClient.cancelQueries({ queryKey: overviewPrefix }),
+          queryClient.cancelQueries({ queryKey: detailPrefix }),
+        ])
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        settleSveltosOverviewProfileRow(queryClient, base, fresh)
+        void queryClient.invalidateQueries({ queryKey: overviewPrefix, refetchType: 'none' })
+        void queryClient.invalidateQueries({ queryKey: detailPrefix, refetchType: 'none' })
+      } catch (err) {
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        setWriteRefreshFailure({
+          scopeKey: requestScope,
+          failure: {
+            outcomeMessage: written.outcomeMessage,
+            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
+          },
+        })
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null
+        }
+      }
+    },
+    [base, guard, ns, queryClient],
+  )
+
   const loadMoreError = query.isFetchNextPageError ? query.error : null
   const error = query.isFetchNextPageError ? null : query.error
+  const activeWriteRefreshFailure =
+    writeRefreshFailure && writeRefreshFailure.scopeKey === scopeKey ? writeRefreshFailure.failure : null
 
   return {
     ...query,
@@ -161,6 +280,8 @@ export function useSveltosOverview(
     loadMoreError,
     fetchNextPage: loadMore,
     refetch: refresh,
+    refreshProfileAfterWrite,
+    writeRefreshFailure: activeWriteRefreshFailure,
     support,
     upgrade,
   }
@@ -419,11 +540,11 @@ export function useSveltosProfileDetail(
       refreshAbortRef.current = controller
       setWriteRefreshFailure(null)
       try {
-        const search = buildSearchParams({ refresh: true })
-        const path = sveltosProfileApiPath(kind, namespace, name)
         const fresh = await guard(() =>
-          fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, controller.signal),
+          fetchSveltosProfileLiveReadback(kind, namespace, name, buildSearchParams({ refresh: true }), controller.signal),
         )
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        await queryClient.cancelQueries({ queryKey })
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         void queryClient.invalidateQueries({
           queryKey: ['sveltos', 'profile', base, kind, namespace, name],
@@ -434,6 +555,7 @@ export function useSveltosProfileDetail(
           pages: [fresh],
           pageParams: [undefined],
         })
+        settleSveltosOverviewProfileRow(queryClient, base, fresh)
       } catch (err) {
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         setWriteRefreshFailure({

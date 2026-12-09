@@ -186,12 +186,14 @@ func TestProxyAuth_SveltosClusterReportAccessTiersInVisibleNamespace(t *testing.
 				}
 				switch {
 				case tt.summaries || tt.reports:
-					if !strings.Contains(body, `"detail":"full"`) ||
-						!strings.Contains(body, `"withheldReason":"secret_object"`) ||
-						!strings.Contains(body, `"withheldReason":"helm_values"`) {
+					if !strings.Contains(body, `"detail":"full"`) {
 						t.Errorf("%s: body %s, want full secret-redacted plan for plain profile", path, body)
 					}
 					if strings.Contains(path, "include=evidence") {
+						if !strings.Contains(body, `"withheldReason":"secret_object"`) ||
+							!strings.Contains(body, `"withheldReason":"helm_values"`) {
+							t.Errorf("%s: body %s, want per-entry secret/helm withheld reasons on include=evidence", path, body)
+						}
 						if !strings.Contains(body, sveltosConfigMapValueA) || !strings.Contains(body, "[REDACTED]") {
 							t.Errorf("%s: body %s, want per-target diff and redacted message on include=evidence", path, body)
 						}
@@ -199,6 +201,9 @@ func TestProxyAuth_SveltosClusterReportAccessTiersInVisibleNamespace(t *testing.
 					if strings.Contains(path, "plan-overview") {
 						if len(detail.PlanOverview) != 1 || detail.PlanOverview[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview[0].Targets) != 2 {
 							t.Errorf("%s: plain-profile summary/report reader should see 1 action_outline plan group covering both targets, got %+v", path, detail.PlanOverview)
+						} else if !slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretObject) ||
+							!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldHelmValues) {
+							t.Errorf("%s: planOverview missing aggregated withheldReasons: %+v", path, detail.PlanOverview[0].WithheldReasons)
 						}
 					}
 				default:
@@ -466,16 +471,21 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 					t.Errorf("%s: leaked withheld content %q: %s", path, forbidden, body)
 				}
 			}
-			if !strings.Contains(body, `"withheldReason":"secret_source_profile"`) || !strings.Contains(body, `"withheldReason":"secret_object"`) || !strings.Contains(body, `"withheldReason":"helm_values"`) {
-				t.Errorf("%s: missing expected withheld reasons: %s", path, body)
+			if strings.Contains(path, "include=evidence") {
+				if !strings.Contains(body, `"withheldReason":"secret_source_profile"`) || !strings.Contains(body, `"withheldReason":"secret_object"`) || !strings.Contains(body, `"withheldReason":"helm_values"`) {
+					t.Errorf("%s: missing expected withheld reasons: %s", path, body)
+				}
 			}
 			if strings.Contains(path, "plan-overview") {
 				var detail sveltos.ProfileDetail
 				if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
 					t.Fatalf("decode ProfileDetail: %v", err)
 				}
-				if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].WithheldReasons) == 0 {
-					t.Errorf("secret-source summary reader must see 1 merged plan group with withheldReasons, got %+v", detail.PlanOverview)
+				if len(detail.PlanOverview) != 1 ||
+					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) ||
+					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretObject) ||
+					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldHelmValues) {
+					t.Errorf("secret-source summary reader must see 1 merged plan group with aggregated withheldReasons, got %+v", detail.PlanOverview)
 				}
 			}
 		}

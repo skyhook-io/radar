@@ -147,7 +147,7 @@ type pairEvidence struct {
 	regCovered, regVerified, regMismatch          bool
 	profCovered, profUIDVerified, profUIDMismatch bool
 	sumCovered, cfgCovered, groupFound            bool
-	activeMember, removalPreview                  bool
+	removalPreview                                bool
 	unmatchedCleanup, cleaning                    bool
 	summaryPredatesReg, appliedPredatesReg        bool
 	cfgUID                                        string
@@ -442,7 +442,6 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 			if normalizeTargetKey(m.Key) == tk {
 				checkMemberReg(m.Registration)
 				ev.summary = m.Summary
-				ev.activeMember = true
 				foundMember = true
 				break
 			}

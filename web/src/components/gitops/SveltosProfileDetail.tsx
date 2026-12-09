@@ -111,6 +111,7 @@ export function SveltosProfileDetail({
               profile={profile}
               disabledReason={pauseDisabledReason}
               skipProfileRefetch
+              skipOverviewRefetch
               onWritten={result => {
                 void detailQuery.refreshAfterWrite({
                   outcomeMessage: sveltosPauseOutcomeMessage(result.pauseAnnotationPresent, result.outcome),

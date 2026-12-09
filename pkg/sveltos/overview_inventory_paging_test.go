@@ -315,18 +315,16 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 
 	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}.Key()
 	scoped, err := BuildOverview(OverviewInput{
-		Context:             "cl_mgmt_us",
-		Installed:           true,
-		IncludeProfiles:     true,
-		FilterTargets:       map[TargetKey]bool{prodKey: true},
-		ClusterProfiles:     cps,
-		Profiles:            profs,
-		Summaries:           sums,
-		Reports:             reps,
-		SveltosClusters:     scs,
-		ClusterProfilesRead: testCompleteScope(),
-		ProfilesRead:        testCompleteScope(),
-		SummariesRead:       testCompleteScope(),
+		Context:         "cl_mgmt_us",
+		Installed:       true,
+		IncludeProfiles: true,
+		FilterTargets:   map[TargetKey]bool{prodKey: true},
+		ClusterProfiles: cps,
+		Profiles:        profs,
+		Summaries:       sums,
+		Reports:         reps,
+		SveltosClusters: scs,
+		SummariesRead:   testCompleteScope(),
 	})
 	if err != nil {
 		t.Fatalf("BuildOverview(scoped): %v", err)
@@ -471,8 +469,6 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		Profiles:            profs,
 		Summaries:           sumsAll,
 		SveltosClusters:     scs,
-		ClusterProfilesRead: testCompleteScope(),
-		ProfilesRead:        testCompleteScope(),
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
 		CAPIClustersRead:    testNamespaceScope(),
@@ -621,8 +617,6 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 		ClusterProfiles:     []*unstructured.Unstructured{cp},
 		Summaries:           []*unstructured.Unstructured{deletingSum},
 		SveltosClusters:     []*unstructured.Unstructured{liveB},
-		ClusterProfilesRead: testCompleteScope(),
-		ProfilesRead:        testCompleteScope(),
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
 		MembershipKinds:     []JoinMembership{JoinMembershipActive, JoinMembershipCleanup},
@@ -843,11 +837,18 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 			wantMembership: MembershipUnverified,
 		},
 		{
-			name:           "hidden_ns_indistinguishable_from_unknown",
+			name:           "hidden_ns_unverified_regardless_of_existence",
 			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-1"}.Key(),
 			summariesRead:  testNamespaceScope("other"),
 			targetAllowed:  func(ns string) bool { return ns == "other" },
-			wantMembership: MembershipNotTargeted,
+			wantMembership: MembershipUnverified,
+		},
+		{
+			name:           "hidden_ns_absent_key_same_unverified_result",
+			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-existed"}.Key(),
+			summariesRead:  testNamespaceScope("other"),
+			targetAllowed:  func(ns string) bool { return ns == "other" },
+			wantMembership: MembershipUnverified,
 		},
 	}
 	for _, tc := range cases {
@@ -972,7 +973,6 @@ func TestBuildJoinInventorySessionGenAndCompletenessDigest(t *testing.T) {
 		Limit:               1,
 		ClusterProfiles:     []*unstructured.Unstructured{cp},
 		SveltosClusters:     []*unstructured.Unstructured{scA, scB, scC},
-		ClusterProfilesRead: testCompleteScope(),
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
 	}

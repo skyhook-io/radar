@@ -71,26 +71,24 @@ func PlanDeliveryEvidenceForScope(
 		namespaced := p.GetKind() == "Profile"
 		profileNS := p.GetNamespace()
 		matching := extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters"))
-
-		if hasVisibleActiveRolloutWave(p, targetAllowed) {
-			for _, ref := range matching {
-				if !allowInScope(ref.Namespace, namespaced, profileNS) {
-					continue
-				}
-				if ref.Kind == "Cluster" {
-					capiNS[ref.Namespace] = true
-				} else {
-					scNS[ref.Namespace] = true
-				}
-			}
-		}
-
 		if nestedString(p.Object, "spec", "syncMode") == "DryRun" {
 			for _, ref := range matching {
 				if !allowInScope(ref.Namespace, namespaced, profileNS) {
 					continue
 				}
 				repNS[ref.Namespace] = true
+			}
+			continue
+		}
+
+		for _, ref := range matching {
+			if !allowInScope(ref.Namespace, namespaced, profileNS) {
+				continue
+			}
+			if ref.Kind == "Cluster" {
+				capiNS[ref.Namespace] = true
+			} else {
+				scNS[ref.Namespace] = true
 			}
 		}
 	}

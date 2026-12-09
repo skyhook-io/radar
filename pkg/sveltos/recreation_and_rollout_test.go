@@ -169,6 +169,59 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 		appRes.Items[0].LastApplied != "" || len(appRes.Items[0].Resources) != 1 {
 		t.Fatalf("applied batch historical = %+v", appRes.Items)
 	}
+
+	// 5. UID mismatch (profile still records uid-A while live registration is uid-B):
+	// delivery is gated (not Delivered), StaleRegistration+Historical are set, and applied stays inspectable as historical.
+	profA := profB.DeepCopy()
+	profA.Object["status"].(map[string]any)["matchingClusters"].([]any)[0].(map[string]any)["uid"] = "uid-A"
+	pdMismatch, err := BuildProfileDetail(ProfileDetailInput{
+		Context:                    "mgmt",
+		Profile:                    profA,
+		Summaries:                  []*unstructured.Unstructured{sumA},
+		SummariesRead:              allRead,
+		SveltosClusters:            []*unstructured.Unstructured{regB},
+		RolloutSveltosClustersRead: allRead,
+		Configurations:             []*unstructured.Unstructured{cfgA},
+		ConfigurationsRead:         allRead,
+		IncludeEvidence:            true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pdMismatch.Targets.Items) != 1 {
+		t.Fatalf("UID mismatch targets = %+v, want 1", pdMismatch.Targets.Items)
+	}
+	mt := pdMismatch.Targets.Items[0]
+	if mt.State == StateDelivered || !mt.StaleRegistration || !mt.Historical || mt.HealthEligibility != HealthEligibilityNotDeployed || mt.LastApplied != "" || len(mt.HelmTargets) != 0 {
+		t.Fatalf("UID mismatch target = %+v, want non-Delivered + staleRegistration + historical + empty lastApplied/helmTargets", mt)
+	}
+	if mt.Applied == nil || !mt.Applied.Historical || len(mt.Applied.Resources) != 1 {
+		t.Fatalf("UID mismatch applied = %+v, want historical=true with inspectable resources", mt.Applied)
+	}
+	if pdMismatch.Delivery.Counts.Delivered != 0 || !pdMismatch.Partial {
+		t.Fatalf("UID mismatch delivery = %+v, want delivered=0 partial=true", pdMismatch.Delivery)
+	}
+
+	// 6. Unavailable registration evidence qualifies delivery as last recorded + partial.
+	sumDelivered := sumA.DeepCopy()
+	sumDelivered.Object["status"].(map[string]any)["featureSummaries"] = []any{
+		map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"},
+		map[string]any{"featureID": "Helm", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"},
+	}
+	pdUnavail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:                    "mgmt",
+		Profile:                    profB,
+		Summaries:                  []*unstructured.Unstructured{sumDelivered},
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: ScopeRead{Covers: func(string) bool { return false }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pdUnavail.Partial || pdUnavail.Delivery.Certainty != DeliveryCertaintyLowerBound || len(pdUnavail.Targets.Items) != 1 ||
+		pdUnavail.Targets.Items[0].Reason != "Last recorded delivery; current cluster registration could not be verified" {
+		t.Fatalf("unavailable registration delivery = partial:%v certainty:%q target:%+v", pdUnavail.Partial, pdUnavail.Delivery.Certainty, pdUnavail.Targets.Items)
+	}
 }
 
 func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {

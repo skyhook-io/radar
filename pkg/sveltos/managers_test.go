@@ -1,6 +1,7 @@
 package sveltos
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -580,4 +581,79 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 			t.Fatalf("deletionTimestamp should yield removing, got %+v", gotTerm)
 		}
 	})
+}
+
+func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t *testing.T) {
+	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "helm-app", "uid": "cp-helm"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+	}}
+	longSecret := "helm upgrade failed: password=super-secret-value " + strings.Repeat("x", MaxDiagnosticBytes+200)
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "helm-app-sveltos-spoke-a", "uid": "sum-1",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "helm-app", "uid": "cp-helm",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode": "Continuous",
+				"helmCharts": []any{
+					map[string]any{"releaseNamespace": "apps", "releaseName": "api", "chartName": "api"},
+					map[string]any{"releaseNamespace": "apps", "releaseName": "ok", "chartName": "ok"},
+				},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Provisioned"},
+			},
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "api", "status": "Managing", "failureMessage": longSecret},
+				map[string]any{"releaseNamespace": "apps", "releaseName": "ok", "status": "Managing"},
+			},
+		},
+	}}
+	redact := func(s string) string {
+		return strings.ReplaceAll(s, "super-secret-value", "[REDACTED]")
+	}
+
+	gotFailed := FindManagers(ManagersInput{
+		Helm:            true,
+		Namespace:       "apps",
+		Name:            "api",
+		Targets:         []TargetKey{spokeA},
+		Summaries:       []*unstructured.Unstructured{sum},
+		ClusterProfiles: []*unstructured.Unstructured{profile},
+		Redact:          redact,
+	})
+	if len(gotFailed) != 1 || gotFailed[0].Evidence != EvidenceFailed {
+		t.Fatalf("release failure under Provisioned Helm feature = %+v, want EvidenceFailed", gotFailed)
+	}
+	if strings.Contains(gotFailed[0].Message, "super-secret-value") || !strings.Contains(gotFailed[0].Message, "[REDACTED]") {
+		t.Fatalf("manager message was not redacted: %q", gotFailed[0].Message)
+	}
+	if len(gotFailed[0].Message) > MaxDiagnosticBytes {
+		t.Fatalf("manager message length = %d, want <= %d", len(gotFailed[0].Message), MaxDiagnosticBytes)
+	}
+
+	gotOK := FindManagers(ManagersInput{
+		Helm:            true,
+		Namespace:       "apps",
+		Name:            "ok",
+		Targets:         []TargetKey{spokeA},
+		Summaries:       []*unstructured.Unstructured{sum},
+		ClusterProfiles: []*unstructured.Unstructured{profile},
+		Redact:          redact,
+	})
+	if len(gotOK) != 1 || gotOK[0].Evidence != EvidenceProvisioned {
+		t.Fatalf("healthy sibling under Provisioned Helm feature = %+v, want EvidenceProvisioned", gotOK)
+	}
 }

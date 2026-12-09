@@ -1535,3 +1535,124 @@ func TestMCPSveltosUnifiedClusterReportPolicy_ExactOnlyCaller(t *testing.T) {
 		t.Fatalf("denied caller MCP search leaked report: %s", callText(t, deniedSearch))
 	}
 }
+
+func TestMCPSveltosProfileList_HidesHiddenNamespaceFailedTargetCount(t *testing.T) {
+	t.Cleanup(k8s.SwapResourceCacheForTest(nil))
+	t.Cleanup(k8s.ResetResourceCache)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+	)); err != nil {
+		t.Fatalf("init typed cache: %v", err)
+	}
+	t.Cleanup(func() { getPermCache().Invalidate() })
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "fleet-app", "uid": "uid-fleet-app"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-a", "uid": "uid-a"},
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-b", "name": "spoke-b", "uid": "uid-b"},
+			},
+			"failedClusters": []any{
+				map[string]any{
+					"clusterRef":     map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-b", "name": "spoke-b", "uid": "uid-b"},
+					"failureMessage": "secret failure in team-b",
+				},
+			},
+		},
+	}}
+	sumA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "team-a", "name": "fleet-app-sveltos-spoke-a", "uid": "sum-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "fleet-app", "uid": "uid-fleet-app",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}},
+		},
+	}}
+	scA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "team-a", "name": "spoke-a", "uid": "uid-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cpGVR:  "ClusterProfileList",
+		sumGVR: "ClusterSummaryList",
+		scGVR:  "SveltosClusterList",
+	}, cp, sumA, scA)
+	verbs := []string{"get", "list", "watch"}
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, IsCRD: true, Verbs: verbs},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, IsCRD: true, Verbs: verbs},
+		{Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "SveltosCluster", Name: "sveltosclusters", Namespaced: true, IsCRD: true, Verbs: verbs},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	dc := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{cpGVR, sumGVR, scGVR} {
+		if err := dc.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching %s: %v", gvr.Resource, err)
+		}
+		if !dc.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("%s did not sync", gvr.Resource)
+		}
+	}
+
+	ctx := withRestrictedUser(t, "team-a-viewer", []string{"team-a"})
+	perms := getPermCache().Get("team-a-viewer", nil)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "team-a", true)
+	perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "", false)
+	perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "team-a", true)
+
+	for _, contextMode := range []string{"", "none"} {
+		res, _, err := handleListResources(ctx, nil, listResourcesInput{
+			Kind:    "ClusterProfile",
+			Group:   sveltos.ConfigGroup,
+			Context: contextMode,
+		})
+		if err != nil {
+			t.Fatalf("list_resources(context=%q): %v", contextMode, err)
+		}
+		if res == nil || len(res.Content) == 0 {
+			t.Fatalf("list_resources(context=%q) returned empty content", contextMode)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("list_resources(context=%q) content[0] = %T, want *mcp.TextContent", contextMode, res.Content[0])
+		}
+		var out struct {
+			Items []aicontext.ResourceSummary `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(tc.Text), &out); err != nil {
+			t.Fatalf("decode list_resources(context=%q): %v (%s)", contextMode, err, tc.Text)
+		}
+		if len(out.Items) != 1 {
+			t.Fatalf("context=%q items = %+v, want 1", contextMode, out.Items)
+		}
+		item := out.Items[0]
+		if item.Issue != "" {
+			t.Fatalf("context=%q leaked hidden failure in Issue: %q", contextMode, item.Issue)
+		}
+		if contextMode == "none" && strings.Contains(item.Status, "matching") {
+			t.Fatalf("context=none leaked raw matching cluster count in Status: %q", item.Status)
+		}
+		if contextMode == "" && (item.Sveltos == nil || item.Sveltos.Delivery.Counts.Failed != 0 || item.Sveltos.Delivery.Counts.Delivered != 1) {
+			t.Fatalf("enriched item Sveltos = %+v, want 1 delivered, 0 failed", item.Sveltos)
+		}
+	}
+}

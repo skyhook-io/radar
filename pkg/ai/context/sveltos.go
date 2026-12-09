@@ -61,16 +61,8 @@ func summarizeSveltosDeliveryAt(obj *unstructured.Unstructured, now time.Time) *
 			s.Suspended = &value
 		}
 		s.Strategy = RedactSecrets(p.SyncMode)
-		switch {
-		case p.SyncMode == "DryRun" && p.MatchingCount > 0:
-			s.Status = fmt.Sprintf("Dry run: nothing applied (%d matching clusters)", p.MatchingCount)
-		case p.SyncMode == "DryRun":
+		if p.SyncMode == "DryRun" {
 			s.Status = "Dry run: nothing applied"
-		case p.MatchingCount > 0:
-			s.Status = fmt.Sprintf("%d matching clusters", p.MatchingCount)
-		}
-		if findings := sveltos.EvaluateObjectIssuesRedacted(obj, now, RedactSecrets); len(findings) > 0 {
-			s.Issue = fmt.Sprintf("%d target(s) failed ClusterSummary reconciliation", len(findings))
 		}
 		return s
 	}

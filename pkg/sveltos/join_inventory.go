@@ -66,8 +66,6 @@ type JoinInventoryInput struct {
 	Summaries              []*unstructured.Unstructured
 	SveltosClusters        []*unstructured.Unstructured
 	CAPIClusters           []*unstructured.Unstructured
-	ClusterProfilesRead    ScopeRead
-	ProfilesRead           ScopeRead
 	SummariesRead          ScopeRead
 	SveltosClustersRead    ScopeRead
 	CAPIClustersRead       ScopeRead

@@ -1002,6 +1002,7 @@ func planOutlineKey(plan Plan) string {
 
 func stripPlanToOutline(plan Plan) (Plan, bool) {
 	out := plan
+	out.WithheldReasons = nil
 	truncated := plan.Truncated
 	if out.EntriesTotal == 0 && len(out.Entries) > 0 {
 		out.EntriesTotal = len(out.Entries)
@@ -1015,12 +1016,11 @@ func stripPlanToOutline(plan Plan) (Plan, bool) {
 		outline := make([]PlanEntry, len(src))
 		for i, e := range src {
 			outline[i] = PlanEntry{
-				Source:         e.Source,
-				Category:       e.Category,
-				Action:         e.Action,
-				Ref:            e.Ref,
-				Version:        e.Version,
-				WithheldReason: e.WithheldReason,
+				Source:   e.Source,
+				Category: e.Category,
+				Action:   e.Action,
+				Ref:      e.Ref,
+				Version:  e.Version,
 			}
 		}
 		out.Entries = outline
@@ -1038,27 +1038,46 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 	}
 
 	type grouped struct {
-		key   string
-		group *PlanGroup
+		key      string
+		group    *PlanGroup
+		withheld map[PlanWithheldReason]bool
 	}
-	var order []grouped
-	byKey := make(map[string]*PlanGroup, len(items))
+	var order []*grouped
+	byKey := make(map[string]*grouped, len(items))
+	addWithheld := func(gr *grouped, plan Plan) {
+		for _, r := range plan.WithheldReasons {
+			if r != "" {
+				gr.withheld[r] = true
+			}
+		}
+		for _, e := range plan.Entries {
+			if e.WithheldReason != "" {
+				gr.withheld[e.WithheldReason] = true
+			}
+		}
+	}
 	for _, item := range items {
 		key := planOutlineKey(item.Plan)
-		if g, ok := byKey[key]; ok {
-			g.Targets = append(g.Targets, item.Target)
+		if gr, ok := byKey[key]; ok {
+			gr.group.Targets = append(gr.group.Targets, item.Target)
+			addWithheld(gr, item.Plan)
 		} else {
-			g := &PlanGroup{
-				Plan:          item.Plan,
-				GroupingBasis: PlanGroupBasisActionOutline,
-				Targets:       []ClusterRef{item.Target},
+			gr := &grouped{
+				key: key,
+				group: &PlanGroup{
+					Plan:          item.Plan,
+					GroupingBasis: PlanGroupBasisActionOutline,
+					Targets:       []ClusterRef{item.Target},
+				},
+				withheld: make(map[PlanWithheldReason]bool),
 			}
-			byKey[key] = g
-			order = append(order, grouped{key: key, group: g})
+			addWithheld(gr, item.Plan)
+			byKey[key] = gr
+			order = append(order, gr)
 		}
 	}
 
-	slices.SortFunc(order, func(a, b grouped) int {
+	slices.SortFunc(order, func(a, b *grouped) int {
 		if c := cmp.Compare(len(b.group.Targets), len(a.group.Targets)); c != 0 {
 			return c
 		}
@@ -1081,6 +1100,14 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 		g.TargetsTotal = len(g.Targets)
 		var truncated bool
 		g.Plan, truncated = stripPlanToOutline(g.Plan)
+		if len(item.withheld) > 0 {
+			reasons := make([]PlanWithheldReason, 0, len(item.withheld))
+			for r := range item.withheld {
+				reasons = append(reasons, r)
+			}
+			slices.Sort(reasons)
+			g.WithheldReasons = reasons
+		}
 		if truncated {
 			anyTruncated = true
 		}

@@ -73,8 +73,8 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if !slices.Equal(restricted.SummaryNamespaces, []string{"production"}) {
 			t.Fatalf("restricted SummaryNamespaces = %v, want [production]", restricted.SummaryNamespaces)
 		}
-		if len(restricted.SveltosClusterNamespaces) != 0 {
-			t.Fatalf("restricted SveltosClusterNamespaces = %v, want empty", restricted.SveltosClusterNamespaces)
+		if !slices.Equal(restricted.SveltosClusterNamespaces, []string{"production"}) {
+			t.Fatalf("restricted SveltosClusterNamespaces = %v, want [production]", restricted.SveltosClusterNamespaces)
 		}
 	})
 
@@ -87,7 +87,7 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if !slices.Equal(planWithHidden.SveltosClusterNamespaces, planWithoutHidden.SveltosClusterNamespaces) {
 			t.Fatalf("hidden wave holder changed plan: with=%+v without=%+v", planWithHidden, planWithoutHidden)
 		}
-		if len(planWithHidden.SveltosClusterNamespaces) != 0 {
+		if !slices.Equal(planWithHidden.SveltosClusterNamespaces, []string{"production"}) {
 			t.Fatalf("unexpected registration probe from hidden wave holder: %+v", planWithHidden)
 		}
 	})

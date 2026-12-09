@@ -119,7 +119,7 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 				},
 				RegisteredAs: ref,
 				Evidence:     evidence,
-				Message:      message,
+				Message:      clipDiagnostic(in.Redact, message, MaxDiagnosticBytes),
 			})
 		}
 	}
@@ -264,6 +264,8 @@ func classifyManagerEvidence(
 		return "", ""
 	case ef.RawStatus == "Removing" || ef.RawStatus == "AgentRemoving" || sum.GetDeletionTimestamp() != nil:
 		return EvidenceRemoving, message
+	case in.Helm && strings.TrimSpace(release.failureMessage) != "":
+		return EvidenceFailed, release.failureMessage
 	case ef.Failing && in.Helm && !releaseFailed(sum, release, rawFeatureMsg, in.Namespace, in.Name):
 		// One Helm feature covers every chart in the profile; a sibling's
 		// failure is not attributed to this release.

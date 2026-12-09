@@ -80,7 +80,7 @@ it('lists every Argo/Flux GitOps row kind in the summary shape', async () => {
   client.clear()
 })
 
-it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,registrations call without raw Sveltos lists', async () => {
+it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles without raw Sveltos lists', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
     { name: 'profiles', group: SVELTOS_CONFIG_GROUP },

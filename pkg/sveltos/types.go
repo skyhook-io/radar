@@ -1433,6 +1433,7 @@ type ManagersInput struct {
 	Summaries       []*unstructured.Unstructured
 	ClusterProfiles []*unstructured.Unstructured
 	Profiles        []*unstructured.Unstructured
+	Redact          func(string) string
 }
 
 // ManagerMatch is one UID-verified profile managing a spoke Helm release or object.

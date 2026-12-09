@@ -172,7 +172,7 @@ describe('SveltosTargetEvidence', () => {
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('2 updates reported on 2 clusters')
     expect(html).toContain('Grouped by action outline')
-    expect(html).toContain('Diffs withheld')
+    expect(html).toContain('Some diffs withheld')
     expect(html).not.toContain('Same reported plan')
     expect(html).not.toContain('Same visible actions')
     // Action/object outline is visible, but per-target full diffs never render in overview.
@@ -241,7 +241,7 @@ describe('SveltosTargetEvidence', () => {
     expect(html).not.toContain('No changes reported reported')
   })
 
-  it('marks groups with withheld Helm values diffs using the Diffs withheld badge', () => {
+  it('marks groups with withheld Helm values diffs using the Some diffs withheld badge', () => {
     const groups: SveltosPlanGroup[] = [
       {
         state: 'reported',
@@ -250,14 +250,14 @@ describe('SveltosTargetEvidence', () => {
         summary: '1 values update',
         actionCounts: { update: 1 },
         withheldReasons: ['helm_values'],
-        entries: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' }, withheldReason: 'helm_values' }],
+        entries: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' } }],
         entriesTotal: 1,
         targets: [spoke('spoke-a'), spoke('spoke-b')],
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('1 values update reported on 2 clusters')
-    expect(html).toContain('Diffs withheld')
+    expect(html).toContain('Some diffs withheld')
   })
 
   it('reports unavailable and pending clusters separately', () => {
@@ -386,7 +386,7 @@ describe('SveltosTargetEvidence', () => {
       />,
     )
     expect(overviewHtml).not.toContain('Structure only')
-    expect(overviewHtml).toContain('Diffs withheld')
+    expect(overviewHtml).toContain('Some diffs withheld')
   })
 
   it('truncates long Helm repo URLs with title, reserves chevron indent on card-inner withheld rows, and aligns action badges', () => {
@@ -428,5 +428,23 @@ describe('SveltosTargetEvidence', () => {
       />,
     )
     expect(targetHtml.match(/min-w-\[4\.5rem\]/g)).toHaveLength(2)
+  })
+
+  it('qualifies historical applied inventory and omits live resource links', () => {
+    const html = renderToStaticMarkup(
+      <SveltosTargetEvidence
+        target={spoke('spoke-a')}
+        dryRun={false}
+        applied={{
+          state: 'recorded',
+          historical: true,
+          resources: [{ group: 'apps', kind: 'Deployment', namespace: 'default', name: 'web', deploymentType: 'Local' }],
+          resourcesTotal: 1,
+        }}
+        renderAppliedResource={(r) => <a href="#live">{r.name}</a>}
+      />,
+    )
+    expect(html).toContain('Applied (recorded by Sveltos): 1 object')
+    expect(html).not.toContain('href="#live"')
   })
 })

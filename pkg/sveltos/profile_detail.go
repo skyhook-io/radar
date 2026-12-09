@@ -338,7 +338,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			if trunc {
 				evidenceTruncated = true
 			}
-			if ev != nil && appliedHistorical {
+			if ev != nil && (appliedHistorical || td.Detail.Historical || td.Detail.StaleRegistration) {
 				ev.Historical = true
 			}
 			td.Detail.Applied = ev
@@ -529,7 +529,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		if in.TargetNamespaceAllowed != nil && !in.TargetNamespaceAllowed(pk.Namespace) {
 			selectedTarget = &SelectedTarget{
 				Ref:        ref,
-				Membership: MembershipNotTargeted,
+				Membership: MembershipUnverified,
 			}
 		} else {
 			var explPtr *TargetExplanation

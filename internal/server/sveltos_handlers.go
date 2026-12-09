@@ -25,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -711,8 +712,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		Summaries:              sumRead.Items,
 		SveltosClusters:        scRead.Items,
 		CAPIClusters:           capiRead.Items,
-		ClusterProfilesRead:    cpRead.ScopeRead,
-		ProfilesRead:           pRead.ScopeRead,
 		SummariesRead:          sumRead.ScopeRead,
 		SveltosClustersRead:    scRead.ScopeRead,
 		CAPIClustersRead:       capiRead.ScopeRead,
@@ -1295,6 +1294,7 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	in.Summaries = sumRead.Items
 	in.ClusterProfiles = cpRead.Items
 	in.Profiles = pRead.Items
+	in.Redact = aicontext.RedactSecrets
 	managers := sveltos.FindManagers(in)
 
 	coverage := map[string]*resourceapi.Coverage{}

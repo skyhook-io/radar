@@ -483,4 +483,20 @@ describe('SveltosTargetList', () => {
     expect(dryRunHtml).toContain('Dry run')
     expect(dryRunHtml).not.toContain('Removing what this profile deployed')
   })
+
+  it('renders Former registration badge when staleRegistration is set on a target row', () => {
+    const html = render({
+      targets: [
+        {
+          ...spokeA,
+          state: 'unknown',
+          staleRegistration: true,
+          historical: true,
+          reason: 'Recorded target predates the current cluster registration; awaiting reconciliation',
+        },
+      ],
+    })
+    expect(html).toContain('Former registration')
+    expect(html).toContain('Recorded target predates the current cluster registration')
+  })
 })

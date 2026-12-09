@@ -423,12 +423,17 @@ export function SveltosTargetEvidence({
           : applied && hasAppliedRows ? (
             <Disclosure summary={<>Applied (recorded by Sveltos): {appliedSummary(resourcesCount, chartsCount)}</>}>
               <div className="space-y-1">
+                {applied.historical && (
+                  <p className="text-theme-text-secondary">
+                    Recorded before the current cluster registration; awaiting reconciliation.
+                  </p>
+                )}
                 <SveltosAppliedList
                   resources={resources}
                   charts={charts}
                   target={target}
-                  renderAppliedResource={renderAppliedResource}
-                  renderAppliedChart={renderAppliedChart}
+                  renderAppliedResource={applied.historical ? undefined : renderAppliedResource}
+                  renderAppliedChart={applied.historical ? undefined : renderAppliedChart}
                 />
                 {applied.truncated && (
                   <p className="text-theme-text-tertiary">Applied object list was shortened to fit the response size limit.</p>
@@ -438,6 +443,9 @@ export function SveltosTargetEvidence({
           ) : applied && hasAppliedSummary ? (
             <div className="space-y-0.5 text-theme-text-secondary">
               <p>Applied (recorded by Sveltos): {appliedSummary(resourcesCount, chartsCount)}</p>
+              {applied.historical && (
+                <p>Recorded before the current cluster registration; awaiting reconciliation.</p>
+              )}
               {applied.truncated && (
                 <p className="text-theme-text-tertiary">Applied object list was shortened to fit the response size limit.</p>
               )}
@@ -517,9 +525,7 @@ export function SveltosPlanOverview({
               const headline = formatPlanGroupHeadline(group.summary, targetCount)
               const pending = group.pending ?? []
               const failed = group.failed ?? []
-              const hasWithheld = Boolean(
-                (group.withheldReasons?.length ?? 0) > 0 || group.entries?.some(entry => entry.withheldReason),
-              )
+              const hasWithheld = Boolean((group.withheldReasons?.length ?? 0) > 0)
               const showPrevious = group.freshness?.status === 'previousSpec'
               const isActionOutline = group.groupingBasis === 'action_outline'
               const entries = group.entries ?? []
@@ -544,7 +550,7 @@ export function SveltosPlanOverview({
                       <Badge tone="note" size="sm">Structure only</Badge>
                     )}
                     {group.detail !== 'structure' && hasWithheld && (
-                      <Badge tone="note" size="sm">Diffs withheld</Badge>
+                      <Badge tone="note" size="sm">Some diffs withheld</Badge>
                     )}
                   </div>
 

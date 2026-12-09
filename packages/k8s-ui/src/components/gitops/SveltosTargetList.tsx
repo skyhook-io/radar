@@ -385,6 +385,7 @@ export function SveltosTargetList({
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         <SveltosTargetBadge state={row.state} />
+                        {row.staleRegistration && <Badge severity="neutral" size="sm">Former registration</Badge>}
                         {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
                       </span>
                       {inlineReason && (

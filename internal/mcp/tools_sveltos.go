@@ -315,9 +315,7 @@ func enrichSveltosProfileList(
 		} else if p.Delivery.BadgeLabel != "" {
 			summary.Status = p.Delivery.BadgeLabel
 		}
-		if summary.Issue == "" {
-			summary.Issue = sveltosProfileListIssue(p)
-		}
+		summary.Issue = sveltosProfileListIssue(p)
 	}
 
 	if len(ov.Coverage) > 0 {

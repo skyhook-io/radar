@@ -79,6 +79,7 @@ import { SveltosProfileDetail } from './SveltosProfileDetail'
 import {
   SveltosProfilePauseDialog,
   sveltosOverviewToPauseData,
+  sveltosPauseOutcomeMessage,
   type ReviewedSveltosProfile,
 } from './SveltosProfilePause'
 import { gitOpsDetailPath, useGitOpsDetailNav } from './gitops-navigation'
@@ -557,8 +558,28 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
-  const headerSlot = (fluxReportsServed || sveltosUnsupported) ? (
+  const headerSlot = (fluxReportsServed || sveltosUnsupported || sveltosProfiles.writeRefreshFailure) ? (
     <>
+      {sveltosProfiles.writeRefreshFailure && (
+        <div className="px-4 pt-3">
+          <AlertBanner
+            variant="info"
+            title={sveltosProfiles.writeRefreshFailure.outcomeMessage}
+            message={
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>Could not refresh profile details: {sveltosProfiles.writeRefreshFailure.errorMessage}</span>
+                <button
+                  type="button"
+                  onClick={() => { void sveltosProfiles.refetch() }}
+                  className="font-medium text-accent-text hover:underline"
+                >
+                  Reload
+                </button>
+              </span>
+            }
+          />
+        </div>
+      )}
       {sveltosUnsupported && (
         <div className="px-4 pt-3">
           <AlertBanner
@@ -775,6 +796,18 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
                 (p.resourceVersion !== activeSveltosPause.resourceVersion || p.uid !== activeSveltosPause.uid),
             ),
           )}
+          skipOverviewRefetch
+          skipProfileRefetch
+          onWritten={(result) => {
+            const { kind: profKind, namespace: profNs, name: profName } = activeSveltosPause.profile
+            const kindPlural = profKind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+            void sveltosProfiles.refreshProfileAfterWrite({
+              kind: kindPlural,
+              namespace: profNs,
+              name: profName,
+              outcomeMessage: sveltosPauseOutcomeMessage(result.pauseAnnotationPresent, result.outcome),
+            })
+          }}
           onClose={() => setSveltosPauseSelection(null)}
         />
       )}
