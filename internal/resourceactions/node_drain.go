@@ -134,8 +134,12 @@ func registerNodeDrainAction(e *Engine) error {
 		// cordon report not_dispatched, while any failure after it is known to
 		// leave the node cordoned.
 		patch := fmt.Sprintf(`{"metadata":{"uid":%q},"spec":{"unschedulable":true}}`, pres[0].UID)
-		if _, err := call.TypedClient.CoreV1().Nodes().Patch(ctx, call.Target.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		cordoned, err := call.TypedClient.CoreV1().Nodes().Patch(ctx, call.Target.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
+		if err != nil {
 			return nil, ClassifyPreconditionedWriteError(err, "Node "+call.Target.Name)
+		}
+		if string(cordoned.UID) != pres[0].UID || !cordoned.Spec.Unschedulable {
+			return nil, ErrDispatchUnknown("the cordon of Node "+call.Target.Name+" was not stored as sent, so no pods were evicted; inspect the node before retrying", nil)
 		}
 		result, err := k8score.DrainNode(ctx, call.TypedClient, call.Target.Name, opts)
 		if err != nil {

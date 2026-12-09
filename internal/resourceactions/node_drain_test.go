@@ -377,6 +377,21 @@ func TestNodeDrainCordonIsGuardedByTheApprovedUID(t *testing.T) {
 	}
 }
 
+func TestNodeDrainStopsWhenTheCordonIsNotStored(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1"}}, nil
+	})
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || len(*evicted) != 0 {
+		t.Fatalf("execute err = %+v evicted=%v, want dispatch_unknown with no evictions", actErr, *evicted)
+	}
+}
+
 func TestNodeDrainEvictionNamespaces(t *testing.T) {
 	succeeded := drainTestPod("batch", "done", "Job", nil)
 	succeeded.Status.Phase = corev1.PodSucceeded
