@@ -53,7 +53,7 @@ func drainTestPDB(ns, name, app string, allowed int32) *policyv1.PodDisruptionBu
 func newDrainTestClient(t *testing.T) (*fake.Clientset, *[]string) {
 	t.Helper()
 	client := fake.NewSimpleClientset(
-		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1", ResourceVersion: "41"}},
 		drainTestPod("shop", "web-1", "ReplicaSet", map[string]string{"app": "web"}),
 		drainTestPod("data", "db-0", "StatefulSet", map[string]string{"app": "db"}),
 		drainTestPod("shop", "bare", "", nil),
@@ -177,7 +177,7 @@ func TestNodeDrainExecuteDrainsTheNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(resp.Effects) != 1 || resp.Effects[0].Object.Kind != "Node" || resp.Effects[0].Object.UID != "node-uid-1" {
+	if status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(resp.Effects) != 1 || resp.Effects[0].Object.Kind != "Node" || resp.Effects[0].Object.UID != "node-uid-1" || resp.Effects[0].ResourceVersion != "41" {
 		t.Fatalf("execute = %d %+v", status, resp)
 	}
 	if !nodeUnschedulable(t, client) {

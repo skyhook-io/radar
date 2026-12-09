@@ -150,7 +150,7 @@ func registerNodeDrainAction(e *Engine) error {
 		case k8score.DrainComplete:
 			return &ExecuteResult{
 				Outcome: pkgactions.OutcomeApplied,
-				Effects: []pkgactions.Effect{{Object: pres[0].Object}},
+				Effects: []pkgactions.Effect{{Object: pres[0].Object, ResourceVersion: cordoned.ResourceVersion, Generation: cordoned.Generation}},
 			}, nil
 		case k8score.DrainUnconfirmed:
 			return &ExecuteResult{Outcome: pkgactions.OutcomeAccepted}, nil
