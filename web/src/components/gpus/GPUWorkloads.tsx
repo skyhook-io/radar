@@ -9,6 +9,7 @@ import {
   formatUpdatedAgo,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
+import { getApiBase } from '../../api/config'
 import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
 import {
@@ -84,7 +85,7 @@ export function GPUWorkloads({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
-  const loadError = useRetriableLoadError(query, `${scopeKey}\0${search}\0${offset}`)
+  const loadError = useRetriableLoadError(query, `${getApiBase()}\0${scopeKey}\0${search}\0${offset}`)
   const singleNamespacePicked = namespaces.length === 1
 
   const chips = [
@@ -312,6 +313,7 @@ export function GPUWorkloads({
           error={loadError.error}
           fallback="Unexpected error while reading GPU workloads."
           retrying={loadError.retrying}
+          paused={loadError.paused}
           onRetry={loadError.retry}
         />
       ) : query.isPending && !data ? (
@@ -344,6 +346,7 @@ export function GPUWorkloads({
           count={data?.items.length}
           total={data?.total}
           hasMore={data?.hasMore ?? false}
+          loading={query.isPending && !data}
           pageSize={PAGE_SIZE}
           onOffset={setOffset}
         />

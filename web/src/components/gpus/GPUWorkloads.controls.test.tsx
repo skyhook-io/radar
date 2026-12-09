@@ -128,6 +128,30 @@ describe('GPUWorkloads list controls', () => {
     })
   })
 
+  it('keeps Retry mounted and focused during background refetches too', async () => {
+    let resolveBg!: (value: GPUWorkloadsResponse) => void
+    fetcher.mockRejectedValueOnce(new Error('temporary 503'))
+    fetcher.mockImplementationOnce(() => new Promise<GPUWorkloadsResponse>((resolve) => { resolveBg = resolve }))
+
+    renderWorkloads(['payments'])
+    await act(async () => { await vi.waitFor(() => expect(button('Retry')).toBeDefined()) })
+
+    const retryBtn = button('Retry')!
+    retryBtn.focus()
+    expect(document.activeElement).toBe(retryBtn)
+
+    await act(async () => {
+      void client.refetchQueries()
+      await vi.waitFor(() => expect(button('Retrying…')).toBeDefined())
+    })
+    expect(document.activeElement).toBe(button('Retrying…'))
+
+    await act(async () => {
+      resolveBg(page())
+      await vi.waitFor(() => expect(container.textContent).toContain('trainer'))
+    })
+  })
+
   it('resets offset before querying when the namespace scope changes', async () => {
     fetcher.mockImplementation(async (args) => page({ offset: args.offset, hasMore: args.offset === 0 }))
     renderWorkloads(['payments'])

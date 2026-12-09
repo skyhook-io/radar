@@ -72,9 +72,20 @@ function type(el: HTMLInputElement, value: string) {
 }
 
 describe('GPUDevices list controls', () => {
-  it('focuses the filter with / and lets clicks through the search icon', () => {
-    render()
-    expect(document.activeElement).not.toBe(input())
+  it('focuses the filter with / and lets clicks through the search icon, without stealing focus from a modal', () => {
+    render(
+      '/gpus/devices',
+      <div role="dialog" aria-modal="true">
+        <button type="button">Close modal</button>
+      </div>,
+    )
+    const modalBtn = button('Close modal')
+    modalBtn.focus()
+    expect(document.activeElement).toBe(modalBtn)
+    act(() => { modalBtn.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
+    expect(document.activeElement).toBe(modalBtn)
+
+    modalBtn.blur()
     act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
     expect(document.activeElement).toBe(input())
     expect(container.querySelector('svg')?.getAttribute('class')).toContain('pointer-events-none')

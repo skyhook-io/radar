@@ -2,6 +2,7 @@ import { useLocation } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
+import { getApiBase } from '../../api/config'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import { ScreenBody, ScreenEmptyState } from '../workspace/layout'
@@ -37,7 +38,10 @@ export function GPUView({
     onCloseResource,
   })
   const workspaceQuery = useGPUWorkspace(namespaces)
-  const loadError = useRetriableLoadError(workspaceQuery, [...namespaces].sort().join(','))
+  const loadError = useRetriableLoadError(
+    workspaceQuery,
+    `${getApiBase()}\0${[...namespaces].sort().join(',')}`,
+  )
 
   const renderContent = () => {
     if (workspaceQuery.isError && workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
@@ -54,6 +58,7 @@ export function GPUView({
           error={loadError.error}
           fallback="Unexpected error while reading GPU inventory."
           retrying={loadError.retrying}
+          paused={loadError.paused}
           onRetry={loadError.retry}
         />
       )

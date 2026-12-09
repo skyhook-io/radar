@@ -56,7 +56,16 @@ export function SearchBox({
     category: 'Search',
     scope,
     enabled: shortcutEnabled,
-    handler: () => inputRef.current?.focus(),
+    handler: (e) => {
+      const input = inputRef.current
+      if (!input) return
+      const target = e.target instanceof Element ? e.target : document.activeElement
+      const modal =
+        target?.closest('[role="dialog"][aria-modal="true"]') ??
+        document.activeElement?.closest('[role="dialog"][aria-modal="true"]')
+      if (modal && !modal.contains(input)) return
+      input.focus()
+    },
   })
 
   return (

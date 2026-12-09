@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Badge, SearchBox, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
+import { getApiBase } from '../../api/config'
 import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
 import {
@@ -99,7 +100,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     return [...groups.values()]
   }, [data?.items])
 
-  const loadError = useRetriableLoadError(query, `${classFilter}\0${search}\0${offset}`)
+  const loadError = useRetriableLoadError(query, `${getApiBase()}\0${classFilter}\0${search}\0${offset}`)
 
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
@@ -211,6 +212,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           error={loadError.error}
           fallback="Unexpected error while reading GPU devices."
           retrying={loadError.retrying}
+          paused={loadError.paused}
           onRetry={loadError.retry}
         />
       ) : query.isPending && !data ? (
@@ -266,6 +268,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           count={data?.items.length}
           total={data?.total}
           hasMore={data?.hasMore ?? false}
+          loading={query.isPending && !data}
           pageSize={PAGE_SIZE}
           onOffset={setOffset}
         />

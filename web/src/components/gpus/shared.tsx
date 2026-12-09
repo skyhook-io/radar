@@ -276,6 +276,7 @@ export function OffsetPager({
   count,
   total,
   hasMore,
+  loading = false,
   pageSize,
   onOffset,
 }: {
@@ -283,6 +284,7 @@ export function OffsetPager({
   count?: number
   total?: number
   hasMore: boolean
+  loading?: boolean
   pageSize: number
   onOffset: (offset: number) => void
 }) {
@@ -291,6 +293,7 @@ export function OffsetPager({
     count === 0 && total !== undefined
       ? Math.max(0, Math.min(offset - pageSize, Math.floor(Math.max(total - 1, 0) / pageSize) * pageSize))
       : Math.max(0, offset - pageSize)
+  const nextPending = loading && !hasMore
   return (
     <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
       <span>
@@ -309,9 +312,15 @@ export function OffsetPager({
         </button>
         <button
           type="button"
-          disabled={!hasMore}
-          onClick={() => onOffset(offset + pageSize)}
-          className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+          disabled={!hasMore && !loading}
+          aria-disabled={nextPending || undefined}
+          onClick={() => {
+            if (!loading && hasMore) onOffset(offset + pageSize)
+          }}
+          className={clsx(
+            'btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40',
+            nextPending && 'opacity-40',
+          )}
         >
           Next
         </button>
@@ -335,28 +344,37 @@ export function useRetriableLoadError(
     data: unknown
     isError: boolean
     isFetching: boolean
+    fetchStatus?: 'fetching' | 'paused' | 'idle'
     error: unknown
     refetch: () => unknown
   },
   resetKey = '',
 ) {
-  const [pending, setPending] = useState<{ error: unknown; key: string } | null>(null)
-  const isRetrying = pending !== null && pending.key === resetKey && !query.data
-  if (pending !== null && (pending.key !== resetKey || Boolean(query.data))) {
-    setPending(null)
+  const [lastError, setLastError] = useState<{ error: unknown; key: string } | null>(null)
+  const hasSavedError = lastError !== null && lastError.key === resetKey
+
+  if (query.data) {
+    if (lastError !== null) setLastError(null)
+  } else if (query.isError) {
+    if (!hasSavedError || lastError.error !== query.error) {
+      setLastError({ error: query.error, key: resetKey })
+    }
+  } else if (lastError !== null && (!hasSavedError || (!query.isFetching && query.fetchStatus !== 'paused'))) {
+    setLastError(null)
   }
-  const retry = () => {
-    const entry = { error: query.error, key: resetKey }
-    setPending(entry)
-    void Promise.resolve(query.refetch()).finally(() => {
-      setPending((current) => (current === entry ? null : current))
-    })
-  }
+
+  const paused = !query.data && hasSavedError && query.fetchStatus === 'paused'
+  const showError = Boolean(!query.data && (query.isError || (hasSavedError && (query.isFetching || paused))))
+  const retrying = Boolean(showError && query.isFetching && !paused)
+
   return {
-    showError: Boolean(!query.data && (query.isError || isRetrying)),
-    error: query.isError ? query.error : pending?.error,
-    retrying: isRetrying || (query.isError && query.isFetching),
-    retry,
+    showError,
+    error: query.isError ? query.error : hasSavedError ? lastError.error : undefined,
+    retrying,
+    paused,
+    retry: () => {
+      void query.refetch()
+    },
   }
 }
 
@@ -365,14 +383,19 @@ export function LoadErrorState({
   error,
   fallback,
   retrying = false,
+  paused = false,
   onRetry,
 }: {
   title: string
   error: unknown
   fallback: string
   retrying?: boolean
+  paused?: boolean
   onRetry: () => void
 }) {
+  const busy = retrying || paused
+  const label = paused ? 'Waiting for network…' : retrying ? 'Retrying…' : 'Retry'
+  const statusText = paused ? 'Waiting for network…' : retrying ? 'Retrying request…' : ''
   return (
     <ScreenEmptyState
       icon={Cpu}
@@ -382,17 +405,17 @@ export function LoadErrorState({
         <>
           <button
             type="button"
-            aria-disabled={retrying || undefined}
+            aria-disabled={busy || undefined}
             aria-busy={retrying || undefined}
             onClick={() => {
-              if (!retrying) onRetry()
+              if (!busy) onRetry()
             }}
-            className={clsx('btn-brand mt-4 px-4 py-2 text-sm font-medium', retrying && 'opacity-50')}
+            className={clsx('btn-brand mt-4 px-4 py-2 text-sm font-medium', busy && 'opacity-50')}
           >
-            {retrying ? 'Retrying…' : 'Retry'}
+            {label}
           </button>
           <span role="status" className="sr-only">
-            {retrying ? 'Retrying request…' : ''}
+            {statusText}
           </span>
         </>
       }

@@ -85,10 +85,16 @@ describe('OffsetPager', () => {
     expect(onOffset).toHaveBeenCalledWith(0)
   })
 
-  it('stays mounted with Previous enabled while a later page is loading or failed', () => {
+  it('stays mounted with Previous enabled while a later page is loading or failed, keeping Next focusable during load', () => {
     const onOffset = vi.fn()
-    render(<OffsetPager pageSize={50} offset={50} hasMore={false} onOffset={onOffset} />)
+    render(<OffsetPager pageSize={50} offset={50} hasMore={false} loading onOffset={onOffset} />)
     expect(button('Previous').disabled).toBe(false)
+    expect(button('Next').disabled).toBe(false)
+    expect(button('Next').getAttribute('aria-disabled')).toBe('true')
+    act(() => button('Next').click())
+    expect(onOffset).not.toHaveBeenCalled()
+
+    render(<OffsetPager pageSize={50} offset={50} hasMore={false} onOffset={onOffset} />)
     expect(button('Next').disabled).toBe(true)
     act(() => button('Previous').click())
     expect(onOffset).toHaveBeenCalledWith(0)
@@ -112,7 +118,7 @@ describe('LoadErrorState', () => {
     expect(container.textContent).toContain('Unexpected error while reading GPU devices.')
   })
 
-  it('keeps the retry button mounted and announces status while retrying', () => {
+  it('keeps the retry button mounted and announces status while retrying or waiting for network', () => {
     const onRetry = vi.fn()
     render(<LoadErrorState title="t" error={new Error('boom')} fallback="fallback" retrying onRetry={onRetry} />)
     const retry = button('Retrying…')
@@ -120,6 +126,13 @@ describe('LoadErrorState', () => {
     expect(retry.getAttribute('aria-busy')).toBe('true')
     expect(container.querySelector('[role="status"]')?.textContent).toContain('Retrying')
     act(() => retry.click())
+    expect(onRetry).not.toHaveBeenCalled()
+
+    render(<LoadErrorState title="t" error={new Error('boom')} fallback="fallback" paused onRetry={onRetry} />)
+    const waiting = button('Waiting for network…')
+    expect(waiting.getAttribute('aria-disabled')).toBe('true')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Waiting for network')
+    act(() => waiting.click())
     expect(onRetry).not.toHaveBeenCalled()
   })
 })
