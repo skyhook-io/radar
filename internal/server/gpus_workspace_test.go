@@ -1890,3 +1890,77 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		t.Errorf("confirmed exclusive 8-GPU holder must rank on GPU bar scale ahead of 64 unconfirmed GPU units in OtherUnits, got %+v", mixedExclHolders.ByWorkload)
 	}
 }
+
+func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
+	// 1. Incomplete DRA publication (1 of 2 slices observed, shared-counter only,
+	// no devices yet): ?view=sidebar stays discovered=true so the rail item does
+	// not vanish mid-rollout, while Overview reports coverage.resourceSlices=syncing
+	// (rendering "Loading GPU inventory" rather than "No GPUs detected").
+	counterSlice := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceSlice",
+		"metadata":   map[string]any{"name": "slice-counters-1"},
+		"spec": map[string]any{
+			"driver":   "gpu.nvidia.com",
+			"nodeName": "gpu-dra-rolling",
+			"pool":     map[string]any{"name": "gpu-dra-rolling", "generation": int64(2), "resourceSliceCount": int64(2)},
+		},
+	}}
+	if !accelerators.HasIncompleteDRAPools([]*unstructured.Unstructured{counterSlice}) {
+		t.Fatalf("expected incomplete DRA pool for 1-of-2 counter slice")
+	}
+	syncModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		NodesState:          accelerators.SourceFull,
+		PodsState:           accelerators.SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{counterSlice},
+		ResourceSlicesState: accelerators.SourceSyncing,
+		SkipDevices:         true,
+	})
+	if syncModel.Discovered {
+		t.Errorf("counter-only incomplete DRA pool with no devices must keep Discovered=false so UI shows Loading instead of empty classes")
+	}
+
+	// 2. Idle, faulted MIG-only DRA node must be included in CurrentDRAGPUNodeNames
+	// so loadGPUAttentionIssues prefiltering never drops its NodeNotReady finding.
+	migNode := gpuTestNode("gpu-mig-dra-faulted", nil, nil, false)
+	migSlice := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceSlice",
+		"metadata":   map[string]any{"name": "slice-mig-faulted"},
+		"spec": map[string]any{
+			"driver":   "gpu.nvidia.com",
+			"nodeName": "gpu-mig-dra-faulted",
+			"pool":     map[string]any{"name": "gpu-mig-dra-faulted", "generation": int64(1), "resourceSliceCount": int64(1)},
+			"devices": []any{
+				map[string]any{
+					"name":  "mig-0",
+					"basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}}},
+				},
+			},
+		},
+	}}
+	draNodes := accelerators.CurrentDRAGPUNodeNames([]*unstructured.Unstructured{migSlice})
+	if len(draNodes) != 1 || draNodes[0] != "gpu-mig-dra-faulted" {
+		t.Fatalf("expected MIG-only DRA node in CurrentDRAGPUNodeNames, got %v", draNodes)
+	}
+	migFaultModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:               []*corev1.Node{migNode},
+		NodesState:          accelerators.SourceFull,
+		PodsState:           accelerators.SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{migSlice},
+		ResourceSlicesState: accelerators.SourceFull,
+		Issues: []accelerators.AttentionInput{{
+			Item: accelerators.AttentionItem{
+				ID:       "node-notready-mig",
+				Severity: "critical",
+				Reason:   "NodeNotReady",
+				Title:    "Node gpu-mig-dra-faulted is NotReady",
+				Kind:     "Node",
+				Name:     "gpu-mig-dra-faulted",
+			},
+		}},
+	})
+	if migFaultModel.AttentionTotal != 1 || migFaultModel.DeviceAttentionCount != 1 {
+		t.Errorf("idle faulted MIG-only DRA node must surface its NodeNotReady finding, got total=%d device=%d", migFaultModel.AttentionTotal, migFaultModel.DeviceAttentionCount)
+	}
+}

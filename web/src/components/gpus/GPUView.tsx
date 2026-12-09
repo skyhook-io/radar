@@ -126,7 +126,7 @@ export function GPUView({
     }
 
     const tabCount = (screen: GPUsScreen): number | undefined => {
-      if (!data) return undefined
+      if (!isOverview || !data) return undefined
       if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
       if (screen === 'workloads') {
         // Scope the Workloads tab badge to the active Namespace Picker filter so

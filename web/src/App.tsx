@@ -751,6 +751,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // for the synchronous reconciliation burst after a Pop, then auto-clear (see
   // the arming effect) so later user-driven writes are never affected.
   const skipUrlWriteAfterPopRef = useRef(false)
+  // While navigateWithNamespaces has a React Router transition in flight,
+  // record the pre-navigation location.key so state->URL writes triggered by
+  // urgent state updates (setNamespaces, setGroupingMode) before the transition
+  // commits never run against the old location and overwrite the destination.
+  const pendingNavFromKeyRef = useRef<string | null>(null)
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1643,16 +1648,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       !namespaceScope?.cacheScoped ||
       (namespaceScope.namespaceRescope && nextNamespaces.length === 1)
     if (canUpdate) {
-      const unchanged =
-        nextNamespaces.length === namespaces.length &&
-        nextNamespaces.every((ns, i) => ns === namespaces[i])
-      if (!unchanged) {
+      const nextKey = nextNamespaces.join(',')
+      if (nextKey !== namespacesKey) {
+        if (path !== `${locationRef.current.pathname}${locationRef.current.search}`) {
+          const fromKey = locationRef.current.key
+          pendingNavFromKeyRef.current = fromKey
+          setTimeout(() => {
+            if (pendingNavFromKeyRef.current === fromKey) {
+              pendingNavFromKeyRef.current = null
+            }
+          }, 0)
+        }
         setNamespaces(nextNamespaces)
         setActiveNamespace.mutate({ namespaces: nextNamespaces })
       }
     }
     navigate(path)
-  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, navigate, setActiveNamespace])
+  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespacesKey, navigate, setActiveNamespace])
   // A change's timeline event, in its namespace (all namespaces for a
   // cluster-scoped event). See openTimelineEventIn.
   const openTimelineEvent = useCallback((target: IssueTimelineEventTarget) => {
@@ -1775,6 +1787,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
+    if (pendingNavFromKeyRef.current !== null) {
+      if (pendingNavFromKeyRef.current === locationRef.current.key) return
+      pendingNavFromKeyRef.current = null
+    }
     if (skipUrlWriteAfterPopRef.current) return
     const currentSearch = memoryRouter ? locationRef.current.search : window.location.search
     const params = new URLSearchParams(currentSearch)

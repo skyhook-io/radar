@@ -170,7 +170,7 @@ describe('GPUOverview', () => {
     expect(html).toContain('NVIDIA A100 80GB')
     expect(html).toContain('width:75%')
     expect(html).toContain('1 issue')
-    expect(html).toContain('In their own units')
+    expect(html).toContain('Separate units · excluded from headline')
     expect(html).toContain('NVIDIA L4')
     expect(html).toContain('Time-sliced 4×')
     expect(html).toContain('AWS Neuron')
@@ -1078,7 +1078,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(faultedHtml).toContain('GPU units')
-    expect(faultedHtml).toContain('In their own units')
+    expect(faultedHtml).toContain('Separate units · excluded from headline')
     expect(faultedHtml).toContain('Kubernetes allocation')
     expect(faultedHtml).toContain('≥1 issue')
     expect(faultedHtml).toContain('req ·')
@@ -1383,5 +1383,96 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(nodeReadOnlyHtml).toContain('All issues')
     expect(nodeReadOnlyHtml).not.toContain('>Issues<')
+
+    // Unconfirmed-sharing-only fleet (e.g. stock GKE/EKS/AMD device plugin without
+    // GPU Operator sharing labels) must headline honestly as "GPU units" rather
+    // than losing its fleet summary into "Accelerator inventory".
+    const unconfirmedOnlyHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:nvidia:nvidia-l4:unknown:nvidia.com/gpu',
+                product: 'NVIDIA L4',
+                sharing: 'unknown',
+                unit: 'gpu',
+                unitLabel: 'GPUs',
+                allocatable: { value: 16, certainty: 'exact' },
+                requested: { value: 12, certainty: 'exact' },
+                unallocated: { value: 4, certainty: 'exact' },
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(unconfirmedOnlyHtml).toContain('16 GPU units')
+    expect(unconfirmedOnlyHtml).toContain('12 requested')
+    expect(unconfirmedOnlyHtml).toContain('4 unallocated')
+    expect(unconfirmedOnlyHtml).not.toContain('whole GPUs')
+    expect(unconfirmedOnlyHtml).not.toContain('Separate units · excluded from headline')
+
+    // Nodes-denied Overview must hide the Devices link in the Holders footer.
+    const nodesDeniedHoldersHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(nodesDeniedHoldersHtml).not.toContain('<span>Devices</span>')
+
+    // Off Overview (/gpus/devices), GPUView must not render stale workspace-cached
+    // tab badges while useGPUWorkspace polling is paused.
+    const staleTabClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    staleTabClient.setQueryData(['gpus', 'workspace', '/api', ''], {
+      ...sampleWorkspace,
+      deviceAttentionCount: 3,
+      workloadAttentionCount: 2,
+    })
+    staleTabClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const devicesTabHtml = renderToStaticMarkup(
+      <QueryClientProvider client={staleTabClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(devicesTabHtml).not.toContain('>3<')
+    expect(devicesTabHtml).not.toContain('>2<')
   })
 })

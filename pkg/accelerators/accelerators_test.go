@@ -532,7 +532,7 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 					"driver": "gpu.nvidia.com",
 					"pool":   map[string]any{"name": "fabric-pool-a", "generation": int64(1), "resourceSliceCount": int64(2)},
 					"devices": []any{
-						map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}}}},
+						map[string]any{"name": "fabric-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "fabric"}}}},
 					},
 				},
 			},
@@ -589,21 +589,38 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 			ResourceSlices:      []*unstructured.Unstructured{stale, latest},
 			ResourceSlicesState: SourceFull,
 		})
-		if len(model.Classes) != 1 {
-			t.Fatalf("expected 1 DRA class, got %+v", model.Classes)
+		if len(model.Classes) != 2 {
+			t.Fatalf("expected 2 DRA classes (whole GPU + unquantified DRA MIG), got %+v", model.Classes)
 		}
-		c := model.Classes[0]
-		if c.Allocatable.Value == nil || *c.Allocatable.Value != 1 {
-			t.Fatalf("expected stale gen1 skipped and non-gpu type filtered leaving 1 device, got %+v", c.Allocatable)
+		var gpuClass, migClass *AcceleratorClass
+		for i := range model.Classes {
+			if model.Classes[i].Unit == UnitDRADevice {
+				gpuClass = &model.Classes[i]
+			} else if model.Classes[i].Unit == UnitMIGSlice {
+				migClass = &model.Classes[i]
+			}
 		}
-		if c.Allocatable.Certainty != CertaintyLowerBound {
-			t.Errorf("incomplete pool (1 of 2 slices observed) should be lower_bound, got %q", c.Allocatable.Certainty)
+		if gpuClass == nil || migClass == nil {
+			t.Fatalf("expected both DRA whole-GPU and DRA MIG classes, got %+v", model.Classes)
+		}
+		if gpuClass.Allocatable.Value == nil || *gpuClass.Allocatable.Value != 1 {
+			t.Fatalf("expected stale gen1 skipped and non-gpu type excluded leaving 1 whole GPU device, got %+v", gpuClass.Allocatable)
+		}
+		if gpuClass.Allocatable.Certainty != CertaintyLowerBound {
+			t.Errorf("incomplete pool (1 of 2 slices observed) should be lower_bound, got %q", gpuClass.Allocatable.Certainty)
+		}
+		if migClass.Allocatable.Certainty != CertaintyUnknown || migClass.Allocatable.Value != nil {
+			t.Errorf("DRA MIG class must stay unquantified (unknown allocatable), got %+v", migClass.Allocatable)
 		}
 		if model.PhysicalInventory.Total.Certainty != CertaintyUnknown || model.PhysicalInventory.Total.Value != nil {
 			t.Errorf("DRA-only node must report unknown physical inventory (never exact 0), got %+v", model.PhysicalInventory)
 		}
-		if len(model.Devices) != 1 || model.Devices[0].ID != "dra/slice-gen2-a" {
-			t.Errorf("expected unique dra/<sliceName> device row, got %+v", model.Devices)
+		if len(model.Devices) != 2 {
+			t.Fatalf("expected unique dra/ and dra-mig/ device rows, got %+v", model.Devices)
+		}
+		devIDs := map[string]bool{model.Devices[0].ID: true, model.Devices[1].ID: true}
+		if !devIDs["dra/slice-gen2-a"] || !devIDs["dra-mig/slice-gen2-a"] {
+			t.Errorf("expected unique dra/<sliceName> and dra-mig/<sliceName> device rows, got %+v", model.Devices)
 		}
 	})
 }
@@ -1652,6 +1669,119 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if zeroSliceCustom.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || !zeroSliceCustom.AttentionLowerBound {
 			t.Errorf("unresolved pending DRA claim with zero slices must still downgrade waiting & AttentionLowerBound, got waiting=%+v lower=%v", zeroSliceCustom.Waiting.UnscheduledGPUPods, zeroSliceCustom.AttentionLowerBound)
+		}
+
+		// Mixed dynamic-MIG DRA pool: whole-GPU + MIG entries in the same slice AND
+		// across peer slices must both classify, keep MIG unquantified, and resolve
+		// allocated MIG ResourceClaims via ClaimClassByKey.
+		mixedDynamicSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-dyn-mig"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dyn-1",
+				"pool":     map[string]any{"name": "gpu-dyn-1", "generation": int64(2), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
+					map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
+				},
+			},
+		}}
+		migClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": "dyn-mig-claim", "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-1", "device": "mig-0"}},
+					},
+				},
+			},
+		}}
+		mixedDynModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-dyn-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{mixedDynamicSlice},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{migClaim},
+			ResourceClaimsState: SourceFull,
+		})
+		resolvedMIGClassID := mixedDynModel.ClaimClassByKey["ml/dyn-mig-claim"]
+		expectedMIGClassID := ""
+		for _, c := range mixedDynModel.Classes {
+			if c.Unit == UnitMIGSlice {
+				expectedMIGClassID = c.ID
+			}
+		}
+		if expectedMIGClassID == "" || resolvedMIGClassID != expectedMIGClassID {
+			t.Errorf("allocated MIG device in mixed DRA slice must resolve to DRA MIG class %q, got %q (classes=%+v)", expectedMIGClassID, resolvedMIGClassID, mixedDynModel.Classes)
+		}
+
+		// CurrentDRAGPUNodeNames must include MIG-only DRA nodes and exclude stale generations.
+		staleSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-stale"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "stale-dra-node",
+				"pool":     map[string]any{"name": "gpu-mig-dra-1", "generation": int64(0), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "gpu-0"}},
+			},
+		}}
+		nodeNames := CurrentDRAGPUNodeNames([]*unstructured.Unstructured{staleSlice, migOnlyDRASlice})
+		if len(nodeNames) != 1 || nodeNames[0] != "gpu-mig-dra-1" {
+			t.Errorf("CurrentDRAGPUNodeNames must include MIG-only winning-gen node and drop stale generation, got %v", nodeNames)
+		}
+
+		// Incomplete DRA generation with shared counters only (no devices yet) must
+		// report HasIncompleteDRAPools=true while keeping HasCurrentDRAGPUSlices=false.
+		incompleteCounterSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-counters-only"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-rolling-1",
+				"pool":     map[string]any{"name": "gpu-rolling-1", "generation": int64(3), "resourceSliceCount": int64(2)},
+			},
+		}}
+		if !HasIncompleteDRAPools([]*unstructured.Unstructured{incompleteCounterSlice}) {
+			t.Errorf("incomplete DRA pool (1 of 2 slices) must report HasIncompleteDRAPools=true")
+		}
+		if HasCurrentDRAGPUSlices([]*unstructured.Unstructured{incompleteCounterSlice}) {
+			t.Errorf("counter-only incomplete slice must not falsely report populated GPU slices")
+		}
+
+		// Scheduling-gated (e.g. Kueue pre-admission) or deleting Pod with an
+		// unresolved DRA claim must NOT turn exact 0 pending GPU pods into >=0,
+		// while still marking AttentionLowerBound=true.
+		gatedPod := customPendingPod.DeepCopy()
+		gatedPod.Name = "kueue-gated-dra-pod"
+		gatedPod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/topology"}}
+		gatedModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{gatedPod},
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{customClaim},
+			ResourceClaimsState: SourceFull,
+		})
+		if gatedModel.Waiting.UnscheduledGPUPods.Certainty != CertaintyExact ||
+			gatedModel.Waiting.UnscheduledGPUPods.Value == nil ||
+			*gatedModel.Waiting.UnscheduledGPUPods.Value != 0 {
+			t.Errorf("scheduling-gated Pod with unresolved DRA claim must keep exact 0 pending GPU pods, got %+v", gatedModel.Waiting.UnscheduledGPUPods)
+		}
+		if !gatedModel.AttentionLowerBound {
+			t.Errorf("unbound scheduling-gated Pod with unresolved DRA claim must still set AttentionLowerBound=true")
+		}
+
+		// SkipDevices must skip DeviceRow materialization while keeping Classes intact.
+		skippedDevices := BuildWorkspace(WorkspaceInput{
+			Nodes:       []*corev1.Node{makeNode("gpu-node-1", nil, map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, false)},
+			NodesState:  SourceFull,
+			PodsState:   SourceFull,
+			SkipDevices: true,
+		})
+		if len(skippedDevices.Classes) != 1 || len(skippedDevices.Devices) != 0 {
+			t.Errorf("SkipDevices must preserve Classes and omit DeviceRows, got classes=%d devices=%d", len(skippedDevices.Classes), len(skippedDevices.Devices))
 		}
 	})
 }

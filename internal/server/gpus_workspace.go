@@ -257,6 +257,7 @@ type gpuSnapshotOptions struct {
 	includeTelemetry bool
 	resolveRoots     bool
 	nodesOnlyIssues  bool
+	includeDevices   bool
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -354,7 +355,7 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
 
 	slicesList, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
-	if accelerators.HasCurrentDRAGPUSlices(slicesList) {
+	if accelerators.HasCurrentDRAGPUSlices(slicesList) || accelerators.HasIncompleteDRAPools(slicesList) {
 		return resp(true)
 	}
 
@@ -396,6 +397,10 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 
 	snap.kueueWorkloads, snap.kueueWorkloadsState, snap.coverage["kueueWorkloads"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
 	snap.resourceSlices, snap.resourceSlicesState, snap.coverage["resourceSlices"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
+	if snap.resourceSlicesState == accelerators.SourceFull && accelerators.HasIncompleteDRAPools(snap.resourceSlices) {
+		snap.resourceSlicesState = accelerators.SourceSyncing
+		snap.coverage["resourceSlices"] = integration.KindCoverage{State: integration.KindCoverageSyncing}
+	}
 	snap.resourceClaims, snap.resourceClaimsState, snap.coverage["resourceClaims"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
 	snap.gpuClaimDrivers = accelerators.GPUClaimDrivers(snap.resourceClaims)
 
@@ -410,6 +415,7 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		ResourceSlicesState: snap.resourceSlicesState,
 		ResourceClaims:      snap.resourceClaims,
 		ResourceClaimsState: snap.resourceClaimsState,
+		SkipDevices:         !opts.includeDevices,
 	}
 
 	// Fast discovery gate: CPU-only clusters skip issue composition, telemetry
@@ -606,10 +612,8 @@ func (s *Server) loadGPUAttentionIssues(
 			relevantSubjects[accelerators.SubjectKey("", "Node", "", node.Name)] = true
 		}
 	}
-	for _, rawSlice := range snap.resourceSlices {
-		if info, ok := accelerators.ClassifyResourceSlice(rawSlice); ok && info.NodeName != "" {
-			relevantSubjects[accelerators.SubjectKey("", "Node", "", info.NodeName)] = true
-		}
+	for _, nodeName := range accelerators.CurrentDRAGPUNodeNames(snap.resourceSlices) {
+		relevantSubjects[accelerators.SubjectKey("", "Node", "", nodeName)] = true
 	}
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -885,7 +889,7 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	// Devices only renders Node-level issues on DeviceRows and uses Classes solely
 	// as its filter-dropdown catalog, so skip Pod issues and the fleet-wide owner
 	// walk to avoid duplicate work and guarantee zero cross-owner Pod correlation.
-	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{nodesOnlyIssues: true})
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{nodesOnlyIssues: true, includeDevices: true})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

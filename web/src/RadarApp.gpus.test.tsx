@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient } from '@tanstack/react-query'
+import { expect, it, vi } from 'vitest'
+import { RadarApp } from './RadarApp'
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workloads without reverting to Overview', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const workspacePayload = {
+    context: 'demo-cluster',
+    generatedAt: '2026-12-09T00:00:00Z',
+    discovered: true,
+    discoverySources: ['nodes', 'pods'],
+    coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+    physicalInventory: { total: { value: 8, certainty: 'exact' }, provableNodes: 1, observedGpuNodes: 1 },
+    classes: [
+      {
+        id: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
+        family: 'gpu',
+        vendor: 'nvidia',
+        product: 'NVIDIA H100',
+        sharing: 'exclusive',
+        resourceKey: 'nvidia.com/gpu',
+        unit: 'gpu',
+        unitLabel: 'GPUs',
+        nodes: { value: 1, certainty: 'exact' },
+        singleNodeName: 'gpu-1',
+        allocatable: { value: 8, certainty: 'exact' },
+        requested: { value: 4, certainty: 'exact' },
+        unallocated: { value: 4, certainty: 'exact' },
+        attentionCount: 0,
+      },
+    ],
+    attention: [],
+    attentionTotal: 0,
+    attentionLowerBound: false,
+    deviceAttentionCount: 0,
+    workloadAttentionCount: 0,
+    waiting: {
+      unscheduledGpuPods: { value: 0, certainty: 'exact' },
+      unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+    },
+    workloadsInScope: { total: 1, attentionCount: 0, lowerBound: false, selectedNamespaces: [] },
+    holders: {
+      byWorkload: [
+        {
+          ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'trainer' },
+          gpus: 4,
+          product: 'NVIDIA H100',
+          pods: 1,
+        },
+      ],
+      byNamespace: [{ namespace: 'ml', gpus: 4, product: 'NVIDIA H100', pods: 1, workloads: 1 }],
+      totalWorkloads: 1,
+      totalNamespaces: 1,
+      lowerBound: false,
+    },
+  }
+
+  const workloadsPayload = {
+    context: 'demo-cluster',
+    generatedAt: '2026-12-09T00:00:00Z',
+    items: [
+      {
+        ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'trainer' },
+        requests: [
+          {
+            classId: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
+            product: 'NVIDIA H100',
+            sharing: 'exclusive',
+            resourceKey: 'nvidia.com/gpu',
+            quantity: 4,
+            unit: 'gpu',
+            unitLabel: 'GPUs',
+          },
+        ],
+        podCount: 1,
+        runningPods: 1,
+        pendingPods: 0,
+        unknownPods: 0,
+        status: 'running',
+        nodes: ['gpu-1'],
+        nodeCount: 1,
+        issues: [],
+      },
+    ],
+    total: 1,
+    visibleTotal: 1,
+    limit: 50,
+    offset: 0,
+    hasMore: false,
+    classes: workspacePayload.classes,
+    selectedNamespaces: ['ml'],
+    coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+  }
+
+  const namespacePosts: string[][] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/capabilities')) {
+      return Response.json({
+        exec: false,
+        logs: false,
+        portForward: false,
+        features: { gpuWorkspace: true },
+      })
+    }
+    if (url.includes('/api/health')) {
+      return Response.json({ status: 'ok', connected: true, context: 'demo-cluster' })
+    }
+    if (url.includes('/api/connection')) {
+      return Response.json({ state: 'connected', context: 'demo-cluster' })
+    }
+    if (url.includes('/api/contexts')) {
+      return Response.json([{ name: 'demo-cluster', isCurrent: true }])
+    }
+    if (url.includes('/api/api-resources')) {
+      return Response.json([])
+    }
+    if (url.includes('/api/cluster/namespace')) {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { namespaces?: string[] }
+        namespacePosts.push(body.namespaces ?? [])
+        return Response.json({
+          actives: body.namespaces ?? [],
+          available: ['default', 'ml'],
+          cacheScoped: false,
+          namespaceRescope: false,
+        })
+      }
+      return Response.json({
+        actives: [],
+        available: ['default', 'ml'],
+        cacheScoped: false,
+        namespaceRescope: false,
+      })
+    }
+    if (url.includes('/api/namespaces')) {
+      return Response.json([{ name: 'default' }, { name: 'ml' }])
+    }
+    if (url.includes('/api/gpus/workspace')) {
+      return Response.json(workspacePayload)
+    }
+    if (url.includes('/api/gpus/workloads')) {
+      return Response.json(workloadsPayload)
+    }
+    if (url.includes('/api/dashboard')) {
+      return Response.json({ cluster: { name: 'demo-cluster' } })
+    }
+    return Response.json({})
+  })
+
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('fetch', fetchMock)
+
+  try {
+    await act(async () => {
+      root.render(
+        <RadarApp
+          router="memory"
+          initialPath="/gpus?ai-run=abc"
+          navSlots={{ embedded: true }}
+          queryClient={client}
+        />,
+      )
+    })
+    // Flush initial queries.
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+
+    // Switch Who holds GPUs toggle to "Namespace" and click the "ml" row.
+    const byNamespaceBtn = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Namespace',
+    )
+    expect(
+      byNamespaceBtn,
+      `Namespace toggle not found; urls=${JSON.stringify(fetchMock.mock.calls.map(([u]) => String(u)))} text=${host.textContent?.slice(0, 400)}`,
+    ).toBeTruthy()
+    await act(async () => {
+      byNamespaceBtn!.click()
+    })
+
+    const mlRowBtn = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent?.includes('ml') && b.textContent?.includes('H100'),
+    )
+    expect(mlRowBtn).toBeTruthy()
+    await act(async () => {
+      mlRowBtn!.click()
+    })
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+
+    // Workloads tab must be active (not reverted to Overview!) and namespace pick pushed.
+    const activeTab = host.querySelector('nav[aria-label="GPUs sections"] button[aria-current="page"]')
+    expect(activeTab?.textContent?.trim()).toBe('Workloads')
+    expect(namespacePosts).toContainEqual(['ml'])
+    const workloadsReq = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('/api/gpus/workloads') && String(url).includes('namespaces=ml'),
+    )
+    expect(workloadsReq).toBeTruthy()
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})

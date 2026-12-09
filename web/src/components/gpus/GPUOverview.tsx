@@ -160,7 +160,7 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
       if (c.excessRequested.certainty !== 'exact') excessLowerBound = true
     }
   }
-  if (!unallocExact) {
+  if (!unallocExact && excessSum > 0) {
     excessLowerBound = true
   }
 
@@ -336,8 +336,9 @@ function ClassAllocationRow({
       className="group flex w-full flex-col gap-1.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover"
     >
       {/* Fixed 3-column grid keeps every class bar track at the exact same pixel
-          width so equal occupancy percentages render as equal bar lengths. */}
-      <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] sm:items-center sm:gap-4">
+          width so equal occupancy percentages render as equal bar lengths. Uses
+          the Overview container width so narrow panes / drawers stack cleanly. */}
+      <div className="grid w-full grid-cols-1 gap-2 @[720px]/gpus:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] @[720px]/gpus:items-center @[720px]/gpus:gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <Tooltip content={`Resource key: ${row.resourceKey}`}>
@@ -647,9 +648,9 @@ export function GPUOverview({
   }
 
   const openAllWorkloads = () => {
-    const aiRun = new URLSearchParams(location.search).get('ai-run')
-    const base = gpusWorkloadsPath()
-    const path = aiRun ? `${base}?ai-run=${encodeURIComponent(aiRun)}` : base
+    const searchWithoutNamespaces = new URLSearchParams(location.search)
+    searchWithoutNamespaces.delete('namespaces')
+    const path = withCrossViewParams(gpusWorkloadsPath(), searchWithoutNamespaces.toString())
     navigateWithScope(path, [])
   }
 
@@ -677,13 +678,21 @@ export function GPUOverview({
 
   const gpuClasses = data.classes.filter((c) => c.family === 'gpu')
   const otherAcceleratorClasses = data.classes.filter((c) => c.family === 'other_accelerator')
-  // Keep the primary headline strictly confirmed-exclusive whole GPUs so
-  // unconfirmed-sharing `nvidia.com/gpu` units never sum with confirmed cards.
-  const primaryGpuClasses = gpuClasses.filter(
+  const exclusiveGpuClasses = gpuClasses.filter(
     (c) => c.unit === 'gpu' && c.sharing === 'exclusive',
   )
+  const unconfirmedGpuClasses = gpuClasses.filter(
+    (c) => c.unit === 'gpu' && c.sharing === 'unknown',
+  )
+  // Never mix confirmed exclusive whole GPUs with unconfirmed-sharing */gpu
+  // units in one total. When a cluster has only unconfirmed */gpu classes (e.g.
+  // stock device plugin without GPU Operator sharing labels), promote them as
+  // the primary summary labeled honestly as "GPU units".
+  const primaryGpuClasses =
+    exclusiveGpuClasses.length > 0 ? exclusiveGpuClasses : unconfirmedGpuClasses
+  const primaryIds = new Set(primaryGpuClasses.map((c) => c.id))
   const ownUnitClasses = [
-    ...gpuClasses.filter((c) => !(c.unit === 'gpu' && c.sharing === 'exclusive')),
+    ...gpuClasses.filter((c) => !primaryIds.has(c.id)),
     ...otherAcceleratorClasses,
   ]
 
@@ -1059,8 +1068,8 @@ export function GPUOverview({
             {ownUnitClasses.length > 0 && (
               <div className="pt-2 pb-1">
                 <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-                  <span>In their own units</span>
-                  <Tooltip content="MIG slices, shared virtual GPUs, DRA devices, and non-GPU accelerators (Neuron, TPU, Gaudi) stay in their own units and never feed whole-GPU totals.">
+                  <span>Separate units · excluded from headline</span>
+                  <Tooltip content="MIG slices, shared virtual GPUs, DRA devices, unconfirmed-sharing classes alongside exclusive GPUs, and non-GPU accelerators (Neuron, TPU, Gaudi) stay in their own units and never feed whole-GPU totals.">
                     <span className="inline-flex cursor-help items-center">
                       <Info className="h-3 w-3" />
                     </span>
@@ -1485,14 +1494,16 @@ export function GPUOverview({
               })()}
             </span>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => navigate(gpusDevicesPath())}
-                className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
-              >
-                <span>Devices</span>
-                <ArrowRight className="h-3 w-3" />
-              </button>
+              {!nodesDenied && (
+                <button
+                  type="button"
+                  onClick={() => navigate(gpusDevicesPath())}
+                  className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+                >
+                  <span>Devices</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => navigate(gpusWorkloadsPath())}

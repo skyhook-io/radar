@@ -2,6 +2,7 @@ package accelerators
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -180,10 +181,11 @@ func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string
 }
 
 // classifyDRAMIGSlice returns (info, true) when slice belongs to a known GPU
-// DRA driver and contains partitionable MIG device entries (`type: mig`) with
-// zero retained whole-GPU devices. DeviceCount is 0 (unquantified) so MIG
-// partitions are never added to whole-GPU totals while still preserving supply
-// discovery and Node association for Overview and Devices.
+// DRA driver and contains partitionable MIG device entries (`type: mig`),
+// whether published alone or alongside whole-GPU entries in a dynamic-MIG slice.
+// DeviceCount is 0 (unquantified) so overlapping MIG placements are never added
+// to whole-GPU totals while preserving supply discovery, Node association, and
+// exact (driver, pool, device) ResourceClaim attribution.
 func classifyDRAMIGSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
 	if slice == nil {
 		return DRASliceInfo{}, false
@@ -244,6 +246,41 @@ func classifyDRAMIGSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) 
 func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
 	slices, migSlices, _ := latestDRASlices(rawSlices)
 	return len(slices) > 0 || len(migSlices) > 0
+}
+
+// HasIncompleteDRAPools reports whether any known GPU DRA driver's winning
+// pool generation has fewer observed ResourceSlices than spec.pool.resourceSliceCount.
+func HasIncompleteDRAPools(rawSlices []*unstructured.Unstructured) bool {
+	_, _, incomplete := latestDRASlices(rawSlices)
+	return incomplete
+}
+
+// CurrentDRAGPUNodeNames returns the sorted unique Node names advertising any
+// winning-generation GPU or MIG DRA ResourceSlice — matching BuildWorkspace's
+// DRA inventory so Node issue prefiltering never drops MIG-only DRA nodes or
+// leaks stale generations.
+func CurrentDRAGPUNodeNames(rawSlices []*unstructured.Unstructured) []string {
+	slices, migSlices, _ := latestDRASlices(rawSlices)
+	seen := map[string]struct{}{}
+	for _, info := range slices {
+		if info.NodeName != "" {
+			seen[info.NodeName] = struct{}{}
+		}
+	}
+	for _, info := range migSlices {
+		if info.NodeName != "" {
+			seen[info.NodeName] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // IsGPUResourceClaim reports whether claim has an allocated device from a known

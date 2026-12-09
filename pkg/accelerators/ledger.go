@@ -178,6 +178,7 @@ type WorkspaceInput struct {
 	ResourceClaimsState SourceState
 	Issues              []AttentionInput // Caller-visible active Radar Issues
 	WorkloadSubjects    map[string]bool  // optional SubjectKey set for root workload issues
+	SkipDevices         bool             // omit DeviceRow materialization/sorting when caller does not read model.Devices
 }
 
 // WorkspaceModel is the pure computed read model shared by /api/gpus/workspace
@@ -351,12 +352,7 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, []
 		entries = append(entries, rawEntry{pk: pk, gen: gen, sliceCount: sliceCount, raw: raw})
 	}
 	kept := make([]DRASliceInfo, 0, len(entries))
-	type migCandidate struct {
-		pk   poolKey
-		info DRASliceInfo
-	}
-	var migCandidates []migCandidate
-	wholeGPUPools := map[poolKey]bool{}
+	var migSlices []DRASliceInfo
 	countByPool := map[poolKey]int64{}
 	expectedByPool := map[poolKey]int64{}
 	for _, e := range entries {
@@ -369,15 +365,9 @@ func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, []
 		}
 		if info, ok := ClassifyResourceSlice(e.raw); ok {
 			kept = append(kept, info)
-			wholeGPUPools[e.pk] = true
-		} else if migInfo, ok := classifyDRAMIGSlice(e.raw); ok {
-			migCandidates = append(migCandidates, migCandidate{pk: e.pk, info: migInfo})
 		}
-	}
-	var migSlices []DRASliceInfo
-	for _, c := range migCandidates {
-		if !wholeGPUPools[c.pk] {
-			migSlices = append(migSlices, c.info)
+		if migInfo, ok := classifyDRAMIGSlice(e.raw); ok {
+			migSlices = append(migSlices, migInfo)
 		}
 	}
 	incomplete := false
@@ -441,6 +431,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		set[classID] = struct{}{}
 	}
 	gpuNodeNames := map[string]bool{}
+	extendedGPUNodeNames := map[string]bool{}
 
 	var provablePhysical int64
 	provableNodes := 0
@@ -498,6 +489,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		nodeEntriesByNode[node.Name] = entries
 		if nodeHasGPU {
 			gpuNodeNames[node.Name] = true
+			extendedGPUNodeNames[node.Name] = true
 			observedGPUNodes++
 			if phys, exact, provable := nodePhysicalGPUs(node); provable {
 				provablePhysical += phys
@@ -563,7 +555,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				gpuNodeNames[info.NodeName] = true
 				observedGPUNodes++
 				unprovableNodes++
-			} else {
+			} else if extendedGPUNodeNames[info.NodeName] {
 				// Hybrid node advertising both extended-resource GPUs and DRA
 				// slices: extended labels alone cannot prove the full physical
 				// card total across both supply surfaces, so downgrade to lower bound.
@@ -699,6 +691,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	var pendingGPUPodCount int64
 	var pendingWholeGPUCount int64
 	hasUnresolvedPendingDRAClaims := false
+	hasUnresolvedAttentionDRAClaims := false
 
 	type deniedNodeKeyAgg struct {
 		nodeName string
@@ -771,7 +764,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if len(reqs) == 0 && len(draClaimKeys) == 0 {
 			if pod.Spec.NodeName == "" &&
 				(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
-				hasUnresolvedPendingDRAClaims = true
+				hasUnresolvedAttentionDRAClaims = true
+				if isPendingUnscheduledPod(pod) {
+					hasUnresolvedPendingDRAClaims = true
+				}
 			}
 			continue
 		}
@@ -800,7 +796,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 		} else if pod.Spec.NodeName == "" &&
 			(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
-			hasUnresolvedPendingDRAClaims = true
+			hasUnresolvedAttentionDRAClaims = true
+			if isPendingUnscheduledPod(pod) {
+				hasUnresolvedPendingDRAClaims = true
+			}
 		}
 
 		if podHasGPU && pod.Spec.NodeName == "" {
@@ -1168,7 +1167,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	slicesComplete := in.ResourceSlicesState == "" ||
 		in.ResourceSlicesState == SourceFull ||
 		in.ResourceSlicesState == SourceNotInstalled
-	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete || hasUnresolvedPendingDRAClaims
+	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete || hasUnresolvedAttentionDRAClaims
 
 	// Compute node-level unallocated and excess-requested counts per class so an
 	// over-requested faulted node (allocatable=0, requested>0) never cancels
@@ -1221,7 +1220,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if in.ResourceSlicesState == SourceFull && !incomplete {
 			return CertaintyExact
 		}
-		if in.ResourceSlicesState == SourceFull || in.ResourceSlicesState == SourcePartial {
+		if in.ResourceSlicesState == SourceFull || in.ResourceSlicesState == SourcePartial || in.ResourceSlicesState == SourceSyncing {
 			return CertaintyLowerBound
 		}
 		return CertaintyUnknown
@@ -1337,9 +1336,103 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	})
 
 	// 8. Build Devices rows (problems first, then most requested, then node/pool name).
-	if nodesReadable {
-		for nodeName, entries := range nodeEntriesByNode {
+	// Callers that do not consume model.Devices (Overview, Workloads) set
+	// SkipDevices to avoid fleet-sized allocations and sorting on every poll.
+	if !in.SkipDevices {
+		if nodesReadable {
+			for nodeName, entries := range nodeEntriesByNode {
+				node := nodeByName[nodeName]
+				var ready *bool
+				var unsched *bool
+				if node != nil {
+					ready = isNodeReady(node)
+					u := node.Spec.Unschedulable
+					unsched = &u
+				}
+				issues := nodeIssues[nodeName]
+				if issues == nil {
+					issues = []AttentionItem{}
+				}
+				for _, e := range entries {
+					cid := e.ClassID()
+					pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
+					alloc := ExactCount(e.Allocatable)
+					if node == nil {
+						alloc = UnknownCount()
+					}
+					var req CountFact
+					var pCount CountFact
+					if podsReadable {
+						rc := reqCertainty()
+						rv := requestedByNodeKey[pair]
+						pv := podsByNodeKey[pair]
+						req = CountFact{Value: &rv, Certainty: rc}
+						pCount = CountFact{Value: &pv, Certainty: rc}
+					} else {
+						req = UnknownCount()
+						pCount = UnknownCount()
+					}
+					model.Devices = append(model.Devices, DeviceRow{
+						ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
+						NodeName:       nodeName,
+						NodeAccessible: node != nil,
+						ClassID:        cid,
+						Family:         e.Family,
+						Vendor:         e.Vendor,
+						Product:        e.Product,
+						Sharing:        e.Sharing,
+						SharingFactor:  e.SharingFactor,
+						MIGProfile:     e.MIGProfile,
+						ResourceKey:    e.ResourceKey,
+						Unit:           e.Unit,
+						UnitLabel:      UnitPlural(e.Unit),
+						Allocatable:    alloc,
+						Requested:      req,
+						Pods:           pCount,
+						NodeReady:      ready,
+						Unschedulable:  unsched,
+						Issues:         issues,
+					})
+				}
+			}
+		} else {
+			for _, dAgg := range deniedDeviceMap {
+				agg := classesByID[dAgg.classID]
+				if agg == nil {
+					continue
+				}
+				model.Devices = append(model.Devices, DeviceRow{
+					ID:             fmt.Sprintf("%s/%s", dAgg.nodeName, dAgg.key),
+					NodeName:       dAgg.nodeName,
+					NodeAccessible: false,
+					ClassID:        dAgg.classID,
+					Family:         agg.class.Family,
+					Vendor:         agg.class.Vendor,
+					Product:        agg.class.Product,
+					Sharing:        agg.class.Sharing,
+					MIGProfile:     agg.class.MIGProfile,
+					ResourceKey:    dAgg.key,
+					Unit:           agg.class.Unit,
+					UnitLabel:      agg.class.UnitLabel,
+					Allocatable:    UnknownCount(),
+					Requested:      LowerBoundCount(dAgg.req),
+					Pods:           LowerBoundCount(dAgg.pods),
+					Issues:         []AttentionItem{},
+				})
+			}
+		}
+
+		// Add DRA slice rows (including non-node-local pool slices) keyed uniquely
+		// by slice name so multiple slices on one node never collide. Non-node-local
+		// slices leave NodeName empty and populate PoolName instead of synthesizing
+		// a fake Node name.
+		for _, rec := range draRecords {
+			nodeName := rec.info.NodeName
 			node := nodeByName[nodeName]
+			poolName := ""
+			if nodeName == "" {
+				poolName = rec.info.PoolName
+			}
 			var ready *bool
 			var unsched *bool
 			if node != nil {
@@ -1351,151 +1444,63 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if issues == nil {
 				issues = []AttentionItem{}
 			}
-			for _, e := range entries {
-				cid := e.ClassID()
-				pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
-				alloc := ExactCount(e.Allocatable)
-				if node == nil {
-					alloc = UnknownCount()
-				}
-				var req CountFact
-				var pCount CountFact
-				if podsReadable {
-					rc := reqCertainty()
-					rv := requestedByNodeKey[pair]
-					pv := podsByNodeKey[pair]
-					req = CountFact{Value: &rv, Certainty: rc}
-					pCount = CountFact{Value: &pv, Certainty: rc}
-				} else {
-					req = UnknownCount()
-					pCount = UnknownCount()
-				}
-				model.Devices = append(model.Devices, DeviceRow{
-					ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
-					NodeName:       nodeName,
-					NodeAccessible: node != nil,
-					ClassID:        cid,
-					Family:         e.Family,
-					Vendor:         e.Vendor,
-					Product:        e.Product,
-					Sharing:        e.Sharing,
-					SharingFactor:  e.SharingFactor,
-					MIGProfile:     e.MIGProfile,
-					ResourceKey:    e.ResourceKey,
-					Unit:           e.Unit,
-					UnitLabel:      UnitPlural(e.Unit),
-					Allocatable:    alloc,
-					Requested:      req,
-					Pods:           pCount,
-					NodeReady:      ready,
-					Unschedulable:  unsched,
-					Issues:         issues,
-				})
-			}
-		}
-	} else {
-		for _, dAgg := range deniedDeviceMap {
-			agg := classesByID[dAgg.classID]
-			if agg == nil {
-				continue
+			alloc := ExactCount(rec.entry.Allocatable)
+			unitLabel := UnitPlural(rec.entry.Unit)
+			rowID := fmt.Sprintf("dra/%s", rec.info.Name)
+			if rec.unquantified {
+				alloc = UnknownCount()
+				unitLabel = "DRA MIG slices"
+				rowID = fmt.Sprintf("dra-mig/%s", rec.info.Name)
 			}
 			model.Devices = append(model.Devices, DeviceRow{
-				ID:             fmt.Sprintf("%s/%s", dAgg.nodeName, dAgg.key),
-				NodeName:       dAgg.nodeName,
-				NodeAccessible: false,
-				ClassID:        dAgg.classID,
-				Family:         agg.class.Family,
-				Vendor:         agg.class.Vendor,
-				Product:        agg.class.Product,
-				Sharing:        agg.class.Sharing,
-				MIGProfile:     agg.class.MIGProfile,
-				ResourceKey:    dAgg.key,
-				Unit:           agg.class.Unit,
-				UnitLabel:      agg.class.UnitLabel,
-				Allocatable:    UnknownCount(),
-				Requested:      LowerBoundCount(dAgg.req),
-				Pods:           LowerBoundCount(dAgg.pods),
-				Issues:         []AttentionItem{},
+				ID:             rowID,
+				NodeName:       nodeName,
+				PoolName:       poolName,
+				NodeAccessible: nodesReadable && node != nil,
+				ClassID:        rec.entry.ClassID(),
+				Family:         rec.entry.Family,
+				Vendor:         rec.entry.Vendor,
+				Product:        rec.entry.Product,
+				Sharing:        rec.entry.Sharing,
+				ResourceKey:    rec.entry.ResourceKey,
+				Unit:           rec.entry.Unit,
+				UnitLabel:      unitLabel,
+				Allocatable:    alloc,
+				Requested:      UnknownCount(),
+				Pods:           UnknownCount(),
+				NodeReady:      ready,
+				Unschedulable:  unsched,
+				Issues:         issues,
 			})
 		}
-	}
 
-	// Add DRA slice rows (including non-node-local pool slices) keyed uniquely
-	// by slice name so multiple slices on one node never collide. Non-node-local
-	// slices leave NodeName empty and populate PoolName instead of synthesizing
-	// a fake Node name.
-	for _, rec := range draRecords {
-		nodeName := rec.info.NodeName
-		node := nodeByName[nodeName]
-		poolName := ""
-		if nodeName == "" {
-			poolName = rec.info.PoolName
-		}
-		var ready *bool
-		var unsched *bool
-		if node != nil {
-			ready = isNodeReady(node)
-			u := node.Spec.Unschedulable
-			unsched = &u
-		}
-		issues := nodeIssues[nodeName]
-		if issues == nil {
-			issues = []AttentionItem{}
-		}
-		alloc := ExactCount(rec.entry.Allocatable)
-		unitLabel := UnitPlural(rec.entry.Unit)
-		if rec.unquantified {
-			alloc = UnknownCount()
-			unitLabel = "DRA MIG slices"
-		}
-		model.Devices = append(model.Devices, DeviceRow{
-			ID:             fmt.Sprintf("dra/%s", rec.info.Name),
-			NodeName:       nodeName,
-			PoolName:       poolName,
-			NodeAccessible: nodesReadable && node != nil,
-			ClassID:        rec.entry.ClassID(),
-			Family:         rec.entry.Family,
-			Vendor:         rec.entry.Vendor,
-			Product:        rec.entry.Product,
-			Sharing:        rec.entry.Sharing,
-			ResourceKey:    rec.entry.ResourceKey,
-			Unit:           rec.entry.Unit,
-			UnitLabel:      unitLabel,
-			Allocatable:    alloc,
-			Requested:      UnknownCount(),
-			Pods:           UnknownCount(),
-			NodeReady:      ready,
-			Unschedulable:  unsched,
-			Issues:         issues,
+		sort.Slice(model.Devices, func(i, j int) bool {
+			a, b := model.Devices[i], model.Devices[j]
+			aProb := deviceProblemRank(a)
+			bProb := deviceProblemRank(b)
+			if aProb != bProb {
+				return aProb < bProb
+			}
+			ar, br := factSortValue(a.Requested), factSortValue(b.Requested)
+			if ar != br {
+				return ar > br
+			}
+			an, bn := a.NodeName, b.NodeName
+			if an == "" {
+				an = a.PoolName
+			}
+			if bn == "" {
+				bn = b.PoolName
+			}
+			if an != bn {
+				return an < bn
+			}
+			if a.ResourceKey != b.ResourceKey {
+				return a.ResourceKey < b.ResourceKey
+			}
+			return a.ID < b.ID
 		})
 	}
-
-	sort.Slice(model.Devices, func(i, j int) bool {
-		a, b := model.Devices[i], model.Devices[j]
-		aProb := deviceProblemRank(a)
-		bProb := deviceProblemRank(b)
-		if aProb != bProb {
-			return aProb < bProb
-		}
-		ar, br := factSortValue(a.Requested), factSortValue(b.Requested)
-		if ar != br {
-			return ar > br
-		}
-		an, bn := a.NodeName, b.NodeName
-		if an == "" {
-			an = a.PoolName
-		}
-		if bn == "" {
-			bn = b.PoolName
-		}
-		if an != bn {
-			return an < bn
-		}
-		if a.ResourceKey != b.ResourceKey {
-			return a.ResourceKey < b.ResourceKey
-		}
-		return a.ID < b.ID
-	})
 
 	// 9. Waiting summary: plain count of unbound, non-terminal, non-gated,
 	// non-DaemonSet GPU Pods and their neutral */gpu request sum within
