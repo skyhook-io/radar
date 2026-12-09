@@ -106,6 +106,8 @@ describe('web NodeRenderer /allocated polling', () => {
     )
     expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">CPU requested: loading</span>')
     expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">Memory requested: loading</span>')
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">Pods scheduled: loading</span>')
+    expect(loadingHtml).toContain('<span aria-hidden="true">–</span><span class="sr-only">Ephemeral storage requested: loading</span>')
 
     useNodeAllocatedMock.mockReturnValue({
       data: undefined,
