@@ -95,6 +95,7 @@ func main() {
 
 	// Parse flags (defaults come from config file, falling back to hardcoded values)
 	kubeconfig := flag.String("kubeconfig", fileCfg.Kubeconfig, "Path to primary kubeconfig file (default: ~/.kube/config)")
+	remoteCluster := flag.Bool("remote-cluster", false, "Read the cluster in --kubeconfig from a pod that runs on another cluster. Radar then reaches that cluster only through its API server, never by Service address, and turns off the local terminal, port-forward listeners and context switching. Requires --kubeconfig with one file")
 	kubeconfigDir := flag.String("kubeconfig-dir", fileCfg.KubeconfigDirsFlag(), "Comma-separated directories containing additional kubeconfig files")
 	namespace := flag.String("namespace", fileCfg.Namespace, "Initial namespace filter (empty = all namespaces)")
 	namespaces := flag.String("namespaces", fileCfg.NamespacesFlag(), "Initial namespace filters as a comma-separated list (e.g. ns1,ns2,ns3). Use this when you can list resources in specific namespaces but cannot list namespaces cluster-wide.")
@@ -467,6 +468,7 @@ func main() {
 		HistoryLimit:                *historyLimit,
 		DebugEvents:                 *debugEvents,
 		FakeInCluster:               *fakeInCluster,
+		RemoteCluster:               *remoteCluster,
 		DisableHelmWrite:            *disableHelmWrite,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
@@ -682,8 +684,7 @@ func main() {
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {
-				kc := k8s.GetClient()
-				if kc == nil {
+				if k8s.GetClient() == nil {
 					log.Printf("[cloud] cannot join the Hub: no Kubernetes client, so this cluster's identity cannot be read")
 					cloud.RecordJoinStopped()
 					return
@@ -692,7 +693,12 @@ func main() {
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
-					Client:    kc,
+					Client: func() kubernetes.Interface {
+						if c := k8s.GetClient(); c != nil {
+							return c
+						}
+						return nil
+					},
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,

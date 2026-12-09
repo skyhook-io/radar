@@ -195,6 +195,20 @@
     "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
     "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
     "rbacOnly": { "type": "boolean", "description": "Install only Radar's RBAC (ServiceAccount, ClusterRoles, bindings and the Radar Cloud bindings), for a cluster that a Radar running elsewhere reads through a kubeconfig. Requires rbac.create=true." },
+    "remoteCluster": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "kubeconfigSecret": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "description": "Secret in Radar's namespace holding the kubeconfig of the cluster to read. Empty reads the cluster Radar runs in." },
+            "key": { "type": "string", "minLength": 1, "description": "Key in the Secret that holds the kubeconfig." }
+          }
+        }
+      }
+    },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
     "podSecurityContext": { "type": "object" },
