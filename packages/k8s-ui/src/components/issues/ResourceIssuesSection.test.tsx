@@ -177,16 +177,16 @@ it('keeps severity badge on row 1 and wraps the message to 2 lines with full tit
   const sveltosIssue: Issue = {
     ...issue,
     severity: 'warning',
-    category: 'sveltos_rollout_halted',
+    category: 'gitops_operation_failed',
     category_group: 'control_plane',
     kind: 'ClusterProfile',
     namespace: '',
     name: 'canary-config',
-    reason: 'SveltosRolloutHalted',
-    message: 'ClusterProfile canary-config rollout is halted: updates are failing on spoke-a and 1 cluster is waiting for a rollout slot.',
+    reason: 'SveltosFeatureFailed',
+    message: 'ClusterProfile canary-config failed to deploy Helm release podinfo on spoke-a: chart version not found.',
   }
   const collapsed = renderToString(<ResourceIssuesSection issues={[sveltosIssue]} compact />)
-  const fullReason = 'SveltosRolloutHalted — ClusterProfile canary-config rollout is halted: updates are failing on spoke-a and 1 cluster is waiting for a rollout slot.'
+  const fullReason = 'SveltosFeatureFailed — ClusterProfile canary-config failed to deploy Helm release podinfo on spoke-a: chart version not found.'
   // Wide row keeps the inline single-line truncated reason hidden below @2xl/issue.
   expect(collapsed).toContain('hidden @2xl/issue:block min-w-0 flex-1 truncate')
   // Narrow row puts severity badge on row 1 (before the wrapped row-2 message) and clamps the message to 2 lines with full title.

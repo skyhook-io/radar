@@ -125,7 +125,7 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
 }
 
 describe('SveltosProfileDetailView', () => {
-  it('renders header, contextChip, banners, glance strip, lazy target evidence on expand, and host links', async () => {
+  it('renders header, contextChip, sensitiveClassName, resolveTargetMeta, resolveChartLink, banners, glance strip, and lazy target evidence on expand', async () => {
     const detail = makeProfileDetail()
     const onSelectTarget = vi.fn()
     const onStateFilterChange = vi.fn()
@@ -135,10 +135,15 @@ describe('SveltosProfileDetailView', () => {
     }))
     const profileHost = makeHost({
       contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
+      sensitiveClassName: 'ph-no-capture',
       pauseAction: {
         renderControl: () => <button type="button">Pause</button>,
       },
-      renderTarget: (ref) => <a href={`/c/spoke/${ref.name}`}>{ref.namespace}/{ref.name}</a>,
+      resolveTargetMeta: (ref) => ({
+        renderName: () => <a href={`/c/spoke/${ref.name}`}>{ref.namespace}/{ref.name}</a>,
+        renderDetails: () => <span data-testid={`meta-details-${ref.name}`}>Hub match verified</span>,
+        renderWorkloadHealth: () => <div data-testid={`meta-health-${ref.name}`}>Workload health: Degraded</div>,
+      }),
       loadRawYaml,
       useTargetEvidence: (_profile, target, opts) => {
         evidenceCalls.push({ name: target.name, isOpen: opts.isOpen, enabled: opts.enabled })
@@ -194,6 +199,8 @@ describe('SveltosProfileDetailView', () => {
         openToggle.click()
       })
       expect(evidenceCalls.find(c => c.name === 'spoke-a')?.isOpen).toBe(true)
+      expect(host.querySelector('[data-testid="meta-details-spoke-a"]')?.textContent).toBe('Hub match verified')
+      expect(host.querySelector('[data-testid="meta-health-spoke-a"]')?.textContent).toBe('Workload health: Degraded')
       const appliedBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Applied (recorded by Sveltos)'))!
       await act(async () => {
         appliedBtn.click()
@@ -219,7 +226,7 @@ describe('SveltosProfileDetailView', () => {
         yamlTab.click()
       })
       expect(loadRawYaml).toHaveBeenLastCalledWith(true)
-      expect(host.querySelector('[data-testid="code-viewer"]')?.textContent).toContain('ClusterProfile')
+      expect(host.querySelector('.ph-no-capture [data-testid="code-viewer"]')?.textContent).toContain('ClusterProfile')
     } finally {
       await act(async () => {
         root.unmount()
@@ -251,10 +258,12 @@ describe('SveltosProfileDetailView', () => {
         support: 'supported',
         groups: enabled
           ? [{
-              hash: 'h1',
+              groupingBasis: 'action_outline',
               previewState: 'wouldConflict',
               summary: '1 conflict',
+              entries: [{ source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'ops', name: 'guardrails' } }],
               targets: [spokeA],
+              targetsTotal: 1,
             }]
           : undefined,
       }),
@@ -286,10 +295,12 @@ describe('SveltosProfileDetailView', () => {
 
       expect(host.textContent).toContain('Per-cluster plans')
       expect(host.textContent).toContain('1 conflict reported on 1 cluster')
-      const inspectBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Inspect fleet/spoke-a')!
-      expect(inspectBtn).not.toBeUndefined()
+      expect(host.textContent).toContain('Grouped by action outline')
+      expect(host.textContent).toContain('ops/guardrails')
+      const clusterBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'fleet/spoke-a')!
+      expect(clusterBtn).not.toBeUndefined()
       await act(async () => {
-        inspectBtn.click()
+        clusterBtn.click()
       })
       expect(onSelectTarget).toHaveBeenCalledWith(spokeA)
 

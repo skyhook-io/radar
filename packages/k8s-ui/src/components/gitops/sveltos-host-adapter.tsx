@@ -29,6 +29,15 @@ export interface SveltosHostLink {
   onClick?: (event: ReactMouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void
 }
 
+export interface SveltosHostTargetMeta {
+  /** Custom target name node (e.g. Hub target link + workload health chip). */
+  renderName?: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
+  /** Extra per-target context shown inside an expanded row (e.g. Hub match proof). */
+  renderDetails?: (target: SveltosTargetDetail) => ReactNode
+  /** Optional workload health detail block rendered above target evidence when expanded. */
+  renderWorkloadHealth?: (target: SveltosTargetDetail) => ReactNode
+}
+
 export interface SveltosHostYamlState {
   data?: Record<string, unknown>
   loading?: boolean
@@ -115,6 +124,8 @@ export interface SveltosDetailHost {
   codeTheme?: 'dark' | 'light'
   /** Optional wrapper class around sensitive raw YAML / diff sections (e.g. 'ph-no-capture'). */
   sensitiveClassName?: string
+  /** Resolves host-specific per-target metadata (Hub match, workload health, custom target link). */
+  resolveTargetMeta?: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => SveltosHostTargetMeta | undefined
   /** Resolves an applied K8s resource into a clickable link (undefined = plain text). */
   resolveResourceLink: (resource: SveltosAppliedResource, target: SveltosClusterRef) => SveltosHostLink | undefined
   /** Resolves an applied Helm chart into a clickable link (undefined = plain text). */
@@ -146,8 +157,6 @@ export interface SveltosProfileDetailHost extends SveltosDetailHost {
   pauseAction?: SveltosHostPauseAction
   /** Opens an owning GitOps object from ManagedByChip. */
   onOpenOwner?: (owner: GitOpsOwnerRef) => void
-  /** Optional custom target name renderer (e.g. Hub's verified spoke link). */
-  renderTarget?: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
   /** Hook loading grouped DryRun plan overview when the Plan tab is active. */
   usePlanOverview: (enabled: boolean) => SveltosHostPlanOverviewState
   /** Hook loading authorized candidate cluster registrations for Explain targeting. */

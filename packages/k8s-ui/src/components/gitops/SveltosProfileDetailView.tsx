@@ -91,6 +91,13 @@ export interface SveltosProfileDetailViewProps {
   loadingMore?: boolean
   pageReset?: boolean
   loadMoreError?: string
+  removalPreviews?: SveltosTargetDetail[]
+  removalPreviewsTotal?: number
+  removalPreviewsTruncated?: boolean
+  removalPreviewsHasMore?: boolean
+  onLoadMoreRemovalPreviews?: () => void
+  loadingMoreRemovalPreviews?: boolean
+  removalPreviewsLoadMoreError?: string
   writeRefreshNotice?: {
     outcomeMessage: string
     errorMessage: string
@@ -124,23 +131,27 @@ function SveltosProfileTargetEvidenceRow({
     targetDetail: target,
   })
   const resolved = evidence.target ?? target
+  const targetMeta = host.resolveTargetMeta?.(target.ref, resolved)
   const renderAppliedResource = createHostAppliedResourceRenderer(host, target.ref)
   const renderAppliedChart = createHostAppliedChartRenderer(host, target.ref)
 
   return (
-    <div className={dryRun ? host.sensitiveClassName : undefined}>
-      <SveltosTargetEvidence
-        target={target.ref}
-        dryRun={dryRun}
-        rolloutPosition={resolved.rolloutPosition}
-        applied={resolved.applied}
-        plan={resolved.plan}
-        loading={!alreadyLoaded && Boolean(evidence.loading)}
-        error={evidence.unsupportedNote ? undefined : evidence.error}
-        unsupportedNote={alreadyLoaded ? undefined : evidence.unsupportedNote}
-        renderAppliedResource={renderAppliedResource}
-        renderAppliedChart={renderAppliedChart}
-      />
+    <div className="space-y-2">
+      {targetMeta?.renderWorkloadHealth?.(resolved)}
+      <div className={dryRun ? host.sensitiveClassName : undefined}>
+        <SveltosTargetEvidence
+          target={target.ref}
+          dryRun={dryRun}
+          rolloutPosition={resolved.rolloutPosition}
+          applied={resolved.applied}
+          plan={resolved.plan}
+          loading={!alreadyLoaded && Boolean(evidence.loading)}
+          error={evidence.unsupportedNote ? undefined : evidence.error}
+          unsupportedNote={alreadyLoaded ? undefined : evidence.unsupportedNote}
+          renderAppliedResource={renderAppliedResource}
+          renderAppliedChart={renderAppliedChart}
+        />
+      </div>
     </div>
   )
 }
@@ -336,6 +347,13 @@ export function SveltosProfileDetailView({
   loadingMore = false,
   pageReset = false,
   loadMoreError,
+  removalPreviews: removalPreviewsProp,
+  removalPreviewsTotal: removalPreviewsTotalProp,
+  removalPreviewsTruncated: removalPreviewsTruncatedProp,
+  removalPreviewsHasMore = false,
+  onLoadMoreRemovalPreviews,
+  loadingMoreRemovalPreviews = false,
+  removalPreviewsLoadMoreError,
   writeRefreshNotice,
   query,
   onQueryChange,
@@ -656,9 +674,13 @@ export function SveltosProfileDetailView({
       cleanup={detail.cleanup}
       cleanupTotal={detail.cleanupTotal}
       cleanupTruncated={detail.cleanupTruncated}
-      removalPreviews={detail.removalPreviews}
-      removalPreviewsTotal={detail.removalPreviewsTotal}
-      removalPreviewsTruncated={detail.removalPreviewsTruncated}
+      removalPreviews={removalPreviewsProp ?? detail.removalPreviews}
+      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviewsTotal}
+      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? detail.removalPreviewsTruncated}
+      removalPreviewsHasMore={!isPlaceholderData && removalPreviewsHasMore}
+      onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
+      loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
+      removalPreviewsLoadMoreError={removalPreviewsLoadMoreError}
       selectedTarget={isPlaceholderData ? undefined : selectedTargetEnvelope}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}
@@ -705,7 +727,8 @@ export function SveltosProfileDetailView({
         </div>
       }
       renderTarget={(ref, target) => {
-        if (host.renderTarget) return host.renderTarget(ref, target)
+        const meta = host.resolveTargetMeta?.(ref, target)
+        if (meta?.renderName) return meta.renderName(ref, target)
         if (isSveltosClusterTarget(ref)) {
           const clusterLink = host.resolveDetailLink?.({
             kind: ref.kind,
@@ -721,6 +744,9 @@ export function SveltosProfileDetailView({
         }
         return <SveltosTargetLink target={ref} onNavigate={openRef} />
       }}
+      renderTargetDetails={host.resolveTargetMeta
+        ? target => host.resolveTargetMeta?.(target.ref, target)?.renderDetails?.(target)
+        : undefined}
       renderTargetSummary={host.onOpenResource
         ? target => target.summaryRef ? (
             <button

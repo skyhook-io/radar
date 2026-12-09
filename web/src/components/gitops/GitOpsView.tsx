@@ -206,7 +206,6 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const fluxResume = useFluxResume()
   const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
   const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
-  const { support: sveltosSupport, upgrade: sveltosUpgrade } = useRadarFeature('sveltos')
 
   const clusterKey = JSON.stringify([getApiBase(), connection.context])
   const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
@@ -339,8 +338,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     enabled: !apiResourcesLoading && hasSveltosInventory && mode === 'clusters',
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
+  const sveltosSupport = sveltosProfiles.support
+  const sveltosUpgrade = sveltosProfiles.upgrade
   const sveltosUnsupported = hasSveltosInventory && (
-    sveltosSupport === 'unsupported' ||
     sveltosProfiles.support === 'unsupported' ||
     sveltosRegistrations.support === 'unsupported'
   )
@@ -573,12 +573,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   ) : undefined
 
   const profilesFooterSlot = sveltosProfilesActive && (
-    sveltosProfiles.hasNextPage || sveltosProfiles.pageReset || sveltosProfiles.loadMoreError
+    sveltosProfiles.hasNextPage || sveltosProfiles.loadMoreError
   ) ? (
     <div className="flex flex-wrap items-center gap-3 border-t border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">
-      {sveltosProfiles.pageReset && (
-        <span>Sveltos profiles changed — showing the updated first page.</span>
-      )}
       {sveltosProfiles.hasNextPage && (
         <>
           <span>
@@ -675,7 +672,6 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
             loadingMore={sveltosRegistrations.isFetchingNextPage}
             onLoadMore={() => { void sveltosRegistrations.fetchNextPage() }}
             loadMoreError={sveltosRegistrations.loadMoreError?.message}
-            pageReset={sveltosRegistrations.pageReset}
             loading={clustersLoading}
             filter={{
               query: clusterQuery,

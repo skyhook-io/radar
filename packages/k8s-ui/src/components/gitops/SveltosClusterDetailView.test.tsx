@@ -153,6 +153,22 @@ describe('SveltosClusterDetailView', () => {
     const detail = makeClusterDetail()
     const detailHost = makeHost({
       contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
+      sensitiveClassName: 'ph-no-capture',
+      resolveTargetMeta: () => ({
+        renderWorkloadHealth: () => <div data-testid="cluster-meta-health">Workload health: Healthy</div>,
+      }),
+      useTargetEvidence: (_profile, _target, { enabled }) => (
+        enabled
+          ? {
+              target: {
+                ref: targetRef,
+                state: 'failed',
+                features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: 'Helm upgrade failed' }],
+                applied: { state: 'recorded', resources: [], charts: [] },
+              },
+            }
+          : {}
+      ),
     })
 
     const host = document.createElement('div')
@@ -177,6 +193,13 @@ describe('SveltosClusterDetailView', () => {
       expect(host.textContent).toContain('1/2 delivered · 1 failed')
       expect(host.querySelector('a[href="/gitops/detail/mgmt-us/ClusterProfile/_/podinfo?target=fleet/prod-eks"]')).not.toBeNull()
 
+      // Expanding a profile row wires resolveTargetMeta.renderWorkloadHealth.
+      const expandProfileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Show delivery details for podinfo"]')!
+      await act(async () => {
+        expandProfileBtn.click()
+      })
+      expect(host.querySelector('[data-testid="cluster-meta-health"]')?.textContent).toBe('Workload health: Healthy')
+
       // Open "Not targeting this cluster" panel.
       const nonTargetingBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Not targeting this cluster'))!
       await act(async () => {
@@ -200,7 +223,7 @@ describe('SveltosClusterDetailView', () => {
         yamlTab.click()
       })
       expect(detailHost.loadRawYaml).toHaveBeenLastCalledWith(true)
-      expect(host.querySelector('[data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
+      expect(host.querySelector('.ph-no-capture [data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
     } finally {
       await act(async () => {
         root.unmount()

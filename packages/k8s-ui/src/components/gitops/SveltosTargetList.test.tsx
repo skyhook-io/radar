@@ -211,6 +211,92 @@ describe('SveltosTargetList', () => {
     })
     expect(removalHtml).toContain('Removal previews · 4 clusters')
     expect(removalHtml).toContain('List shortened (showing 1 of 4 removal previews).')
+
+    const pagedRemovalHtml = render({
+      targets: [spokeA],
+      removalPreviews: [{ ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true }],
+      removalPreviewsTotal: 4,
+      removalPreviewsTruncated: true,
+      removalPreviewsHasMore: true,
+      onLoadMoreRemovalPreviews: () => {},
+      selectedTarget: {
+        ref: { ...spokeA.ref, name: 'rm-0' },
+        membership: 'removal_preview',
+        removalPreview: { ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true },
+      },
+      selected: 'fleet/rm-0',
+    })
+    expect(pagedRemovalHtml).toContain('Show 3 more')
+    expect(pagedRemovalHtml).not.toContain('List shortened (showing 1 of 4 removal previews).')
+
+    const removalErrHtml = render({
+      targets: [spokeA],
+      removalPreviews: [{ ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true }],
+      removalPreviewsTotal: 4,
+      removalPreviewsHasMore: true,
+      removalPreviewsLoadMoreError: 'removal timeout',
+      onLoadMoreRemovalPreviews: () => {},
+      selectedTarget: {
+        ref: { ...spokeA.ref, name: 'rm-0' },
+        membership: 'removal_preview',
+        removalPreview: { ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true },
+      },
+      selected: 'fleet/rm-0',
+    })
+    expect(removalErrHtml).toContain('removal timeout')
+    expect(removalErrHtml).toContain('Retry')
+  })
+
+  it('loads removal-preview evidence lazily per row rather than eagerly for every row in the section', async () => {
+    const rm1: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-1' }, state: 'dry-run', unmatched: true }
+    const rm2: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-2' }, state: 'dry-run', unmatched: true }
+    const observedEvidence: Array<{ name: string; isOpen: boolean }> = []
+    const onLoadMoreRemoval = vi.fn()
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          <SveltosTargetList
+            paused={false}
+            targets={[spokeA]}
+            removalPreviews={[rm1, rm2]}
+            removalPreviewsTotal={5}
+            removalPreviewsHasMore
+            onLoadMoreRemovalPreviews={onLoadMoreRemoval}
+            renderTarget={ref => <span>{ref.name}</span>}
+            renderTargetEvidence={(target, { isOpen }) => {
+              observedEvidence.push({ name: target.ref.name, isOpen })
+              return <div data-testid={`ev-${target.ref.name}`} />
+            }}
+          />,
+        )
+      })
+
+      // Opening the Removal previews section must NOT mount evidence for any row yet.
+      const sectionBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Removal previews'))!
+      await act(async () => { sectionBtn.click() })
+      expect(observedEvidence).toHaveLength(0)
+
+      // Clicking Load more calls the removal-preview pager callback.
+      const loadMoreBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Show 3 more'))!
+      await act(async () => { loadMoreBtn.click() })
+      expect(onLoadMoreRemoval).toHaveBeenCalledOnce()
+
+      // Expanding a single removal-preview row mounts evidence only for that row.
+      const rm1Toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Show details for fleet/rm-1"]')!
+      await act(async () => { rm1Toggle.click() })
+      expect(observedEvidence.map(e => e.name)).toEqual(['rm-1'])
+      expect(observedEvidence[0].isOpen).toBe(true)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('shows cleanup truncation even when the cleanup list itself is empty', () => {
