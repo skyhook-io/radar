@@ -102,6 +102,8 @@ export interface GPUDeviceRow {
   unit: AcceleratorUnit
   unitLabel: string
   allocatable: CountFact
+  /** Node capacity for resourceKey; capacity minus allocatable = units the device plugin marked unhealthy. */
+  capacity?: CountFact
   requested: CountFact
   pods: CountFact
   nodeReady?: boolean
@@ -129,6 +131,15 @@ export interface GPUWorkspaceSidebarResponse {
   discovered: boolean
 }
 
+/** One piece of the GPU software stack, summed over the DaemonSets that provide it. */
+export interface GPUStackComponent {
+  key: string
+  label: string
+  desired: number
+  ready: number
+  daemonSets: { namespace: string; name: string }[]
+}
+
 export interface GPUWorkspaceResponse {
   context: string
   generatedAt: string
@@ -147,6 +158,8 @@ export interface GPUWorkspaceResponse {
   waiting: GPUWaitingSummary
   telemetry?: GPUTelemetryStatus
   workloadsInScope?: GPUWorkloadsScopeSummary
+  /** Null when DaemonSets are unreadable; empty when no GPU software DaemonSets were found. */
+  stack?: GPUStackComponent[] | null
 }
 
 export interface GPUDevicesResponse {
@@ -190,6 +203,15 @@ export interface GPUWorkloadRow {
   nodes: string[]
   nodeCount: number
   issues: GPUAttentionItem[]
+  /** Start of the longest-running GPU Pod: how long the workload has held its accelerators. */
+  runningSince?: string
+  /** When the longest-waiting unbound GPU Pod started waiting to be scheduled. */
+  waitingSince?: string
+  /** Accelerator units requested by Running Pods. */
+  heldUnits?: number
+  /** Pending Pods with no node yet, and the units they request (bound Pending Pods already hold theirs). */
+  waitingPods?: number
+  waitingUnits?: number
 }
 
 export interface GPUWorkloadsResponse {

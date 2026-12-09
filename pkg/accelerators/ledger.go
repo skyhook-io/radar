@@ -87,26 +87,31 @@ type AttentionItem struct {
 // PoolName identifies the DRA pool. NodeReady and Unschedulable are omitted
 // when Node metadata is unavailable.
 type DeviceRow struct {
-	ID             string          `json:"id"`
-	NodeName       string          `json:"nodeName"`
-	PoolName       string          `json:"poolName,omitempty"`
-	NodeAccessible bool            `json:"nodeAccessible"`
-	ClassID        string          `json:"classId"`
-	Family         Family          `json:"family"`
-	Vendor         string          `json:"vendor"`
-	Product        string          `json:"product"`
-	Sharing        SharingMode     `json:"sharing"`
-	SharingFactor  int             `json:"sharingFactor,omitempty"`
-	MIGProfile     string          `json:"migProfile,omitempty"`
-	ResourceKey    string          `json:"resourceKey"`
-	Unit           Unit            `json:"unit"`
-	UnitLabel      string          `json:"unitLabel"` // plural display noun for Unit
-	Allocatable    CountFact       `json:"allocatable"`
-	Requested      CountFact       `json:"requested"`
-	Pods           CountFact       `json:"pods"`
-	NodeReady      *bool           `json:"nodeReady,omitempty"`
-	Unschedulable  *bool           `json:"unschedulable,omitempty"`
-	Issues         []AttentionItem `json:"issues"`
+	ID             string      `json:"id"`
+	NodeName       string      `json:"nodeName"`
+	PoolName       string      `json:"poolName,omitempty"`
+	NodeAccessible bool        `json:"nodeAccessible"`
+	ClassID        string      `json:"classId"`
+	Family         Family      `json:"family"`
+	Vendor         string      `json:"vendor"`
+	Product        string      `json:"product"`
+	Sharing        SharingMode `json:"sharing"`
+	SharingFactor  int         `json:"sharingFactor,omitempty"`
+	MIGProfile     string      `json:"migProfile,omitempty"`
+	ResourceKey    string      `json:"resourceKey"`
+	Unit           Unit        `json:"unit"`
+	UnitLabel      string      `json:"unitLabel"` // plural display noun for Unit
+	Allocatable    CountFact   `json:"allocatable"`
+	// Capacity is the Node's raw capacity for ResourceKey. The device plugin
+	// drops unhealthy devices from Allocatable but not from Capacity, so
+	// Capacity minus Allocatable counts units the plugin marked unhealthy.
+	// Unknown for DRA rows and when the Node is unreadable.
+	Capacity      CountFact       `json:"capacity"`
+	Requested     CountFact       `json:"requested"`
+	Pods          CountFact       `json:"pods"`
+	NodeReady     *bool           `json:"nodeReady,omitempty"`
+	Unschedulable *bool           `json:"unschedulable,omitempty"`
+	Issues        []AttentionItem `json:"issues"`
 }
 
 // TelemetryStatus describes the observable Prometheus / GPU telemetry state.
@@ -983,6 +988,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				cid := e.ClassID()
 				pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
 				alloc := ExactCount(e.Allocatable)
+				capacity := UnknownCount()
+				if node != nil {
+					if qty, ok := node.Status.Capacity[corev1.ResourceName(e.ResourceKey)]; ok {
+						capacity = ExactCount(qty.Value())
+					}
+				}
 				var req CountFact
 				var pCount CountFact
 				if podsReadable {
@@ -1010,6 +1021,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					Unit:           e.Unit,
 					UnitLabel:      UnitPlural(e.Unit),
 					Allocatable:    alloc,
+					Capacity:       capacity,
 					Requested:      req,
 					Pods:           pCount,
 					NodeReady:      ready,
@@ -1038,6 +1050,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				Unit:           agg.class.Unit,
 				UnitLabel:      agg.class.UnitLabel,
 				Allocatable:    UnknownCount(),
+				Capacity:       UnknownCount(),
 				Requested:      LowerBoundCount(dAgg.req),
 				Pods:           LowerBoundCount(dAgg.pods),
 				Issues:         []AttentionItem{},
@@ -1082,6 +1095,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			Unit:           rec.entry.Unit,
 			UnitLabel:      UnitPlural(rec.entry.Unit),
 			Allocatable:    alloc,
+			Capacity:       UnknownCount(),
 			Requested:      UnknownCount(),
 			Pods:           UnknownCount(),
 			NodeReady:      ready,

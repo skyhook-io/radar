@@ -756,3 +756,101 @@ func TestGPUsWorkspaceNamespaceScopedWithoutNamespacesCache(t *testing.T) {
 		t.Errorf("expected partial pod coverage in namespace-scoped install, got %+v", resp.Coverage["pods"])
 	}
 }
+
+func TestGPUsWorkloadsCarryHoldAndWaitTimes(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	older := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	newer := older.Add(6 * time.Hour)
+
+	run0 := gpuTestPod("ml", "train-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	run0.Status.StartTime = &metav1.Time{Time: newer}
+	run1 := gpuTestPod("ml", "train-1", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	run1.Status.StartTime = &metav1.Time{Time: older}
+
+	gated := gpuTestPod("ml", "eval-0", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"}, nil)
+	gated.CreationTimestamp = metav1.Time{Time: newer}
+	unschedulable := gpuTestPod("ml", "eval-1", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"}, nil)
+	unschedulable.CreationTimestamp = metav1.Time{Time: newer.Add(time.Hour)}
+	unschedulable.Status.Conditions = []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+		LastTransitionTime: metav1.Time{Time: older},
+	}}
+	// A Pod already bound to a node (pulling its image) is not waiting for GPUs.
+	pulling := gpuTestPod("ml", "eval-2", "gpu-1", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	pulling.CreationTimestamp = metav1.Time{Time: older.Add(-24 * time.Hour)}
+
+	pods := []*corev1.Pod{run0, run1, gated, unschedulable, pulling}
+	snap := &gpuClusterSnapshot{
+		nodes: []*corev1.Node{node},
+		pods:  pods,
+		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+			Nodes: []*corev1.Node{node}, NodesState: accelerators.SourceFull,
+			Pods: pods, PodsState: accelerators.SourceFull,
+		}),
+	}
+	trainer := GPUWorkloadRef{Kind: "Job", Group: "batch", Namespace: "ml", Name: "train"}
+	evaluator := GPUWorkloadRef{Kind: "Job", Group: "batch", Namespace: "ml", Name: "eval"}
+	roots := map[string]GPUWorkloadRef{
+		"ml/train-0": trainer, "ml/train-1": trainer,
+		"ml/eval-0": evaluator, "ml/eval-1": evaluator, "ml/eval-2": evaluator,
+	}
+	rows := aggregateGPUWorkloads(snap, roots, nil)
+	byName := map[string]GPUWorkloadRow{}
+	for _, row := range rows {
+		byName[row.Ref.Name] = row
+	}
+
+	train := byName["train"]
+	if train.RunningSince == nil || !train.RunningSince.Equal(older) {
+		t.Errorf("train RunningSince = %v, want the earliest Pod start %v", train.RunningSince, older)
+	}
+	if train.WaitingSince != nil {
+		t.Errorf("train has no waiting Pods, got WaitingSince %v", train.WaitingSince)
+	}
+
+	eval := byName["eval"]
+	if eval.WaitingSince == nil || !eval.WaitingSince.Equal(older) {
+		t.Errorf("eval WaitingSince = %v, want the PodScheduled=False transition %v (bound Pods ignored)", eval.WaitingSince, older)
+	}
+	if eval.RunningSince != nil {
+		t.Errorf("eval has no running Pods, got RunningSince %v", eval.RunningSince)
+	}
+	if train.HeldUnits != 2 || train.WaitingPods != 0 || train.WaitingUnits != 0 {
+		t.Errorf("train held/waiting = %d/%d/%d, want 2/0/0", train.HeldUnits, train.WaitingPods, train.WaitingUnits)
+	}
+	// Two unbound Pods wait for 2 GPUs each; the bound Pending Pod already holds its GPU.
+	if eval.HeldUnits != 0 || eval.WaitingPods != 2 || eval.WaitingUnits != 4 {
+		t.Errorf("eval held/waiting = %d/%d/%d, want 0/2/4", eval.HeldUnits, eval.WaitingPods, eval.WaitingUnits)
+	}
+}
+
+func TestGPUsWorkspaceReportsGPUSoftwareStack(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gpu-operator"}}
+	plugin := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "gpu-operator", Name: "nvidia-device-plugin-daemonset"},
+		Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 2, NumberReady: 1},
+	}
+	unrelated := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "gpu-operator", Name: "fluent-bit"},
+		Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 2, NumberReady: 2},
+	}
+	seedGPUsTestCluster(t, []runtime.Object{node, ns, plugin, unrelated}, nil)
+
+	s := newTestServer(t)
+	rec := httptest.NewRecorder()
+	s.handleGPUsWorkspace(rec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var resp GPUWorkspaceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Stack) != 1 || resp.Stack[0].Key != "devicePlugin" || resp.Stack[0].Ready != 1 || resp.Stack[0].Desired != 2 {
+		t.Fatalf("stack = %+v, want one device plugin component at 1/2", resp.Stack)
+	}
+	if cov := resp.Coverage["daemonSets"]; cov.State != integration.KindCoverageFull {
+		t.Errorf("daemonSets coverage = %+v, want full", cov)
+	}
+}

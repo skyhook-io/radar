@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -73,6 +74,11 @@ type GPUWorkspaceResponse struct {
 	Waiting                accelerators.WaitingSummary         `json:"waiting"`
 	Telemetry              *accelerators.TelemetryStatus       `json:"telemetry,omitempty"`
 	WorkloadsInScope       *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
+	// Stack is the GPU software rollout (driver, device plugin, DCGM exporter,
+	// ...) read from DaemonSets the caller can list. Null when GPUs were not
+	// discovered or DaemonSets are unreadable (see coverage.daemonSets); an
+	// empty list means no recognized GPU software DaemonSets were found.
+	Stack []accelerators.StackComponent `json:"stack"`
 }
 
 // GPUDevicesResponse is GET /api/gpus/devices.
@@ -132,7 +138,21 @@ type GPUWorkloadRow struct {
 	Nodes       []string                     `json:"nodes"`
 	NodeCount   int                          `json:"nodeCount"`
 	Issues      []accelerators.AttentionItem `json:"issues"`
-	allNodes    []string
+	// RunningSince is the start time of the workload's longest-running GPU Pod:
+	// how long it has held its accelerators.
+	RunningSince *time.Time `json:"runningSince,omitempty"`
+	// WaitingSince is when the workload's longest-waiting unbound GPU Pod
+	// started waiting to be scheduled.
+	WaitingSince *time.Time `json:"waitingSince,omitempty"`
+	// HeldUnits sums the device-plugin accelerator requests of Running Pods.
+	// WaitingPods and WaitingUnits count Pending Pods no node has been
+	// assigned to yet (a bound Pending Pod already holds its units). Units
+	// are summed across resource keys, so they are exact only for workloads
+	// that request one kind of accelerator.
+	HeldUnits    int64 `json:"heldUnits"`
+	WaitingPods  int   `json:"waitingPods"`
+	WaitingUnits int64 `json:"waitingUnits"`
+	allNodes     []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.
@@ -679,7 +699,9 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var scopeSummary *GPUWorkloadsScopeSummary
+	var stack []accelerators.StackComponent
 	if snap.model.Discovered {
+		stack, snap.coverage["daemonSets"] = s.readGPUStack(r, snap)
 		claimsComplete := snap.resourceClaimsState == "" ||
 			snap.resourceClaimsState == accelerators.SourceFull ||
 			snap.resourceClaimsState == accelerators.SourceNotInstalled
@@ -708,6 +730,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		Waiting:                snap.model.Waiting,
 		Telemetry:              snap.telemetry,
 		WorkloadsInScope:       scopeSummary,
+		Stack:                  stack,
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -933,8 +956,19 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		nodes     map[string]struct{}
 		issueSeen map[string]struct{}
 		issues    []accelerators.AttentionItem
+		running0  *time.Time
+		waiting0  *time.Time
+		held      int64
+		waitPods  int
+		waitUnits int64
 	}
 	byRoot := map[string]*agg{}
+	earliest := func(cur *time.Time, t time.Time) *time.Time {
+		if t.IsZero() || (cur != nil && !t.Before(*cur)) {
+			return cur
+		}
+		return &t
+	}
 
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -972,12 +1006,25 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			}
 		}
 
+		var podUnits int64
+		for _, qty := range reqs {
+			podUnits += qty
+		}
 		a.pods++
 		switch pod.Status.Phase {
 		case corev1.PodRunning:
 			a.running++
+			a.held += podUnits
+			if pod.Status.StartTime != nil {
+				a.running0 = earliest(a.running0, pod.Status.StartTime.Time)
+			}
 		case corev1.PodPending:
 			a.pending++
+			if pod.Spec.NodeName == "" {
+				a.waiting0 = earliest(a.waiting0, podWaitingSince(pod))
+				a.waitPods++
+				a.waitUnits += podUnits
+			}
 		default:
 			a.unknown++
 		}
@@ -1090,18 +1137,23 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			status = GPUWorkloadStatusDegraded
 		}
 		rows = append(rows, GPUWorkloadRow{
-			ID:          rootKey,
-			Ref:         a.ref,
-			PodCount:    a.pods,
-			RunningPods: a.running,
-			PendingPods: a.pending,
-			UnknownPods: a.unknown,
-			Status:      status,
-			Requests:    reqList,
-			Nodes:       nodePreview,
-			NodeCount:   nodeCount,
-			Issues:      a.issues,
-			allNodes:    allNodes,
+			ID:           rootKey,
+			Ref:          a.ref,
+			PodCount:     a.pods,
+			RunningPods:  a.running,
+			PendingPods:  a.pending,
+			UnknownPods:  a.unknown,
+			Status:       status,
+			Requests:     reqList,
+			Nodes:        nodePreview,
+			NodeCount:    nodeCount,
+			Issues:       a.issues,
+			RunningSince: a.running0,
+			WaitingSince: a.waiting0,
+			HeldUnits:    a.held,
+			WaitingPods:  a.waitPods,
+			WaitingUnits: a.waitUnits,
+			allNodes:     allNodes,
 		})
 	}
 
@@ -1126,6 +1178,58 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		return rows[i].ID < rows[j].ID
 	})
 	return rows
+}
+
+// podWaitingSince returns when an unbound Pod started waiting for a node: the
+// last transition of its PodScheduled=False condition, or its creation time
+// when the scheduler has not reported yet (for example a Pod still gated by Kueue).
+func podWaitingSince(pod *corev1.Pod) time.Time {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && !cond.LastTransitionTime.IsZero() {
+			return cond.LastTransitionTime.Time
+		}
+	}
+	return pod.CreationTimestamp.Time
+}
+
+// readGPUStack summarizes the GPU software DaemonSets the caller can list,
+// scoped like the Pod read so it never widens Radar's namespace pin.
+func (s *Server) readGPUStack(r *http.Request, snap *gpuClusterSnapshot) ([]accelerators.StackComponent, integration.KindCoverage) {
+	cache := snap.cache
+	allowed, denied, partial, ok := s.listScopeWithCandidates(r, snap.clusterScope, "apps", "daemonsets", gpuKnownNamespaces(cache))
+	if !ok {
+		return nil, integration.KindCoverage{State: integration.KindCoverageDenied, DeniedNamespaces: denied}
+	}
+	if cache == nil || cache.DaemonSets() == nil {
+		return nil, integration.KindCoverage{State: integration.KindCoverageUncached}
+	}
+	assessment := cache.AssessKindRead("daemonsets", allowed)
+	switch assessment.TargetReadiness() {
+	case k8s.KindPending:
+		return nil, integration.KindCoverage{State: integration.KindCoverageSyncing}
+	case k8s.KindFailed:
+		return nil, integration.KindCoverage{State: integration.KindCoverageError}
+	case k8s.KindUnavailable:
+		return nil, integration.KindCoverage{State: integration.KindCoverageUncached}
+	}
+	var daemonSets []*appsv1.DaemonSet
+	if assessment.Read == nil {
+		daemonSets, _ = cache.DaemonSets().List(labels.Everything())
+	} else {
+		for _, ns := range assessment.Read {
+			items, _ := cache.DaemonSets().DaemonSets(ns).List(labels.Everything())
+			daemonSets = append(daemonSets, items...)
+		}
+	}
+	stack := accelerators.SummarizeGPUStack(daemonSets)
+	if allowed == nil && !partial && assessment.Complete && assessment.AllNamespaces {
+		return stack, integration.KindCoverage{State: integration.KindCoverageFull}
+	}
+	return stack, integration.KindCoverage{
+		State:             integration.KindCoveragePartial,
+		DeniedNamespaces:  denied,
+		AllowedNamespaces: sortedCopy(assessment.Read),
+	}
 }
 
 func countResolvedWorkloadsInNamespaces(podRoots map[string]GPUWorkloadRef, namespaces []string) int {
