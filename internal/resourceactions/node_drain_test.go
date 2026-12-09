@@ -1,0 +1,305 @@
+package resourceactions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+)
+
+func drainTestPod(ns, name, ownerKind string, labels map[string]string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(name + "-uid"), Labels: labels},
+		Spec:       corev1.PodSpec{NodeName: "worker-1"},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	if ownerKind != "" {
+		yes := true
+		pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: ownerKind, Name: name + "-owner", UID: "owner-uid", Controller: &yes}}
+	}
+	return pod
+}
+
+func drainTestPDB(ns, name, app string, allowed int32) *policyv1.PodDisruptionBudget {
+	return &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+		Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": app}}},
+		Status:     policyv1.PodDisruptionBudgetStatus{DisruptionsAllowed: allowed},
+	}
+}
+
+// newDrainTestClient builds a node with a Deployment pod (evict), a StatefulSet pod whose
+// budget allows no disruption (may-block), a bare pod (skip unless force) and a DaemonSet
+// pod (expected skip). Accepted evictions delete the pod, as the kubelet would.
+func newDrainTestClient(t *testing.T) (*fake.Clientset, *[]string) {
+	t.Helper()
+	client := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1"}},
+		drainTestPod("shop", "web-1", "ReplicaSet", map[string]string{"app": "web"}),
+		drainTestPod("data", "db-0", "StatefulSet", map[string]string{"app": "db"}),
+		drainTestPod("shop", "bare", "", nil),
+		drainTestPod("kube-system", "agent-x", "DaemonSet", nil),
+		drainTestPDB("shop", "web-pdb", "web", 1),
+		drainTestPDB("data", "db-pdb", "db", 0),
+	)
+	var mu sync.Mutex
+	evicted := []string{}
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		ev := a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		mu.Lock()
+		evicted = append(evicted, ev.Namespace+"/"+ev.Name)
+		mu.Unlock()
+		return true, nil, client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), ev.Namespace, ev.Name)
+	})
+	return client, &evicted
+}
+
+func drainDef(t *testing.T) (*Engine, ActionDefinition) {
+	t.Helper()
+	eng := DefaultEngine()
+	def, ok := eng.Lookup(pkgactions.ActionNodeDrain)
+	if !ok {
+		t.Fatalf("missing %s in DefaultEngine", pkgactions.ActionNodeDrain)
+	}
+	return eng, def
+}
+
+func previewDrain(t *testing.T, client *fake.Clientset, params string) (*pkgactions.PreviewResponse, *Error) {
+	t.Helper()
+	eng, def := drainDef(t)
+	return eng.Preview(context.Background(), def, ActionCall{TypedClient: client}, pkgactions.PreviewRequest{
+		Target:     pkgactions.TargetRef{Name: "worker-1"},
+		Parameters: json.RawMessage(params),
+	})
+}
+
+func executeDrain(t *testing.T, client *fake.Clientset, params string, from *pkgactions.FromPreview) (*pkgactions.ExecuteResponse, int, *Error) {
+	t.Helper()
+	eng, def := drainDef(t)
+	resp, status, _, err := eng.Execute(context.Background(), def, ActionCall{TypedClient: client}, pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Name: "worker-1"},
+		Parameters:  json.RawMessage(params),
+		ExecutionID: "drain-1",
+		FromPreview: from,
+	})
+	return resp, status, err
+}
+
+func nodeUnschedulable(t *testing.T, client *fake.Clientset) bool {
+	t.Helper()
+	node, err := client.CoreV1().Nodes().Get(context.Background(), "worker-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node.Spec.Unschedulable
+}
+
+func TestNodeDrainPreviewIsTheDrainPlan(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	want, planErr := k8score.PlanNodeDrain(context.Background(), client, "worker-1", k8score.DrainOptions{IgnoreDaemonSets: true})
+	if planErr != nil {
+		t.Fatal(planErr)
+	}
+	got := prev.Detail.(*k8score.DrainPlan)
+	got.GeneratedAt = want.GeneratedAt
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("preview detail differs from the drain plan:\n got: %+v\nwant: %+v", got, want)
+	}
+	if want.Summary != (k8score.DrainPlanSummary{Evict: 1, Skip: 2, MayBlock: 1}) {
+		t.Fatalf("fixture plan summary = %+v", want.Summary)
+	}
+
+	var changes []string
+	for _, c := range prev.Changes {
+		changes = append(changes, string(c.ChangeType)+" "+c.Object.Kind+" "+c.Object.Namespace+"/"+c.Object.Name)
+	}
+	wantChanges := []string{"update Node /worker-1", "evict Pod data/db-0", "evict Pod shop/web-1"}
+	if !reflect.DeepEqual(changes, wantChanges) {
+		t.Fatalf("changes = %v, want %v", changes, wantChanges)
+	}
+	var codes []string
+	for _, w := range prev.Warnings {
+		codes = append(codes, w.Code)
+	}
+	if !reflect.DeepEqual(codes, []string{"pdb_may_block", "pods_left_on_node"}) {
+		t.Fatalf("warnings = %+v", prev.Warnings)
+	}
+	if prev.Target.UID != "node-uid-1" || !strings.HasPrefix(prev.FromPreview.Digest, pkgactions.DigestPrefix) {
+		t.Fatalf("preview target/digest = %+v / %s", prev.Target, prev.FromPreview.Digest)
+	}
+	if nodeUnschedulable(t, client) {
+		t.Fatal("preview must not cordon")
+	}
+
+	forced, err := previewDrain(t, client, `{"force":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forced.FromPreview.Digest == prev.FromPreview.Digest {
+		t.Fatal("parameters must be bound in the digest")
+	}
+}
+
+func TestNodeDrainExecuteDrainsTheNode(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{"force":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, status, err := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(resp.Effects) != 1 || resp.Effects[0].Object.Kind != "Node" || resp.Effects[0].Object.UID != "node-uid-1" {
+		t.Fatalf("execute = %d %+v", status, resp)
+	}
+	if !nodeUnschedulable(t, client) {
+		t.Fatal("node was not cordoned")
+	}
+	if len(*evicted) != 3 {
+		t.Fatalf("evicted = %v, want web-1, db-0 and bare", *evicted)
+	}
+
+	// Executing the same approval again: the node is drained, so nothing is left to do.
+	again, err := previewDrain(t, client, `{"force":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Changes) != 0 {
+		t.Fatalf("drained node preview changes = %+v, want none", again.Changes)
+	}
+	resp, _, err = executeDrain(t, client, `{"force":true}`, &again.FromPreview)
+	if err != nil || resp.Outcome != pkgactions.OutcomeNoop {
+		t.Fatalf("drained node execute = %+v, %v; want noop", resp, err)
+	}
+}
+
+func TestNodeDrainRefusesAChangedPlan(t *testing.T) {
+	for name, mutate := range map[string]func(*fake.Clientset){
+		"new pod": func(c *fake.Clientset) {
+			_ = c.Tracker().Add(drainTestPod("shop", "web-2", "ReplicaSet", map[string]string{"app": "web"}))
+		},
+		"pod left": func(c *fake.Clientset) {
+			_ = c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-1")
+		},
+		"node cordoned": func(c *fake.Clientset) {
+			_, _ = c.CoreV1().Nodes().Patch(context.Background(), "worker-1", types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, evicted := newDrainTestClient(t)
+			prev, err := previewDrain(t, client, `{}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(client)
+			cordonedBefore := nodeUnschedulable(t, client)
+			_, _, err = executeDrain(t, client, `{}`, &prev.FromPreview)
+			if err == nil || err.Code != pkgactions.ErrCodePreviewMismatch || err.Retry != pkgactions.RetryReapprove {
+				t.Fatalf("execute err = %+v, want preview_mismatch", err)
+			}
+			if len(*evicted) != 0 || nodeUnschedulable(t, client) != cordonedBefore {
+				t.Fatalf("refused drain wrote: evicted=%v", *evicted)
+			}
+		})
+	}
+
+	t.Run("different parameters", func(t *testing.T) {
+		client, evicted := newDrainTestClient(t)
+		prev, err := previewDrain(t, client, `{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+		if actErr == nil || actErr.Code != pkgactions.ErrCodePreviewMismatch || len(*evicted) != 0 {
+			t.Fatalf("execute err = %+v evicted=%v, want preview_mismatch", actErr, *evicted)
+		}
+	})
+}
+
+func TestNodeDrainTargetRefusals(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("nodes"), "", "worker-1")
+	if _, err := previewDrain(t, client, `{}`); err == nil || err.Code != pkgactions.ErrCodeTargetNotFound {
+		t.Fatalf("preview of a missing node = %+v, want target_not_found", err)
+	}
+	if _, _, err := executeDrain(t, client, `{}`, &prev.FromPreview); err == nil || err.Code != pkgactions.ErrCodeTargetNotFound {
+		t.Fatalf("execute on a missing node = %+v, want target_not_found", err)
+	}
+
+	_ = client.Tracker().Add(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-2"}})
+	if _, _, err := executeDrain(t, client, `{}`, &prev.FromPreview); err == nil || err.Code != pkgactions.ErrCodeTargetReplaced {
+		t.Fatalf("execute on a replaced node = %+v, want target_replaced", err)
+	}
+}
+
+func TestNodeDrainReportsAnIncompleteDrain(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() == "eviction" && a.GetNamespace() == "data" {
+			return true, nil, apierrors.NewInternalError(errors.New("etcd unavailable"))
+		}
+		return false, nil, nil
+	})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown {
+		t.Fatalf("execute err = %+v, want dispatch_unknown", actErr)
+	}
+	for _, want := range []string{"incomplete", "1 evictions were accepted", "data/db-0", "shop/bare (not managed by a controller"} {
+		if !strings.Contains(actErr.Message, want) {
+			t.Errorf("message %q lacks %q", actErr.Message, want)
+		}
+	}
+	if !nodeUnschedulable(t, client) {
+		t.Fatal("node should stay cordoned after a partial drain")
+	}
+}
+
+func TestNodeDrainEvictionNamespaces(t *testing.T) {
+	succeeded := drainTestPod("batch", "done", "Job", nil)
+	succeeded.Status.Phase = corev1.PodSucceeded
+	pods := []corev1.Pod{
+		*drainTestPod("shop", "web-1", "ReplicaSet", nil),
+		*drainTestPod("shop", "bare", "", nil),
+		*drainTestPod("data", "db-0", "StatefulSet", nil),
+		*drainTestPod("kube-system", "agent-x", "DaemonSet", nil),
+		*succeeded,
+	}
+	if got := NodeDrainEvictionNamespaces(pods); !reflect.DeepEqual(got, []string{"data", "shop"}) {
+		t.Fatalf("namespaces = %v", got)
+	}
+}

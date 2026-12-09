@@ -483,6 +483,26 @@
         "observe": false
       },
       {
+        "id": "core/Node/drain",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "drain",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deleteEmptyDirData": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Node/uncordon",
         "actionVersion": 1,
         "family": "node",

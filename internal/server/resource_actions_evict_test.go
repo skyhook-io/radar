@@ -114,6 +114,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"source.toolkit.fluxcd.io/OCIRepository/resume":       {observe: false, scope: pkgactions.ScopeNamespaced},
 		"source.toolkit.fluxcd.io/OCIRepository/suspend":      {observe: false, scope: pkgactions.ScopeNamespaced},
 		"core/Node/cordon":                                    {observe: false, scope: pkgactions.ScopeCluster},
+		"core/Node/drain":                                     {observe: false, scope: pkgactions.ScopeCluster},
 		"core/Node/uncordon":                                  {observe: false, scope: pkgactions.ScopeCluster},
 		"apps/Deployment/set-images":                          {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/set-images":                         {observe: false, scope: pkgactions.ScopeNamespaced},
