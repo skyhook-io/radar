@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { clsx } from 'clsx'
 import { Cpu } from 'lucide-react'
 import {
   Badge,
@@ -305,6 +307,167 @@ export function GPUUndiscoveredState({
       icon={Cpu}
       title="No GPUs detected"
       detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
+    />
+  )
+}
+
+/**
+ * Where a server page sits in the whole list. A page past the end — the list
+ * shrank while it was open — says so instead of a backwards range.
+ */
+export function pageRangeText({ offset, count, total }: { offset: number; count: number; total: number }): string {
+  if (count === 0) return `No rows on this page · ${total} in total`
+  return `Showing ${offset + 1}–${offset + count} of ${total}`
+}
+
+export function OffsetPager({
+  offset,
+  count,
+  total,
+  hasMore,
+  loading = false,
+  pageSize,
+  onOffset,
+}: {
+  offset: number
+  count?: number
+  total?: number
+  hasMore: boolean
+  loading?: boolean
+  pageSize: number
+  onOffset: (offset: number) => void
+}) {
+  if (offset === 0 && !hasMore) return null
+  const prevOffset =
+    count === 0 && total !== undefined
+      ? Math.max(0, Math.min(offset - pageSize, Math.floor(Math.max(total - 1, 0) / pageSize) * pageSize))
+      : Math.max(0, offset - pageSize)
+  const nextPending = loading && !hasMore
+  return (
+    <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
+      <span>
+        {count !== undefined && total !== undefined
+          ? pageRangeText({ offset, count, total })
+          : ''}
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={offset === 0}
+          onClick={() => onOffset(prevOffset)}
+          className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          disabled={!hasMore && !loading}
+          aria-disabled={nextPending || undefined}
+          onClick={() => {
+            if (!loading && hasMore) onOffset(offset + pageSize)
+          }}
+          className={clsx(
+            'btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40',
+            nextPending && 'opacity-40',
+          )}
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function ListSkeleton({ label = 'Loading' }: { label?: string } = {}) {
+  return (
+    <div role="status" aria-busy="true" aria-label={label} className="space-y-3">
+      {[1, 2, 3].map((i) => (
+        <div key={i} className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface" />
+      ))}
+    </div>
+  )
+}
+
+export function useRetriableLoadError(
+  query: {
+    data: unknown
+    isError: boolean
+    isFetching: boolean
+    fetchStatus?: 'fetching' | 'paused' | 'idle'
+    error: unknown
+    refetch: () => unknown
+  },
+  resetKey = '',
+) {
+  const [lastError, setLastError] = useState<{ error: unknown; key: string } | null>(null)
+  const hasSavedError = lastError !== null && lastError.key === resetKey
+
+  if (query.data) {
+    if (lastError !== null) setLastError(null)
+  } else if (query.isError) {
+    if (!hasSavedError || lastError.error !== query.error) {
+      setLastError({ error: query.error, key: resetKey })
+    }
+  } else if (lastError !== null && (!hasSavedError || (!query.isFetching && query.fetchStatus !== 'paused'))) {
+    setLastError(null)
+  }
+
+  const paused = !query.data && hasSavedError && query.fetchStatus === 'paused'
+  const showError = Boolean(!query.data && (query.isError || (hasSavedError && (query.isFetching || paused))))
+  const retrying = Boolean(showError && query.isFetching && !paused)
+
+  return {
+    showError,
+    error: query.isError ? query.error : hasSavedError ? lastError.error : undefined,
+    retrying,
+    paused,
+    retry: () => {
+      void query.refetch()
+    },
+  }
+}
+
+export function LoadErrorState({
+  title,
+  error,
+  fallback,
+  retrying = false,
+  paused = false,
+  onRetry,
+}: {
+  title: string
+  error: unknown
+  fallback: string
+  retrying?: boolean
+  paused?: boolean
+  onRetry: () => void
+}) {
+  const busy = retrying || paused
+  const label = paused ? 'Waiting for network…' : retrying ? 'Retrying…' : 'Retry'
+  const statusText = paused ? 'Waiting for network…' : retrying ? 'Retrying request…' : ''
+  return (
+    <ScreenEmptyState
+      icon={Cpu}
+      title={title}
+      detail={error instanceof Error ? error.message : fallback}
+      action={
+        <>
+          <button
+            type="button"
+            aria-disabled={busy || undefined}
+            aria-busy={retrying || undefined}
+            onClick={() => {
+              if (!busy) onRetry()
+            }}
+            className={clsx('btn-brand mt-4 px-4 py-2 text-sm font-medium', busy && 'opacity-50')}
+          >
+            {label}
+          </button>
+          <span role="status" className="sr-only">
+            {statusText}
+          </span>
+        </>
+      }
     />
   )
 }
