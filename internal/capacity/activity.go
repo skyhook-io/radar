@@ -391,7 +391,7 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		if conditionType == "Ready" && status == "True" {
 			return directActivity(capacityapi.ActivityProvision, capacityapi.ActivityCompleted, "nodeclaim_ready"), true
 		}
-		if !karpenter.IsFailedLifecycleConditionForVersion(event.APIVersion, metav1.Condition{Status: metav1.ConditionStatus(status), Reason: reason}) {
+		if !karpenter.IsFailedLifecycleConditionForVersion(event.APIVersion, metav1.Condition{Type: conditionType, Status: metav1.ConditionStatus(status), Reason: reason}) {
 			continue
 		}
 		switch conditionType {

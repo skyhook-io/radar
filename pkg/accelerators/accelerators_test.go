@@ -1370,6 +1370,25 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 			t.Fatalf("conflicting GKE hardware count (1 vs 16 slots / 8) must fail closed, got (%d, provable=%v)", c, ok)
 		}
 
+		// Conflicting GKE vs GFD physical counts outside single-mode MIG must
+		// fail closed (matching sharing.go), while single-mode MIG still trusts
+		// gke-accelerator-count when GFD gpu.count reports slice count.
+		gkeVsGFDConflict := makeNode("gke-gfd-conflict", map[string]string{
+			"cloud.google.com/gke-accelerator-count": "1",
+			"nvidia.com/gpu.count":                   "2",
+		}, nil, map[string]string{"nvidia.com/gpu": "2"}, true)
+		if c, exact, ok := NodePhysicalGPUCount(gkeVsGFDConflict); ok || exact || c != 0 {
+			t.Fatalf("conflicting gke-accelerator-count=1 vs gpu.count=2 must fail closed, got (%d, exact=%v, provable=%v)", c, exact, ok)
+		}
+		gkeSingleMIGWithGFDSlices := makeNode("gke-mig-gfd-slices", map[string]string{
+			"cloud.google.com/gke-accelerator-count":  "2",
+			"cloud.google.com/gke-gpu-partition-size": "1g.5gb",
+			"nvidia.com/gpu.count":                    "14",
+		}, nil, map[string]string{"nvidia.com/gpu": "14"}, true)
+		if c, exact, ok := NodePhysicalGPUCount(gkeSingleMIGWithGFDSlices); !ok || !exact || c != 2 {
+			t.Fatalf("GKE single-mode MIG with GFD slice gpu.count=14 = (%d, exact=%v, provable=%v), want (2, true, true)", c, exact, ok)
+		}
+
 		// Stale 1-card HAMi registration must fail closed when explicit NVIDIA
 		// or GKE hardware counts / sharing replicas prove 2 physical cards, so
 		// DCGM never uses the single-card co-residency shortcut.

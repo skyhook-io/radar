@@ -594,9 +594,9 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			{"OverconstrainedAllocationFailure: unable to allocate VM", "OverconstrainedAllocationFailure"},
 			{"OverconstrainedAllocationRequest: Allocation failed due to constraints", "OverconstrainedAllocationRequest"},
 			{"ZonalAllocationFailure: unable to allocate VM", "ZonalAllocationFailure"},
-			{"ZonalAllocationFailed: Allocation failed. We do not have sufficient capacity for the requested VM size in this zone", "ZonalAllocationFailed"},
+			{"ZonalAllocationFailed: Allocation failed. We do not have sufficient capacity for the requested VM size in this zone", "ZonalAllocationFailure"},
 			{"AllocationFailure: unable to allocate VM", "AllocationFailure"},
-			{"AllocationFailed: Allocation failed. We do not have sufficient capacity for the requested VM size", "AllocationFailed"},
+			{"AllocationFailed: Allocation failed. We do not have sufficient capacity for the requested VM size", "AllocationFailure"},
 			{"googleapi: Error 503: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS", "ZONE_RESOURCE_POOL_EXHAUSTED"},
 			{"googleapi: Error 400: IP_SPACE_EXHAUSTED in subnetwork", "IP_SPACE_EXHAUSTED"},
 			{"MACHINE_TYPE_UNSUPPORTED in zone us-central1-a", "MACHINE_TYPE_UNSUPPORTED"},
@@ -690,8 +690,9 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 
 	t.Run("every_launch_failure_event_classification_satisfies_karpenter_IsFailureReason", func(t *testing.T) {
 		for reason, cls := range karpenterEventClassifications {
-			if cls.activityType == capacityapi.ActivityLaunchFailure && !karpenter.IsFailureReason(reason) {
-				t.Errorf("karpenterEventClassifications[%q] is ActivityLaunchFailure but karpenter.IsFailureReason(%q) = false", reason, reason)
+			if cls.activityType == capacityapi.ActivityLaunchFailure &&
+				!karpenter.IsFailedLifecycleCondition(metav1.Condition{Type: "Launched", Status: metav1.ConditionUnknown, Reason: reason}) {
+				t.Errorf("karpenterEventClassifications[%q] is ActivityLaunchFailure but IsFailedLifecycleCondition(Launched/Unknown/%q) = false", reason, reason)
 			}
 		}
 		// Wrapper events carrying provider tokens (e.g. GCP QUOTA_EXCEEDED,

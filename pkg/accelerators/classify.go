@@ -362,9 +362,13 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 		// Prefer GKE's explicit physical accelerator count when present: validate
 		// it with GKE's managed sharing factor first (so a coexisting GFD
 		// replicas=1 never invalidates a GKE time-sharing node). If the explicit
-		// hardware count still conflicts with advertised resources, fail closed
-		// rather than falling through to slot-division.
+		// hardware count conflicts with NVIDIA GFD's physical count (outside
+		// single-mode MIG where gpu.count reports slices) or with advertised
+		// resources, fail closed rather than falling through to slot-division.
 		if gkeCount > 0 {
+			if !singleMIG && gpuCount > 0 && gkeCount != gpuCount {
+				return 0, false, false
+			}
 			gkeFactor := gkeClients
 			if gkeFactor == 0 {
 				gkeFactor = nvidiaReplicas

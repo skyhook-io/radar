@@ -491,7 +491,7 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		"AllocationFailure", "ZonalAllocationFailure",
 		"OverconstrainedAllocationFailure", "OverconstrainedZonalAllocationFailure",
 		// gcp provider (CloudPilot karpenter-provider-gcp CreateError + GCE codes)
-		"ResourceNotReady", "BootDiskTooSmall", "ZONE_RESOURCE_POOL_EXHAUSTED",
+		"BootDiskTooSmall", "ZONE_RESOURCE_POOL_EXHAUSTED",
 		"IP_SPACE_EXHAUSTED", "MACHINE_TYPE_UNSUPPORTED", "QUOTA_EXCEEDED",
 	}
 	reasons := append([]string{}, documented...)
@@ -512,6 +512,26 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 				t.Fatalf("IsFailedLifecycleConditionForVersion(v1beta1, Unknown/%q) = false", reason)
 			}
 		})
+	}
+
+	// ResourceNotReady is only a launch failure on the Launched condition
+	// (CloudPilot karpenter-provider-gcp CreateError); on Ready/Initialized/
+	// Registered it must stay non-failure so normal in-progress transitions
+	// on other providers cannot false-positive.
+	if IsFailureReason("ResourceNotReady") {
+		t.Fatalf("IsFailureReason(\"ResourceNotReady\") = true — must be scoped to Launched condition")
+	}
+	launchedRNR := metav1.Condition{Type: "Launched", Status: metav1.ConditionUnknown, Reason: "ResourceNotReady"}
+	if !IsFailedLifecycleCondition(launchedRNR) || !IsFailedLifecycleConditionForVersion(APIVersionV1Beta1, metav1.Condition{Type: "Launched", Status: metav1.ConditionFalse, Reason: "ResourceNotReady"}) {
+		t.Fatalf("Launched ResourceNotReady must classify as failed")
+	}
+	for _, condType := range []string{"Ready", "Initialized", "Registered"} {
+		if IsFailedLifecycleCondition(metav1.Condition{Type: condType, Status: metav1.ConditionUnknown, Reason: "ResourceNotReady"}) {
+			t.Fatalf("IsFailedLifecycleCondition(%s/Unknown/ResourceNotReady) = true, want false", condType)
+		}
+		if IsFailedLifecycleConditionForVersion(APIVersionV1Beta1, metav1.Condition{Type: condType, Status: metav1.ConditionFalse, Reason: "ResourceNotReady"}) {
+			t.Fatalf("IsFailedLifecycleConditionForVersion(v1beta1, %s/False/ResourceNotReady) = true, want false", condType)
+		}
 	}
 
 	// The complement: ordinary in-progress reasons must NOT be classified as

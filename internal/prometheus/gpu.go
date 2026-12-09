@@ -931,6 +931,23 @@ func normalizeDCGMSeries(
 		}
 	}
 
+	observedPhysicalKeysByNode := map[string]map[string]bool{}
+	migObservedByParent := map[string]bool{}
+	for _, obs := range devicesByKey {
+		if obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != "" {
+			migObservedByParent[obs.node+"\x00"+obs.physicalKey] = true
+		}
+		if obs.node == "" || obs.physicalKey == "" || obs.physicalKey == "unknown" {
+			continue
+		}
+		set := observedPhysicalKeysByNode[obs.node]
+		if set == nil {
+			set = map[string]bool{}
+			observedPhysicalKeysByNode[obs.node] = set
+		}
+		set[obs.physicalKey] = true
+	}
+
 	keys := make([]string, 0, len(devicesByKey))
 	for k := range devicesByKey {
 		keys = append(keys, k)
@@ -982,6 +999,8 @@ func normalizeDCGMSeries(
 			opts,
 			targetPodUIDs,
 			nowUnix,
+			len(observedPhysicalKeysByNode[obs.node]),
+			false,
 		)
 		vgpuOmission.merge(devOmission)
 		if !keep {
@@ -1020,6 +1039,7 @@ func normalizeDCGMSeries(
 		if len(suppressCompute) > 0 || len(suppressFBUsed) > 0 || len(suppressFBFree) > 0 {
 			effectiveObs = dropObservationTimestamps(obs, suppressCompute, suppressFBUsed, suppressFBFree)
 		}
+		parentCardHasMIG := migObservedByParent[parentID]
 		dev, devSchemas, _, devOmission, keep := buildGPUDeviceTelemetry(
 			effectiveObs,
 			exportedTargets,
@@ -1031,6 +1051,8 @@ func normalizeDCGMSeries(
 			opts,
 			targetPodUIDs,
 			nowUnix,
+			len(observedPhysicalKeysByNode[obs.node]),
+			parentCardHasMIG,
 		)
 		vgpuOmission.merge(devOmission)
 		if !keep {
@@ -1121,6 +1143,8 @@ func buildGPUDeviceTelemetry(
 	opts gpuTelemetryOptions,
 	targetPodUIDs map[string]string,
 	nowUnix int64,
+	observedPhysicalOnNode int,
+	parentCardHasMIG bool,
 ) (GPUDeviceTelemetry, map[GPUTelemetrySchema]bool, deviceMetricCoverage, sharedVGPUOmission, bool) {
 	// Detect co-resident pods and vgpu virtual-GPU markers on the raw device
 	// series before any workload filtering so sharing detection sees every pod
@@ -1129,6 +1153,7 @@ func buildGPUDeviceTelemetry(
 
 	sharingMode, physicalCount, sharedPhysical, isMIGSlice := detectDeviceSharingMode(
 		obs, rawMultiPodSameTS, rawHasVGPULabel, rawObservedPods, cache, gpuPodsByNode, podCacheErr,
+		observedPhysicalOnNode, parentCardHasMIG,
 	)
 
 	// For workload scope, filter series/points against target Pod membership,
@@ -1915,6 +1940,8 @@ func detectDeviceSharingMode(
 	cache *k8s.ResourceCache,
 	gpuPodsByNode map[string][]*corev1.Pod,
 	podCacheErr error,
+	observedPhysicalOnNode int,
+	parentCardHasMIG bool,
 ) (mode accelerators.SharingMode, physicalCount int, sharedPhysical bool, isMIGSlice bool) {
 	hasDCGMMIGLabel := obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != ""
 	var node *corev1.Node
@@ -1924,16 +1951,19 @@ func detectDeviceSharingMode(
 		}
 	}
 	if node == nil {
-		if multiPodSameTS || hasVGPULabel {
-			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel
+		if multiPodSameTS || hasVGPULabel || parentCardHasMIG {
+			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel || parentCardHasMIG
 		}
 		return accelerators.SharingUnknown, 0, false, hasDCGMMIGLabel
 	}
 
 	physicalCount = physicalGPUCountForNode(node)
-	res := accelerators.ClassifyNodeGPUSharing(node, obs.migProfile, hasDCGMMIGLabel)
+	if physicalCount > 0 && observedPhysicalOnNode > physicalCount {
+		physicalCount = 0
+	}
+	res := accelerators.ClassifyNodeGPUSharing(node, obs.migProfile, hasDCGMMIGLabel || parentCardHasMIG)
 	mode = res.Mode
-	sharedPhysical = res.Shared
+	sharedPhysical = res.Shared || parentCardHasMIG
 	isMIGSlice = res.MIG || hasDCGMMIGLabel
 
 	// Layer telemetry-only runtime facts on top of the canonical node classifier:
