@@ -1216,13 +1216,13 @@ export function PodRenderer({
                 const dataPoints = 'dataPoints' in historyContainer ? historyContainer.dataPoints : []
 
                 return (
-                  <div key={historyContainer.name} className="card-inner-lg">
+                  <div key={historyContainer.name} className="@container/pod-metrics card-inner-lg">
                     <div className="flex items-center justify-between mb-3">
                       <span className="text-sm font-medium text-theme-text-primary">{historyContainer.name}</span>
                     </div>
 
                     {dataPoints && dataPoints.length > 0 ? (
-                      <div className="grid grid-cols-2 gap-6">
+                      <div className="grid grid-cols-1 @[460px]/pod-metrics:grid-cols-2 gap-6">
                         <div>
                           <div className="text-xs text-theme-text-tertiary mb-2">CPU</div>
                           <MetricsChart

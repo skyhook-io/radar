@@ -193,18 +193,20 @@ function SlotBar({ w }: { w: SubstrateWorkerRow }) {
 function WorkerRows({ workers, onOpenPod }: { workers: SubstrateWorkerRow[]; onOpenPod: (w: SubstrateWorkerRow) => void }) {
   const navigate = useWorkspaceNavigate()
   return (
-    <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-      {workers.map((w) => (
-        <li key={w.name} className="grid grid-cols-[minmax(12rem,1.4fr)_minmax(8rem,auto)_minmax(8rem,1fr)_auto] items-center gap-3 px-3 py-2 text-sm">
-          <button type="button" onClick={() => onOpenPod(w)} className="min-w-0 text-left text-accent-text hover:underline"><Name name={w.pod} /></button>
-          <WorkerStateBadge w={w} />
-          <SlotBar w={w} />
-          <button type="button" onClick={() => navigate(substrateActorsPath({ worker: w.pod, pool: `${w.namespace}/${w.pool}` }))} className="whitespace-nowrap text-xs text-accent-text hover:underline">
-            {slotsText(w)}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="overflow-x-auto rounded-lg border border-theme-border bg-theme-surface">
+      <ul className="w-max min-w-full divide-y divide-theme-border">
+        {workers.map((w) => (
+          <li key={w.name} className="grid grid-cols-[minmax(12rem,1.4fr)_minmax(8rem,auto)_minmax(8rem,1fr)_auto] items-center gap-3 px-3 py-2 text-sm">
+            <button type="button" onClick={() => onOpenPod(w)} className="min-w-0 text-left text-accent-text hover:underline"><Name name={w.pod} /></button>
+            <WorkerStateBadge w={w} />
+            <SlotBar w={w} />
+            <button type="button" onClick={() => navigate(substrateActorsPath({ worker: w.pod, pool: `${w.namespace}/${w.pool}` }))} className="whitespace-nowrap text-xs text-accent-text hover:underline">
+              {slotsText(w)}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -273,8 +275,10 @@ export function Placement({
     {workers.length > PLACEMENT_CARD_LIMIT ? (
       <WorkerRows workers={workers} onOpenPod={onOpenPod} />
     ) : (
-      <div className={clsx('grid items-start gap-3', drawer ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2')}>
-        {workers.map((w) => <WorkerCard key={w.name} w={w} onOpenActor={onOpenActor} onOpenPod={onOpenPod} onOpenNode={onOpenNode} />)}
+      <div className="@container/substrate-placement">
+        <div className={clsx('grid items-start gap-3', drawer ? 'grid-cols-1' : 'grid-cols-1 @[760px]/substrate-placement:grid-cols-2')}>
+          {workers.map((w) => <WorkerCard key={w.name} w={w} onOpenActor={onOpenActor} onOpenPod={onOpenPod} onOpenNode={onOpenNode} />)}
+        </div>
       </div>
     )}
     <div className="mt-3"><Legend /></div>
