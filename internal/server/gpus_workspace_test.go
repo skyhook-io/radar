@@ -2278,6 +2278,19 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 		t.Errorf("CapacityDemandAccessible must be true when Nodes and Karpenter NodePools are readable, got false")
 	}
 
+	// Without Karpenter NodePools installed, CapacityDemandAccessible must be false
+	// so pending-pod CTAs route to /capacity Overview instead of "Karpenter not detected".
+	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, boundPod}, nil)
+	noKarpRec := httptest.NewRecorder()
+	s5.handleGPUsWorkspace(noKarpRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
+	var noKarpResp GPUWorkspaceResponse
+	if err := json.Unmarshal(noKarpRec.Body.Bytes(), &noKarpResp); err != nil {
+		t.Fatalf("decode no-karpenter workspace: %v", err)
+	}
+	if noKarpResp.CapacityDemandAccessible {
+		t.Errorf("CapacityDemandAccessible must be false when Karpenter NodePools CRD is absent, got true")
+	}
+
 	// 6. Bound Pod referencing a missing/unallocated DRA ResourceClaim must mark
 	// Holders.LowerBound=true for its namespace, while a positively non-GPU
 	// allocated claim keeps Holders.LowerBound=false.

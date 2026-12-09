@@ -218,8 +218,10 @@ export interface GPUWorkspaceResponse {
   holders?: GPUOverviewHolders
   /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */
   nodeReadOnly?: boolean
-  /** True when /capacity/demand is accessible without a Karpenter NodePools 403. */
+  /** True when /capacity/demand is accessible (Karpenter NodePools detected and readable). */
   capacityDemandAccessible: boolean
+  /** True when any readable Pod (including gated/bound) or Kueue Workload has unresolved DRA demand. */
+  unresolvedDemand?: boolean
   /** True when a bound non-terminal Pod references an unresolved DRA claim. */
   unresolvedBoundDemand?: boolean
 }

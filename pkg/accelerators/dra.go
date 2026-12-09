@@ -42,6 +42,11 @@ type DRAInventory struct {
 	WholeGPUSlices []DRASliceInfo
 	MIGSlices      []DRASliceInfo
 	Incomplete     bool
+	// DuplicatePools tracks "<driver>\x00<pool>" pools whose winning-generation
+	// slices declare the same device name more than once. Kubernetes rejects
+	// duplicate-device pools for allocation, so supply and claim joins are
+	// withheld while slices remain inspectable.
+	DuplicatePools map[string]bool
 	NodeNames      []string
 }
 
@@ -256,6 +261,40 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		if expected > 0 && countByPool[pk] < expected {
 			incompletePool[pk] = true
 			inv.Incomplete = true
+		}
+	}
+	// Detect duplicate device names within the winning generation of a pool
+	// (Kubernetes requires unique device names per (driver, pool) and rejects
+	// the duplicate pool for allocation). Mark the pool incomplete/duplicate so
+	// supply and claim attribution are withheld while slices remain visible.
+	type poolDevKey struct {
+		driver string
+		pool   string
+		device string
+	}
+	devSeen := map[poolDevKey]bool{}
+	for _, s := range winning {
+		pk := poolKey{driver: s.driver, pool: s.poolName}
+		for _, rawDev := range s.devices {
+			dev, ok := rawDev.(map[string]any)
+			if !ok {
+				continue
+			}
+			devName, _ := dev["name"].(string)
+			if devName == "" {
+				continue
+			}
+			pdk := poolDevKey{driver: s.driver, pool: s.poolName, device: devName}
+			if devSeen[pdk] {
+				incompletePool[pk] = true
+				inv.Incomplete = true
+				if inv.DuplicatePools == nil {
+					inv.DuplicatePools = map[string]bool{}
+				}
+				inv.DuplicatePools[s.driver+"\x00"+s.poolName] = true
+			} else {
+				devSeen[pdk] = true
+			}
 		}
 	}
 

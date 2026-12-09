@@ -2165,6 +2165,69 @@ describe('GPUView coverage-aware empty states', () => {
         kueueBtn!.click()
       })
       expect(visited[visited.length - 1]).toBe('/capacity')
+
+      // Even when capacityDemandAccessible is true (Karpenter installed), Kueue CTA
+      // routes directly to /capacity (where KueueAdmissionCard lives), while a
+      // non-Kueue pending Pod CTA routes to /capacity/demand.
+      await act(async () => {
+        root.render(
+          <MemoryRouter key="kueue-karp" initialEntries={['/gpus']}>
+            <RouteProbe />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                capacityDemandAccessible: true,
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const kueueWithKarpBtn = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('3 GPU workloads awaiting Kueue'),
+      )
+      await act(async () => {
+        kueueWithKarpBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe('/capacity')
+
+      await act(async () => {
+        root.render(
+          <MemoryRouter key="pending-karp" initialEntries={['/gpus']}>
+            <RouteProbe />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                capacityDemandAccessible: true,
+                coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+                waiting: {
+                  unscheduledGpuPods: { value: 2, certainty: 'exact' },
+                  unscheduledGpuRequests: { value: 4, certainty: 'exact' },
+                },
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const capBtn = [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Capacity',
+      )
+      expect(capBtn).toBeTruthy()
+      await act(async () => {
+        capBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe('/capacity/demand')
     } finally {
       act(() => root.unmount())
       host.remove()

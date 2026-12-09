@@ -402,7 +402,6 @@ type nodeKeyPair struct {
 
 type podPendingMeta struct {
 	waitingSince *time.Time
-	wholeGPUReq  int64
 	reqsByKey    map[string]int64
 }
 
@@ -457,8 +456,6 @@ type workspaceBuilder struct {
 	attentionGPUNodeNames           map[string]bool
 	gpuPodPending                   map[string]podPendingMeta
 	pendingGPUPodCount              int64
-	pendingWholeGPUCount            int64
-	pendingUnitGPUKeys              map[string]int64
 	pendingReqsByKey                map[string]int64
 	hasUnresolvedPendingDRAClaims   bool
 	hasUnresolvedAttentionDRAClaims bool
@@ -509,7 +506,6 @@ func newWorkspaceBuilder(in WorkspaceInput) *workspaceBuilder {
 		gpuPodClasses:         map[string]map[string]struct{}{},
 		attentionGPUNodeNames: map[string]bool{},
 		gpuPodPending:         map[string]podPendingMeta{},
-		pendingUnitGPUKeys:    map[string]int64{},
 		pendingReqsByKey:      map[string]int64{},
 		deniedDeviceMap:       map[nodeKeyPair]*deniedNodeKeyAgg{},
 		nodeIssues:            map[string][]AttentionItem{},
@@ -662,8 +658,14 @@ func (b *workspaceBuilder) ingestDRASlices() {
 			Allocatable: info.DeviceCount,
 		}
 		cid := entry.ClassID()
+		poolDuplicate := parsedDRA.DuplicatePools[info.Driver+"\x00"+info.PoolName]
 		for _, devName := range info.DeviceNames {
 			dk := draDeviceKey{driver: info.Driver, pool: info.PoolName, device: devName}
+			if poolDuplicate {
+				b.ambiguousDRADevice[dk] = true
+				delete(b.draDeviceClass, dk)
+				continue
+			}
 			if !b.ambiguousDRADevice[dk] {
 				if prev, exists := b.draDeviceClass[dk]; exists && prev != cid {
 					b.ambiguousDRADevice[dk] = true
@@ -934,36 +936,22 @@ func (b *workspaceBuilder) ingestPods() {
 		}
 
 		if podHasGPU && pod.Spec.NodeName == "" {
-			var wholeReq int64
-			unitGPUKeyCount := 0
 			podReqsByKey := map[string]int64{}
 			for k, qty := range reqs {
 				if !IsGPUCountKey(k) || qty <= 0 {
 					continue
 				}
 				podReqsByKey[k] += qty
-				if DefaultUnitForKey(k) == UnitGPU {
-					wholeReq += qty
-					unitGPUKeyCount++
-				}
-			}
-			if unitGPUKeyCount > 1 {
-				wholeReq = 0
 			}
 			waitSince := podSchedulingWaitSince(pod)
 			b.gpuPodPending[podSubject] = podPendingMeta{
 				waitingSince: waitSince,
-				wholeGPUReq:  wholeReq,
 				reqsByKey:    podReqsByKey,
 			}
 			if isPendingUnscheduledPod(pod) {
 				b.pendingGPUPodCount++
-				b.pendingWholeGPUCount += wholeReq
 				for k, qty := range podReqsByKey {
 					b.pendingReqsByKey[k] += qty
-					if DefaultUnitForKey(k) == UnitGPU {
-						b.pendingUnitGPUKeys[k] += qty
-					}
 				}
 			}
 		}
@@ -1774,7 +1762,8 @@ func (b *workspaceBuilder) buildDevices() {
 func (b *workspaceBuilder) buildWaitingSummary() {
 	var pendingFact CountFact
 	var pendingReqFact CountFact
-	multiUnitGPUKeys := len(b.pendingUnitGPUKeys) > 1
+	pendingReqs := sortedPendingRequests(b.pendingReqsByKey)
+	scalarPendingReqs, multiUnitGPUKeys := unitGPURequestSummary(pendingReqs)
 	switch b.in.PodsState {
 	case SourceFull:
 		if b.claimsComplete && !b.hasUnresolvedPendingDRAClaims {
@@ -1782,14 +1771,14 @@ func (b *workspaceBuilder) buildWaitingSummary() {
 			if multiUnitGPUKeys {
 				pendingReqFact = UnknownCount()
 			} else {
-				pendingReqFact = ExactCount(b.pendingWholeGPUCount)
+				pendingReqFact = ExactCount(scalarPendingReqs)
 			}
 		} else {
 			pendingFact = LowerBoundCount(b.pendingGPUPodCount)
 			if multiUnitGPUKeys {
 				pendingReqFact = UnknownCount()
 			} else {
-				pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+				pendingReqFact = LowerBoundCount(scalarPendingReqs)
 			}
 		}
 	case SourcePartial:
@@ -1797,7 +1786,7 @@ func (b *workspaceBuilder) buildWaitingSummary() {
 		if multiUnitGPUKeys {
 			pendingReqFact = UnknownCount()
 		} else {
-			pendingReqFact = LowerBoundCount(b.pendingWholeGPUCount)
+			pendingReqFact = LowerBoundCount(scalarPendingReqs)
 		}
 	default:
 		pendingFact = UnknownCount()
@@ -1823,7 +1812,7 @@ func (b *workspaceBuilder) buildWaitingSummary() {
 	b.model.Waiting = WaitingSummary{
 		UnscheduledGPUPods:       pendingFact,
 		UnscheduledGPURequests:   pendingReqFact,
-		UnscheduledRequestsByKey: sortedPendingRequests(b.pendingReqsByKey),
+		UnscheduledRequestsByKey: pendingReqs,
 		KueueAwaitingWorkloads:   kueueFact,
 	}
 }
@@ -1861,11 +1850,11 @@ func mergePendingRequests(a, b []PendingResourceRequest) []PendingResourceReques
 	return sortedPendingRequests(byKey)
 }
 
-// singleUnitGPURequestTotal returns the quantity only when all UnitGPU-classified
-// entries share a single scheduler resource key (never summing distinct keys like
-// nvidia.com/gpu and gpu.intel.com/xe).
-func singleUnitGPURequestTotal(reqs []PendingResourceRequest) int64 {
-	var total int64
+// unitGPURequestSummary returns (total, multipleDistinctUnitGPUKeys). When more
+// than one distinct UnitGPU scheduler resource key is present (e.g. nvidia.com/gpu
+// and gpu.intel.com/xe), total is 0 and multi is true so callers never combine
+// incompatible scheduler keys into one scalar.
+func unitGPURequestSummary(reqs []PendingResourceRequest) (total int64, multi bool) {
 	unitGPUKeys := 0
 	for _, r := range reqs {
 		if DefaultUnitForKey(r.ResourceKey) == UnitGPU && r.Quantity > 0 {
@@ -1873,9 +1862,14 @@ func singleUnitGPURequestTotal(reqs []PendingResourceRequest) int64 {
 			unitGPUKeys++
 		}
 	}
-	if unitGPUKeys != 1 {
-		return 0
+	if unitGPUKeys > 1 {
+		return 0, true
 	}
+	return total, false
+}
+
+func singleUnitGPURequestTotal(reqs []PendingResourceRequest) int64 {
+	total, _ := unitGPURequestSummary(reqs)
 	return total
 }
 

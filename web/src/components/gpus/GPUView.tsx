@@ -66,6 +66,7 @@ export function GPUView({
     const data = workspaceQuery.data
     const overviewUndiscovered = isOverview && data !== undefined && !data.discovered
     const unresolvedWaiting =
+      Boolean(data?.unresolvedDemand) ||
       Boolean(data?.unresolvedBoundDemand) ||
       data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
       data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'

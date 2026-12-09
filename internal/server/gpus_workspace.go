@@ -24,7 +24,7 @@ import (
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/accelerators"
-	"github.com/skyhook-io/radar/pkg/capacityapi"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -142,6 +142,7 @@ type GPUWorkspaceResponse struct {
 	Holders                  *GPUOverviewHolders                 `json:"holders,omitempty"`
 	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
 	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
+	UnresolvedDemand         bool                                `json:"unresolvedDemand,omitempty"`
 	UnresolvedBoundDemand    bool                                `json:"unresolvedBoundDemand,omitempty"`
 }
 
@@ -830,6 +831,8 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 	return gpuPrometheusStatusForClient(ctx, client)
 }
 
+const gpuPrometheusStateUnknown = "unknown"
+
 func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Client) GPUPrometheusStatus {
 	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
@@ -841,7 +844,7 @@ func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Cli
 		status := client.CheckStatus(probeCtx)
 		if probeCtx.Err() != nil {
 			return GPUPrometheusStatus{
-				State:  "unknown",
+				State:  gpuPrometheusStateUnknown,
 				Detail: "Prometheus metrics relay health check did not finish within the overview budget; status is currently unverified.",
 			}
 		}
@@ -859,7 +862,7 @@ func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Cli
 
 	if client.GetStatus().Discovering {
 		return GPUPrometheusStatus{
-			State:  "unknown",
+			State:  gpuPrometheusStateUnknown,
 			Detail: "Prometheus discovery is still in progress; live GPU utilization status is not yet verified.",
 		}
 	}
@@ -874,7 +877,7 @@ func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Cli
 	case prometheuspkg.AvailabilityConfiguredFailed:
 		if errors.Is(state.Err, context.DeadlineExceeded) || errors.Is(state.Err, context.Canceled) {
 			return GPUPrometheusStatus{
-				State:  "unknown",
+				State:  gpuPrometheusStateUnknown,
 				Detail: "Prometheus connectivity check did not finish within the overview budget; live GPU utilization status is currently unverified.",
 			}
 		}
@@ -885,7 +888,7 @@ func gpuPrometheusStatusForClient(ctx context.Context, client *prometheuspkg.Cli
 	default:
 		if errors.Is(state.Err, context.DeadlineExceeded) || errors.Is(state.Err, context.Canceled) || probeCtx.Err() != nil {
 			return GPUPrometheusStatus{
-				State:  "unknown",
+				State:  gpuPrometheusStateUnknown,
 				Detail: "Prometheus connectivity check did not finish within the overview budget; live GPU utilization status is currently unverified.",
 			}
 		}
@@ -976,11 +979,25 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	nodesReadable := snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial
 	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
-	// /capacity/demand fails closed with 403 when list nodes is denied OR when
-	// Karpenter is installed and its NodePools gate is denied (while /capacity
-	// Overview stays accessible on soft Karpenter denial).
-	capacityDemandAccessible := s.canRead(r, "", "nodes", "", "list") &&
-		s.karpenterCapability(r, k8s.BoundOrCurrent(r.Context())).State != capacityapi.IntegrationDenied
+	// /capacity/demand only renders actionable Karpenter demand when Karpenter
+	// NodePools are discovered AND readable by the caller (and not watch-denied
+	// in the cache). Read discovery + existing cache observation only — never
+	// start a Karpenter watch from the GPU read path. On Karpenter-less or
+	// denied clusters, the UI falls back to /capacity Overview instead of
+	// landing on a "Karpenter not detected" or 403 screen.
+	capacityDemandAccessible := false
+	if snap.model.Discovered && snap.discovery != nil && s.canRead(r, "", "nodes", "", "list") {
+		if gvr, found := snap.discovery.GetGVRWithGroup(karpenterNodePoolKind, karpenterGroup); found && s.canListNodePools(r) {
+			watchDenied := snap.dynamicCache != nil && snap.dynamicCache.Observation(gvr).State == k8score.DynamicObservationDenied
+			capacityDemandAccessible = !watchDenied
+		}
+	}
+	kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
+		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+	unresolvedDemand := kueueUnresolvedDRA ||
+		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 	classes := snap.model.Classes
 	if nodeReadOnly && len(classes) > 0 {
 		trimmed := make([]accelerators.AcceleratorClass, len(classes))
@@ -1011,6 +1028,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		Holders:                  holders,
 		NodeReadOnly:             nodeReadOnly,
 		CapacityDemandAccessible: capacityDemandAccessible,
+		UnresolvedDemand:         unresolvedDemand,
 		UnresolvedBoundDemand:    len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0,
 	}
 	if !snap.stillCurrent(r.Context()) {
@@ -1154,12 +1172,15 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	scopedPodUnresolved := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces) ||
 		hasUnresolvedDRAInScope(snap.model.UnresolvedBoundDRAPodNamespaces, selectedNamespaces)
 	if !snap.model.Discovered {
-		kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
-			snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-			snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-		undiscoveredUnresolved := kueueUnresolvedDRA ||
-			len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
-			len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+		undiscoveredUnresolved := scopedPodUnresolved
+		if len(selectedNamespaces) == 0 {
+			kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
+				snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+				snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+			undiscoveredUnresolved = kueueUnresolvedDRA ||
+				len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
+				len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+		}
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
 			return

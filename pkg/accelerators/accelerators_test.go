@@ -2584,5 +2584,56 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			mixedPendModel.Waiting.UnscheduledRequestsByKey[1] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 2}) {
 			t.Errorf("expected per-key pending breakdown [4 gpu.intel.com/xe, 2 nvidia.com/gpu], got %+v", mixedPendModel.Waiting.UnscheduledRequestsByKey)
 		}
+
+		// Two winning-generation slices in the same pool repeating a device name
+		// violate Kubernetes pool uniqueness: retain slices for inspection, withhold
+		// supply (Allocatable=Unknown), and withhold claim attribution.
+		dupSliceA := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-dup-a"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dup-1",
+				"pool":     map[string]any{"name": "pool-dup", "generation": int64(2), "resourceSliceCount": int64(2)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+				},
+			},
+		}}
+		dupSliceB := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-dup-b"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-dup-1",
+				"pool":     map[string]any{"name": "pool-dup", "generation": int64(2), "resourceSliceCount": int64(2)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+				},
+			},
+		}}
+		dupClaim := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "claim-dup", "namespace": "ml"},
+			"status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []any{
+				map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-dup", "device": "gpu-0"},
+			}}}},
+		}}
+		dupModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-dup-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{dupSliceA, dupSliceB},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{dupClaim},
+			ResourceClaimsState: SourceFull,
+			SkipAttention:       true,
+		})
+		if len(dupModel.Classes) != 1 || dupModel.Classes[0].Allocatable.Certainty != CertaintyUnknown {
+			t.Errorf("duplicate-device DRA pool must withhold supply (CertaintyUnknown), got %+v", dupModel.Classes)
+		}
+		if len(dupModel.Devices) != 2 {
+			t.Errorf("duplicate-device DRA slices must remain inspectable in Devices, got %d", len(dupModel.Devices))
+		}
+		if len(dupModel.ClaimClassesByKey["ml/claim-dup"]) != 0 {
+			t.Errorf("claim referencing duplicate-device DRA pool must withhold attribution, got classes=%v",
+				dupModel.ClaimClassesByKey["ml/claim-dup"])
+		}
 	})
 }

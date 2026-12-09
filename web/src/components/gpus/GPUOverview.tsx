@@ -1399,30 +1399,42 @@ export function GPUOverview({
                 />
               )}
               {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods || hasPendingReqs) ? (
-                <Tooltip
-                  content={
-                    data.capacityDemandAccessible
-                      ? 'Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity Demand.'
-                      : 'Cluster scheduling and Kueue pre-Pod admission queues live in Capacity.'
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => navigate(capacityDemandPath)}
-                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-                  >
-                    <span>
-                      {hasKueueAwaiting
-                        ? `${kueueAwaiting.certainty !== 'exact' ? '≥' : ''}${kueueAwaiting.value} GPU ${kueueAwaiting.value === 1 ? 'workload' : 'workloads'} awaiting Kueue`
-                        : kueuePartialZero
-                          ? 'No Kueue GPU workloads seen'
-                          : kueueInstalled
-                            ? 'Queues in Capacity'
-                            : 'Capacity'}
-                    </span>
-                    <ArrowRight className="h-3 w-3" />
-                  </button>
-                </Tooltip>
+                (() => {
+                  // Kueue admission queues live on Capacity Overview (/capacity) even
+                  // when Karpenter is installed; only non-Kueue pending Pod links use
+                  // /capacity/demand (and only when Karpenter NodePools are detected
+                  // and readable, avoiding a "Karpenter not detected" dead-end).
+                  const isKueueCta = hasKueueAwaiting || kueuePartialZero || kueueInstalled
+                  const targetPath = isKueueCta ? '/capacity' : capacityDemandPath
+                  return (
+                    <Tooltip
+                      content={
+                        isKueueCta
+                          ? 'Kueue pre-Pod admission queues and cluster scheduling live in Capacity.'
+                          : data.capacityDemandAccessible
+                            ? 'Cluster scheduling and Karpenter node provisioning live in Capacity Demand.'
+                            : 'Cluster scheduling lives in Capacity.'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => navigate(targetPath)}
+                        className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                      >
+                        <span>
+                          {hasKueueAwaiting
+                            ? `${kueueAwaiting.certainty !== 'exact' ? '≥' : ''}${kueueAwaiting.value} GPU ${kueueAwaiting.value === 1 ? 'workload' : 'workloads'} awaiting Kueue`
+                            : kueuePartialZero
+                              ? 'No Kueue GPU workloads seen'
+                              : kueueInstalled
+                                ? 'Queues in Capacity'
+                                : 'Capacity'}
+                        </span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
+                  )
+                })()
               ) : hasKueueAwaiting ? (
                 <span className="text-theme-text-tertiary">
                   {kueueAwaiting.certainty !== 'exact' ? '≥' : ''}
