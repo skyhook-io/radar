@@ -1764,7 +1764,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    const useRouterSearch =
+      navCustomization.embedded ||
+      mainView === 'gpus' ||
+      stripBasename(window.location.pathname) !== location.pathname
+    const currentSearch = useRouterSearch ? location.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 

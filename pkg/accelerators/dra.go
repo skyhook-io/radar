@@ -266,12 +266,11 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		}
 		pk := poolKey{driver: s.driver, pool: s.poolName}
 		hasShared := poolHasSharedCounters[pk]
-		// Group devices by effective Node (spec.nodeName or per-device
-		// spec.devices[].nodeName under perDeviceNodeSelection: true; empty
-		// string preserves pool-level handling for selector-placed devices).
-		gpuDevicesByNode := map[string][]any{}
-		staticMIGByNodeProfile := map[string]map[string][]any{}
-		unquantifiedMIGByNode := map[string][]any{}
+		// Group devices by effective Node AND per-device observed product so an
+		// unlabeled device never inherits a sibling's GPU model.
+		gpuDevicesByNodeProduct := map[string]map[string][]any{}
+		staticMIGByNodeProfileProduct := map[string]map[string]map[string][]any{}
+		unquantifiedMIGByNodeProduct := map[string]map[string][]any{}
 		for _, rawDev := range s.devices {
 			dev, ok := rawDev.(map[string]any)
 			if !ok {
@@ -280,82 +279,68 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			effNode := draDeviceNodeName(dev, s.nodeName)
 			attrs := draDeviceAttrs(dev)
 			devType := strings.ToLower(firstAttributeString(attrs, "type"))
+			product := extractDRADeviceProduct(dev, s.driver)
 			if devType == "" || devType == "gpu" {
-				gpuDevicesByNode[effNode] = append(gpuDevicesByNode[effNode], rawDev)
+				byProd := gpuDevicesByNodeProduct[effNode]
+				if byProd == nil {
+					byProd = map[string][]any{}
+					gpuDevicesByNodeProduct[effNode] = byProd
+				}
+				byProd[product] = append(byProd[product], rawDev)
 				continue
 			}
 			if devType == "mig" {
 				profile := firstAttributeString(attrs, "profile", "migProfile")
 				if !hasShared && !draDeviceConsumesCounters(dev) && profile != "" {
-					byProf := staticMIGByNodeProfile[effNode]
+					byProf := staticMIGByNodeProfileProduct[effNode]
 					if byProf == nil {
-						byProf = map[string][]any{}
-						staticMIGByNodeProfile[effNode] = byProf
+						byProf = map[string]map[string][]any{}
+						staticMIGByNodeProfileProduct[effNode] = byProf
 					}
-					byProf[profile] = append(byProf[profile], rawDev)
+					byProd := byProf[profile]
+					if byProd == nil {
+						byProd = map[string][]any{}
+						byProf[profile] = byProd
+					}
+					byProd[product] = append(byProd[product], rawDev)
 				} else {
-					unquantifiedMIGByNode[effNode] = append(unquantifiedMIGByNode[effNode], rawDev)
-				}
-			}
-		}
-		if len(gpuDevicesByNode) > 0 {
-			nodes := make([]string, 0, len(gpuDevicesByNode))
-			for n := range gpuDevicesByNode {
-				nodes = append(nodes, n)
-			}
-			sort.Strings(nodes)
-			for _, effNode := range nodes {
-				gpuDevices := gpuDevicesByNode[effNode]
-				tainted := countDRATaintedDevices(gpuDevices)
-				// Report total advertised devices in the slice without subtracting
-				// tolerable NoSchedule/NoExecute taints (claims with matching
-				// tolerations can still schedule onto tainted DRA devices).
-				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
-					Name:           s.name,
-					NodeName:       effNode,
-					PoolName:       s.poolName,
-					Driver:         s.driver,
-					Product:        extractDRAProduct(gpuDevices, s.driver),
-					DeviceCount:    int64(len(gpuDevices)),
-					TaintedCount:   tainted,
-					DeviceNames:    extractDRADeviceNames(gpuDevices),
-					PoolIncomplete: incompletePool[pk],
-				})
-				if effNode != "" {
-					nodeSeen[effNode] = struct{}{}
-				}
-			}
-		}
-		if len(staticMIGByNodeProfile) > 0 {
-			nodes := make([]string, 0, len(staticMIGByNodeProfile))
-			for n := range staticMIGByNodeProfile {
-				nodes = append(nodes, n)
-			}
-			sort.Strings(nodes)
-			for _, effNode := range nodes {
-				byProf := staticMIGByNodeProfile[effNode]
-				profiles := make([]string, 0, len(byProf))
-				for p := range byProf {
-					profiles = append(profiles, p)
-				}
-				sort.Strings(profiles)
-				for _, profile := range profiles {
-					devs := byProf[profile]
-					tainted := countDRATaintedDevices(devs)
-					product := extractDRAProduct(devs, s.driver)
-					if !strings.Contains(strings.ToLower(product), "mig") {
-						product = fmt.Sprintf("%s MIG %s", product, profile)
+					byProd := unquantifiedMIGByNodeProduct[effNode]
+					if byProd == nil {
+						byProd = map[string][]any{}
+						unquantifiedMIGByNodeProduct[effNode] = byProd
 					}
-					inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+					byProd[product] = append(byProd[product], rawDev)
+				}
+			}
+		}
+		if len(gpuDevicesByNodeProduct) > 0 {
+			nodes := make([]string, 0, len(gpuDevicesByNodeProduct))
+			for n := range gpuDevicesByNodeProduct {
+				nodes = append(nodes, n)
+			}
+			sort.Strings(nodes)
+			for _, effNode := range nodes {
+				byProd := gpuDevicesByNodeProduct[effNode]
+				products := make([]string, 0, len(byProd))
+				for p := range byProd {
+					products = append(products, p)
+				}
+				sort.Strings(products)
+				for _, product := range products {
+					gpuDevices := byProd[product]
+					tainted := countDRATaintedDevices(gpuDevices)
+					// Report total advertised devices in the slice without subtracting
+					// tolerable NoSchedule/NoExecute taints (claims with matching
+					// tolerations can still schedule onto tainted DRA devices).
+					inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
 						Name:           s.name,
 						NodeName:       effNode,
 						PoolName:       s.poolName,
 						Driver:         s.driver,
 						Product:        product,
-						MIGProfile:     profile,
-						DeviceCount:    int64(len(devs)),
+						DeviceCount:    int64(len(gpuDevices)),
 						TaintedCount:   tainted,
-						DeviceNames:    extractDRADeviceNames(devs),
+						DeviceNames:    extractDRADeviceNames(gpuDevices),
 						PoolIncomplete: incompletePool[pk],
 					})
 				}
@@ -364,31 +349,85 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				}
 			}
 		}
-		if len(unquantifiedMIGByNode) > 0 {
-			nodes := make([]string, 0, len(unquantifiedMIGByNode))
-			for n := range unquantifiedMIGByNode {
+		if len(staticMIGByNodeProfileProduct) > 0 {
+			nodes := make([]string, 0, len(staticMIGByNodeProfileProduct))
+			for n := range staticMIGByNodeProfileProduct {
 				nodes = append(nodes, n)
 			}
 			sort.Strings(nodes)
 			for _, effNode := range nodes {
-				unquantifiedMIG := unquantifiedMIGByNode[effNode]
-				tainted := countDRATaintedDevices(unquantifiedMIG)
-				product := extractDRAProduct(unquantifiedMIG, s.driver)
-				if !strings.Contains(strings.ToLower(product), "mig") {
-					product = product + " (DRA MIG)"
+				byProf := staticMIGByNodeProfileProduct[effNode]
+				profiles := make([]string, 0, len(byProf))
+				for p := range byProf {
+					profiles = append(profiles, p)
 				}
-				inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
-					Name:           s.name,
-					NodeName:       effNode,
-					PoolName:       s.poolName,
-					Driver:         s.driver,
-					Product:        product,
-					DeviceCount:    0,
-					TaintedCount:   tainted,
-					DeviceNames:    extractDRADeviceNames(unquantifiedMIG),
-					Unquantified:   true,
-					PoolIncomplete: incompletePool[pk],
-				})
+				sort.Strings(profiles)
+				for _, profile := range profiles {
+					byProd := byProf[profile]
+					products := make([]string, 0, len(byProd))
+					for p := range byProd {
+						products = append(products, p)
+					}
+					sort.Strings(products)
+					for _, baseProduct := range products {
+						devs := byProd[baseProduct]
+						tainted := countDRATaintedDevices(devs)
+						product := baseProduct
+						if !strings.Contains(strings.ToLower(product), "mig") {
+							product = fmt.Sprintf("%s MIG %s", product, profile)
+						}
+						inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+							Name:           s.name,
+							NodeName:       effNode,
+							PoolName:       s.poolName,
+							Driver:         s.driver,
+							Product:        product,
+							MIGProfile:     profile,
+							DeviceCount:    int64(len(devs)),
+							TaintedCount:   tainted,
+							DeviceNames:    extractDRADeviceNames(devs),
+							PoolIncomplete: incompletePool[pk],
+						})
+					}
+				}
+				if effNode != "" {
+					nodeSeen[effNode] = struct{}{}
+				}
+			}
+		}
+		if len(unquantifiedMIGByNodeProduct) > 0 {
+			nodes := make([]string, 0, len(unquantifiedMIGByNodeProduct))
+			for n := range unquantifiedMIGByNodeProduct {
+				nodes = append(nodes, n)
+			}
+			sort.Strings(nodes)
+			for _, effNode := range nodes {
+				byProd := unquantifiedMIGByNodeProduct[effNode]
+				products := make([]string, 0, len(byProd))
+				for p := range byProd {
+					products = append(products, p)
+				}
+				sort.Strings(products)
+				for _, baseProduct := range products {
+					unquantifiedMIG := byProd[baseProduct]
+					tainted := countDRATaintedDevices(unquantifiedMIG)
+					product := baseProduct
+					if !strings.Contains(strings.ToLower(product), "mig") {
+						product = product + " (DRA MIG)"
+					}
+					inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
+						Name:           s.name,
+						NodeName:       effNode,
+						PoolName:       s.poolName,
+						Driver:         s.driver,
+						Product:        product,
+						DeviceCount:    0,
+						TaintedCount:   tainted,
+						DeviceNames:    extractDRADeviceNames(unquantifiedMIG),
+						Unquantified:   true,
+						PoolIncomplete: incompletePool[pk],
+					})
+				}
 				if effNode != "" {
 					nodeSeen[effNode] = struct{}{}
 				}
@@ -466,6 +505,15 @@ func filterDRAGPUDevices(devices []any) []any {
 	return out
 }
 
+func extractDRADeviceProduct(dev map[string]any, driver string) string {
+	if dev != nil {
+		if candidate := firstAttributeString(draDeviceAttrs(dev), "productName", "model", "name"); candidate != "" {
+			return humanizeProductName(candidate)
+		}
+	}
+	return fmt.Sprintf("DRA %s", driver)
+}
+
 func extractDRAProduct(devices []any, driver string) string {
 	product := ""
 	for _, raw := range devices {
@@ -475,7 +523,7 @@ func extractDRAProduct(devices []any, driver string) string {
 		}
 		candidate := firstAttributeString(draDeviceAttrs(dev), "productName", "model", "name")
 		if candidate == "" {
-			continue
+			return fmt.Sprintf("DRA %s", driver)
 		}
 		if product == "" {
 			product = candidate

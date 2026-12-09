@@ -2445,5 +2445,56 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(taintScopeModel.Classes) != 1 || taintScopeModel.Classes[0].Allocatable.Value == nil || *taintScopeModel.Classes[0].Allocatable.Value != 2 || taintScopeModel.Classes[0].TaintedCount != 0 {
 			t.Errorf("complete-pool class Allocatable=2 must not include publishing-pool taints, got classes=%+v", taintScopeModel.Classes)
 		}
+
+		// A DRA slice mixing a labeled device (NVIDIA H100) and an unlabeled device
+		// must NOT attribute the unlabeled device to H100; each must stay in its own
+		// class and an allocated claim on the unlabeled device must join only the
+		// unidentified DRA class.
+		mixedProductSlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-mixed-product"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "worker-a",
+				"pool":     map[string]any{"name": "pool-a", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "known", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+					map[string]any{"name": "unknown", "attributes": map[string]any{"type": "gpu"}},
+				},
+			},
+		}}
+		unknownDevClaim := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "claim-unknown", "namespace": "ml"},
+			"status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []any{
+				map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-a", "device": "unknown"},
+			}}}},
+		}}
+		mixedProdModel := BuildWorkspace(WorkspaceInput{
+			ResourceSlices:      []*unstructured.Unstructured{mixedProductSlice},
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{unknownDevClaim},
+			ResourceClaimsState: SourceFull,
+			SkipAttention:       true,
+		})
+		if len(mixedProdModel.Classes) != 2 {
+			t.Fatalf("expected 2 distinct DRA classes (1 NVIDIA H100 + 1 unidentified DRA gpu.nvidia.com), got %+v", mixedProdModel.Classes)
+		}
+		var h100Class, unidClass *AcceleratorClass
+		for i := range mixedProdModel.Classes {
+			c := &mixedProdModel.Classes[i]
+			switch c.Product {
+			case "NVIDIA H100":
+				h100Class = c
+			case "DRA gpu.nvidia.com":
+				unidClass = c
+			}
+		}
+		if h100Class == nil || unidClass == nil ||
+			h100Class.Allocatable.Value == nil || *h100Class.Allocatable.Value != 1 ||
+			unidClass.Allocatable.Value == nil || *unidClass.Allocatable.Value != 1 {
+			t.Errorf("expected 1 NVIDIA H100 and 1 DRA gpu.nvidia.com, got classes=%+v", mixedProdModel.Classes)
+		}
+		if claimClasses := mixedProdModel.ClaimClassesByKey["ml/claim-unknown"]; unidClass == nil || len(claimClasses) != 1 || claimClasses[0] != unidClass.ID {
+			t.Errorf("claim on unlabeled DRA device must resolve solely to unidentified DRA class %q, got %v", unidClass.ID, claimClasses)
+		}
 	})
 }

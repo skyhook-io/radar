@@ -354,7 +354,9 @@ it('uses phone-ready responsive container on mobile GPUs without forcing min-w-[
   }
 })
 
-it('preserves bookmarked /gpus/workloads?ns=ml across delayed Namespace Picker hydration', async () => {
+it.each(['browser', 'memory'] as const)(
+  '%s router preserves bookmarked /gpus/workloads?ns=ml across delayed Namespace Picker hydration',
+  async (mode) => {
   sessionStorage.clear()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const host = document.createElement('div')
@@ -423,10 +425,22 @@ it('preserves bookmarked /gpus/workloads?ns=ml across delayed Namespace Picker h
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('fetch', fetchMock)
 
-  window.history.replaceState({}, '', '/gpus/workloads?ns=ml')
+  if (mode === 'memory') {
+    // Simulate a Hub host page whose window.location differs from the MemoryRouter path.
+    window.history.replaceState({}, '', '/hub/clusters/hydrate-cluster')
+  } else {
+    window.history.replaceState({}, '', '/gpus/workloads?ns=ml')
+  }
   try {
     await act(async () => {
-      root.render(<RadarApp router="browser" queryClient={client} />)
+      root.render(
+        <RadarApp
+          router={mode}
+          initialPath="/gpus/workloads?ns=ml"
+          navSlots={{ embedded: mode === 'memory' }}
+          queryClient={client}
+        />,
+      )
     })
     for (let i = 0; i < 4; i++) {
       await act(async () => {
@@ -445,7 +459,9 @@ it('preserves bookmarked /gpus/workloads?ns=ml across delayed Namespace Picker h
         await new Promise((r) => setTimeout(r, 15))
       })
     }
-    expect(new URLSearchParams(window.location.search).get('ns')).toBe('ml')
+    if (mode === 'browser') {
+      expect(new URLSearchParams(window.location.search).get('ns')).toBe('ml')
+    }
     expect(workloadsUrls.some((u) => u.includes('namespaces=default'))).toBe(false)
     expect(host.textContent).toContain('No GPU workloads in namespace ml')
   } finally {

@@ -304,9 +304,6 @@ const UNKNOWN_COUNT: CountFact = { value: null, certainty: 'unknown' }
 function normalizeAcceleratorClass(c: AcceleratorClass): AcceleratorClass {
   return {
     ...c,
-    nodes: c.nodes ?? UNKNOWN_COUNT,
-    allocatable: c.allocatable ?? UNKNOWN_COUNT,
-    requested: c.requested ?? UNKNOWN_COUNT,
     unallocated: c.unallocated ?? UNKNOWN_COUNT,
   }
 }
@@ -316,18 +313,16 @@ function normalizeAcceleratorClass(c: AcceleratorClass): AcceleratorClass {
  * the baseline `gpuWorkspace` contract (PR #3133, which advertises
  * `features.gpuWorkspace: true` without `class.unallocated`,
  * `waiting.unscheduledGpuRequests`, or `workloadsInScope.attentionCount`).
- * Missing facts become explicit `unknown` counts so Overview degrades cleanly
- * during rolling Hub upgrades instead of crashing.
+ * Missing facts introduced in this PR become explicit `unknown` counts so
+ * Overview degrades cleanly during rolling Hub upgrades instead of crashing.
  */
 export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWorkspaceResponse {
   return {
     ...raw,
-    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
-    attention: raw.attention ?? [],
+    classes: raw.classes.map(normalizeAcceleratorClass),
     waiting: {
       ...raw.waiting,
-      unscheduledGpuPods: raw.waiting?.unscheduledGpuPods ?? UNKNOWN_COUNT,
-      unscheduledGpuRequests: raw.waiting?.unscheduledGpuRequests ?? UNKNOWN_COUNT,
+      unscheduledGpuRequests: raw.waiting.unscheduledGpuRequests ?? UNKNOWN_COUNT,
     },
     workloadsInScope: raw.workloadsInScope
       ? {
@@ -341,18 +336,17 @@ export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWor
 export function normalizeGPUDevicesResponse(raw: GPUDevicesResponse): GPUDevicesResponse {
   return {
     ...raw,
-    items: raw.items ?? [],
-    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
+    classes: raw.classes.map(normalizeAcceleratorClass),
   }
 }
 
 export function normalizeGPUWorkloadsResponse(raw: GPUWorkloadsResponse): GPUWorkloadsResponse {
   return {
     ...raw,
-    classes: (raw.classes ?? []).map(normalizeAcceleratorClass),
-    items: (raw.items ?? []).map((item) => ({
+    classes: raw.classes.map(normalizeAcceleratorClass),
+    items: raw.items.map((item) => ({
       ...item,
-      requests: (item.requests ?? []).map((req, idx) => ({
+      requests: item.requests.map((req, idx) => ({
         ...req,
         id: req.id || `${req.sharing}:${req.resourceKey}:${req.classId ?? ''}:${idx}`,
       })),
