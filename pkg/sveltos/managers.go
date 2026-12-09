@@ -26,17 +26,6 @@ type profileIdentityKey struct {
 	name      string
 }
 
-// FindManagers evaluates reverse-lookup management evidence for either a spoke
-// Helm release (in.Helm == true) or a Sveltos-annotated Kubernetes object
-// against one management cluster's ClusterSummaries and profiles. Every match
-// requires an exact ownerReference UID join against a supplied profile.
-// Always returns a non-nil slice sorted by evidence rank (winning manager
-// before conflicting claimant).
-func FindManagers(in ManagersInput) []ManagerMatch {
-	matches, _ := EvaluateManagers(in)
-	return matches
-}
-
 // EvaluateManagers evaluates reverse-lookup management evidence and reports
 // whether any candidate match was withheld because its target registration
 // could not be verified or the ClusterSummary predates the live registration.
@@ -69,10 +58,7 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 		}
 	}
 
-	var regs map[TargetKey]*unstructured.Unstructured
-	if len(in.SveltosClusters) > 0 || len(in.CAPIClusters) > 0 {
-		regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	}
+	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 
 	partial := false
 	for _, sum := range in.Summaries {
@@ -96,10 +82,11 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 			continue
 		}
 
-		regScopeProvided := registrationReadActive(ref, in.SveltosClustersRead, in.CAPIClustersRead) ||
-			((ref.Kind == "Cluster" || ref.Group == CAPIGroup) && len(in.CAPIClusters) > 0) ||
-			((ref.Kind != "Cluster" && ref.Group != CAPIGroup) && len(in.SveltosClusters) > 0)
-		regCovered := !regScopeProvided || registrationScopeCovers(ref, in.SveltosClustersRead, in.CAPIClustersRead)
+		regRead := in.SveltosClustersRead
+		if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
+			regRead = in.CAPIClustersRead
+		}
+		regCovered := regRead.coversNamespace(ref.Namespace)
 
 		for _, owner := range sum.GetOwnerReferences() {
 			if !acceptsManagerOwner(in, owner.Kind, owner.Name, owner.APIVersion) || owner.UID == "" {
@@ -121,26 +108,24 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 			if evidence == "" {
 				continue
 			}
-			if regScopeProvided {
-				if !regCovered {
-					partial = true
-					continue
+			if !regCovered {
+				partial = true
+				continue
+			}
+			resolveRef := ref
+			for _, mc := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+				if normalizeTargetKey(mc.Key()) == key && mc.UID != "" {
+					resolveRef.UID = mc.UID
+					break
 				}
-				resolveRef := ref
-				for _, mc := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
-					if normalizeTargetKey(mc.Key()) == key && mc.UID != "" {
-						resolveRef.UID = mc.UID
-						break
-					}
-				}
-				resolved := ResolveRegistration(resolveRef, regs)
-				if resolved.UIDMismatch || (resolved.Object != nil && SummaryPredatesRegistration(resolved.Object, sum)) {
-					partial = true
-					continue
-				}
-				if resolved.Object == nil {
-					continue
-				}
+			}
+			resolved := ResolveRegistration(resolveRef, regs)
+			if resolved.UIDMismatch || (resolved.Object != nil && SummaryPredatesRegistration(resolved.Object, sum)) {
+				partial = true
+				continue
+			}
+			if resolved.Object == nil {
+				continue
 			}
 			matches = append(matches, ManagerMatch{
 				Profile: ObjectRef{

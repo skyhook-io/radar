@@ -14,7 +14,6 @@ import {
   type SveltosPlanEntry,
   type SveltosPlanEvidence,
   type SveltosPlanGroup,
-  type SveltosPlanStructureReason,
   type SveltosPlanWithheldContent,
   type SveltosPlanWithheldReason,
   type SveltosRolloutPosition,
@@ -41,12 +40,7 @@ function planWithheldCopy(reason: SveltosPlanWithheldReason, content?: SveltosPl
   }
 }
 
-export function planStructureReasonCopy(reason?: SveltosPlanStructureReason): string {
-  if (reason === 'access_check_incomplete') {
-    return "Radar couldn't complete the ClusterReports permission check, so diffs were withheld."
-  }
-  return "Radar couldn't verify whether this profile reads from a Secret, so diffs need access to ClusterReports."
-}
+export const PLAN_STRUCTURE_REASON_COPY = "Radar couldn't verify whether this profile reads from a Secret, so diffs need access to ClusterReports."
 
 const ACTION_TONE: Record<string, BadgeSeverity> = {
   Create: 'info',
@@ -377,7 +371,7 @@ export function SveltosTargetEvidence({
               </p>
               {plan.detail === 'structure' && (
                 <p className="text-theme-text-secondary">
-                  Structure only: {planStructureReasonCopy(plan.structureReason)}
+                  Structure only: {PLAN_STRUCTURE_REASON_COPY}
                 </p>
               )}
               {showPrevious && (
@@ -635,7 +629,7 @@ export function SveltosPlanOverview({
                   )}
                   {group.detail === 'structure' && (
                     <p className="text-theme-text-secondary">
-                      {planStructureReasonCopy(group.structureReason)}
+                      {PLAN_STRUCTURE_REASON_COPY}
                     </p>
                   )}
                   {group.truncated && (

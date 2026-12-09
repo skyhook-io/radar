@@ -7,8 +7,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestFindManagersFromFixture(t *testing.T) {
-	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+func TestEvaluateManagersFromFixture(t *testing.T) {
+	cps, ps, summaries, registrations := loadFixture(t, "sveltos-v1.18-eks.json")
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 
@@ -63,7 +64,8 @@ func TestFindManagersFromFixture(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := FindManagers(ManagersInput{
+			got, _ := EvaluateManagers(ManagersInput{
+				SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 				Kind:            "HelmRelease",
 				Group:           "helm.sh",
 				Namespace:       tc.namespace,
@@ -75,7 +77,7 @@ func TestFindManagersFromFixture(t *testing.T) {
 				Profiles:        ps,
 			})
 			if got == nil {
-				t.Fatal("FindManagers must return non-nil slice")
+				t.Fatal("EvaluateManagers must return non-nil slice")
 			}
 			if len(got) != len(tc.wantEvidence) {
 				t.Fatalf("got %d managers (%+v), want %d", len(got), got, len(tc.wantEvidence))
@@ -99,8 +101,10 @@ func TestFindManagersFromFixture(t *testing.T) {
 	}
 }
 
-func TestFindManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.T) {
+func TestEvaluateManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.T) {
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+	registrations := []*unstructured.Unstructured{makeReadySveltosCluster("fleet", "spoke-a", true, false)}
 	profile := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": ConfigGroup + "/v1beta1",
 		"kind":       "ClusterProfile",
@@ -267,7 +271,8 @@ func TestFindManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			sum := makeSummary(tc.charts, tc.releases, tc.feature)
-			got := FindManagers(ManagersInput{
+			got, _ := EvaluateManagers(ManagersInput{
+				SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 				Kind:            "HelmRelease",
 				Group:           "helm.sh",
 				Namespace:       tc.ns,
@@ -284,13 +289,15 @@ func TestFindManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.T) {
 	}
 }
 
-func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.T) {
-	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+func TestEvaluateManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.T) {
+	cps, ps, summaries, registrations := loadFixture(t, "sveltos-v1.18-eks.json")
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 
 	t.Run("ClusterProfile annotated object", func(t *testing.T) {
-		got := FindManagers(ManagersInput{
+		got, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Namespace:       "platform-baseline",
@@ -309,7 +316,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 	})
 
 	t.Run("namespaced Profile annotated object and UID mismatch rejection", func(t *testing.T) {
-		got := FindManagers(ManagersInput{
+		got, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Namespace:       "platform-baseline",
@@ -327,7 +335,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		}
 
 		// Annotation pointing at another spoke does not match.
-		wrongSpoke := FindManagers(ManagersInput{
+		wrongSpoke, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Namespace:       "platform-baseline",
@@ -347,7 +356,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		// Recreated profile with a different UID must not inherit the old summary.
 		replaced := findByName(t, ps, "team-a")
 		replaced.SetUID("replacement-uid")
-		gotReplaced := FindManagers(ManagersInput{
+		gotReplaced, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Namespace:       "platform-baseline",
@@ -365,7 +375,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		}
 
 		// Helm-only profile is never attributed to an annotated object.
-		helmOnly := FindManagers(ManagersInput{
+		helmOnly, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Namespace:       "platform-baseline",
@@ -386,7 +397,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 	t.Run("pause annotation presence (empty string) and reconciliationSuspended", func(t *testing.T) {
 		pEmptyAnn := findByName(t, cps, "baseline")
 		pEmptyAnn.SetAnnotations(map[string]string{PauseAnnotation: ""})
-		got := FindManagers(ManagersInput{
+		got, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Namespace:       "platform-baseline",
 			Name:            "platform-settings",
@@ -403,7 +415,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 
 		pSusp := findByName(t, cps, "baseline")
 		_ = unstructured.SetNestedField(pSusp.Object, true, "status", "reconciliationSuspended")
-		gotSusp := FindManagers(ManagersInput{
+		gotSusp, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Namespace:       "platform-baseline",
 			Name:            "platform-settings",
@@ -453,7 +466,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		}}
 
 		// ConfigMap uniquely maps to Resources -> Failed.
-		gotCM := FindManagers(ManagersInput{
+		gotCM, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Name:            "cm",
@@ -469,7 +483,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		}
 
 		// apps/Deployment uniquely maps to Kustomize (Removed) -> skipped.
-		gotDep := FindManagers(ManagersInput{
+		gotDep, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "Deployment",
 			Group:           "apps",
 			Name:            "app",
@@ -485,7 +500,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		}
 
 		// Unknown GVK (neither matched uniquely) stays managing.
-		gotOther := FindManagers(ManagersInput{
+		gotOther, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "Service",
 			Group:           "",
 			Name:            "svc",
@@ -507,7 +523,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 			map[string]any{"featureID": "Resources", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
 			map[string]any{"featureID": "Kustomize", "deployedGroupVersionKind": []any{"Deployment.v1.apps"}},
 		}, "status", "deployedGVKs")
-		gotDupRes := FindManagers(ManagersInput{
+		gotDupRes, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Name:            "cm",
@@ -528,7 +545,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 			map[string]any{"featureID": "Resources", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
 			map[string]any{"featureID": "Kustomize", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
 		}, "status", "deployedGVKs")
-		gotBothMatch := FindManagers(ManagersInput{
+		gotBothMatch, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Group:           "",
 			Name:            "cm",
@@ -548,7 +566,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		_ = unstructured.SetNestedSlice(sumRemoving.Object, []any{
 			map[string]any{"featureID": "Resources", "status": "AgentRemoving"},
 		}, "status", "featureSummaries")
-		gotRem := FindManagers(ManagersInput{
+		gotRem, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Name:            "cm",
 			Targets:         []TargetKey{spokeA},
@@ -567,7 +586,8 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 		_ = unstructured.SetNestedSlice(sumTerm.Object, []any{
 			map[string]any{"featureID": "Resources", "status": "Provisioned"},
 		}, "status", "featureSummaries")
-		gotTerm := FindManagers(ManagersInput{
+		gotTerm, _ := EvaluateManagers(ManagersInput{
+			SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 			Kind:            "ConfigMap",
 			Name:            "cm",
 			Targets:         []TargetKey{spokeA},
@@ -583,8 +603,10 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 	})
 }
 
-func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t *testing.T) {
+func TestEvaluateManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t *testing.T) {
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+	registrations := []*unstructured.Unstructured{makeReadySveltosCluster("fleet", "spoke-a", true, false)}
 	profile := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": ConfigGroup + "/v1beta1",
 		"kind":       "ClusterProfile",
@@ -625,7 +647,8 @@ func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t
 		return strings.ReplaceAll(s, "super-secret-value", "[REDACTED]")
 	}
 
-	gotFailed := FindManagers(ManagersInput{
+	gotFailed, _ := EvaluateManagers(ManagersInput{
+		SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 		Helm:            true,
 		Namespace:       "apps",
 		Name:            "api",
@@ -644,7 +667,8 @@ func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t
 		t.Fatalf("manager message length = %d, want <= %d", len(gotFailed[0].Message), MaxDiagnosticBytes)
 	}
 
-	gotOK := FindManagers(ManagersInput{
+	gotOK, _ := EvaluateManagers(ManagersInput{
+		SveltosClusters: registrations, SveltosClustersRead: fleetRead,
 		Helm:            true,
 		Namespace:       "apps",
 		Name:            "ok",
@@ -660,7 +684,6 @@ func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t
 
 func TestEvaluateManagersGuardsRecreatedDeletedAndUnreadableRegistrations(t *testing.T) {
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
-	noneRead := ScopeRead{Covers: func(string) bool { return false }}
 	target := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod"}
 
 	regB := &unstructured.Unstructured{Object: map[string]any{
@@ -723,7 +746,6 @@ func TestEvaluateManagersGuardsRecreatedDeletedAndUnreadableRegistrations(t *tes
 	gotUnreadable, partialUnreadable := EvaluateManagers(ManagersInput{
 		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
 		Summaries: []*unstructured.Unstructured{sumFresh}, ClusterProfiles: []*unstructured.Unstructured{cp},
-		SveltosClustersRead: noneRead,
 	})
 	if len(gotUnreadable) != 0 || !partialUnreadable {
 		t.Fatalf("unreadable registration = (%+v, partial=%v), want empty + partial=true", gotUnreadable, partialUnreadable)

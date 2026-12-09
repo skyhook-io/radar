@@ -541,12 +541,10 @@ func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string)
 // ReadPlanWithOptions parses a Sveltos ClusterReport with explicit detail
 // level, secret-source withholding, and redaction. PlanDetailStructure retains
 // only entry structure (source, action, ref, version) and withholds all diffs
-// and free-form messages so structure-only readers neither read nor distinguish
-// report messages via plan hashes. PlanDetailFull withholds Secret and
+// and free-form messages. PlanDetailFull withholds Secret and
 // Helm-values diffs and passes remaining diffs and messages through opts.Redact.
 // When WithholdSecretSource is true at PlanDetailFull, every non-empty diff and
-// Sveltos message is collapsed to a uniform withheld reason so plan hashes
-// cannot distinguish withheld contents.
+// Sveltos message is replaced with a uniform withheld reason.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
 	target *ClusterRef,

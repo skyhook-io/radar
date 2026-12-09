@@ -1419,7 +1419,7 @@ const (
 	EvidenceConflict    ManagerEvidence = "conflict"
 )
 
-// ManagersInput feeds FindManagers for per-management-cluster reverse lookup.
+// ManagersInput feeds EvaluateManagers for per-management-cluster reverse lookup.
 type ManagersInput struct {
 	Kind                string
 	Group               string

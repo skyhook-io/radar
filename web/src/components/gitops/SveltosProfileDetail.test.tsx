@@ -8,7 +8,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
 import { CONNECTION_HEADER, observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
-import { trimInfinitePages } from '../../api/sveltos'
 import { GitOpsView } from './GitOpsView'
 import { SveltosProfilePause } from './SveltosProfilePause'
 
@@ -472,7 +471,7 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
   }
 })
 
-it('rebuilds all loaded pages on refresh without retaining stale page-one rows and disables paging on filter placeholders', async () => {
+it('disables paging while a target filter shows placeholder data', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): SveltosProfileDetail['targets']['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -481,21 +480,14 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
     features: [],
   })
 
-  // Generation 1: spoke-a is failed (page 0), spoke-b is delivered (page 1).
-  // Generation 2 (after SSE invalidation): spoke-b is failed (page 0), spoke-a recovered to delivered (page 1).
-  let generation = 1
   let resolveFiltered: ((res: Response) => void) | undefined
-  const requestedUrls: string[] = []
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
-    requestedUrls.push(url.pathname + url.search)
     if (url.searchParams.get('state') === 'failed') {
       return new Promise<Response>(resolve => { resolveFiltered = resolve })
     }
     const pageIdx = url.searchParams.get('cursor') ? 1 : 0
-    const ordered = generation === 1
-      ? [makeTarget('spoke-a', 'failed', 'gen1 failure'), makeTarget('spoke-b', 'delivered')]
-      : [makeTarget('spoke-b', 'failed', 'gen2 failure'), makeTarget('spoke-a', 'delivered')]
+    const ordered = [makeTarget('spoke-a', 'failed', 'test failure'), makeTarget('spoke-b', 'delivered')]
     const pageTargets = [ordered[pageIdx]]
     return Promise.resolve(Response.json(makeDetail({
       name: 'paging-test',
@@ -538,40 +530,9 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('gen1 failure')
+      expect(host.textContent).toContain('test failure')
+      expect(host.textContent).toContain('Show 1 more')
     })
-
-    // Load page 2.
-    const loadMoreBtn = Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show 1 more'))!
-    await act(async () => loadMoreBtn.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('fleet/spoke-b')
-    })
-
-    // Simulate SSE invalidation after targets crossed page boundaries:
-    // trimming accumulated pages before invalidation drops the old tail so stale gen1 rows never linger.
-    generation = 2
-    await act(async () => {
-      trimInfinitePages(client, ['sveltos', 'profile'])
-      await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
-    })
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('gen2 failure')
-    })
-    expect(host.textContent).not.toContain('gen1 failure')
-    expect(host.textContent).not.toContain('fleet/spoke-a')
-
-    // Loading page 2 of gen2 fetches fleet/spoke-a after fleet/spoke-b.
-    const loadMoreGen2Btn = Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show 1 more'))!
-    expect(loadMoreGen2Btn).toBeDefined()
-    await act(async () => loadMoreGen2Btn.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('fleet/spoke-a')
-    })
-    expect(host.textContent!.indexOf('fleet/spoke-b')).toBeLessThan(host.textContent!.indexOf('fleet/spoke-a'))
 
     // While a state filter is pending (showing placeholder data from the unfiltered query),
     // paging must not be offered or trigger requests.
@@ -598,7 +559,7 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
       },
       stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
       targets: {
-        items: [makeTarget('spoke-b', 'failed', 'gen2 failure')],
+        items: [makeTarget('spoke-a', 'failed', 'test failure')],
         total: 1,
         limit: 50,
         hasMore: false,
@@ -2233,7 +2194,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
   emptyClient.clear()
 })
 
-it('truncates long multi-line Rollout halted causes, omits tab-bar summary and tile Last applied, and formats templated chart versions', async () => {
+it('truncates long multi-line Rollout halted causes, omits tab-bar summary and tile Last reconciled, and formats templated chart versions', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const spokeB = { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
   const longFirstLine = `health check 'canary-ready' failed for Deployment apps/canary: ${'pod readiness probe timed out on endpoint /healthz; '.repeat(4)}`
@@ -2323,9 +2284,9 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
     const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
     expect(tabBarRow.textContent).not.toContain('0/2 delivered')
 
-    // Item 3: Header shows Last applied, Delivery tile does not repeat it
-    expect(host.querySelector('header')?.textContent).toContain('Last applied')
-    const lastAppliedMatches = host.textContent!.match(/Last applied/g) ?? []
+    // Item 3: Header shows Last reconciled, Delivery tile does not repeat it
+    expect(host.querySelector('header')?.textContent).toContain('Last reconciled')
+    const lastAppliedMatches = host.textContent!.match(/Last reconciled/g) ?? []
     expect(lastAppliedMatches).toHaveLength(1)
 
     // Item 10: Header Deploys fact, Deploys tile, and Config tab show "version set per cluster" instead of raw template
@@ -2615,7 +2576,7 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
     </MemoryRouter>,
   )
   expect(markup).toContain('Last evaluated')
-  expect(markup).not.toContain('Last applied')
+  expect(markup).not.toContain('Last reconciled')
   expect(markup).toContain('Per-cluster plans')
   // Clean dry-run profile header shows "Dry run" once (no duplicate beside the state badge).
   const cleanHeader = new DOMParser().parseFromString(markup, 'text/html').querySelector('h1')?.parentElement?.textContent ?? ''

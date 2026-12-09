@@ -17,7 +17,7 @@ import {
   SveltosAppliedList,
   SveltosEmptyAppliedProfilesLine,
   SveltosPlanEntryRow,
-  planStructureReasonCopy,
+  PLAN_STRUCTURE_REASON_COPY,
 } from '../../gitops/SveltosTargetEvidence'
 import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
@@ -361,7 +361,7 @@ export function SveltosClusterReportRenderer({
       >
         {structureOnly && (
           <p className="mb-2 text-xs text-theme-text-secondary">
-            {planStructureReasonCopy(plan?.structureReason)}
+            {PLAN_STRUCTURE_REASON_COPY}
           </p>
         )}
         {(plan?.actionCounts?.other ?? 0) > 0 && (

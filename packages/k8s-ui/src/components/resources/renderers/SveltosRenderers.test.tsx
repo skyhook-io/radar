@@ -823,26 +823,6 @@ describe('SveltosRenderers', () => {
     expect(structureOnlyHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(structureOnlyHtml).toContain('platform/team-quotas')
 
-    const accessIncompleteHtml = renderToStaticMarkup(
-      <SveltosClusterReportRenderer
-        facts={{
-          ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
-          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-          plan: {
-            state: 'reported',
-            detail: 'structure',
-            structureReason: 'access_check_incomplete',
-            previewState: 'changes',
-            summary: '1 update',
-            entriesTotal: 1,
-            entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } }],
-          },
-        }}
-      />,
-    )
-    expect(accessIncompleteHtml).toContain("Radar couldn&#x27;t complete the ClusterReports permission check, so diffs were withheld.")
-    expect(accessIncompleteHtml).not.toContain('reads from a Secret')
-
     const secretSourceHtml = renderToStaticMarkup(
       <SveltosClusterReportRenderer
         facts={{

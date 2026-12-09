@@ -12,7 +12,6 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { resetConnectionBindingForTest } from './connectionBinding'
 import {
-  settleSveltosOverviewProfileRow,
   trimInfinitePages,
   useSveltosOverview,
   useSveltosProfileDetail,
@@ -611,77 +610,74 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
   }))
 })
 
-it('settleSveltosOverviewProfileRow settles only the exact namespace, connection, and matching UID', () => {
-  const mkOverview = (uid: string, breakdown: string, failedCount: number): { pages: SveltosOverview[]; pageParams: (string | undefined)[] } => ({
-    pages: [makeOverview({
-      counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: failedCount > 0 ? 1 : 0 },
-      profiles: [makeOverviewProfile('shared', {
-        uid,
-        resourceVersion: '10',
-        paused: false,
-        pauseAnnotationPresent: false,
-        pauseState: 'active',
-        delivery: {
-          scope: 'selectedTargets',
-          bucket: failedCount > 0 ? 'failed' : 'delivered',
-          state: failedCount > 0 ? 'failed' : 'delivered',
-          urgency: failedCount > 0 ? 'critical' : 'ok',
-          badgeLabel: failedCount > 0 ? 'Failed' : 'Delivered',
-          badgeSeverity: failedCount > 0 ? 'error' : 'success',
-          breakdown,
-          certainty: 'exact',
-          coverageStatus: 'complete',
-          counts: { total: 1, delivered: failedCount > 0 ? 0 : 1, failed: failedCount },
-        },
-      })],
-    })],
-    pageParams: [undefined],
+it('settles only the current profile overview after pause while the first Clusters read completes', async () => {
+  const row = makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' })
+  const replaced = makeOverviewProfile('baseline', { uid: 'uid-replacement', resourceVersion: '20' })
+  const overview = { pages: [makeOverview({ profiles: [row, replaced] })], pageParams: [undefined] }
+  const otherScope = ['sveltos', 'overview', '/api', 'team-b', 'profiles']
+  const otherConnection = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'old-connection']
+  client.setQueryData(otherScope, overview)
+  client.setQueryData(otherConnection, overview)
+
+  let finishRegistrations!: (response: Response) => void
+  let finishReadback!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.searchParams.get('include') === 'registrations') {
+      return new Promise<Response>((resolve, reject) => {
+        finishRegistrations = resolve
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      })
+    }
+    if (url.searchParams.get('refresh') === '1') {
+      return new Promise<Response>(resolve => { finishReadback = resolve })
+    }
+    return Response.json(makeOverview({ profiles: [row, replaced] }))
+  }))
+
+  let profiles!: ReturnType<typeof useSveltosOverview>
+  let registrations!: ReturnType<typeof useSveltosOverview>
+  function Harness({ clusters }: { clusters: boolean }) {
+    profiles = useSveltosOverview(['team-a'], { enabled: !clusters, refetchInterval: false })
+    registrations = useSveltosOverview(['team-a'], { enabled: clusters, include: 'registrations', refetchInterval: false })
+    return null
+  }
+  const render = (clusters: boolean) => act(async () => {
+    root.render(<QueryClientProvider client={client}><Harness clusters={clusters} /></QueryClientProvider>)
   })
-
-  const keyTeamAConn1 = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'conn-1'] as const
-  const keyTeamBConn1 = ['sveltos', 'overview', '/api', 'team-b', 'profiles', 'conn-1'] as const
-  const keyTeamAConn2 = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'conn-2'] as const
-
-  client.setQueryData(keyTeamAConn1, mkOverview('uid-1', '1/1 delivered', 0))
-  client.setQueryData(keyTeamBConn1, mkOverview('uid-1', '1/1 delivered (team-b)', 0))
-  client.setQueryData(keyTeamAConn2, mkOverview('uid-other-cluster', '1/1 delivered (conn-2)', 0))
-
-  const freshTeamA = makeProfileDetailPage({
-    name: 'shared',
-    uid: 'uid-1',
-    resourceVersion: '11',
-    paused: true,
-    pauseAnnotationPresent: true,
-    pauseState: 'paused',
-    delivery: {
-      scope: 'selectedTargets',
-      bucket: 'failed',
-      state: 'failed',
-      urgency: 'critical',
-      badgeLabel: 'Failed',
-      badgeSeverity: 'error',
-      breakdown: '0/1 delivered · 1 failed (team-a)',
-      certainty: 'exact',
-      coverageStatus: 'complete',
-      counts: { total: 1, delivered: 0, failed: 1 },
-    },
+  await render(false)
+  await vi.waitFor(() => expect(profiles.data?.profiles?.[0]).toEqual(row))
+  let readback!: Promise<void>
+  await act(async () => {
+    readback = profiles.refreshProfileAfterWrite({
+      kind: 'clusterprofiles', namespace: '', name: 'baseline', outcomeMessage: 'Pause requested.',
+    })
   })
+  await vi.waitFor(() => expect(finishReadback).toBeDefined())
+  await render(true)
+  await vi.waitFor(() => expect(finishRegistrations).toBeDefined())
 
-  settleSveltosOverviewProfileRow(client, { apiBase: '/api', namespaces: 'team-a', connectionId: 'conn-1' }, freshTeamA)
+  await act(async () => {
+    finishReadback(Response.json(makeProfileDetailPage({
+      resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pause-requested',
+      source: { label: 'A different detail source' },
+      delivery: { ...row.delivery, breakdown: 'Different detail delivery' },
+    })))
+    await readback
+  })
+  expect(client.getQueryData(['sveltos', 'overview', '/api', 'team-a', 'profiles'])).toEqual({
+    ...overview,
+    pages: [makeOverview({ profiles: [
+      { ...row, resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pause-requested' },
+      replaced,
+    ] })],
+  })
+  for (const key of [otherScope, otherConnection]) {
+    expect(client.getQueryData(key)).toEqual(overview)
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+  }
 
-  const afterA1 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamAConn1)?.pages[0].profiles?.[0]
-  const afterB1 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamBConn1)?.pages[0].profiles?.[0]
-  const afterA2 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamAConn2)?.pages[0].profiles?.[0]
-
-  expect(afterA1?.resourceVersion).toBe('11')
-  expect(afterA1?.paused).toBe(true)
-  expect(afterA1?.delivery.breakdown).toBe('0/1 delivered · 1 failed (team-a)')
-
-  expect(afterB1?.resourceVersion).toBe('10')
-  expect(afterB1?.paused).toBe(false)
-  expect(afterB1?.delivery.breakdown).toBe('1/1 delivered (team-b)')
-
-  expect(afterA2?.uid).toBe('uid-other-cluster')
-  expect(afterA2?.resourceVersion).toBe('10')
-  expect(afterA2?.delivery.breakdown).toBe('1/1 delivered (conn-2)')
+  const registration = { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke' } }
+  await act(async () => { finishRegistrations(Response.json(makeOverview({ registrations: [registration] }))) })
+  await vi.waitFor(() => expect(registrations.data?.registrations).toEqual([registration]))
 })

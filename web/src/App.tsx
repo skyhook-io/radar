@@ -87,7 +87,6 @@ import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
 import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
-import { trimInfinitePages } from './api/sveltos'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
 import { routePath, apiUrl, getApiBase, getAuthHeaders, getCredentialsMode, stripBasename } from './api/config'
@@ -1376,8 +1375,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         }
         if (s.gitopsRowsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-rows-main'] })
         if (s.sveltosOverviewChanged) {
-          trimInfinitePages(queryClient, ['sveltos', 'overview'])
-          queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview'] })
+          invalidateSveltosQueries(queryClient, { overview: true })
         }
         if (s.gitopsCountsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-resource-counts'] })
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }) // health reflects status updates

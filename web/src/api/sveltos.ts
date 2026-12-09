@@ -47,7 +47,7 @@ function dedupeItems<TItem>(items: readonly TItem[], keyFn: (item: TItem) => str
 
 /**
  * Retains only the first page of matching infinite queries so a subsequent
- * refresh or event invalidation makes one page-0 read instead of replaying
+ * explicit refresh makes one page-0 read instead of replaying
  * every previously loaded continuation page.
  */
 export function trimInfinitePages(
@@ -81,21 +81,19 @@ export function fetchSveltosProfileLiveReadback(
   return fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal)
 }
 
-export function settleSveltosOverviewProfileRow(
-  queryClient: Pick<QueryClient, 'setQueriesData'>,
-  scope: { apiBase: string; namespaces: string; connectionId?: string },
+function sveltosOverviewKey(
+  base: string, namespaces: string, section: SveltosOverviewSection, connectionId: string | undefined, gatedKey: readonly string[],
+) {
+  return ['sveltos', 'overview', base, namespaces, section, ...(connectionId ? [connectionId] : []), ...gatedKey] as const
+}
+
+function settleSveltosOverviewProfileRow(
+  queryClient: Pick<QueryClient, 'setQueriesData' | 'invalidateQueries'>,
+  queryKey: ReturnType<typeof sveltosOverviewKey>,
   fresh: SveltosProfileDetail,
 ): void {
-  const expectedConn = scope.connectionId || undefined
   queryClient.setQueriesData<InfiniteData<SveltosOverview, string | undefined>>(
-    {
-      queryKey: ['sveltos', 'overview', scope.apiBase, scope.namespaces, 'profiles'],
-      predicate: query => {
-        const keyConn = query.queryKey[5]
-        const queryConn = typeof keyConn === 'string' && keyConn !== 'radar-feature-unsupported' ? keyConn : undefined
-        return queryConn === expectedConn
-      },
-    },
+    { queryKey, exact: true },
     data => {
       if (!data) return data
       let changed = false
@@ -103,10 +101,7 @@ export function settleSveltosOverviewProfileRow(
         if (!page.profiles?.length) return page
         let pageChanged = false
         const profiles = page.profiles.map(p => {
-          if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name) {
-            return p
-          }
-          if (p.uid && fresh.uid && p.uid !== fresh.uid) {
+          if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name || p.uid !== fresh.uid) {
             return p
           }
           pageChanged = true
@@ -114,19 +109,10 @@ export function settleSveltosOverviewProfileRow(
             ...p,
             uid: fresh.uid,
             resourceVersion: fresh.resourceVersion,
-            deletionTimestamp: fresh.deletionTimestamp,
-            syncMode: fresh.syncMode,
-            modeNote: fresh.modeNote,
             paused: fresh.paused,
             pauseAnnotationPresent: fresh.pauseAnnotationPresent,
             pauseState: fresh.pauseState,
             reconciliationLabel: fresh.reconciliationLabel,
-            targetsNotEvaluated: fresh.targetsNotEvaluated,
-            source: fresh.source,
-            delivery: fresh.delivery,
-            partial: fresh.partial,
-            hasClusterPausedTarget: fresh.hasClusterPausedTarget,
-            hasNonRetriableFailure: fresh.hasNonRetriableFailure,
           }
         })
         if (!pageChanged) return page
@@ -136,6 +122,7 @@ export function settleSveltosOverviewProfileRow(
       return changed ? { ...data, pages } : data
     },
   )
+  void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
 }
 
 export function useSveltosOverview(
@@ -149,7 +136,7 @@ export function useSveltosOverview(
   const ns = [...namespaces].sort().join(',')
   const section: SveltosOverviewSection = options?.include ?? 'profiles'
   const queryKey = useMemo(
-    () => ['sveltos', 'overview', base, ns, section, ...(connectionId ? [connectionId] : []), ...gatedKey] as const,
+    () => sveltosOverviewKey(base, ns, section, connectionId, gatedKey),
     [base, ns, section, connectionId, gatedKey],
   )
   const scopeKey = `${base}|${connectionId ?? ''}|${ns}|${section}`
@@ -236,13 +223,12 @@ export function useSveltosOverview(
 
   const refreshProfileAfterWrite = useCallback(
     async (written: { kind: string; namespace: string; name: string; outcomeMessage: string }) => {
+      if (section !== 'profiles') return
       const requestScope = scopeKeyRef.current
       refreshAbortRef.current?.abort()
       const controller = new AbortController()
       refreshAbortRef.current = controller
       setWriteRefreshFailure(null)
-      const overviewPrefix = ['sveltos', 'overview', base] as const
-      const detailPrefix = ['sveltos', 'profile', base, written.kind, written.namespace, written.name] as const
       try {
         const params = new URLSearchParams()
         if (ns && (written.kind.toLowerCase() === 'clusterprofile' || written.kind.toLowerCase() === 'clusterprofiles')) {
@@ -252,14 +238,9 @@ export function useSveltosOverview(
           fetchSveltosProfileLiveReadback(written.kind, written.namespace, written.name, params, controller.signal),
         )
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        await Promise.all([
-          queryClient.cancelQueries({ queryKey: overviewPrefix }),
-          queryClient.cancelQueries({ queryKey: detailPrefix }),
-        ])
+        await queryClient.cancelQueries({ queryKey, exact: true })
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        settleSveltosOverviewProfileRow(queryClient, { apiBase: base, namespaces: ns, connectionId }, fresh)
-        void queryClient.invalidateQueries({ queryKey: overviewPrefix, refetchType: 'none' })
-        void queryClient.invalidateQueries({ queryKey: detailPrefix, refetchType: 'none' })
+        settleSveltosOverviewProfileRow(queryClient, queryKey, fresh)
       } catch (err) {
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         setWriteRefreshFailure({
@@ -275,7 +256,7 @@ export function useSveltosOverview(
         }
       }
     },
-    [base, connectionId, guard, ns, queryClient],
+    [guard, ns, queryClient, queryKey, section],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null
@@ -345,7 +326,8 @@ export function useSveltosProfileDetail(
   const base = getApiBase()
   const connectionId = useCurrentConnectionId(base)
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
-  const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
+  const overviewNamespaces = [...(params.namespaces ?? [])].sort().join(',')
+  const ns = isClusterScoped ? overviewNamespaces : ''
   const targetApiKey = parseSveltosTargetParam(params.target)?.apiKey ?? ''
   const limit = params.limit ?? 50
   const trimmedQ = params.q?.trim() ?? ''
@@ -555,7 +537,7 @@ export function useSveltosProfileDetail(
           fetchSveltosProfileLiveReadback(kind, namespace, name, buildSearchParams({ refresh: true }), controller.signal),
         )
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        await queryClient.cancelQueries({ queryKey })
+        await queryClient.cancelQueries({ queryKey, exact: true })
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         void queryClient.invalidateQueries({
           queryKey: ['sveltos', 'profile', base, kind, namespace, name],
@@ -566,8 +548,7 @@ export function useSveltosProfileDetail(
           pages: [fresh],
           pageParams: [undefined],
         })
-        settleSveltosOverviewProfileRow(queryClient, { apiBase: base, namespaces: ns, connectionId }, fresh)
-        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', base], refetchType: 'none' })
+        settleSveltosOverviewProfileRow(queryClient, sveltosOverviewKey(base, overviewNamespaces, 'profiles', connectionId, gatedKey), fresh)
       } catch (err) {
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         setWriteRefreshFailure({
@@ -583,7 +564,7 @@ export function useSveltosProfileDetail(
         }
       }
     },
-    [base, buildSearchParams, connectionId, guard, kind, name, namespace, ns, queryClient, queryKey, removalQueryKey],
+    [base, buildSearchParams, connectionId, gatedKey, guard, kind, name, namespace, overviewNamespaces, queryClient, queryKey, removalQueryKey],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null

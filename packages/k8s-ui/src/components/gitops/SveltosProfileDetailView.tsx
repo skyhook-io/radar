@@ -867,7 +867,7 @@ export function SveltosProfileDetailView({
         toolLabel="Sveltos"
         kindLabel={expectedKind}
         afterChip={afterChip}
-        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
+        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last reconciled'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}
         footer={headerFooter}

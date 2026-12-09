@@ -455,7 +455,7 @@ export type SveltosPlanEntryCategory = 'resource' | 'helmRelease'
 
 export type SveltosPlanWithheldContent = 'diff' | 'message'
 
-export type SveltosPlanStructureReason = 'owner_unresolved' | 'access_check_incomplete'
+export type SveltosPlanStructureReason = 'owner_unresolved'
 
 export interface SveltosPlanEntryRef {
   group?: string

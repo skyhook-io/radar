@@ -294,7 +294,7 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Applied object list was shortened to fit the response size limit.')
   })
 
-  it('shows honest previous-spec freshness note once per target and group, distinct structure-only reasons, and omitted groups', () => {
+  it('shows the previous-spec note once per target and group, owner-unresolved copy, and omitted groups', () => {
     const targetHtml = renderToStaticMarkup(
       <SveltosTargetEvidence
         target={spoke('spoke-a')}
@@ -314,26 +314,6 @@ describe('SveltosTargetEvidence', () => {
     expect(targetHtml).toContain('Dry-run plan: 1 update')
     expect(targetHtml).toContain("Structure only: Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(targetHtml.match(/ClusterSummary still has the previous profile spec; this report may reflect it\./g)).toHaveLength(1)
-
-    const tier3TargetHtml = renderToStaticMarkup(
-      <SveltosTargetEvidence
-        target={spoke('spoke-a')}
-        dryRun
-        plan={{
-          state: 'reported',
-          detail: 'structure',
-          structureReason: 'access_check_incomplete',
-          previewState: 'other',
-          summary: '1 unrecognized action · plan may be partial',
-          actionCounts: { other: 1 },
-          entries: [{ source: 'resources', action: 'FutureAction', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }],
-          entriesTotal: 1,
-        }}
-      />,
-    )
-    expect(tier3TargetHtml).toContain("Structure only: Radar couldn&#x27;t complete the ClusterReports permission check, so diffs were withheld.")
-    expect(tier3TargetHtml).not.toContain('verify whether this profile reads from a Secret')
-    expect(tier3TargetHtml).toContain('Plan may be partial: Sveltos reported an unrecognized action.')
 
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
