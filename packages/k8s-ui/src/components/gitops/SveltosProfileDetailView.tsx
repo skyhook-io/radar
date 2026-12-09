@@ -483,6 +483,9 @@ export function SveltosProfileDetailView({
   const rollupBadgeLabel = detail?.delivery.badgeLabel
   const showingRollupBadge = Boolean(rollupBadgeLabel && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
   const showingStateBadge = Boolean(!showingRollupBadge && worstState && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
+  const visibleDeliveryLabel = showingRollupBadge
+    ? rollupBadgeLabel
+    : (showingStateBadge && worstState ? SVELTOS_STATE_LABEL[worstState] : undefined)
   const headerBadges = detail ? (
     <>
       {showingRollupBadge && rollupBadgeLabel && (
@@ -502,7 +505,7 @@ export function SveltosProfileDetailView({
           {unreconciledDrift === 1 ? '1 drifted' : `${unreconciledDrift} drifted`}
         </Badge>
       )}
-      {pauseLabel && (
+      {pauseLabel && pauseLabel !== visibleDeliveryLabel && (
         <Badge severity="neutral" size="sm">{pauseLabel}</Badge>
       )}
       {detail.deletionTimestamp && (

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
   SVELTOS_CLUSTER_GROUP,
@@ -125,6 +126,32 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
 }
 
 describe('SveltosProfileDetailView', () => {
+  it('shows a single header badge when delivery and reconciliation both say Paused', () => {
+    const base = makeProfileDetail()
+    const detail = makeProfileDetail({
+      paused: true,
+      pauseState: 'paused',
+      delivery: { ...base.delivery, bucket: 'paused', state: 'paused', badgeLabel: 'Paused' },
+    })
+    const page = document.createElement('div')
+    page.innerHTML = renderToStaticMarkup(
+      <SveltosProfileDetailView
+        kind="clusterprofiles"
+        namespace=""
+        name="podinfo"
+        detail={detail}
+        targets={detail.targets.items}
+        limit={50}
+        query=""
+        onQueryChange={() => {}}
+        onStateFilterChange={() => {}}
+        onSelectTarget={() => {}}
+        host={makeHost()}
+      />,
+    )
+    expect(page.querySelector('header')?.innerHTML.match(/>Paused</g)).toHaveLength(1)
+  })
+
   it('renders header, contextChip, sensitiveClassName, resolveTargetMeta, resolveChartLink, banners, glance strip, and lazy target evidence on expand', async () => {
     const detail = makeProfileDetail()
     const onSelectTarget = vi.fn()

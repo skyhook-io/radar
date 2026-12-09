@@ -863,7 +863,15 @@ function DiagnosticContext({
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
   const ctx = issue.diagnostic_context;
-  const facts = ctx?.facts?.filter((fact) => fact.message || fact.refs?.length || fact.related_issues?.length) ?? [];
+  const seenAffectedClusters = new Set<string>();
+  const facts = ctx?.facts?.filter((fact) => {
+    if (fact.type === 'sveltos_affected_clusters') {
+      const key = JSON.stringify(fact);
+      if (seenAffectedClusters.has(key)) return false;
+      seenAffectedClusters.add(key);
+    }
+    return fact.message || fact.refs?.length || fact.related_issues?.length;
+  }) ?? [];
   if (!ctx || facts.length === 0) return null;
 
   return (

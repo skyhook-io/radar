@@ -136,8 +136,8 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if rows[0].Delivery.Counts.Failed != 3 {
 		t.Fatalf("spoke-a delivery counts = %+v, want 3 failed (2 failed + 1 conflict)", rows[0].Delivery.Counts)
 	}
-	if rows[1].Delivery.Counts.Failed != 1 || rows[1].Delivery.Counts.Progressing < 1 {
-		t.Fatalf("spoke-b delivery counts = %+v, want 1 failed + >=1 progressing (blocked)", rows[1].Delivery.Counts)
+	if rows[1].Delivery.Counts.Failed != 1 || rows[1].Delivery.Counts.Blocked < 1 {
+		t.Fatalf("spoke-b delivery counts = %+v, want 1 failed + >=1 blocked", rows[1].Delivery.Counts)
 	}
 
 	// BuildOverview with IncludeRegistrations matches BuildClusterRows verbatim.

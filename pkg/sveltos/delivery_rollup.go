@@ -98,6 +98,7 @@ type DeliveryRollupCounts struct {
 	Failed         int `json:"failed,omitempty"`
 	Waiting        int `json:"waiting,omitempty"`
 	Progressing    int `json:"progressing,omitempty"`
+	Blocked        int `json:"blocked,omitempty"`
 	WouldConflict  int `json:"wouldConflict,omitempty"`
 	DryRun         int `json:"dryRun,omitempty"`
 	Paused         int `json:"paused,omitempty"`
@@ -537,7 +538,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		case StateWouldConflict:
 			counts.WouldConflict++
 		case StateBlocked:
-			counts.Progressing++
+			counts.Blocked++
 			hasBlocked = true
 		case StateProvisioning, StatePrevious:
 			counts.Progressing++
@@ -610,7 +611,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 	}
 
 	observedAny := counts.Delivered > 0 || counts.Failed > 0 || counts.WouldConflict > 0 ||
-		counts.Waiting > 0 || counts.Progressing > 0 || counts.DryRun > 0 || counts.Paused > 0
+		counts.Waiting > 0 || counts.Progressing > 0 || counts.Blocked > 0 || counts.DryRun > 0 || counts.Paused > 0
 
 	var certainty DeliveryCertainty
 	switch {
@@ -668,7 +669,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 			badgeLabel = "Drifted"
 		}
 
-	case counts.Progressing > 0 || counts.Waiting > 0 || hasNotStarted:
+	case counts.Progressing > 0 || counts.Blocked > 0 || counts.Waiting > 0 || hasNotStarted:
 		bucket = DeliveryBucketProgressing
 		urgency = DeliveryUrgencyProgressing
 		badgeSeverity = BadgeSeverityInfo
@@ -802,6 +803,9 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, certainty Deli
 	}
 	if c.Progressing > 0 {
 		parts = append(parts, fmt.Sprintf("%s in progress", bound(c.Progressing)))
+	}
+	if c.Blocked > 0 {
+		parts = append(parts, fmt.Sprintf("%s blocked", bound(c.Blocked)))
 	}
 	if c.Waiting > 0 {
 		parts = append(parts, fmt.Sprintf("%d waiting for rollout", c.Waiting))
