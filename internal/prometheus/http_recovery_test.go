@@ -335,25 +335,52 @@ func TestHTTPRecoveryRequiresCoherentMetricScope(t *testing.T) {
 }
 
 func TestRecoveryRequiresContinuityAcrossPodsAndRequestDimensions(t *testing.T) {
-	ok := func(pod string) prom.Series { return recoveryRow(500, "job", "app", "pod", pod, "status", "200") }
-	fail := func(pod string, v float64, route string) prom.Series {
-		return recoveryRow(v, "job", "app", "pod", pod, "instance", pod+":8080", "status", "500", "route", route)
+	responses := func(pod, route, status string, count float64) prom.Series {
+		return recoveryRow(count, "job", "app", "pod", pod, "instance", pod+":8080", "route", route, "status", status)
 	}
-	before := recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(ok("a"), ok("b"), fail("a", 20, "/checkout"), fail("b", 0, "/checkout"))}
+	ok := func(pod string) prom.Series { return responses(pod, "/checkout", "200", 500) }
+	errorOn := func(pod, route string, n float64) prom.Series { return responses(pod, route, "500", n) }
+	rows := func(series ...prom.Series) []prom.Series { return series }
+	window := func(series []prom.Series) recoveryWindowAnswer {
+		pods := map[string]bool{}
+		for _, s := range series {
+			pods[s.Labels["pod"]] = true
+		}
+		n := float64(len(pods))
+		return recoveryWindowAnswer{coverage: recoveryCoverage(n, n, 1), counters: recoveryVector(series...)}
+	}
+	aFailed := rows(ok("a"), errorOn("a", "/checkout", 20))
+	twoBefore := rows(ok("a"), ok("b"), errorOn("a", "/checkout", 20), errorOn("b", "/checkout", 0))
+	twoMixed := rows(ok("a"), ok("b"), errorOn("a", "/checkout", 20))
+	native := rows(responses("checkout", "/checkout", "200", 0), responses("checkout", "/checkout", "503", 598))
 	for _, tc := range []struct {
-		name  string
-		after []prom.Series
-		want  string
+		name          string
+		before, after []prom.Series
+		want          string
 	}{
-		{"other Pod cannot hide missing counter", []prom.Series{ok("a"), ok("b"), fail("b", 0, "/checkout")}, httpRecoveryUnavailable},
-		{"replacement cannot substitute another route", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0, "/health"), fail("new-b", 0, "/checkout")}, httpRecoveryUnavailable},
-		{"stable replacement with initialized counters", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0, "/checkout"), fail("new-b", 0, "/checkout")}, httpRecoveryAvailable},
+		{"healthy baseline with only 200s", rows(ok("a")), rows(ok("a")), httpRecoveryAvailable},
+		{"single pod with continuous native 503 and 200 series", native, rows(responses("checkout", "/checkout", "200", 598), responses("checkout", "/checkout", "503", 0)), httpRecoveryAvailable},
+		{"another pod cannot hide continuing pod's loss", twoBefore, rows(ok("a"), ok("b"), errorOn("b", "/checkout", 0)), httpRecoveryUnavailable},
+		{"previously idle sibling loses dimension", twoBefore, rows(ok("a"), ok("b"), errorOn("a", "/checkout", 0), errorOn("b", "/health", 0)), httpRecoveryUnavailable},
+		{"stable sibling never exposed dimension", twoMixed, rows(ok("a"), ok("b"), errorOn("a", "/checkout", 0)), httpRecoveryAvailable},
+		{"partial replacement drops original route", twoBefore, rows(ok("a"), ok("new-b"), errorOn("a", "/checkout", 0), errorOn("new-b", "/health", 0)), httpRecoveryUnavailable},
+		{"partial replacement retains route", twoBefore, rows(ok("a"), ok("new-b"), errorOn("a", "/checkout", 0), errorOn("new-b", "/checkout", 0)), httpRecoveryAvailable},
+		{"scale-up without original dimension", aFailed, rows(ok("a"), ok("b"), ok("c"), errorOn("a", "/checkout", 0), errorOn("b", "/checkout", 0)), httpRecoveryUnavailable},
+		{"scale-up with original dimension", aFailed, rows(ok("a"), ok("b"), errorOn("a", "/checkout", 0), errorOn("b", "/checkout", 0)), httpRecoveryAvailable},
+		{"full replacement substitutes different route", twoBefore, rows(ok("new-a"), ok("new-b"), errorOn("new-a", "/health", 0), errorOn("new-b", "/checkout", 0)), httpRecoveryUnavailable},
+		{"full replacement retains route", twoBefore, rows(ok("new-a"), ok("new-b"), errorOn("new-a", "/checkout", 0), errorOn("new-b", "/checkout", 0)), httpRecoveryAvailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := newHTTPRecovery("shop", "api", recoveryFixedAt)
-			result.measure(context.Background(), recoveryStore(t, before, recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(tc.after...)}), recoveryScope)
-			if result.State != tc.want {
+			result.measure(context.Background(), recoveryStore(t, window(tc.before), window(tc.after)), recoveryScope)
+			if result.State != tc.want || result.After.Requests == nil {
 				t.Fatalf("%+v", result)
+			}
+			if tc.want == httpRecoveryUnavailable && (result.After.Errors5xx != nil || result.Reason != httpRecoveryErrorCounterAbsent) {
+				t.Fatalf("partial dimensions must leave post-fix errors unknown: %+v", result)
+			}
+			if tc.want == httpRecoveryAvailable && (result.After.Errors5xx == nil || *result.After.Errors5xx != 0) {
+				t.Fatalf("continuous zero error increase must remain measurable: %+v", result)
 			}
 		})
 	}

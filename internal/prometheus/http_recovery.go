@@ -201,28 +201,7 @@ func (r *httpRecoveryResponse) measure(ctx context.Context, q instantQuerier, sc
 	r.Source.Job = after.population[0]
 	r.Before.Requests, r.Before.Errors5xx, r.Before.Pods = &before.requests, &before.errors5xx, &before.pods
 	r.After.Requests, r.After.Pods = &after.requests, &after.pods
-	for series, increase := range before.errors {
-		if increase == 0 {
-			continue
-		}
-		if _, continuing := after.podErrors[series.pod]; continuing {
-			if _, present := after.errors[series]; present {
-				continue
-			}
-		} else {
-			// For replaced pods there is no identical series to compare. The
-			// new and remaining population must expose the same request dimensions.
-			covered := true
-			for _, dimensions := range after.podErrors {
-				if !dimensions[series.dimensions] {
-					covered = false
-					break
-				}
-			}
-			if covered {
-				continue
-			}
-		}
+	if !after.coversFailingSeries(before) {
 		r.unavailable(httpRecoveryErrorCounterAbsent, "The pods reported requests, but a previously failing HTTP counter is absent from the latest scrape. Its error count is unknown.")
 		return
 	}
@@ -242,6 +221,30 @@ type httpRecoveryMeasurement struct {
 
 type recoveryErrorSeries struct {
 	pod, instance, dimensions string
+}
+
+// coversFailingSeries distinguishes flat counters from a change in instrumentation.
+func (after httpRecoveryMeasurement) coversFailingSeries(before httpRecoveryMeasurement) bool {
+	for series, increase := range before.errors {
+		if increase == 0 {
+			continue
+		}
+		_, continuing := after.podErrors[series.pod]
+		if _, exact := after.errors[series]; continuing && !exact {
+			return false
+		}
+		for pod, dimensions := range after.podErrors {
+			previous, existed := before.podErrors[pod]
+			// A new pod must expose this dimension, even if the failing pod
+			// continues. A surviving peer with a previously idle counter
+			// must keep it. If the failing pod retired, require coverage
+			// throughout the remaining population.
+			if (!continuing || !existed || previous[series.dimensions]) && !dimensions[series.dimensions] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries prom.HTTPRecoveryQueries, end time.Time) (httpRecoveryMeasurement, string, string) {
