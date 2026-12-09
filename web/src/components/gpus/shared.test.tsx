@@ -111,11 +111,25 @@ describe('LoadErrorState', () => {
     render(<LoadErrorState title="t" error="nope" fallback="Unexpected error while reading GPU devices." onRetry={vi.fn()} />)
     expect(container.textContent).toContain('Unexpected error while reading GPU devices.')
   })
+
+  it('keeps the retry button mounted and announces status while retrying', () => {
+    const onRetry = vi.fn()
+    render(<LoadErrorState title="t" error={new Error('boom')} fallback="fallback" retrying onRetry={onRetry} />)
+    const retry = button('Retrying…')
+    expect(retry.getAttribute('aria-disabled')).toBe('true')
+    expect(retry.getAttribute('aria-busy')).toBe('true')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Retrying')
+    act(() => retry.click())
+    expect(onRetry).not.toHaveBeenCalled()
+  })
 })
 
 describe('ListSkeleton', () => {
-  it('renders three themed placeholder bars', () => {
-    render(<ListSkeleton />)
+  it('renders three themed placeholder bars with loading status semantics', () => {
+    render(<ListSkeleton label="Loading GPU devices" />)
+    const status = container.querySelector('[role="status"]')!
+    expect(status.getAttribute('aria-busy')).toBe('true')
+    expect(status.getAttribute('aria-label')).toBe('Loading GPU devices')
     const bars = container.querySelectorAll('.animate-pulse')
     expect(bars).toHaveLength(3)
     bars.forEach((b) => expect(b.className).toBe('h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface'))

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { clsx } from 'clsx'
 import { Cpu } from 'lucide-react'
 import {
   Badge,
@@ -318,9 +320,9 @@ export function OffsetPager({
   )
 }
 
-export function ListSkeleton() {
+export function ListSkeleton({ label = 'Loading' }: { label?: string } = {}) {
   return (
-    <div className="space-y-3">
+    <div role="status" aria-busy="true" aria-label={label} className="space-y-3">
       {[1, 2, 3].map((i) => (
         <div key={i} className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface" />
       ))}
@@ -328,15 +330,47 @@ export function ListSkeleton() {
   )
 }
 
+export function useRetriableLoadError(
+  query: {
+    data: unknown
+    isError: boolean
+    isFetching: boolean
+    error: unknown
+    refetch: () => unknown
+  },
+  resetKey = '',
+) {
+  const [pending, setPending] = useState<{ error: unknown; key: string } | null>(null)
+  const isRetrying = pending !== null && pending.key === resetKey && !query.data
+  if (pending !== null && (pending.key !== resetKey || Boolean(query.data))) {
+    setPending(null)
+  }
+  const retry = () => {
+    const entry = { error: query.error, key: resetKey }
+    setPending(entry)
+    void Promise.resolve(query.refetch()).finally(() => {
+      setPending((current) => (current === entry ? null : current))
+    })
+  }
+  return {
+    showError: Boolean(!query.data && (query.isError || isRetrying)),
+    error: query.isError ? query.error : pending?.error,
+    retrying: isRetrying || (query.isError && query.isFetching),
+    retry,
+  }
+}
+
 export function LoadErrorState({
   title,
   error,
   fallback,
+  retrying = false,
   onRetry,
 }: {
   title: string
   error: unknown
   fallback: string
+  retrying?: boolean
   onRetry: () => void
 }) {
   return (
@@ -345,9 +379,22 @@ export function LoadErrorState({
       title={title}
       detail={error instanceof Error ? error.message : fallback}
       action={
-        <button type="button" onClick={onRetry} className="btn-brand mt-4 px-4 py-2 text-sm font-medium">
-          Retry
-        </button>
+        <>
+          <button
+            type="button"
+            aria-disabled={retrying || undefined}
+            aria-busy={retrying || undefined}
+            onClick={() => {
+              if (!retrying) onRetry()
+            }}
+            className={clsx('btn-brand mt-4 px-4 py-2 text-sm font-medium', retrying && 'opacity-50')}
+          >
+            {retrying ? 'Retrying…' : 'Retry'}
+          </button>
+          <span role="status" className="sr-only">
+            {retrying ? 'Retrying request…' : ''}
+          </span>
+        </>
       }
     />
   )

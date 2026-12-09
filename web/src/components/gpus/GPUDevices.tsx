@@ -21,6 +21,7 @@ import {
   SharingBadge,
   UnitQuantityCell,
   pageRangeText,
+  useRetriableLoadError,
 } from './shared'
 
 const PAGE_SIZE = 50
@@ -98,18 +99,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     return [...groups.values()]
   }, [data?.items])
 
-  const hasListControlsState = Boolean(search || classFilter || offset > 0)
-
-  if (query.isError && !data && !hasListControlsState) {
-    return (
-      <LoadErrorState
-        title="Could not load GPU devices"
-        error={query.error}
-        fallback="Unexpected error while reading GPU devices."
-        onRetry={() => query.refetch()}
-      />
-    )
-  }
+  const loadError = useRetriableLoadError(query, `${classFilter}\0${search}\0${offset}`)
 
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
@@ -208,22 +198,23 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           className="w-full max-w-xs"
         />
         <FilterChips chips={chips} />
-        {data && data.total > 0 && (
+        {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
             {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
           </span>
         )}
       </div>
 
-      {query.isError && !data ? (
+      {loadError.showError ? (
         <LoadErrorState
           title="Could not load GPU devices"
-          error={query.error}
+          error={loadError.error}
           fallback="Unexpected error while reading GPU devices."
-          onRetry={() => query.refetch()}
+          retrying={loadError.retrying}
+          onRetry={loadError.retry}
         />
       ) : query.isPending && !data ? (
-        <ListSkeleton />
+        <ListSkeleton label="Loading GPU devices" />
       ) : grouped.length === 0 ? (
         <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-6 text-sm text-theme-text-tertiary">
           {data && data.offset > 0 && data.total > 0

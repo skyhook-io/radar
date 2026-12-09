@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NavTab, NavTabs, type NavTabLinkProps } from './NavTabs'
+import { CostViewTabs } from '../cost/CostViewTabs'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -107,5 +109,41 @@ describe('NavTabs', () => {
     expect(x.getAttribute('aria-current')).toBe('page')
     expect(x.className).toBe(a.className.replace('text-theme-text-tertiary hover:text-theme-text-secondary', 'text-theme-text-primary'))
     expect(x.querySelector('span[aria-hidden]')).not.toBeNull()
+  })
+
+  it('preserves CostViewTabs RightsizingScanLink host handoff on plain click and native href on modified click', () => {
+    const onHostNavigate = vi.fn()
+    render(
+      <NavCustomizationProvider value={{
+        fleetTakeoverHref: (target, search) => (target === 'rightsizing' ? `/fleet/rightsizing${search}` : undefined),
+        onHostNavigate,
+      }}>
+        <CostViewTabs />
+      </NavCustomizationProvider>,
+      '/cost?namespaces=shop',
+      '/c/test',
+    )
+    const [overview, rightsizing] = links()
+    expect(overview.getAttribute('href')).toBe('/c/test/cost?namespaces=shop')
+    expect(overview.getAttribute('aria-current')).toBe('page')
+    expect(rightsizing.getAttribute('href')).toBe('/fleet/rightsizing?namespaces=shop')
+
+    const plainClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    act(() => { rightsizing.dispatchEvent(plainClick) })
+    expect(plainClick.defaultPrevented).toBe(true)
+    expect(onHostNavigate).toHaveBeenCalledWith('/fleet/rightsizing?namespaces=shop')
+
+    onHostNavigate.mockClear()
+    let linkHandledModClick = false
+    const preventJsdomNav = (event: MouseEvent) => {
+      linkHandledModClick = event.defaultPrevented
+      event.preventDefault()
+    }
+    container.addEventListener('click', preventJsdomNav)
+    const modClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, metaKey: true })
+    act(() => { rightsizing.dispatchEvent(modClick) })
+    container.removeEventListener('click', preventJsdomNav)
+    expect(linkHandledModClick).toBe(false)
+    expect(onHostNavigate).not.toHaveBeenCalled()
   })
 })

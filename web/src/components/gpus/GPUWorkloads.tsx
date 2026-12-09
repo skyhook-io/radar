@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import {
@@ -23,7 +23,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
-import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText } from './shared'
+import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText, useRetriableLoadError } from './shared'
 
 const PAGE_SIZE = 50
 
@@ -53,12 +53,16 @@ export function GPUWorkloads({
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
+  const [offsetState, setOffset] = useState(0)
 
-  const nsKey = namespaces.join(',')
-  useEffect(() => {
+  const scopeKey = `${[...namespaces].sort().join(',')}\0${classFilter}`
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey)
+  let offset = offsetState
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey)
     setOffset(0)
-  }, [nsKey, classFilter])
+    offset = 0
+  }
 
   const query = useGPUWorkloads({
     namespaces,
@@ -80,18 +84,7 @@ export function GPUWorkloads({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
-  const hasListControlsState = Boolean(search || classFilter || offset > 0)
-
-  if (query.isError && !data && !hasListControlsState) {
-    return (
-      <LoadErrorState
-        title="Could not load GPU workloads"
-        error={query.error}
-        fallback="Unexpected error while reading GPU workloads."
-        onRetry={() => query.refetch()}
-      />
-    )
-  }
+  const loadError = useRetriableLoadError(query, `${scopeKey}\0${search}\0${offset}`)
   const singleNamespacePicked = namespaces.length === 1
 
   const chips = [
@@ -306,22 +299,23 @@ export function GPUWorkloads({
           className="w-full max-w-xs"
         />
         <FilterChips chips={chips} />
-        {data && data.total > 0 && (
+        {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
             {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
           </span>
         )}
       </div>
 
-      {query.isError && !data ? (
+      {loadError.showError ? (
         <LoadErrorState
           title="Could not load GPU workloads"
-          error={query.error}
+          error={loadError.error}
           fallback="Unexpected error while reading GPU workloads."
-          onRetry={() => query.refetch()}
+          retrying={loadError.retrying}
+          onRetry={loadError.retry}
         />
       ) : query.isPending && !data ? (
-        <ListSkeleton />
+        <ListSkeleton label="Loading GPU workloads" />
       ) : (
         <SectionTable
           columns={columns}

@@ -19,6 +19,7 @@ vi.mock('../../api/gpus', () => ({
         ? { context: 'c', generatedAt: '', items: [], total: 0, limit: 50, offset: args.offset, hasMore: false, classes: [], coverage: {}, ...response }
         : undefined,
       isPending: queryState.isPending ?? false,
+      isFetching: false,
       isError: queryState.isError ?? false,
       isRefetchError: false,
       error: queryState.error ?? null,

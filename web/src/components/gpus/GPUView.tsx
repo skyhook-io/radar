@@ -12,7 +12,7 @@ import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
-import { ListSkeleton, LoadErrorState } from './shared'
+import { ListSkeleton, LoadErrorState, useRetriableLoadError } from './shared'
 
 const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
 
@@ -37,33 +37,33 @@ export function GPUView({
     onCloseResource,
   })
   const workspaceQuery = useGPUWorkspace(namespaces)
+  const loadError = useRetriableLoadError(workspaceQuery, [...namespaces].sort().join(','))
 
   const renderContent = () => {
-    if (workspaceQuery.isError) {
-      if (workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
-        return (
-          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-            <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
-          </div>
-        )
-      }
-      if (!workspaceQuery.data) {
-        return (
-          <LoadErrorState
-            title="Could not load GPUs workspace"
-            error={workspaceQuery.error}
-            fallback="Unexpected error while reading GPU inventory."
-            onRetry={() => workspaceQuery.refetch()}
-          />
-        )
-      }
+    if (workspaceQuery.isError && workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
+        </div>
+      )
+    }
+    if (loadError.showError) {
+      return (
+        <LoadErrorState
+          title="Could not load GPUs workspace"
+          error={loadError.error}
+          fallback="Unexpected error while reading GPU inventory."
+          retrying={loadError.retrying}
+          onRetry={loadError.retry}
+        />
+      )
     }
 
     if (workspaceQuery.isPending && !workspaceQuery.data) {
       return (
         <ScreenBody>
           <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
-          <ListSkeleton />
+          <ListSkeleton label="Loading GPUs workspace" />
         </ScreenBody>
       )
     }
