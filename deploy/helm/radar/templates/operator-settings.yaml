@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if and .Values.cloud.enabled (or .Values.audit .Values.helm.ociSources) }}
 {{- fail "audit and helm.ociSources are supported only in OSS installations; configure Cloud through Radar Cloud instead" }}
 {{- end }}
@@ -11,4 +12,5 @@ metadata:
 data:
   settings.json: |
     {{- include "radar.operatorSettings" . | nindent 4 }}
+{{- end }}
 {{- end }}

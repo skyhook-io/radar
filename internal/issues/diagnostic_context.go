@@ -32,6 +32,7 @@ const (
 	factEvictedFromNode           = "evicted_from_node"
 	factDeviceNode                = "device_node"
 	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"
+	factKarpenterPinnedPool       = "karpenter_pinned_pool"
 )
 
 type serviceBackendIssueProvider interface {
@@ -259,7 +260,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}

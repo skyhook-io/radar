@@ -63,6 +63,7 @@ type CloudConnectConfig struct {
 	Kubeconfig            string // explicit kubeconfig override, for recovery command rendering
 	CloudTunnelConfigured bool   // --cloud-url was set on this process
 	JoinedHubOrigin       string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit     bool   // RADAR_HUB_APP_URL was set: HubAppURL wins over the address the Hub reports
 }
 
 const (

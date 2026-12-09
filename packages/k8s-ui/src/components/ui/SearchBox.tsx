@@ -56,12 +56,21 @@ export function SearchBox({
     category: 'Search',
     scope,
     enabled: shortcutEnabled,
-    handler: () => inputRef.current?.focus(),
+    handler: (e) => {
+      const input = inputRef.current
+      if (!input) return
+      const target = e.target instanceof Element ? e.target : document.activeElement
+      const modal =
+        target?.closest('[role="dialog"][aria-modal="true"]') ??
+        document.activeElement?.closest('[role="dialog"][aria-modal="true"]')
+      if (modal && !modal.contains(input)) return
+      input.focus()
+    },
   })
 
   return (
     <div className={clsx('relative', className)}>
-      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-theme-text-tertiary" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-theme-text-tertiary" />
       <Input
         ref={inputRef}
         aria-label={ariaLabel}
