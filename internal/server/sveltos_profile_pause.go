@@ -9,19 +9,11 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
-	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 const sveltosPauseAnnotation = gitops.SveltosPauseAnnotation
 
-type sveltosProfilePauseResponse struct {
-	UID                    string             `json:"uid,omitempty"`
-	ResourceVersion        string             `json:"resourceVersion"`
-	Paused                 bool               `json:"paused"`
-	PauseAnnotationPresent bool               `json:"pauseAnnotationPresent"`
-	PauseState             sveltos.PauseState `json:"pauseState"`
-	ReconciliationLabel    string             `json:"reconciliationLabel,omitempty"`
-}
+type sveltosProfilePauseResponse = gitops.SveltosPauseOutcome
 
 // handleSveltosProfilePause changes only the pause annotation. Both the read
 // and the version-bound patch run as the caller. A terminating profile can
@@ -71,8 +63,8 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}
-		if req.ResourceVersion == "" {
-			s.writeError(w, http.StatusBadRequest, "resourceVersion of the reviewed profile is required")
+		if req.UID == "" || req.ResourceVersion == "" {
+			s.writeError(w, http.StatusBadRequest, "uid and resourceVersion of the reviewed profile are required")
 			return
 		}
 
@@ -91,20 +83,6 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			s.writeGitOpsError(w, err, "sveltos", action, namespace, name)
 			return
 		}
-		resp := sveltosProfilePauseResponse{
-			ResourceVersion:        res.ResourceVersion,
-			Paused:                 res.PauseAnnotationPresent,
-			PauseAnnotationPresent: res.PauseAnnotationPresent,
-		}
-		if res.Profile != nil {
-			resp.UID = string(res.Profile.GetUID())
-		}
-		if facts := sveltos.DescribeObject(res.Profile); facts != nil && facts.Profile != nil {
-			resp.Paused = facts.Profile.Paused
-			resp.PauseAnnotationPresent = facts.Profile.PauseAnnotationPresent
-			resp.PauseState = facts.Profile.PauseState
-			resp.ReconciliationLabel = facts.Profile.ReconciliationLabel
-		}
-		s.writeJSON(w, resp)
+		s.writeJSON(w, res.Outcome)
 	}
 }

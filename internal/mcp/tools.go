@@ -686,7 +686,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"'suspend' (disable auto-sync), 'resume' (re-enable auto-sync). Resource kind is always Application. " +
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.). " +
-			"For Sveltos: 'pause'/'resume' on ClusterProfile (no namespace) or Profile; optional 'resource_version', 'uid'.",
+			"For Sveltos: 'pause'/'resume' on ClusterProfile (no namespace) or Profile; requires reviewed 'uid' and 'resource_version'.",
 		InputSchema: manageGitOpsInputSchema(),
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
@@ -2961,10 +2961,14 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 
 	searchBudget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	var reportProjector *k8s.SveltosReportProjector
+	var canReadReport func(*unstructured.Unstructured) bool
 	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
 	var reportStructureFallback func() bool
 	if user, _ := resolveUserPerms(ctx); user != nil {
 		reportProjector = newMCPSveltosReportProjector(ctx, "list", searchBudget)
+		canReadReport = func(u *unstructured.Unstructured) bool {
+			return reportProjector.CanRead(ctx, u)
+		}
 		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			return reportProjector.Project(ctx, u)
 		}
@@ -2979,6 +2983,7 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},
 		DynamicKindAccess:              mcpSearchKindAccess(ctx, kindRBAC),
+		CanReadSveltosReport:           canReadReport,
 		ProjectSveltosReport:           projectReport,
 		SveltosReportStructureFallback: reportStructureFallback,
 	}

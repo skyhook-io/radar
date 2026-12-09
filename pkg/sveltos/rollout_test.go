@@ -691,3 +691,87 @@ func TestCAPIV1Beta1WaitingTargetStaysEligibleForRollout(t *testing.T) {
 		t.Fatalf("selector explanation for v1beta1 CAPI = %+v, want unknown", exp)
 	}
 }
+
+func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
+	onlyTeamA := func(ns string) bool { return ns == "team-a" }
+	teamARead := ScopeRead{Covers: onlyTeamA}
+	visibleRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-a"}
+	visibleRefB := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-b"}
+	hiddenRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "secret-b", "name": "hidden-1"}
+	hiddenRef2 := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "secret-b", "name": "hidden-2"}
+	regA := makeReadySveltosCluster("team-a", "spoke-a", true, false)
+	regB := makeReadySveltosCluster("team-a", "spoke-b", true, false)
+
+	t.Run("integer maxUpdate keeps visible target invariant when hidden wave holder is added", func(t *testing.T) {
+		mkCP := func(updating []any) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": "app", "uid": "cp-int"},
+				"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+				"status": map[string]any{
+					"matchingClusters": []any{visibleRef, hiddenRef},
+					"updatingClusters": map[string]any{"clusters": updating},
+				},
+			}}
+		}
+		dWithout := ReadDeliveryWithOptions(mkCP(nil), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		dWith := ReadDeliveryWithOptions(mkCP([]any{hiddenRef}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		if len(dWithout.Targets) != 1 || len(dWith.Targets) != 1 {
+			t.Fatalf("targets len: without=%d with=%d", len(dWithout.Targets), len(dWith.Targets))
+		}
+		a, b := dWithout.Targets[0].Detail, dWith.Targets[0].Detail
+		if a.State != StateUnknown || !a.RolloutPositionUnverified || a.State != b.State || a.Reason != b.Reason || a.RolloutPosition != b.RolloutPosition {
+			t.Fatalf("hidden wave holder changed visible target: without=%+v with=%+v", a, b)
+		}
+		if dWithout.Counts != dWith.Counts || dWithout.Partial != dWith.Partial {
+			t.Fatalf("hidden wave holder changed counts/partial: without=%+v with=%+v", dWithout.Counts, dWith.Counts)
+		}
+	})
+
+	t.Run("percentage maxUpdate stays invariant when hidden matches are added", func(t *testing.T) {
+		mkPctCP := func(matching []any) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": "pct-app", "uid": "cp-pct"},
+				"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": "50%"},
+				"status": map[string]any{
+					"matchingClusters": matching,
+					"updatingClusters": map[string]any{"clusters": []any{visibleRef}},
+				},
+			}}
+		}
+		dSmall := ReadDeliveryWithOptions(mkPctCP([]any{visibleRef, visibleRefB}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA, regB},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		dLarge := ReadDeliveryWithOptions(mkPctCP([]any{visibleRef, visibleRefB, hiddenRef, hiddenRef2}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA, regB},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		var smallB, largeB TargetDetail
+		for _, td := range dSmall.Targets {
+			if td.Detail.Ref.Name == "spoke-b" {
+				smallB = td.Detail
+			}
+		}
+		for _, td := range dLarge.Targets {
+			if td.Detail.Ref.Name == "spoke-b" {
+				largeB = td.Detail
+			}
+		}
+		if smallB.State != StateUnknown || !smallB.RolloutPositionUnverified || smallB.State != largeB.State || smallB.Reason != largeB.Reason {
+			t.Fatalf("hidden matches changed percentage rollout state: small=%+v large=%+v", smallB, largeB)
+		}
+		planSmall := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{mkPctCP([]any{visibleRef, visibleRefB})}, nil, onlyTeamA)
+		planLarge := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{mkPctCP([]any{visibleRef, visibleRefB, hiddenRef, hiddenRef2})}, nil, onlyTeamA)
+		if !slices.Equal(planSmall.SveltosClusterNamespaces, planLarge.SveltosClusterNamespaces) {
+			t.Fatalf("hidden matches changed percentage plan: small=%+v large=%+v", planSmall, planLarge)
+		}
+	})
+}

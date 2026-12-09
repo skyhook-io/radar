@@ -14,17 +14,19 @@ var maxUpdatePercentRe = regexp.MustCompile(`^(\d+)%?$`)
 // rolloutWave holds pre-parsed rollout state for one profile so per-target
 // rollout evaluation performs O(1) map lookups rather than O(N) scans.
 type rolloutWave struct {
-	syncMode      string
-	profilePaused bool
-	pinNS         string
-	profileSpec   map[string]any
-	normSpec      any
-	normSpecOK    bool
-	limit         int
-	updating      []ClusterRef
-	updatingSet   map[TargetKey]bool
-	updatedSet    map[TargetKey]bool
-	waveFull      bool
+	syncMode        string
+	profilePaused   bool
+	pinNS           string
+	profileSpec     map[string]any
+	normSpec        any
+	normSpecOK      bool
+	limit           int
+	updating        []ClusterRef
+	updatingSet     map[TargetKey]bool
+	updatedSet      map[TargetKey]bool
+	waveFull        bool
+	grantUncertain  bool
+	restrictedScope bool
 }
 
 func profilePinNamespace(profile *unstructured.Unstructured) string {
@@ -35,14 +37,40 @@ func profilePinNamespace(profile *unstructured.Unstructured) string {
 }
 
 func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
+	return parseRolloutWaveForScope(profile, nil)
+}
+
+func filterClusterRefsByNamespace(refs []ClusterRef, allowed func(ns string) bool) []ClusterRef {
+	if allowed == nil || len(refs) == 0 {
+		return refs
+	}
+	var out []ClusterRef
+	for _, c := range refs {
+		if allowed(c.Namespace) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) rolloutWave {
 	if profile == nil {
 		return rolloutWave{}
 	}
 	pinNS := profilePinNamespace(profile)
 	profileSpec := nestedMap(profile.Object, "spec")
 	normSpec, normSpecOK := normalizeSpecForProfile(profileSpec, pinNS)
-	updating := extractClusterRefs(nestedSlice(profile.Object, "status", "updatingClusters", "clusters"))
-	updated := extractClusterRefs(nestedSlice(profile.Object, "status", "updatedClusters", "clusters"))
+	rawUpdating := extractClusterRefs(nestedSlice(profile.Object, "status", "updatingClusters", "clusters"))
+	rawUpdated := extractClusterRefs(nestedSlice(profile.Object, "status", "updatedClusters", "clusters"))
+
+	restrictedScope := pinNS == "" && callerAllowed != nil
+	updating := rawUpdating
+	updated := rawUpdated
+	if restrictedScope {
+		updating = filterClusterRefsByNamespace(rawUpdating, callerAllowed)
+		updated = filterClusterRefsByNamespace(rawUpdated, callerAllowed)
+	}
+
 	updatingSet := make(map[TargetKey]bool, len(updating))
 	for _, c := range updating {
 		updatingSet[normalizeTargetKey(c.Key())] = true
@@ -51,19 +79,41 @@ func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
 	for _, c := range updated {
 		updatedSet[normalizeTargetKey(c.Key())] = true
 	}
-	limit := maxUpdateLimit(profile)
+
+	paused := IsPaused(profile)
+	intLimit, isPercent, hasLimit := parseMaxUpdateSpec(profile)
+	var limit int
+	var waveFull, grantUncertain bool
+	if !restrictedScope {
+		if isPercent {
+			limit = maxUpdatePercentLimit(profile, intLimit)
+		} else {
+			limit = intLimit
+		}
+		waveFull = limit > 0 && len(updating) >= limit
+	} else if hasLimit && !paused {
+		if !isPercent && len(updating) >= intLimit {
+			limit = intLimit
+			waveFull = true
+		} else {
+			grantUncertain = true
+		}
+	}
+
 	return rolloutWave{
-		syncMode:      nestedString(profileSpec, "syncMode"),
-		profilePaused: IsPaused(profile),
-		pinNS:         pinNS,
-		profileSpec:   profileSpec,
-		normSpec:      normSpec,
-		normSpecOK:    normSpecOK,
-		limit:         limit,
-		updating:      updating,
-		updatingSet:   updatingSet,
-		updatedSet:    updatedSet,
-		waveFull:      limit > 0 && len(updating) >= limit,
+		syncMode:        nestedString(profileSpec, "syncMode"),
+		profilePaused:   paused,
+		pinNS:           pinNS,
+		profileSpec:     profileSpec,
+		normSpec:        normSpec,
+		normSpecOK:      normSpecOK,
+		limit:           limit,
+		updating:        updating,
+		updatingSet:     updatingSet,
+		updatedSet:      updatedSet,
+		waveFull:        waveFull,
+		grantUncertain:  grantUncertain,
+		restrictedScope: restrictedScope,
 	}
 }
 
@@ -72,11 +122,15 @@ func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
 // status.updatingClusters), meaning targets outside the wave may be waiting
 // and callers should supply cluster registrations to verify eligibility.
 func HasActiveRolloutWave(profile *unstructured.Unstructured) bool {
+	return hasVisibleActiveRolloutWave(profile, nil)
+}
+
+func hasVisibleActiveRolloutWave(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) bool {
 	if profile == nil || IsPaused(profile) {
 		return false
 	}
-	limit := maxUpdateLimit(profile)
-	return limit > 0 && len(nestedSlice(profile.Object, "status", "updatingClusters", "clusters")) >= limit
+	w := parseRolloutWaveForScope(profile, callerAllowed)
+	return w.waveFull
 }
 
 func (w rolloutWave) allUpdatingNamespacesCovered(read ScopeRead) bool {
@@ -269,40 +323,67 @@ func indexRegistrations(lists ...[]*unstructured.Unstructured) map[TargetKey]*un
 	return out
 }
 
-func maxUpdateLimit(profile *unstructured.Unstructured) int {
+func parseMaxUpdateSpec(profile *unstructured.Unstructured) (value int, isPercent bool, hasLimit bool) {
 	if profile == nil {
-		return 0
+		return 0, false, false
 	}
 	v, found, err := unstructured.NestedFieldNoCopy(profile.Object, "spec", "maxUpdate")
 	if err != nil || !found || v == nil {
-		return 0
+		return 0, false, false
 	}
 	switch n := v.(type) {
 	case int:
-		return max(n, 0)
+		if n > 0 {
+			return n, false, true
+		}
+		return 0, false, false
 	case int32:
-		return max(int(n), 0)
+		if n > 0 {
+			return int(n), false, true
+		}
+		return 0, false, false
 	case int64:
-		return max(int(n), 0)
+		if n > 0 {
+			return int(n), false, true
+		}
+		return 0, false, false
 	case float64:
 		if !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n && n > 0 {
-			return int(n)
+			return int(n), false, true
 		}
-		return 0
+		return 0, false, false
 	case string:
 		m := maxUpdatePercentRe.FindStringSubmatch(n)
 		if m == nil {
-			return 0
+			return 0, false, false
 		}
 		pct, err := strconv.Atoi(m[1])
 		if err != nil || pct <= 0 {
-			return 0
+			return 0, false, false
 		}
-		matchingCount := len(nestedSlice(profile.Object, "status", "matchingClusters"))
-		return int(math.Ceil(float64(pct) * float64(matchingCount) / 100.0))
+		return pct, true, true
 	default:
+		return 0, false, false
+	}
+}
+
+func maxUpdatePercentLimit(profile *unstructured.Unstructured, pct int) int {
+	if profile == nil || pct <= 0 {
 		return 0
 	}
+	matchingCount := len(nestedSlice(profile.Object, "status", "matchingClusters"))
+	return int(math.Ceil(float64(pct) * float64(matchingCount) / 100.0))
+}
+
+func maxUpdateLimit(profile *unstructured.Unstructured) int {
+	val, isPct, hasLimit := parseMaxUpdateSpec(profile)
+	if !hasLimit {
+		return 0
+	}
+	if isPct {
+		return maxUpdatePercentLimit(profile, val)
+	}
+	return val
 }
 
 func extractClusterRefs(raw []any) []ClusterRef {

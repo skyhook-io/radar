@@ -546,12 +546,10 @@ func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
 
 func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string) PlanPreviewState {
 	switch {
-	case counts.Error > 0:
+	case counts.Error > 0 || len(failed) > 0:
 		return PlanPreviewError
 	case counts.Conflict > 0:
 		return PlanPreviewWouldConflict
-	case len(failed) > 0:
-		return PlanPreviewError
 	case counts.Create > 0 || counts.Update > 0 || counts.Delete > 0:
 		return PlanPreviewChanges
 	case counts.Other > 0:
@@ -731,6 +729,12 @@ func ReadPlanWithOptions(
 		if evalSpec == nil {
 			evalSpec = profileSpec
 		}
+		var helmConflicts []rawHelmRelease
+		for _, r := range readRawHelmReleases(summary) {
+			if r.status == "Conflict" {
+				helmConflicts = append(helmConflicts, r)
+			}
+		}
 		rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
 		for _, src := range configuredFeatureIDs(evalSpec) {
 			for _, item := range rawFeatures {
@@ -738,7 +742,8 @@ func ReadPlanWithOptions(
 				if !ok || nestedString(fm, "featureID") != src {
 					continue
 				}
-				if EffectiveFeatureState(fm, true).Failing {
+				ef := EffectiveFeatureState(fm, true)
+				if ef.Failing && !(src == "Helm" && helmConflictExplainsFailure(ef.FailureMessage, helmConflicts)) {
 					failed = append(failed, src)
 					break
 				}

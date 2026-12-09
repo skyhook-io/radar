@@ -264,7 +264,7 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 
 			repName := tc.profileName + "--sveltos--prod-eks"
 
-			// 1. Raw GET / drawer
+			// Raw GET / drawer
 			wGet := serveSveltosGet(srv.Handler(), "/api/resources/clusterreports/fleet/"+repName+"?group="+sveltos.ConfigGroup, tc.user, "", "same-origin")
 			if wGet.Code != tc.wantGETStatus {
 				t.Fatalf("GET status = %d, want %d; body=%s", wGet.Code, tc.wantGETStatus, wGet.Body.String())
@@ -303,7 +303,7 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 				}
 			}
 
-			// 2. Derived ProfileDetail
+			// Derived ProfileDetail
 			wDetail := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/"+tc.profileName+"?include=evidence,plan-overview", tc.user, "", "same-origin")
 			if wDetail.Code != http.StatusOK {
 				t.Fatalf("ProfileDetail status = %d %s", wDetail.Code, wDetail.Body.String())
@@ -334,7 +334,7 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 				}
 			}
 
-			// 3. Search
+			// Search
 			wSearch := serveSveltosGet(srv.Handler(), "/api/search?q="+url.QueryEscape("kind:ClusterReport "+tc.profileName)+"&include=raw&context=none", tc.user, "", "same-origin")
 			if wSearch.Code != http.StatusOK {
 				t.Fatalf("Search status = %d %s", wSearch.Code, wSearch.Body.String())
@@ -859,7 +859,7 @@ func TestSveltosD1SameUIDEditedProfileParityAcrossWarmColdPartial(t *testing.T) 
 			}
 			srv.seedUserPerms("summary-viewer", nil, perms)
 
-			// 1. Raw REST GET / drawer
+			// Raw REST GET / drawer
 			wRaw := serveSveltosGet(srv.Handler(), "/api/resources/clusterreports/fleet/edited-prof--sveltos--spoke-a?group="+sveltos.ConfigGroup, "summary-viewer", "", "same-origin")
 			if wRaw.Code != http.StatusOK {
 				t.Fatalf("raw GET = %d %s", wRaw.Code, wRaw.Body.String())
@@ -868,7 +868,7 @@ func TestSveltosD1SameUIDEditedProfileParityAcrossWarmColdPartial(t *testing.T) 
 				t.Fatalf("raw GET leaked canary in %s mode: %s", mode, wRaw.Body.String())
 			}
 
-			// 2. Derived ProfileDetail
+			// Derived ProfileDetail
 			wDetail := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/edited-prof?include=evidence,plan-overview", "summary-viewer", "", "same-origin")
 			if wDetail.Code != http.StatusOK {
 				t.Fatalf("ProfileDetail = %d %s", wDetail.Code, wDetail.Body.String())
@@ -980,7 +980,7 @@ func TestSveltosCountsDashboardAndAIListAccounting(t *testing.T) {
 	srv := newProxyAuthServer(t)
 	srv.seedUserPerms("viewer-a", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-a", "team-b"}})
 
-	// 1. Cold /api/resource-counts and /api/dashboard count ONLY team-a's 2 reports, ignoring denied team-b's 3 reports.
+	// Cold /api/resource-counts and /api/dashboard count ONLY team-a's 2 reports, ignoring denied team-b's 3 reports.
 	sarCalls.Store(0)
 	wCounts := serveSveltosGet(srv.Handler(), "/api/resource-counts", "viewer-a", "", "same-origin")
 	if wCounts.Code != http.StatusOK {
@@ -1013,7 +1013,7 @@ func TestSveltosCountsDashboardAndAIListAccounting(t *testing.T) {
 		t.Fatalf("dashboard fresh SARs = %d, want <= %d", got, readscope.MaxAccessChecks)
 	}
 
-	// 2. Incomplete bare AI list fails with its error contract when exact report SAR fails (Tier 3 structure fallback).
+	// Incomplete bare AI list fails with its error contract when exact report SAR fails (Tier 3 structure fallback).
 	failExactReportSAR.Store(true)
 	srvAI := newProxyAuthServer(t)
 	permsAI := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -588,6 +589,7 @@ type ClusterRowsInput struct {
 	Destinations                 map[TargetKey]DestinationIdentity
 	RegistrationNamespaceAllowed func(ns string) bool
 	TargetNamespaceAllowed       func(ns string) bool
+	DisplayNamespaceAllowed      func(ns string) bool
 	Redact                       func(string) string
 }
 
@@ -611,6 +613,8 @@ type ClusterDetailInput struct {
 	ClusterProfilesRead           ScopeRead
 	ProfilesRead                  ScopeRead
 	SummariesRead                 ScopeRead
+	RolloutSveltosClustersRead    ScopeRead
+	RolloutCAPIClustersRead       ScopeRead
 	TargetNamespaceAllowed        func(ns string) bool
 	IncludeApplied                bool
 	Configuration                 *unstructured.Unstructured
@@ -688,10 +692,12 @@ type ClusterDetail struct {
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
-	Context                    string
-	SessionGen                 string
-	AuthDigest                 string
-	FilterHash                 string
+	Context                 string
+	SessionGen              string
+	AuthDigest              string
+	ProfilesAuthDigest      string
+	RegistrationsAuthDigest string
+	FilterHash              string
 	Installed                  bool
 	ExpectedSatisfied          bool
 	ClusterProfiles            []*unstructured.Unstructured
@@ -722,6 +728,9 @@ type OverviewInput struct {
 	// the caller's target-namespace visibility before building rows, counts,
 	// reasons, coverage, cursors, or revisions.
 	TargetNamespaceAllowed func(ns string) bool
+	// DisplayNamespaceAllowed, when non-nil, narrows displayed targets and counts
+	// after caller-scoped rollout wave evaluation.
+	DisplayNamespaceAllowed func(ns string) bool
 	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
 	// profile-derived CAPI Cluster refs before building registrations[] and totals.
 	RegistrationNamespaceAllowed func(ns string) bool
@@ -780,6 +789,7 @@ type ProfileDetailInput struct {
 	RolloutSveltosClustersRead ScopeRead
 	RolloutCAPIClustersRead    ScopeRead
 	TargetNamespaceAllowed     func(ns string) bool
+	DisplayNamespaceAllowed    func(ns string) bool
 	Relationships              *topology.Relationships
 	SelectedTarget             *TargetKey
 	Cursor                     string
@@ -1527,41 +1537,15 @@ func SummaryTarget(summary *unstructured.Unstructured) (ClusterRef, bool) {
 	}
 }
 
-func isSveltosPauseSuspension(reason string) bool {
-	return reason == "ClusterProfile is paused" || reason == "Profile is paused"
-}
-
-// ProfilePauseState returns the reconciliation pause lifecycle state and
-// human-readable label for a ClusterProfile or Profile.
+// ProfilePauseState classifies a ClusterProfile or Profile pause state from
+// metadata annotations and status.reconciliationSuspended.
 func ProfilePauseState(profile *unstructured.Unstructured) (PauseState, string) {
 	return profilePauseState(profile)
 }
 
 func profilePauseState(profile *unstructured.Unstructured) (PauseState, string) {
-	if profile == nil {
-		return PauseActive, ""
-	}
-	annPresent := PauseAnnotationPresent(profile)
-	suspended, _, _ := unstructured.NestedBool(profile.Object, "status", "reconciliationSuspended")
-	reason := nestedString(profile.Object, "status", "suspensionReason")
-	if suspended {
-		if isSveltosPauseSuspension(reason) {
-			if annPresent {
-				return PausePaused, "Paused"
-			}
-			return PauseResumeRequested, "Resume requested"
-		}
-		return PauseSuspended, "Suspended"
-	}
-	if annPresent {
-		// Sveltos v1.18 Profile reconciler returns before persisting status,
-		// so the annotation is the only evidence of a paused Profile.
-		if profile.GetKind() == "Profile" {
-			return PausePaused, "Paused"
-		}
-		return PauseRequested, "Pause requested"
-	}
-	return PauseActive, ""
+	state, label, _, _ := gitops.SveltosProfilePauseState(profile)
+	return PauseState(state), label
 }
 
 func isProfileObject(obj *unstructured.Unstructured) bool {

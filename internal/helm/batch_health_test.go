@@ -32,13 +32,13 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
-func encodeTestHelmReleaseSecret(t *testing.T, storageNS, secretRelName, payloadRelName string, labelVer, payloadVer int, secType corev1.SecretType, manifest string) *corev1.Secret {
+func encodeTestHelmReleaseSecretWithStatus(t *testing.T, storageNS, secretRelName, payloadRelName string, labelVer, payloadVer int, secType corev1.SecretType, status release.Status, manifest string) *corev1.Secret {
 	t.Helper()
 	rel := &release.Release{
 		Name:      payloadRelName,
 		Namespace: storageNS,
 		Version:   payloadVer,
-		Info:      &release.Info{Status: release.StatusDeployed},
+		Info:      &release.Info{Status: status},
 		Chart:     &chart.Chart{Metadata: &chart.Metadata{Name: payloadRelName, Version: "1.0.0"}},
 		Manifest:  manifest,
 	}
@@ -64,6 +64,11 @@ func encodeTestHelmReleaseSecret(t *testing.T, storageNS, secretRelName, payload
 		Type: secType,
 		Data: map[string][]byte{"release": []byte(encoded)},
 	}
+}
+
+func encodeTestHelmReleaseSecret(t *testing.T, storageNS, secretRelName, payloadRelName string, labelVer, payloadVer int, secType corev1.SecretType, manifest string) *corev1.Secret {
+	t.Helper()
+	return encodeTestHelmReleaseSecretWithStatus(t, storageNS, secretRelName, payloadRelName, labelVer, payloadVer, secType, release.StatusDeployed, manifest)
 }
 
 func TestReadStoredReleaseManifests_ValidationSelectorIdentityAndSiblingIsolation(t *testing.T) {
@@ -304,6 +309,85 @@ func TestScanObservedBatch_FluxFirstMappingBoundedProviderAndNoObjectDerivedSAR(
 	}
 	if inNamespacesCalls.Load() != 0 {
 		t.Fatalf("expected 0 object-derived InNamespaces SAR calls, got %d", inNamespacesCalls.Load())
+	}
+}
+
+func TestReadStoredReleaseManifests_SelectsDeployedRevisionOverFailedAndPending(t *testing.T) {
+	v1Manifest := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: v1-dep\n"
+	v2Manifest := v1Manifest + "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: v2-never-created\n"
+
+	relFailedUpgradeV1 := encodeTestHelmReleaseSecretWithStatus(t, "ns", "app-failed", "app-failed", 1, 1, helmReleaseSecretType, release.StatusDeployed, v1Manifest)
+	relFailedUpgradeV2 := encodeTestHelmReleaseSecretWithStatus(t, "ns", "app-failed", "app-failed", 2, 2, helmReleaseSecretType, release.StatusFailed, v2Manifest)
+	relPendingUpgradeV1 := encodeTestHelmReleaseSecretWithStatus(t, "ns", "app-pending", "app-pending", 1, 1, helmReleaseSecretType, release.StatusDeployed, v1Manifest)
+	relPendingUpgradeV2 := encodeTestHelmReleaseSecretWithStatus(t, "ns", "app-pending", "app-pending", 2, 2, helmReleaseSecretType, release.StatusPendingUpgrade, v2Manifest)
+	relOnlyFailed := encodeTestHelmReleaseSecretWithStatus(t, "ns", "only-failed", "only-failed", 1, 1, helmReleaseSecretType, release.StatusFailed, v2Manifest)
+
+	listJSON, _ := json.Marshal(corev1.SecretList{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"},
+		Items:    []corev1.Secret{*relFailedUpgradeV1, *relFailedUpgradeV2, *relPendingUpgradeV1, *relPendingUpgradeV2, *relOnlyFailed},
+	})
+	cfg := &rest.Config{
+		Host:          "http://k8s.test",
+		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+		Dial: pipeDialer(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK, ProtoMajor: 1, ProtoMinor: 1,
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   io.NopCloser(bytes.NewReader(listJSON)),
+			}, nil
+		}),
+	}
+	c := &Client{conn: k8s.Current(), restConfig: cfg}
+	budget := int64(16 << 20)
+	got, err := c.ReadStoredReleaseManifests(t.Context(), "ns", []string{"app-failed", "app-pending", "only-failed"}, &pkgauth.User{Username: "alice"}, 1<<20, &budget)
+	if err != nil {
+		t.Fatalf("ReadStoredReleaseManifests err = %v", err)
+	}
+	for _, name := range []string{"app-failed", "app-pending"} {
+		m := got[name]
+		if m.Status != StoredReleaseComplete || m.Revision != 1 || len(m.Resources) != 1 || m.Resources[0].Name != "v1-dep" {
+			t.Fatalf("%s = %+v, want rev 1 deployed with v1-dep only", name, m)
+		}
+	}
+	if m := got["only-failed"]; m.Status != StoredReleaseNotDeployed || len(m.Resources) != 0 {
+		t.Fatalf("only-failed = %+v, want not_deployed with no resources", m)
+	}
+}
+
+func TestObservedInventoryAndBatchScanParity_FluxCrossNamespaceStorage(t *testing.T) {
+	fluxHRGVR := schema.GroupVersionResource{Group: fluxHelmReleaseGroup, Version: "v2", Resource: "helmreleases"}
+	hr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": fluxHelmReleaseGroup + "/v2", "kind": fluxHelmReleaseKind,
+		"metadata": map[string]any{"namespace": "flux-sys", "name": "podinfo"},
+		"spec":     map[string]any{"releaseName": "podinfo", "targetNamespace": "apps", "storageNamespace": "flux-sys"},
+	}}
+	stampedPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace:   "apps",
+		Name:        "podinfo-0",
+		Annotations: map[string]string{releaseNameAnnotation: "podinfo", releaseNamespaceAnnotation: "apps"},
+	}}
+	provider := &fakeBatchSearchProvider{
+		gvrs:    []schema.GroupVersionResource{fluxHRGVR},
+		typed:   map[string][]runtime.Object{"pods": {stampedPod}},
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{fluxHRGVR: {hr}},
+	}
+	scope := &ObjectScope{Provider: provider}
+
+	ordinary, err := GetObservedReleaseInStorage(t.Context(), scope, "flux-sys", "podinfo")
+	if err != nil {
+		t.Fatalf("ObservedInStorage err = %v", err)
+	}
+	if ordinary == nil || ordinary.Namespace != "apps" || ordinary.StorageNamespace != "flux-sys" || len(ordinary.Resources) != 1 || ordinary.Resources[0].Name != "podinfo-0" {
+		t.Fatalf("ordinary ObservedInStorage = %+v, want apps/podinfo stored in flux-sys with podinfo-0", ordinary)
+	}
+
+	batch, err := ScanObservedBatch(t.Context(), scope, 100, nil)
+	if err != nil {
+		t.Fatalf("ScanObservedBatch err = %v", err)
+	}
+	refs, res := batch.ResolveReleaseInStorage("flux-sys", "podinfo")
+	if res != ObservedStorageResolved || len(refs) != 1 || refs[0].Namespace != "apps" || refs[0].Name != "podinfo-0" {
+		t.Fatalf("batch ResolveReleaseInStorage = refs %+v res %v, want resolved apps/podinfo-0", refs, res)
 	}
 }
 

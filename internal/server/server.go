@@ -4542,29 +4542,23 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	events, err := store.Query(r.Context(), opts)
+	rawEvents, err := store.Query(r.Context(), opts)
 	if err != nil {
 		s.writeTimelineQueryError(w, err)
 		return
 	}
-	// Cursor progress must be derived from the page BEFORE the RBAC filter
-	// below: rows the user can't read still advance the delta frontier, or a
-	// run of unreadable rows would pin a delta client's cursor in place while
-	// it re-fetches the same page forever.
-	//
-	// Known limitation: rows dropped inside store.Query (managed resources,
-	// excluded K8s events, presets — and every filter in the memory store)
-	// can't advance maxSeq, so a client whose newest rows are all filtered
-	// re-reads that filtered tail on every poll. A re-scan inefficiency, not
-	// data loss: every matching row is still delivered. Worst case is the
-	// SQLite store, whose SQL LIMIT applies before the Go-side content filter
-	// — a matching row buried behind more than `limit` consecutive filtered
-	// rows in seq order never surfaces through the delta path and reaches the
-	// client only via its periodic full resync. A precise fix needs a
-	// same-snapshot store max-seq that ignores content filters; deferred as
-	// not worth the concurrency risk here.
+	retainedFloor := store.Stats().OldestSeq
+
+	events, droppedReportSeqs := s.filterEventsByRBACWithDroppedReports(r, rawEvents)
+
+	// Cursor progress is derived from the pre-RBAC page excluding message-only
+	// ClusterReport updates dropped for below-Tier-1 callers, so withheld
+	// message-only report activity never advances viewer-visible sequence.
 	var maxSeq, pageMinSeq int64
-	for _, e := range events {
+	for _, e := range rawEvents {
+		if droppedReportSeqs[e.Seq] {
+			continue
+		}
 		if e.Seq > maxSeq {
 			maxSeq = e.Seq
 		}
@@ -4572,16 +4566,6 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 			pageMinSeq = e.Seq
 		}
 	}
-	// Sample the retained floor here, from the same pre-filter moment maxSeq is
-	// taken — before filterEventsByRBAC below issues its (slow, SAR-bound)
-	// SubjectAccessReview round-trips. Reading it after the filter would let a
-	// busy ring evict mid-request and raise OldestSeq above seqs still in this
-	// response body, so the emitted floor could exceed a seq we actually
-	// deliver. The clamp below closes any residual skew, but sampling early
-	// keeps the two values consistent to begin with.
-	retainedFloor := store.Stats().OldestSeq
-
-	events = s.filterEventsByRBAC(r, events)
 
 	// The store epoch validates delta cursors: seq restarts from 1 when the
 	// store is re-created (process restart, context switch), so a client
@@ -4591,16 +4575,6 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	if maxSeq > 0 {
 		w.Header().Set("X-Radar-Timeline-Max-Seq", strconv.FormatInt(maxSeq, 10))
 	}
-	// The store's oldest retained seq lets a consumer pulling forward from a
-	// cursor detect that events below its cursor were evicted while it was
-	// behind. Clamp it to the lowest seq actually delivered in this response
-	// (pageMinSeq, computed pre-RBAC-filter so it aligns with maxSeq): the
-	// header must never claim a floor above a seq present in the body, or a
-	// consumer would record a false coverage gap and skip events it received.
-	// A genuine gap — low seqs evicted before this query, so pageMinSeq is
-	// already high — is preserved, since min() keeps the true floor. Mirrors
-	// the Max-Seq header's marshaling and its skip-when-zero convention: an
-	// empty store reports OldestSeq==0, so the header is omitted, not sent as 0.
 	if minSeq := clampMinSeqToPage(retainedFloor, pageMinSeq); minSeq > 0 {
 		w.Header().Set("X-Radar-Timeline-Min-Seq", strconv.FormatInt(minSeq, 10))
 	}
@@ -4624,10 +4598,15 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 // closed. Auth disabled → canReadUser short-circuits to allow, so this is a
 // no-op for the local single-user case.
 func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	out, _ := s.filterEventsByRBACWithDroppedReports(r, events)
+	return out
+}
+
+func (s *Server) filterEventsByRBACWithDroppedReports(r *http.Request, events []timeline.TimelineEvent) ([]timeline.TimelineEvent, map[int64]bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
 		// Auth off → nothing to filter; skip GVR resolution entirely.
-		return events
+		return events, nil
 	}
 
 	// Resolve each event's GVR once and collect the distinct
@@ -4684,15 +4663,33 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 	}
 	wg.Wait()
 
-	filtered := events[:0]
+	filtered := make([]timeline.TimelineEvent, 0, len(events))
+	var droppedReports map[int64]bool
 	for i, e := range events {
 		// Unresolvable kind → fail closed (drop). Otherwise keep only if the
 		// per-kind SAR for this namespace (or cluster scope) allowed it.
 		if resolved[i].ok && allow[resolved[i].k] {
 			filtered = append(filtered, e)
+			continue
+		}
+		if e.Seq > 0 && e.Kind == "ClusterReport" &&
+			resourceid.GroupFromAPIVersion(e.APIVersion) == sveltos.ConfigGroup &&
+			e.EventType == timeline.EventTypeUpdate &&
+			k8s.SveltosReportDiffIsMessageOnly(e.Diff) {
+			if droppedReports == nil {
+				droppedReports = make(map[int64]bool)
+			}
+			droppedReports[e.Seq] = true
 		}
 	}
-	return s.filterSveltosReportEvents(ctx, s.dropUnreadableRunningCode(ctx, filtered))
+	out, postDropped := s.filterSveltosReportEventsWithDropped(ctx, s.dropUnreadableRunningCode(ctx, filtered))
+	for seq := range postDropped {
+		if droppedReports == nil {
+			droppedReports = make(map[int64]bool)
+		}
+		droppedReports[seq] = true
+	}
+	return out, droppedReports
 }
 
 // dropUnreadableRunningCode drops RunningCodeChanged rows from namespaces where
@@ -4815,9 +4812,14 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 }
 
 func (s *Server) filterSveltosReportEvents(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	out, _ := s.filterSveltosReportEventsWithDropped(ctx, events)
+	return out
+}
+
+func (s *Server) filterSveltosReportEventsWithDropped(ctx context.Context, events []timeline.TimelineEvent) ([]timeline.TimelineEvent, map[int64]bool) {
 	user := auth.UserFromContext(ctx)
 	if user == nil || s.permCache == nil {
-		return events
+		return events, nil
 	}
 	hasReportUpdate := false
 	for _, e := range events {
@@ -4827,11 +4829,11 @@ func (s *Server) filterSveltosReportEvents(ctx context.Context, events []timelin
 		}
 	}
 	if !hasReportUpdate {
-		return events
+		return events, nil
 	}
 	clusterAllowed, _ := s.canReadUserDecisionMode(ctx, user, sveltos.ConfigGroup, "clusterreports", "", "list", false)
 	if clusterAllowed {
-		return events
+		return events, nil
 	}
 	nsAllowed := make(map[string]bool)
 	canRead := func(ns string) bool {
@@ -4846,13 +4848,19 @@ func (s *Server) filterSveltosReportEvents(ctx context.Context, events []timelin
 		return allowed
 	}
 	out := make([]timeline.TimelineEvent, 0, len(events))
+	var dropped map[int64]bool
 	for _, e := range events {
 		filtered, keep := meaningfulchanges.FilterSveltosReportEventForViewer(e, canRead)
 		if keep {
 			out = append(out, filtered)
+		} else if e.Seq > 0 {
+			if dropped == nil {
+				dropped = make(map[int64]bool)
+			}
+			dropped[e.Seq] = true
 		}
 	}
-	return out
+	return out, dropped
 }
 
 // handleApplyResource creates or updates a Kubernetes resource from YAML.
@@ -6080,7 +6088,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	if user != nil && s.permCache != nil && k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
-	s.broadcaster.HandleSSE(w, r, deny, s.newSSEChangeAuthorizer(r.Context(), user))
+	s.broadcaster.handleSSEWithAuthorizer(w, r, deny, s.newSSEClientAuthorizer(r.Context(), user))
 }
 
 const (
@@ -6118,13 +6126,25 @@ var accessReviewTimeout = 10 * time.Second
 // When nothing is serving, it denies without memoizing. A nil user is a
 // passthrough.
 func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) func(group, resource, namespace, verb string) bool {
+	return s.newSSEClientAuthorizer(ctx, user).Authorize
+}
+
+func (s *Server) newSSEClientAuthorizer(ctx context.Context, user *auth.User) sseClientAuthorizer {
 	if user == nil || s.permCache == nil {
-		return func(_, _, _, _ string) bool { return true }
+		allowAll := func(_, _, _, _ string) bool { return true }
+		allowAllCached := func(_, _, _, _ string) (bool, bool) { return true, true }
+		return sseClientAuthorizer{
+			Authorize:             allowAll,
+			AuthorizeCached:       allowAllCached,
+			AuthorizeReport:       func(string, bool) bool { return true },
+			AuthorizeReportCached: func(string, bool) (bool, bool) { return true, true },
+		}
 	}
+
 	var reportBudgetMu sync.Mutex
 	var reportBudgetWindow time.Time
 	var reportBudget *readscope.StagedBudget
-	consumeReportBudget := func() bool {
+	currentReportBudget := func() *readscope.StagedBudget {
 		reportBudgetMu.Lock()
 		defer reportBudgetMu.Unlock()
 		now := time.Now()
@@ -6132,76 +6152,103 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 			reportBudgetWindow = now
 			reportBudget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
 		}
-		return reportBudget.Consume(readscope.StageReportDetails)
+		return reportBudget
 	}
-	base := func(group, resource, namespace, verb string) (bool, bool) {
-		if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
-			// Reuse cached authoritative grants on the serving connection first
-			// so warm clients never issue fresh SARs on report frames.
-			var exactKnown, sumKnown bool
-			if adm, ok := k8s.ServingAdmission(); ok {
-				pc := k8s.PermissionCacheFor(k8s.WithConnection(ctx, adm.Connection()), s.permCache)
-				if perms := pc.Get(user.Username, user.Groups); perms != nil {
-					if all, ok := perms.CanI(verb, sveltos.ConfigGroup, "clusterreports", ""); ok && all {
-						return true, true
-					}
-					if v, ok := perms.CanI(verb, sveltos.ConfigGroup, "clusterreports", namespace); ok {
-						if v {
-							return true, true
-						}
-						exactKnown = true
-					}
-					if all, ok := perms.CanI(verb, sveltos.ConfigGroup, "clustersummaries", ""); ok && all {
-						return true, true
-					}
-					if v, ok := perms.CanI(verb, sveltos.ConfigGroup, "clustersummaries", namespace); ok {
-						if v {
-							return true, true
-						}
-						sumKnown = true
-					}
+
+	lookupCachedWithExpiry := func(group, resource, namespace, verb string) (bool, bool, time.Time) {
+		adm, ok := k8s.ServingAdmission()
+		if !ok {
+			return false, false, time.Time{}
+		}
+		pc := k8s.PermissionCacheFor(k8s.WithConnection(ctx, adm.Connection()), s.permCache)
+		perms := pc.Get(user.Username, user.Groups)
+		if perms == nil {
+			return false, false, time.Time{}
+		}
+		if v, hit := perms.CanI(verb, group, resource, namespace); hit {
+			return v, true, perms.ExpiresAt
+		}
+		return false, false, time.Time{}
+	}
+
+	reportChecker := func(withBudget bool) k8s.ReportAccessChecker {
+		checker := k8s.ReportAccessChecker{
+			CachedWithExpiry: lookupCachedWithExpiry,
+			CheckWithExpiry: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool, time.Time) {
+				c, cancel := context.WithTimeout(checkCtx, sseChangeAuthSARTimeout)
+				defer cancel()
+				allowed, authoritative := s.canReadUserSAR(c, user, group, resource, namespace, verb)
+				return allowed, authoritative, time.Time{}
+			},
+		}
+		if withBudget {
+			checker.Budget = currentReportBudget()
+		}
+		return checker
+	}
+
+	// Memoized evaluator shared by general kind checks and unified report policy checks,
+	// capping every cached entry by the source permission decision's actual expiry.
+	base := func(group, resource, namespace, verb string) (bool, bool, time.Time) {
+		switch {
+		case group == sveltos.ConfigGroup && resource == "clusterreports" && verb == "report-exact":
+			d := k8s.EvaluateClusterReportExact(ctx, reportChecker(true), namespace, "list")
+			return d.Tier == k8s.ReportAccessFullRedacted, d.Checked, d.ExpiresAt
+		case group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch"):
+			d := k8s.EvaluateClusterReportExistence(ctx, reportChecker(true), namespace, verb)
+			return d.Allowed(), d.Checked, d.ExpiresAt
+		default:
+			if v, hit, exp := lookupCachedWithExpiry(group, resource, namespace, verb); hit {
+				return v, true, exp
+			}
+			sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
+			defer cancel()
+			allowed, authoritative := s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
+			return allowed, authoritative, time.Time{}
+		}
+	}
+	cachedBase := func(group, resource, namespace, verb string) (bool, bool, time.Time) {
+		switch {
+		case group == sveltos.ConfigGroup && resource == "clusterreports" && verb == "report-exact":
+			if d, ok := k8s.EvaluateClusterReportExactCached(reportChecker(false), namespace, "list"); ok {
+				return d.Tier == k8s.ReportAccessFullRedacted, true, d.ExpiresAt
+			}
+			return false, false, time.Time{}
+		case group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch"):
+			if d, ok := k8s.EvaluateClusterReportExistenceCached(reportChecker(false), namespace, verb); ok {
+				return d.Allowed(), true, d.ExpiresAt
+			}
+			return false, false, time.Time{}
+		default:
+			if namespace != "" {
+				if allAllowed, hit, exp := lookupCachedWithExpiry(group, resource, "", verb); hit && allAllowed {
+					return true, true, exp
 				}
 			}
-			if exactKnown && sumKnown {
-				return false, true
-			}
-			// Run remaining cold checks concurrently with independent deadlines
-			// under a per-connection windowed SAR budget so a slow clusterreports
-			// SAR cannot prevent a valid clustersummaries grant from completing.
-			var exactAllowed, exactChecked bool
-			var sumAllowed, sumChecked bool
-			if exactKnown {
-				exactChecked = true
-			}
-			if sumKnown {
-				sumChecked = true
-			}
-			var wg sync.WaitGroup
-			if !exactKnown && consumeReportBudget() {
-				wg.Go(func() {
-					c, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
-					defer cancel()
-					exactAllowed, exactChecked = s.canReadUserSAR(c, user, sveltos.ConfigGroup, "clusterreports", namespace, verb)
-				})
-			}
-			if !sumKnown && consumeReportBudget() {
-				wg.Go(func() {
-					c, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
-					defer cancel()
-					sumAllowed, sumChecked = s.canReadUserSAR(c, user, sveltos.ConfigGroup, "clustersummaries", namespace, verb)
-				})
-			}
-			wg.Wait()
-			if exactAllowed || sumAllowed {
-				return true, true
-			}
-			return false, exactChecked && sumChecked
+			return lookupCachedWithExpiry(group, resource, namespace, verb)
 		}
-		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
-		defer cancel()
-		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
-	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
+
+	authz, authzCached := memoizedAuthorizerWithExpiry(base, cachedBase, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
+	reportVerb := func(exactOnly bool) string {
+		if exactOnly {
+			return "report-exact"
+		}
+		return "list"
+	}
+	groups := slices.Clone(user.Groups)
+	slices.Sort(groups)
+	return sseClientAuthorizer{
+		IdentityKey:     user.Username + "\x00" + strings.Join(groups, ","),
+		Authorize:       authz,
+		AuthorizeCached: authzCached,
+		AuthorizeReport: func(namespace string, exactOnly bool) bool {
+			return authz(sveltos.ConfigGroup, "clusterreports", namespace, reportVerb(exactOnly))
+		},
+		AuthorizeReportCached: func(namespace string, exactOnly bool) (bool, bool) {
+			return authzCached(sveltos.ConfigGroup, "clusterreports", namespace, reportVerb(exactOnly))
+		},
+	}
 }
 
 // authMemoEntry is one cached authorization decision in an SSE connection's memo.
@@ -6242,10 +6289,83 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 // so a large live working set doesn't trigger an O(n) sweep every frame) before
 // the next insert. admissionID and now are injectable for tests.
 func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, admissionID func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
+	authz, _ := memoizedAuthorizerWithExpiry(
+		func(group, resource, namespace, verb string) (bool, bool, time.Time) {
+			allowed, authoritative := base(group, resource, namespace, verb)
+			return allowed, authoritative, time.Time{}
+		},
+		nil,
+		ttl, negativeTTL, maxEntries, admissionID, now,
+	)
+	return authz
+}
+
+func memoizedAuthorizerWithExpiry(
+	base func(group, resource, namespace, verb string) (allowed, authoritative bool, sourceExpiresAt time.Time),
+	cachedBase func(group, resource, namespace, verb string) (allowed, hit bool, sourceExpiresAt time.Time),
+	ttl, negativeTTL time.Duration,
+	maxEntries int,
+	admissionID func() string,
+	now func() time.Time,
+) (func(group, resource, namespace, verb string) bool, func(group, resource, namespace, verb string) (bool, bool)) {
 	var mu sync.Mutex
 	memo := make(map[string]authMemoEntry)
 	var lastSweep time.Time
-	return func(group, resource, namespace, verb string) bool {
+
+	storeMemo := func(key string, t time.Time, allowed, authoritative bool, sourceExpiresAt time.Time) {
+		expiry := ttl
+		if !authoritative {
+			expiry = negativeTTL
+		}
+		expires := t.Add(expiry)
+		if !sourceExpiresAt.IsZero() && sourceExpiresAt.Before(expires) {
+			expires = sourceExpiresAt
+		}
+		if !t.Before(expires) {
+			return
+		}
+		mu.Lock()
+		if maxEntries > 0 && len(memo) >= maxEntries && (lastSweep.IsZero() || t.Sub(lastSweep) >= negativeTTL) {
+			sweepExpiredAuthMemo(memo, t)
+			lastSweep = t
+		}
+		memo[key] = authMemoEntry{allowed: allowed, expires: expires}
+		mu.Unlock()
+	}
+
+	authorizeCached := func(group, resource, namespace, verb string) (bool, bool) {
+		id := ""
+		if admissionID != nil {
+			id = admissionID()
+			if id == "" {
+				return false, true
+			}
+		}
+		key := id + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
+		t := now()
+
+		mu.Lock()
+		if e, ok := memo[key]; ok && t.Before(e.expires) {
+			mu.Unlock()
+			return e.allowed, true
+		}
+		mu.Unlock()
+
+		if cachedBase == nil {
+			return false, false
+		}
+		allowed, hit, sourceExp := cachedBase(group, resource, namespace, verb)
+		if !hit {
+			return false, false
+		}
+		if admissionID != nil && admissionID() != id {
+			return false, true
+		}
+		storeMemo(key, t, allowed, true, sourceExp)
+		return allowed, true
+	}
+
+	authorize := func(group, resource, namespace, verb string) bool {
 		id := ""
 		if admissionID != nil {
 			id = admissionID()
@@ -6263,26 +6383,16 @@ func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool
 		}
 		mu.Unlock()
 
-		allowed, authoritative := base(group, resource, namespace, verb)
+		allowed, authoritative, sourceExp := base(group, resource, namespace, verb)
 
 		if admissionID != nil && admissionID() != id {
 			return false
 		}
 
-		expiry := ttl
-		if !authoritative {
-			expiry = negativeTTL
-		}
-
-		mu.Lock()
-		if maxEntries > 0 && len(memo) >= maxEntries && (lastSweep.IsZero() || t.Sub(lastSweep) >= negativeTTL) {
-			sweepExpiredAuthMemo(memo, t)
-			lastSweep = t
-		}
-		memo[key] = authMemoEntry{allowed: allowed, expires: t.Add(expiry)}
-		mu.Unlock()
+		storeMemo(key, t, allowed, authoritative, sourceExp)
 		return allowed
 	}
+	return authorize, authorizeCached
 }
 
 // Settings handlers

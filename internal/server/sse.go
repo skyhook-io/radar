@@ -22,7 +22,34 @@ import (
 // MaxSSEClients limits the number of concurrent SSE connections to prevent resource exhaustion
 const MaxSSEClients = 100
 
-const maxColdReportAuthWorkers = 32
+const (
+	maxColdReportAuthWorkers = 32
+	maxColdReportPending     = 64
+)
+
+type coldReportKey struct {
+	admissionID string
+	identityKey string
+	namespace   string
+	exactOnly   bool
+}
+
+type coldReportDelivery struct {
+	ch    chan SSEEvent
+	event SSEEvent
+}
+
+type coldReportFlight struct {
+	pending []coldReportDelivery
+}
+
+type sseClientAuthorizer struct {
+	IdentityKey           string
+	Authorize             func(group, resource, namespace, verb string) bool
+	AuthorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
+	AuthorizeReport       func(namespace string, exactOnly bool) bool
+	AuthorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
+}
 
 // SSEBroadcaster manages Server-Sent Events connections
 type SSEBroadcaster struct {
@@ -63,7 +90,9 @@ type SSEBroadcaster struct {
 
 	// coldReportSem bounds off-loop authorization goroutines for Sveltos
 	// ClusterReport frames so a slow SAR never blocks the shared broadcast loop.
-	coldReportSem chan struct{}
+	coldReportSem      chan struct{}
+	coldReportMu       sync.Mutex
+	coldReportInflight map[coldReportKey]*coldReportFlight
 }
 
 // ClientInfo stores information about a connected client
@@ -89,17 +118,25 @@ type ClientInfo struct {
 	// request. nil when no authorizer was wired (defensive / tests) —
 	// clientCanSeeChange then falls back to the namespace + denied-kind gate.
 	// When auth is disabled the closure is still set and returns true.
-	Authorize func(group, resource, namespace, verb string) bool
+	Authorize             func(group, resource, namespace, verb string) bool
+	AuthorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
+	AuthorizeReport       func(namespace string, exactOnly bool) bool
+	AuthorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
+	AuthIdentityKey       string
 }
 
 type clientRegistration struct {
-	ch               chan SSEEvent
-	namespaces       []string
-	viewMode         string
-	showPolicyEffect bool
-	topology         bool
-	deniedKinds      map[topology.NodeKind]bool
-	authorize        func(group, resource, namespace, verb string) bool
+	ch                    chan SSEEvent
+	namespaces            []string
+	viewMode              string
+	showPolicyEffect      bool
+	topology              bool
+	deniedKinds           map[topology.NodeKind]bool
+	authorize             func(group, resource, namespace, verb string) bool
+	authorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
+	authorizeReport       func(namespace string, exactOnly bool) bool
+	authorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
+	authIdentityKey       string
 }
 
 // SSEEvent represents an event to send to clients
@@ -376,7 +413,18 @@ func (b *SSEBroadcaster) run() {
 				close(reg.ch) // Signal rejection by closing the channel
 				continue
 			}
-			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, Topology: reg.topology, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize}
+			b.clients[reg.ch] = ClientInfo{
+				Namespaces:            reg.namespaces,
+				ViewMode:              reg.viewMode,
+				ShowPolicyEffect:      reg.showPolicyEffect,
+				Topology:              reg.topology,
+				DeniedKinds:           reg.deniedKinds,
+				Authorize:             reg.authorize,
+				AuthorizeCached:       reg.authorizeCached,
+				AuthorizeReport:       reg.authorizeReport,
+				AuthorizeReportCached: reg.authorizeReportCached,
+				AuthIdentityKey:       reg.authIdentityKey,
+			}
 			b.mu.Unlock()
 			log.Printf("SSE client connected (namespaces=%v, view=%s, topology=%t), total clients: %d", reg.namespaces, reg.viewMode, reg.topology, len(b.clients))
 
@@ -451,10 +499,12 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 					}
 				}
 				eventData := resourceChangeEventData(change, group)
-				b.broadcastResourceChange(SSEEvent{
+				reportMessageOnly := group == sveltos.ConfigGroup && resource == "clusterreports" &&
+					change.Operation == "update" && k8s.SveltosReportDiffIsMessageOnly(change.Diff)
+				b.broadcastResourceChangeWithAdmission(SSEEvent{
 					Event: "k8s_event",
 					Data:  eventData,
-				}, namespace, group, resource, change.Kind)
+				}, namespace, group, resource, change.Kind, adm.ID(), reportMessageOnly)
 			}
 
 			// Schedule debounced topology update. Re-evaluate debounce on
@@ -951,6 +1001,10 @@ func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 // b.mu across that would stall registrations and other broadcasts. safeSend
 // tolerates a channel closed by a concurrent Unsubscribe after the snapshot.
 func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, group, resource, kind string) {
+	b.broadcastResourceChangeWithAdmission(event, namespace, group, resource, kind, k8s.ServingConnectionID(), false)
+}
+
+func (b *SSEBroadcaster) broadcastResourceChangeWithAdmission(event SSEEvent, namespace, group, resource, kind, sourceAdmissionID string, reportMessageOnly bool) {
 	event = premarshalEventData(event)
 
 	type target struct {
@@ -966,7 +1020,7 @@ func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, grou
 
 	isSveltosReport := group == sveltos.ConfigGroup && resource == "clusterreports"
 	for _, t := range targets {
-		if !isSveltosReport || t.info.Authorize == nil {
+		if !isSveltosReport || (t.info.Authorize == nil && t.info.AuthorizeReport == nil && t.info.AuthorizeReportCached == nil) {
 			if clientCanSeeChange(t.info, namespace, group, resource, kind) {
 				safeSend(t.ch, event)
 			}
@@ -975,25 +1029,88 @@ func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, grou
 		if namespace != "" && t.info.Namespaces != nil && !slices.Contains(t.info.Namespaces, namespace) {
 			continue
 		}
-		b.dispatchReportChange(t.ch, t.info, event, namespace, group, resource, kind)
+		// Fast path: cached allow/deny decisions deliver or drop inline without
+		// consuming a cold report authorization worker slot.
+		if t.info.AuthorizeReportCached != nil {
+			if allowed, ok := t.info.AuthorizeReportCached(namespace, reportMessageOnly); ok {
+				if allowed {
+					safeSend(t.ch, event)
+				}
+				continue
+			}
+		} else if t.info.AuthorizeCached != nil && !reportMessageOnly {
+			if allowed, ok := t.info.AuthorizeCached(group, resource, namespace, "list"); ok {
+				if allowed {
+					safeSend(t.ch, event)
+				}
+				continue
+			}
+		}
+		b.dispatchReportChange(t.ch, t.info, event, namespace, group, resource, kind, sourceAdmissionID, reportMessageOnly)
 	}
 }
 
-func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo, event SSEEvent, namespace, group, resource, kind string) {
+func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo, event SSEEvent, namespace, group, resource, kind, sourceAdmissionID string, reportMessageOnly bool) {
+	idKey := info.AuthIdentityKey
+	if idKey == "" {
+		idKey = fmt.Sprintf("ch:%p", ch)
+	}
+	key := coldReportKey{
+		admissionID: sourceAdmissionID,
+		identityKey: idKey,
+		namespace:   namespace,
+		exactOnly:   reportMessageOnly,
+	}
+
+	b.coldReportMu.Lock()
+	if b.coldReportInflight == nil {
+		b.coldReportInflight = make(map[coldReportKey]*coldReportFlight)
+	}
+	if flight, exists := b.coldReportInflight[key]; exists {
+		if len(flight.pending) < maxColdReportPending {
+			flight.pending = append(flight.pending, coldReportDelivery{ch: ch, event: event})
+		} else {
+			perfstats.IncSSEDrop()
+		}
+		b.coldReportMu.Unlock()
+		return
+	}
 	sem := b.coldReportSem
 	if sem != nil {
 		select {
 		case sem <- struct{}{}:
 		default:
+			b.coldReportMu.Unlock()
 			perfstats.IncSSEDrop()
 			return
 		}
 	}
+	flight := &coldReportFlight{
+		pending: []coldReportDelivery{{ch: ch, event: event}},
+	}
+	b.coldReportInflight[key] = flight
+	b.coldReportMu.Unlock()
+
 	go func() {
 		if sem != nil {
 			defer func() { <-sem }()
 		}
-		if !clientCanSeeChange(info, namespace, group, resource, kind) {
+		var allowed bool
+		switch {
+		case info.AuthorizeReport != nil:
+			allowed = info.AuthorizeReport(namespace, reportMessageOnly)
+		case reportMessageOnly:
+			allowed = false
+		default:
+			allowed = clientCanSeeChange(info, namespace, group, resource, kind)
+		}
+
+		b.coldReportMu.Lock()
+		pending := flight.pending
+		delete(b.coldReportInflight, key)
+		b.coldReportMu.Unlock()
+
+		if !allowed {
 			return
 		}
 		if b.stopCh != nil {
@@ -1003,11 +1120,16 @@ func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo,
 			default:
 			}
 		}
-		b.mu.RLock()
-		_, active := b.clients[ch]
-		b.mu.RUnlock()
-		if active {
-			safeSend(ch, event)
+		if sourceAdmissionID != "" && k8s.ServingConnectionID() != sourceAdmissionID {
+			return
+		}
+		for _, item := range pending {
+			b.mu.RLock()
+			_, active := b.clients[item.ch]
+			b.mu.RUnlock()
+			if active {
+				safeSend(item.ch, item.event)
+			}
 		}
 	}()
 }
@@ -1047,6 +1169,10 @@ func clientCanSeeChange(info ClientInfo, namespace, group, resource, kind string
 // authorize gates per-kind change frames for the client's user (may be nil in
 // tests / when no authorizer is wired).
 func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool, showPolicyEffect, wantsTopology bool) chan SSEEvent {
+	return b.subscribeWithAuthorizer(namespaces, viewMode, deniedKinds, sseClientAuthorizer{Authorize: authorize}, showPolicyEffect, wantsTopology)
+}
+
+func (b *SSEBroadcaster) subscribeWithAuthorizer(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authz sseClientAuthorizer, showPolicyEffect, wantsTopology bool) chan SSEEvent {
 	// Check client count before creating the channel to fail fast
 	b.mu.RLock()
 	clientCount := len(b.clients)
@@ -1067,7 +1193,19 @@ func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedK
 	}
 
 	ch := make(chan SSEEvent, 10)
-	b.register <- clientRegistration{ch: ch, namespaces: sortedNs, viewMode: viewMode, showPolicyEffect: showPolicyEffect, topology: wantsTopology, deniedKinds: deniedKinds, authorize: authorize}
+	b.register <- clientRegistration{
+		ch:                    ch,
+		namespaces:            sortedNs,
+		viewMode:              viewMode,
+		showPolicyEffect:      showPolicyEffect,
+		topology:              wantsTopology,
+		deniedKinds:           deniedKinds,
+		authorize:             authz.Authorize,
+		authorizeCached:       authz.AuthorizeCached,
+		authorizeReport:       authz.AuthorizeReport,
+		authorizeReportCached: authz.AuthorizeReportCached,
+		authIdentityKey:       authz.IdentityKey,
+	}
 	return ch
 }
 
@@ -1085,6 +1223,10 @@ func (b *SSEBroadcaster) ClientCount() int {
 
 // HandleSSE is the HTTP handler for the SSE endpoint
 func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool) {
+	b.handleSSEWithAuthorizer(w, r, deniedKinds, sseClientAuthorizer{Authorize: authorize})
+}
+
+func (b *SSEBroadcaster) handleSSEWithAuthorizer(w http.ResponseWriter, r *http.Request, deniedKinds map[topology.NodeKind]bool, authz sseClientAuthorizer) {
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1111,7 +1253,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	}
 
 	// Subscribe to events
-	eventCh := b.Subscribe(namespaces, viewMode, deniedKinds, authorize, policyEffect, wantsTopology)
+	eventCh := b.subscribeWithAuthorizer(namespaces, viewMode, deniedKinds, authz, policyEffect, wantsTopology)
 	if eventCh == nil {
 		http.Error(w, "Too many SSE connections", http.StatusServiceUnavailable)
 		return
@@ -1155,10 +1297,10 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 			opts.ShowPolicyEffect = policyEffect
 			if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
 				topo.StripNodeKinds(deniedKinds)
-				topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authorize)))
-				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
-				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
-				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
+				topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authz.Authorize)))
+				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authz.Authorize)))
+				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authz.Authorize))
+				topo.StripSecretsExcept(authorizedSecretTuples(topo, authz.Authorize))
 				data, marshalErr := json.Marshal(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)

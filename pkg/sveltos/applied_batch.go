@@ -146,22 +146,27 @@ type AppliedBatchResult struct {
 type appliedProfileKey struct{ kind, namespace, name string }
 
 type indexedConfig struct {
+	obj    *unstructured.Unstructured
 	uid    string
 	groups map[appliedProfileKey]parsedAppliedGroup
 }
 
 type appliedIndex struct {
-	configs   map[TargetKey]indexedConfig
-	regs      map[TargetKey]*unstructured.Unstructured
-	profiles  map[appliedProfileKey]*unstructured.Unstructured
-	summaries map[string]map[TargetKey]*unstructured.Unstructured
+	configs     map[TargetKey]indexedConfig
+	regs        map[TargetKey]*unstructured.Unstructured
+	profiles    map[appliedProfileKey]*unstructured.Unstructured
+	evIdx       *EvidenceIndex
+	summaries   map[string]map[TargetKey]*unstructured.Unstructured
+	memberships map[appliedProfileKey]ProfileMembership
 }
 
 type pairEvidence struct {
 	liveReg, profile, summary                     *unstructured.Unstructured
+	cfg                                           *unstructured.Unstructured
 	regCovered, regVerified, regMismatch          bool
 	profCovered, profUIDVerified, profUIDMismatch bool
 	sumCovered, cfgCovered, groupFound            bool
+	appliedPredatesReg                            bool
 	cfgUID                                        string
 	pg                                            parsedAppliedGroup
 }
@@ -196,7 +201,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 	}
 
 	idx := buildAppliedIndex(pairs, in)
-	orderRev := computeAppliedOrderRevision(pairs, in, idx)
+	orderRev := computeAppliedOrderRevision(pairs, in, &idx)
 
 	revChanged, startIdx, startOffset := false, 0, max(in.StartItemOffset, 0)
 	if in.ExpectedOrderRevision != "" && in.ExpectedOrderRevision != orderRev {
@@ -225,7 +230,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 			out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, 0
 			break
 		}
-		rp := resolveSingleAppliedPair(pairs[i], in, idx)
+		rp := resolveSingleAppliedPair(pairs[i], in, &idx)
 		itemOffset := 0
 		if i == startIdx {
 			itemOffset = min(startOffset, len(rp.resources)+len(rp.charts))
@@ -397,7 +402,7 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		for _, pg := range parsed {
 			groups[appliedProfileKey{pg.group.Kind, pg.group.Namespace, pg.group.Name}] = pg
 		}
-		configs[tk] = indexedConfig{uid: string(cfg.GetUID()), groups: groups}
+		configs[tk] = indexedConfig{obj: cfg, uid: string(cfg.GetUID()), groups: groups}
 	}
 
 	profiles := make(map[appliedProfileKey]*unstructured.Unstructured, len(in.ClusterProfiles)+len(in.Profiles))
@@ -428,10 +433,80 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 			}
 		}
 	}
-	return appliedIndex{configs: configs, regs: evIdx.Registrations, profiles: profiles, summaries: summaries}
+	return appliedIndex{
+		configs:     configs,
+		regs:        evIdx.Registrations,
+		profiles:    profiles,
+		evIdx:       evIdx,
+		summaries:   summaries,
+		memberships: make(map[appliedProfileKey]ProfileMembership),
+	}
 }
 
-func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) pairEvidence {
+func (idx *appliedIndex) membershipFor(pk appliedProfileKey, profile *unstructured.Unstructured) ProfileMembership {
+	if m, ok := idx.memberships[pk]; ok {
+		return m
+	}
+	m := SelectProfileMembership(profile, idx.evIdx.OwnedSummaries(profile), idx.regs, nil)
+	idx.memberships[pk] = m
+	return m
+}
+
+func appliedGroupPredatesRegistration(
+	liveReg, cfg, summary *unstructured.Unstructured,
+	pg parsedAppliedGroup,
+) bool {
+	if liveReg == nil {
+		return false
+	}
+	regCreated, regOK := parseTimestamp(formatObjectTimestamp(liveReg, "creationTimestamp"))
+	if !regOK {
+		return false
+	}
+	allMembersPostRec := true
+	memberCount := len(pg.group.Resources) + len(pg.group.Charts)
+	for _, r := range pg.group.Resources {
+		if r.LastAppliedTime == "" {
+			allMembersPostRec = false
+			continue
+		}
+		if t, ok := parseTimestamp(r.LastAppliedTime); ok {
+			if t.Before(regCreated) {
+				return true
+			}
+		} else {
+			allMembersPostRec = false
+		}
+	}
+	for _, c := range pg.group.Charts {
+		if c.LastAppliedTime == "" {
+			allMembersPostRec = false
+			continue
+		}
+		if t, ok := parseTimestamp(c.LastAppliedTime); ok {
+			if t.Before(regCreated) {
+				return true
+			}
+		} else {
+			allMembersPostRec = false
+		}
+	}
+	if cfg != nil {
+		if cfgCreated, cfgOK := parseTimestamp(formatObjectTimestamp(cfg, "creationTimestamp")); cfgOK && cfgCreated.Before(regCreated) {
+			if memberCount > 0 {
+				return !allMembersPostRec
+			}
+			if summary == nil {
+				return true
+			}
+			sumCreated, sumOK := parseTimestamp(formatObjectTimestamp(summary, "creationTimestamp"))
+			return !sumOK || sumCreated.Before(regCreated)
+		}
+	}
+	return false
+}
+
+func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) pairEvidence {
 	var ev pairEvidence
 	tk := req.Target
 	regRead := in.SveltosClustersRead
@@ -460,34 +535,82 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx a
 	}
 
 	ev.sumCovered = in.SummariesRead.coversNamespace(tk.Namespace)
-	sumUID := req.Profile.UID
-	if sumUID == "" && ev.profile != nil {
-		sumUID = string(ev.profile.GetUID())
-	}
-	if sumUID != "" {
-		if s := idx.summaries[sumUID][tk]; s != nil && (req.Profile.Kind != "Profile" || s.GetNamespace() == req.Profile.Namespace) {
-			ev.summary = s
+	if ev.profile != nil && !ev.profUIDMismatch {
+		mem := idx.membershipFor(pk, ev.profile)
+		checkMemberReg := func(resolved ResolvedRegistration) {
+			if resolved.UIDMismatch {
+				ev.regMismatch = true
+				ev.regVerified = false
+			}
+			if req.TargetUID != "" && resolved.RecordedUID != "" && req.TargetUID != resolved.RecordedUID {
+				ev.regMismatch = true
+				ev.regVerified = false
+			}
+		}
+		foundMember := false
+		for _, m := range mem.Active {
+			if normalizeTargetKey(m.Key) == tk {
+				checkMemberReg(m.Registration)
+				ev.summary = m.Summary
+				foundMember = true
+				break
+			}
+		}
+		if !foundMember {
+			for _, rp := range mem.RemovalPreviews {
+				if normalizeTargetKey(rp.Key) == tk {
+					checkMemberReg(rp.Registration)
+					ev.summary = rp.Summary
+					foundMember = true
+					break
+				}
+			}
+		}
+		if !foundMember {
+			for _, cm := range mem.Cleanup {
+				if normalizeTargetKey(cm.Key) == tk {
+					checkMemberReg(cm.Registration)
+					if ev.summary == nil || compareSummaryPreference(cm.Summary, ev.summary) < 0 {
+						ev.summary = cm.Summary
+					}
+					break
+				}
+			}
+		}
+	} else {
+		sumUID := req.Profile.UID
+		if sumUID == "" && ev.profile != nil {
+			sumUID = string(ev.profile.GetUID())
+		}
+		if sumUID != "" {
+			if s := idx.summaries[sumUID][tk]; s != nil && (req.Profile.Kind != "Profile" || s.GetNamespace() == req.Profile.Namespace) {
+				ev.summary = s
+			}
 		}
 	}
 
 	if ev.cfgCovered = in.ConfigurationsRead.coversNamespace(tk.Namespace); ev.cfgCovered {
 		cfg := idx.configs[tk]
+		ev.cfg = cfg.obj
 		ev.cfgUID = cfg.uid
 		ev.pg, ev.groupFound = cfg.groups[pk]
+		if ev.groupFound {
+			ev.appliedPredatesReg = appliedGroupPredatesRegistration(ev.liveReg, ev.cfg, ev.summary, ev.pg)
+		}
 	}
 	return ev
 }
 
-func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) string {
+func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "display=%v\n", in.IncludeDisplayMeta)
 	for _, req := range pairs {
 		ev := lookupPairEvidence(req, in, idx)
 		rawKey, _ := json.Marshal(MakeAppliedPairCursorKey(req))
 		_, _ = h.Write(rawKey)
-		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v cuid=%s ",
+		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v pr=%v cuid=%s ",
 			ev.regCovered, ev.regVerified, ev.regMismatch, ev.profCovered, ev.profUIDVerified, ev.profUIDMismatch,
-			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.cfgUID)
+			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.appliedPredatesReg, ev.cfgUID)
 		if ev.liveReg != nil {
 			writeDigestField(h, string(ev.liveReg.GetUID()))
 		}
@@ -519,7 +642,7 @@ func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatc
 	return "ar:" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) resolvedAppliedPair {
+func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) resolvedAppliedPair {
 	tk := req.Target
 	ev := lookupPairEvidence(req, in, idx)
 
@@ -560,8 +683,11 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 			item.CollectionState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
 		} else {
 			item.CollectionState, item.OwnerBinding = AppliedStateRecorded, OwnerBindingUnverified
-			if grpBinding == OwnerBindingBound && ev.regVerified {
+			if grpBinding == OwnerBindingBound && ev.regVerified && !ev.appliedPredatesReg {
 				item.OwnerBinding = OwnerBindingBound
+			}
+			if ev.appliedPredatesReg {
+				addReason("applied_predates_registration")
 			}
 			var missingStorageNS bool
 			resources, charts, missingStorageNS = projectAppliedBatchGroup(ev.pg.group, in.IncludeDisplayMeta, in.Redact)
@@ -574,6 +700,8 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 	if item.CollectionState != AppliedStateOwnerMismatch {
 		if !ev.regCovered {
 			addReason("registration_unreadable")
+		} else if ev.liveReg == nil {
+			addReason("registration_absent")
 		}
 		if !ev.sumCovered {
 			addReason("summaries_unavailable")
@@ -584,13 +712,13 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 	}
 
 	item.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
-		Profile:          ev.profile,
-		Summary:          ev.summary,
-		SummariesCovered: ev.sumCovered,
-		AppliedState:     item.CollectionState,
-		HasAppliedGroup:  ev.groupFound,
+		Profile:            ev.profile,
+		Summary:            ev.summary,
+		SummariesCovered:   ev.sumCovered,
+		AppliedState:       item.CollectionState,
+		HasRecordedMembers: len(resources) > 0 || len(charts) > 0,
 	})
-	item.LastApplied = derivePairLastApplied(ev.summary, resources, charts)
+	item.LastApplied = derivePairLastApplied(resources, charts)
 	if len(reasons) > 0 {
 		slices.Sort(reasons)
 		item.Coverage = AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
@@ -645,15 +773,8 @@ func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact 
 	return resources, charts, missingStorageNS
 }
 
-func derivePairLastApplied(summary *unstructured.Unstructured, resources []AppliedBatchResource, charts []AppliedBatchChart) string {
+func derivePairLastApplied(resources []AppliedBatchResource, charts []AppliedBatchChart) string {
 	best := ""
-	if summary != nil {
-		for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
-			if fm, ok := item.(map[string]any); ok {
-				best = latestTimestamp(best, nestedString(fm, "lastAppliedTime"))
-			}
-		}
-	}
 	for _, r := range resources {
 		best = latestTimestamp(best, r.LastAppliedTime)
 	}

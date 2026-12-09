@@ -212,7 +212,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				continue
 			}
 			if isSveltosIssueKind(gvr.Group, kind) {
-				if sveltosIssues := detectSveltosIssues(gvr, kind, u); len(sveltosIssues) > 0 {
+				if sveltosIssues := detectSveltosIssuesWithAccess(gvr, kind, u, f.CanReadRelated); len(sveltosIssues) > 0 {
 					out = append(out, sveltosIssues...)
 					continue
 				}

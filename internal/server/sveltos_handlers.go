@@ -472,6 +472,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 
 	var sumRead, capiRead, repRead sveltosKindRead
 	var rolloutSCScope sveltos.ScopeRead
+	var rolloutSCCov *resourceapi.Coverage
 	sveltosClusters := scRead.Items
 	var rolloutRegs []*unstructured.Unstructured
 	var hasRolloutRegs bool
@@ -479,7 +480,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 		allProfs = append(allProfs, cpRead.Items...)
 		allProfs = append(allProfs, pRead.Items...)
-		plan := sveltos.PlanDeliveryEvidenceForScope(allProfs, requested, baseVis.Allowed)
+		plan := sveltos.PlanDeliveryEvidenceForScope(allProfs, requested, baseVis.CallerAllowed())
 		ev := loadSveltosDeliveryEvidence(r.Context(), readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{})
 		if ev.Changed {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -493,6 +494,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 			coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
 		}
 		if ev.ReadSveltos && ev.SveltosClusters.Coverage != nil && ev.SveltosClusters.Coverage.Status != resourceapi.CoverageComplete {
+			rolloutSCCov = ev.SveltosClusters.Coverage
 			coverage[sveltosKindSveltosClusters.Key] = ev.SveltosClusters.Coverage
 		}
 		if ev.ReadCAPI && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
@@ -537,12 +539,42 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	sessionGen := connectionSessionGen(conn)
-	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
+	callerKey := sveltosCallerIdentityKey(r)
+	authDigest := sveltosAuthDigest(callerKey, conn, coverage)
 
+	// Hash profile and registration section cursors against only the coverage keys
+	// that section reads, so continuing ?include=profiles from an initial
+	// ?include=profiles,registrations page keeps a stable authDigest.
+	profilesAuthCoverage := make(map[string]*resourceapi.Coverage, len(coverage))
+	for _, key := range []string{
+		sveltosKindClusterProfiles.Key,
+		sveltosKindProfiles.Key,
+		sveltosKindClusterSummaries.Key,
+		sveltosKindCAPIClusters.Key,
+		sveltosKindClusterReports.Key,
+	} {
+		if c := coverage[key]; c != nil {
+			profilesAuthCoverage[key] = c
+		}
+	}
+	if rolloutSCCov != nil {
+		profilesAuthCoverage[sveltosKindSveltosClusters.Key] = rolloutSCCov
+	}
+	profilesAuthDigest := sveltosAuthDigest(callerKey, conn, profilesAuthCoverage)
+	registrationsAuthDigest := authDigest
+
+	var displayAllowed func(string) bool
+	regAllowed := baseVis.CallerAllowed()
+	if requested != nil {
+		displayAllowed = targetAllowed
+		regAllowed = targetAllowed
+	}
 	overview, buildErr := sveltos.BuildOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
 		SessionGen:                   sessionGen,
 		AuthDigest:                   authDigest,
+		ProfilesAuthDigest:           profilesAuthDigest,
+		RegistrationsAuthDigest:      registrationsAuthDigest,
 		FilterHash:                   params.FilterHash,
 		Installed:                    installed,
 		ExpectedSatisfied:            expectedSatisfied,
@@ -570,8 +602,9 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		ProfilesCursor:               params.ProfilesCursor,
 		RegistrationsLimit:           params.RegistrationsLimit,
 		RegistrationsCursor:          params.RegistrationsCursor,
-		TargetNamespaceAllowed:       targetAllowed,
-		RegistrationNamespaceAllowed: targetAllowed,
+		TargetNamespaceAllowed:       baseVis.CallerAllowed(),
+		DisplayNamespaceAllowed:      displayAllowed,
+		RegistrationNamespaceAllowed: regAllowed,
 		Coverage:                     coverage,
 		ByteBudget:                   sveltosOverviewByteBudget,
 	})
@@ -664,6 +697,14 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	tracker := &authExpiryTracker{}
+	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
+		tracker.markNonReusable()
+	}
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	budget.Reserve(readscope.StagePrimaryInventory, 32)
+	r = withRequestAuthState(r, tracker, budget)
+
 	pinSpecs := []sveltosKindSpec{sveltosKindProfiles, sveltosKindClusterSummaries, sveltosKindSveltosClusterRegistrations}
 	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -675,13 +716,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	tracker := &authExpiryTracker{}
-	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
-		tracker.markNonReusable()
-	}
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	budget.Reserve(readscope.StagePrimaryInventory, 32)
-	r = withRequestAuthState(r, tracker, budget)
 	readAuth := s.sveltosReadAuth(r)
 
 	var cpRead, pRead, sumRead, scRead, capiRead sveltosKindRead
@@ -1152,13 +1186,6 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	if auth.UserFromContext(r.Context()) != nil {
-		if readAuth.CachedDecision == nil {
-			readAuth.Budget.Consume(readscope.StageRegistrations)
-		} else if _, cached := readAuth.CachedDecision(target.Group, resourceName, target.Namespace, "get"); !cached {
-			readAuth.Budget.Consume(readscope.StageRegistrations)
-		}
-	}
 	regRead, regHardErr, regChanged := s.readSveltosClusterRegistration(r, conn, started, startedDynamic, target, resourceName)
 	if regChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)

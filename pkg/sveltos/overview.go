@@ -182,7 +182,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	}
 
 	targetAllowed := in.TargetNamespaceAllowed
-	if targetAllowed == nil {
+	if targetAllowed == nil && in.DisplayNamespaceAllowed == nil {
 		targetAllowed = in.RegistrationNamespaceAllowed
 	}
 
@@ -207,6 +207,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			idx,
 			in.SummariesRead,
 			targetAllowed,
+			in.DisplayNamespaceAllowed,
 			in.RolloutSveltosClustersRead,
 			in.RolloutCAPIClustersRead,
 			in.Redact,
@@ -216,10 +217,25 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	var allProfiles []ProfileOverview
 	if in.IncludeProfiles {
 		allProfiles = []ProfileOverview{}
+		scopedTargets := in.FilterTargets
+		allScopedExcluded := false
+		if len(scopedTargets) > 0 && in.DisplayNamespaceAllowed != nil {
+			kept := make(map[TargetKey]bool, len(scopedTargets))
+			for k, ok := range scopedTargets {
+				if ok && in.DisplayNamespaceAllowed(k.Namespace) {
+					kept[k] = true
+				}
+			}
+			scopedTargets = kept
+			allScopedExcluded = len(kept) == 0
+		}
 		for _, ep := range evaluated {
+			if allScopedExcluded {
+				break
+			}
 			p, d := ep.profile, ep.delivery
 			rollup, profileCtx, matched := BuildProfileDeliveryRollup(
-				p, d, in.FilterTargets, in.SummariesRead, targetAllowed,
+				p, d, scopedTargets, in.SummariesRead, targetAllowed,
 				in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
 			)
 			if !matched {
@@ -299,6 +315,15 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		}
 	}
 
+	profAuthDigest := in.ProfilesAuthDigest
+	if profAuthDigest == "" {
+		profAuthDigest = in.AuthDigest
+	}
+	regAuthDigest := in.RegistrationsAuthDigest
+	if regAuthDigest == "" {
+		regAuthDigest = in.AuthDigest
+	}
+
 	// Resolve display-page start/limit/reset for profiles and registrations.
 	profStart, profLimit, profOrderHash, profReset, err := resolveOverviewPage(
 		CursorRouteOverviewProfiles,
@@ -306,7 +331,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.ProfilesLimit,
 		in.ByteBudget > 0,
 		in.SessionGen,
-		in.AuthDigest,
+		profAuthDigest,
 		in.FilterHash,
 		profileOrderKeys(allProfiles),
 	)
@@ -319,7 +344,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.RegistrationsLimit,
 		in.ByteBudget > 0,
 		in.SessionGen,
-		in.AuthDigest,
+		regAuthDigest,
 		in.FilterHash,
 		registrationOrderKeys(allRegs),
 	)
@@ -357,7 +382,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			page.NextCursor = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewProfiles,
 				SessionGen: in.SessionGen,
-				AuthDigest: in.AuthDigest,
+				AuthDigest: profAuthDigest,
 				FilterHash: in.FilterHash,
 				Revision:   profOrderHash,
 				NextIndex:  len(allProfiles),
@@ -376,7 +401,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			page.NextCursor = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewRegistrations,
 				SessionGen: in.SessionGen,
-				AuthDigest: in.AuthDigest,
+				AuthDigest: regAuthDigest,
 				FilterHash: in.FilterHash,
 				Revision:   regOrderHash,
 				NextIndex:  len(allRegs),
@@ -444,6 +469,14 @@ func finalizeOverviewPages(
 	regReset bool,
 	includeRegs bool,
 ) {
+	profAuthDigest := in.ProfilesAuthDigest
+	if profAuthDigest == "" {
+		profAuthDigest = in.AuthDigest
+	}
+	regAuthDigest := in.RegistrationsAuthDigest
+	if regAuthDigest == "" {
+		regAuthDigest = in.AuthDigest
+	}
 	if in.IncludeProfiles {
 		nextIdx := profStart + len(out.Profiles)
 		hasMore := nextIdx < totalProfiles
@@ -452,13 +485,12 @@ func finalizeOverviewPages(
 			nextCur = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewProfiles,
 				SessionGen: in.SessionGen,
-				AuthDigest: in.AuthDigest,
+				AuthDigest: profAuthDigest,
 				FilterHash: in.FilterHash,
 				Revision:   profOrderHash,
 				NextIndex:  nextIdx,
 			})
 			out.Truncated = true
-			out.Partial = true
 		}
 		out.ProfilesPage = &OverviewPage{
 			Total:      totalProfiles,
@@ -476,14 +508,13 @@ func finalizeOverviewPages(
 			nextCur = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewRegistrations,
 				SessionGen: in.SessionGen,
-				AuthDigest: in.AuthDigest,
+				AuthDigest: regAuthDigest,
 				FilterHash: in.FilterHash,
 				Revision:   regOrderHash,
 				NextIndex:  nextIdx,
 			})
 			out.RegistrationsTruncated = true
 			out.Truncated = true
-			out.Partial = true
 		}
 		out.RegistrationsPage = &OverviewPage{
 			Total:      totalRegs,

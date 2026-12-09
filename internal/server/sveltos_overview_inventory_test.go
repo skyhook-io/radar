@@ -862,3 +862,108 @@ func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 		t.Fatalf("tier1 meaningfulchanges.Recent expected 1 event, got %+v", resTier1.Changes)
 	}
 }
+
+func TestSveltosOverviewContinuationIndependentAuthDigestAndWriteHint(t *testing.T) {
+	cpAlpha := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "alpha",
+		map[string]any{"syncMode": "Continuous"},
+		map[string]any{},
+	)
+	cpAlpha.SetUID("cp-alpha-1")
+	cpAlpha.SetResourceVersion("5")
+
+	cpPod := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "podinfo",
+		map[string]any{"syncMode": "Continuous"},
+		map[string]any{},
+	)
+	cpPod.SetUID("cp-pod-1")
+	cpPod.SetResourceVersion("10")
+
+	sc := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "fleet", "spoke-a",
+		map[string]any{},
+		map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	)
+	sc.SetUID("sc-1")
+
+	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}:  "ClusterProfileList",
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}:         "ProfileList",
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}: "ClusterSummaryList",
+		{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}: "SveltosClusterList",
+	}, cpAlpha, cpPod, sc)
+	if err := k8s.InitTestDynamicResourceCache(dyn, sveltosAPIResources()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	srv := New(Config{ListenAddress: "127.0.0.1"})
+	t.Cleanup(srv.Stop)
+	h := srv.Handler()
+
+	// Warm informer cache with stale RV "10" for podinfo.
+	wWarm := serveSveltosGet(h, "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
+	if wWarm.Code != http.StatusOK {
+		t.Fatalf("warm overview = %d %s", wWarm.Code, wWarm.Body.String())
+	}
+
+	// Live apiserver has podinfo paused at RV "11" while the informer still holds RV "10".
+	livePod := cpPod.DeepCopy()
+	livePod.SetResourceVersion("11")
+	livePod.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
+	dyn.PrependReactor("get", "clusterprofiles", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		if g, ok := act.(k8stesting.GetAction); ok && g.GetName() == "podinfo" {
+			return true, livePod.DeepCopy(), nil
+		}
+		return false, nil, nil
+	})
+
+	// Page 0 reads profiles + registrations with limit=1 and the write hint.
+	wPage0 := serveSveltosGet(h,
+		"/api/sveltos/overview?include=profiles,registrations&limit=1&expectedProfile=clusterprofiles/_/podinfo&expectedUid=cp-pod-1&expectedResourceVersion=11",
+		"", "", "same-origin",
+	)
+	if wPage0.Code != http.StatusOK {
+		t.Fatalf("page0 = %d %s", wPage0.Code, wPage0.Body.String())
+	}
+	var page0 sveltos.Overview
+	if err := json.Unmarshal(wPage0.Body.Bytes(), &page0); err != nil {
+		t.Fatal(err)
+	}
+	if page0.Partial {
+		t.Fatalf("page0.Partial = true on complete inventory, want false (only truncated should reflect paging)")
+	}
+	if !page0.Truncated || page0.ProfilesPage == nil || !page0.ProfilesPage.HasMore || page0.ProfilesPage.NextCursor == "" {
+		t.Fatalf("page0 paging = truncated=%v page=%+v", page0.Truncated, page0.ProfilesPage)
+	}
+	if !page0.ExpectedSatisfied {
+		t.Fatalf("page0 ExpectedSatisfied = false, want true")
+	}
+	if len(page0.Profiles) != 1 || page0.Profiles[0].Name != "podinfo" || page0.Profiles[0].ResourceVersion != "11" || !page0.Profiles[0].PauseAnnotationPresent {
+		t.Fatalf("page0 profiles = %+v, want refreshed paused podinfo@11", page0.Profiles)
+	}
+
+	// Continuation reads only include=profiles with the cursor from page 0 + the same write hint.
+	// It must NOT trigger pageReset despite omitting registrations, and must deliver page 1 cleanly.
+	wPage1 := serveSveltosGet(h,
+		"/api/sveltos/overview?include=profiles&limit=1&cursor="+page0.ProfilesPage.NextCursor+"&expectedProfile=clusterprofiles/_/podinfo&expectedUid=cp-pod-1&expectedResourceVersion=11",
+		"", "", "same-origin",
+	)
+	if wPage1.Code != http.StatusOK {
+		t.Fatalf("page1 = %d %s", wPage1.Code, wPage1.Body.String())
+	}
+	var page1 sveltos.Overview
+	if err := json.Unmarshal(wPage1.Body.Bytes(), &page1); err != nil {
+		t.Fatal(err)
+	}
+	if page1.ProfilesPage == nil || page1.ProfilesPage.PageReset || page1.ProfilesPage.HasMore {
+		t.Fatalf("page1 ProfilesPage = %+v, want pageReset=false hasMore=false", page1.ProfilesPage)
+	}
+	if page1.Partial || page1.Truncated {
+		t.Fatalf("page1 partial=%v truncated=%v, want false/false", page1.Partial, page1.Truncated)
+	}
+	if !page1.ExpectedSatisfied {
+		t.Fatalf("page1 ExpectedSatisfied = false, want true")
+	}
+	if len(page1.Profiles) != 1 || page1.Profiles[0].Name != "alpha" {
+		t.Fatalf("page1 profiles = %+v, want [alpha]", page1.Profiles)
+	}
+}

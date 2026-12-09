@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +39,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -1345,8 +1347,8 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if !ov.Truncated || !ov.Partial {
-			t.Fatalf("expected truncated=true partial=true, got truncated=%v partial=%v", ov.Truncated, ov.Partial)
+		if !ov.Truncated || ov.Partial {
+			t.Fatalf("expected truncated=true partial=false on complete inventory, got truncated=%v partial=%v", ov.Truncated, ov.Partial)
 		}
 		if ov.ProfilesPage == nil || ov.ProfilesPage.Total != total || ov.Counts.ClusterProfiles != total || ov.Counts.AttentionProfiles != 1 {
 			t.Fatalf("pre-truncation counts wrong: page=%+v counts=%+v", ov.ProfilesPage, ov.Counts)
@@ -3739,6 +3741,195 @@ func TestResolveSveltosDestinationWorkloadIdentityCASecretRef(t *testing.T) {
 		}
 		if dest := byName["eks-insecure"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || len(dest.CAFingerprints) != 0 {
 			t.Fatalf("eks-insecure destination = %+v, want server=%q with no CA fingerprints", dest, endpoint)
+		}
+	})
+}
+
+func TestSveltosProfileDetailIncludeEvidenceDoesNotStarveRolloutBudget(t *testing.T) {
+	// Wide continuous ClusterProfile across 40 namespaces: cold per-namespace SARs for
+	// summaries (40) + rollout registrations (40) + configurations (40) exceed the 64-SAR
+	// budget. Configurations must run strictly after rollout registrations so adding
+	// include=evidence cannot flip confirmed rollout positions to unknown.
+	const nsCount = 30
+	namespaces := make([]string, nsCount)
+	nsObjs := make([]runtime.Object, nsCount)
+	matching := make([]any, nsCount)
+	dynObjs := make([]runtime.Object, 0, nsCount*3+1)
+	for i := range nsCount {
+		ns := fmt.Sprintf("ns-%02d", i)
+		namespaces[i] = ns
+		nsObjs[i] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+		name := fmt.Sprintf("spoke-%02d", i)
+		ref := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": ns, "name": name, "uid": "uid-" + name}
+		matching[i] = ref
+		dynObjs = append(dynObjs,
+			cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", ns, name, nil, map[string]any{"ready": true}),
+			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterConfiguration", ns, "sveltos--"+name, nil, nil),
+		)
+	}
+	cp := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "wide-rollout",
+		map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+		map[string]any{
+			"matchingClusters": matching,
+			"updatingClusters": map[string]any{"clusters": []any{matching[0]}},
+		},
+	)
+	cp.SetUID("cp-wide-1")
+	sum0 := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterSummary", "ns-00", "wide-rollout-sveltos-spoke-00",
+		map[string]any{"clusterNamespace": "ns-00", "clusterName": "spoke-00", "clusterType": "Sveltos"},
+		map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}}},
+	)
+	sum0.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: sveltos.ConfigGroup + "/v1beta1", Kind: "ClusterProfile", Name: "wide-rollout", UID: "cp-wide-1",
+	}})
+	dynObjs = append(dynObjs, cp, sum0)
+
+	newSARClient := func() *kubernetes.Clientset {
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost && strings.Contains(req.URL.Path, "subjectaccessreviews") {
+				var sar authorizationv1.SubjectAccessReview
+				_ = json.NewDecoder(req.Body).Decode(&sar)
+				ra := sar.Spec.ResourceAttributes
+				allowed := true
+				if ra != nil && ra.Namespace == "" && ra.Resource != "clusterprofiles" && ra.Resource != "pods" {
+					allowed = false
+				}
+				// Make summaries/registrations slower than configurations to prove staging (not timing) enforces priority.
+				if ra != nil && ra.Resource != "clusterconfigurations" && ra.Namespace != "" {
+					time.Sleep(time.Millisecond)
+				}
+				sar.Status.Allowed = allowed
+				body, _ := json.Marshal(sar)
+				return &http.Response{
+					StatusCode: http.StatusCreated,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(string(body))),
+				}, nil
+			}
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		})
+		cs, err := kubernetes.NewForConfig(&rest.Config{Host: "http://in-memory.test", Transport: rt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs
+	}
+
+	run := func(path string) sveltos.ProfileDetail {
+		prevClient := k8s.SetTestClient(newSARClient())
+		t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+		if err := k8s.InitTestResourceCache(fake.NewClientset(nsObjs...)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			k8s.ResetResourceCache()
+			_ = k8s.InitTestResourceCache(testFakeClient)
+		})
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), dynObjs...)
+		srv := New(Config{
+			ListenAddress: "127.0.0.1",
+			AuthConfig:    auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
+		})
+		t.Cleanup(srv.Stop)
+		srv.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+		w := serveSveltosGet(srv.Handler(), path, "wide-viewer", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status = %d %s", path, w.Code, w.Body.String())
+		}
+		var detail sveltos.ProfileDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail
+	}
+
+	withoutEv := run("/api/sveltos/profiles/clusterprofiles/_/wide-rollout")
+	withEv := run("/api/sveltos/profiles/clusterprofiles/_/wide-rollout?include=evidence")
+
+	if withoutEv.StateCounts.Waiting == 0 || withEv.StateCounts.Waiting != withoutEv.StateCounts.Waiting {
+		t.Fatalf("include=evidence starved rollout waiting count: without=%+v with=%+v", withoutEv.StateCounts, withEv.StateCounts)
+	}
+	if withEv.StateCounts.Unknown != withoutEv.StateCounts.Unknown {
+		t.Fatalf("include=evidence increased unknown count: without=%+v with=%+v", withoutEv.StateCounts, withEv.StateCounts)
+	}
+}
+
+func TestSveltosClusterDetailNoPhantomRegistrationBudgetAndJoinPinAccounting(t *testing.T) {
+	t.Run("cluster detail does not charge exact registration get SAR under namespace visibility", func(t *testing.T) {
+		sc := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "fleet", "spoke-a", nil, map[string]any{"ready": true})
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), sc)
+		srv := New(Config{
+			ListenAddress: "127.0.0.1",
+			AuthConfig:    auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
+		})
+		t.Cleanup(srv.Stop)
+
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", false)
+		perms.SetCanI("list", sveltos.ConfigGroup, "profiles", "fleet", true)
+		perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
+		srv.seedUserPerms("ns-reg-user", nil, perms)
+
+		budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		req := httptest.NewRequest(http.MethodGet, "/api/sveltos/clusters/sveltos/fleet/spoke-a", nil)
+		req.Header.Set("X-Forwarded-User", "ns-reg-user")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req = withRequestAuthState(req, &authExpiryTracker{}, budget)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cluster detail status = %d %s", rec.Code, rec.Body.String())
+		}
+		if p := srv.permCache.Get("ns-reg-user", nil); p != nil {
+			if _, cached := p.CanI("get", sveltos.ClusterGroup, "sveltosclusters", "fleet"); cached {
+				t.Fatalf("cluster detail unexpectedly populated exact sveltosclusters get cache entry")
+			}
+		}
+	})
+
+	t.Run("join-inventory installs auth tracker before pin preflight", func(t *testing.T) {
+		pinNamespaceScope(t)
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "apps", "spoke-a", nil, map[string]any{"ready": true}),
+		)
+		srv := New(Config{
+			ListenAddress: "127.0.0.1",
+			AuthConfig:    auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
+		})
+		t.Cleanup(srv.Stop)
+
+		fixedExp := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Second)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"apps"}}
+		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		for _, res := range []struct{ group, resource string }{
+			{sveltos.ConfigGroup, "profiles"},
+			{sveltos.ConfigGroup, "clustersummaries"},
+			{sveltos.ClusterGroup, "sveltosclusters"},
+			{sveltos.CAPIGroup, "clusters"},
+		} {
+			perms.SetCanI("list", res.group, res.resource, "", false)
+			perms.SetCanI("list", res.group, res.resource, "apps", true)
+		}
+		srv.seedUserPerms("pin-user", nil, perms)
+		if cached := srv.permCache.Get("pin-user", nil); cached != nil {
+			cached.ExpiresAt = fixedExp
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/sveltos/join-inventory", strings.NewReader(`{"namespaces":["apps"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-User", "pin-user")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("join-inventory status = %d %s", w.Code, w.Body.String())
+		}
+		var resp sveltos.JoinInventory
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.AuthExpiresAt != fixedExp.Format(time.RFC3339) {
+			t.Fatalf("join-inventory authExpiresAt = %q, want %q", resp.AuthExpiresAt, fixedExp.Format(time.RFC3339))
 		}
 	})
 }

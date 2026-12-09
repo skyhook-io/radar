@@ -68,10 +68,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		searchBudget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	}
 	var reportProjector *k8s.SveltosReportProjector
+	var canReadReport func(*unstructured.Unstructured) bool
 	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
 	var reportFallback func() bool
 	if auth.UserFromContext(r.Context()) != nil {
 		reportProjector = s.newSveltosReportProjector(r, "list", searchBudget)
+		canReadReport = func(u *unstructured.Unstructured) bool {
+			return reportProjector.CanRead(r.Context(), u)
+		}
 		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			return reportProjector.Project(r.Context(), u)
 		}
@@ -86,6 +90,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return s.canReadDecision(r, group, resource, "", "list")
 		},
 		DynamicKindAccess:              s.searchKindAccess(r, kindRBAC),
+		CanReadSveltosReport:           canReadReport,
 		ProjectSveltosReport:           projectReport,
 		SveltosReportStructureFallback: reportFallback,
 	}

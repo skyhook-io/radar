@@ -28,7 +28,6 @@ import (
 	"github.com/skyhook-io/radar/internal/readplan"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
-	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -54,22 +53,18 @@ const (
 	maxWorkloadHealthUIDLength           = 128
 )
 
+type workloadHealthExpectedOwner = sveltosWorkloadExpectedOwner
+
 type workloadHealthRequest struct {
 	Items        []workloadHealthItemReq `json:"items,omitempty"`
 	HelmReleases []workloadHealthHelmReq `json:"helmReleases,omitempty"`
 }
 
-type workloadHealthExpectedOwner struct {
-	Kind              string `json:"kind"`
-	Name              string `json:"name"`
-	RegisteredCluster string `json:"registeredCluster,omitempty"`
-}
-
 type workloadHealthItemReq struct {
-	ClaimID       string                       `json:"claimId"`
-	Ref           health.RollupMemberRef       `json:"ref"`
-	ExpectedOwner *workloadHealthExpectedOwner `json:"expectedOwner,omitempty"`
-	OwnerBinding  string                       `json:"ownerBinding,omitempty"`
+	ClaimID       string                        `json:"claimId"`
+	Ref           health.RollupMemberRef        `json:"ref"`
+	ExpectedOwner *sveltosWorkloadExpectedOwner `json:"expectedOwner,omitempty"`
+	OwnerBinding  string                        `json:"ownerBinding,omitempty"`
 }
 
 type workloadHealthHelmReq struct {
@@ -77,6 +72,19 @@ type workloadHealthHelmReq struct {
 	StorageNamespace string `json:"storageNamespace"`
 	ReleaseName      string `json:"releaseName"`
 	OwnerBinding     string `json:"ownerBinding,omitempty"`
+}
+
+type normalizedWorkloadHealthItem struct {
+	ClaimID string
+	Ref     health.RollupMemberRef
+	Matcher workloadHealthDirectClaimMatcher
+}
+
+type normalizedWorkloadHealthHelm struct {
+	ClaimID          string
+	StorageNamespace string
+	ReleaseName      string
+	Matcher          workloadHealthHelmClaimMatcher
 }
 
 type workloadHealthDeniedClaim struct {
@@ -202,7 +210,7 @@ func canonicalizeMemberRef(in health.RollupMemberRef) health.RollupMemberRef {
 	}
 }
 
-func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]workloadHealthItemReq, []workloadHealthHelmReq, error) {
+func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]normalizedWorkloadHealthItem, []normalizedWorkloadHealthHelm, error) {
 	if len(req.Items) == 0 && len(req.HelmReleases) == 0 {
 		return nil, nil, errors.New("at least one item or helmRelease is required")
 	}
@@ -212,14 +220,12 @@ func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]wo
 	if len(req.HelmReleases) > maxWorkloadHealthHelmReleases {
 		return nil, nil, fmt.Errorf("helmReleases exceeds maximum of %d", maxWorkloadHealthHelmReleases)
 	}
-	validBinding := func(v string) bool { return v == "" || v == "bound" || v == "unverified" || v == "mismatch" }
-
 	type directKey struct {
 		claimID, ownerKind, ownerName, regCluster, ownerBinding string
 		ref                                                     health.RollupMemberRef
 	}
 	seenItems := make(map[directKey]bool, len(req.Items))
-	items := make([]workloadHealthItemReq, 0, len(req.Items))
+	items := make([]normalizedWorkloadHealthItem, 0, len(req.Items))
 	for i, it := range req.Items {
 		claimID := strings.TrimSpace(it.ClaimID)
 		if claimID == "" || len(claimID) > maxWorkloadHealthClaimIDLength {
@@ -235,28 +241,21 @@ func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]wo
 		if ref.Namespace != "" && len(validation.IsDNS1123Label(ref.Namespace)) > 0 {
 			return nil, nil, fmt.Errorf("items[%d].ref.namespace %q is invalid", i, ref.Namespace)
 		}
-		if !validBinding(it.OwnerBinding) {
-			return nil, nil, fmt.Errorf("items[%d].ownerBinding %q is invalid", i, it.OwnerBinding)
+		adapter, err := newSveltosDirectClaimAdapter(it.OwnerBinding, it.ExpectedOwner)
+		if err != nil {
+			return nil, nil, fmt.Errorf("items[%d].%v", i, err)
 		}
-		var owner *workloadHealthExpectedOwner
-		var okind, oname, ocluster string
-		if it.ExpectedOwner != nil {
-			okind, oname, ocluster = strings.TrimSpace(it.ExpectedOwner.Kind), strings.TrimSpace(it.ExpectedOwner.Name), strings.TrimSpace(it.ExpectedOwner.RegisteredCluster)
-			if len(okind) > maxWorkloadHealthNameLength || len(oname) > maxWorkloadHealthNameLength || len(ocluster) > maxWorkloadHealthNameLength {
-				return nil, nil, fmt.Errorf("items[%d].expectedOwner fields exceed maximum length", i)
-			}
-			owner = &workloadHealthExpectedOwner{Kind: okind, Name: oname, RegisteredCluster: ocluster}
-		}
-		dk := directKey{claimID, okind, oname, ocluster, it.OwnerBinding, ref}
+		okind, oname, ocluster, binding := adapter.dedupKey()
+		dk := directKey{claimID, okind, oname, ocluster, binding, ref}
 		if !seenItems[dk] {
 			seenItems[dk] = true
-			items = append(items, workloadHealthItemReq{ClaimID: claimID, Ref: ref, ExpectedOwner: owner, OwnerBinding: it.OwnerBinding})
+			items = append(items, normalizedWorkloadHealthItem{ClaimID: claimID, Ref: ref, Matcher: adapter})
 		}
 	}
 
 	type helmKey struct{ claimID, storageNS, releaseName, ownerBinding string }
 	seenHelm := make(map[helmKey]bool, len(req.HelmReleases))
-	helmReqs := make([]workloadHealthHelmReq, 0, len(req.HelmReleases))
+	helmReqs := make([]normalizedWorkloadHealthHelm, 0, len(req.HelmReleases))
 	for i, hr := range req.HelmReleases {
 		claimID, storageNS, relName := strings.TrimSpace(hr.ClaimID), strings.TrimSpace(hr.StorageNamespace), strings.TrimSpace(hr.ReleaseName)
 		if claimID == "" || len(claimID) > maxWorkloadHealthClaimIDLength {
@@ -268,13 +267,14 @@ func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]wo
 		if relName == "" || len(relName) > maxWorkloadHealthNameLength {
 			return nil, nil, fmt.Errorf("helmReleases[%d].releaseName is required", i)
 		}
-		if !validBinding(hr.OwnerBinding) {
-			return nil, nil, fmt.Errorf("helmReleases[%d].ownerBinding %q is invalid", i, hr.OwnerBinding)
+		adapter, err := newSveltosHelmClaimAdapter(hr.OwnerBinding)
+		if err != nil {
+			return nil, nil, fmt.Errorf("helmReleases[%d].%v", i, err)
 		}
 		hk := helmKey{claimID, storageNS, relName, hr.OwnerBinding}
 		if !seenHelm[hk] {
 			seenHelm[hk] = true
-			helmReqs = append(helmReqs, workloadHealthHelmReq{ClaimID: claimID, StorageNamespace: storageNS, ReleaseName: relName, OwnerBinding: hr.OwnerBinding})
+			helmReqs = append(helmReqs, normalizedWorkloadHealthHelm{ClaimID: claimID, StorageNamespace: storageNS, ReleaseName: relName, Matcher: adapter})
 		}
 	}
 	return items, helmReqs, nil
@@ -464,6 +464,48 @@ func boundedDependents[T metav1.Object](
 	return out
 }
 
+func (e *workloadHealthEvaluator) gradeLiveWorkload(obj apiruntime.Object) health.WorkloadGrade {
+	if cj, ok := obj.(*batchv1.CronJob); ok {
+		return e.gradeCronJob(cj)
+	}
+	return health.GradeWorkloadWithPods(obj, e.activePodsForWorkload(obj), e.now)
+}
+
+func (e *workloadHealthEvaluator) gradeCronJob(cj *batchv1.CronJob) health.WorkloadGrade {
+	if cj == nil || e.cache == nil {
+		return health.GradeWorkloadWithPods(cj, nil, e.now)
+	}
+	if e.r.Context().Err() != nil || e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
+		e.batchBudgetHit = true
+		return health.GradeWorkloadWithPods(cj, nil, e.now)
+	}
+	ns, uid, perWorkload := cj.GetNamespace(), cj.GetUID(), 0
+	if uid == "" || ns == "" {
+		return health.GradeWorkloadWithPods(cj, nil, e.now)
+	}
+	charge := func() bool {
+		if e.r.Context().Err() != nil || perWorkload >= maxWorkloadHealthChildrenPerWorkload || e.inspectedChildren >= maxWorkloadHealthInspectedChildren {
+			e.batchBudgetHit = true
+			return false
+		}
+		perWorkload++
+		e.inspectedChildren++
+		return true
+	}
+	selectedJobs := health.ActiveOrLatestJobsForCronJob(cj, boundedDependents[*batchv1.Job](e, "jobs", ns, uid, "CronJob", charge))
+	podsByJob := make(map[types.UID][]*corev1.Pod, len(selectedJobs))
+	for _, j := range selectedJobs {
+		if j == nil || j.UID == "" {
+			continue
+		}
+		if jv := health.Workload(j, e.now); jv.Level == health.LevelNeutral && jv.Reason == "Completed" {
+			continue
+		}
+		podsByJob[j.UID] = boundedDependents[*corev1.Pod](e, "pods", ns, j.UID, "Job", charge)
+	}
+	return health.GradeCronJobWithJobs(cj, selectedJobs, podsByJob, e.now)
+}
+
 func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) []*corev1.Pod {
 	if obj == nil || e.cache == nil {
 		return nil
@@ -513,13 +555,6 @@ func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) [
 		return collectRS("Deployment", func(rs []*appsv1.ReplicaSet) []*appsv1.ReplicaSet {
 			return health.ActiveReplicaSetsForDeployment(o, rs)
 		})
-	case *batchv1.CronJob:
-		activeJobs := health.ActiveOrLatestJobsForCronJob(o, boundedDependents[*batchv1.Job](e, "jobs", ns, uid, "CronJob", charge))
-		owners := make([]podOwner, 0, len(activeJobs))
-		for _, j := range activeJobs {
-			owners = append(owners, podOwner{j.UID, "Job"})
-		}
-		return collectPods(owners...)
 	case *appsv1.StatefulSet:
 		return collectPods(podOwner{uid, "StatefulSet"})
 	case *appsv1.DaemonSet:
@@ -527,6 +562,9 @@ func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) [
 	case *appsv1.ReplicaSet:
 		return collectPods(podOwner{uid, "ReplicaSet"})
 	case *batchv1.Job:
+		if jv := health.Workload(o, e.now); jv.Level == health.LevelNeutral && jv.Reason == "Completed" {
+			return nil
+		}
 		return collectPods(podOwner{uid, "Job"})
 	case *unstructured.Unstructured:
 		if strings.EqualFold(o.GetKind(), "Rollout") && resourceid.GroupFromAPIVersion(o.GetAPIVersion()) == "argoproj.io" {
@@ -536,7 +574,7 @@ func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) [
 	return nil
 }
 
-func (e *workloadHealthEvaluator) evaluateDirectItems(items []workloadHealthItemReq) {
+func (e *workloadHealthEvaluator) evaluateDirectItems(items []normalizedWorkloadHealthItem) {
 	for _, it := range items {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
@@ -556,10 +594,17 @@ func (e *workloadHealthEvaluator) evaluateDirectItems(items []workloadHealthItem
 			continue
 		}
 		lookup := e.lookupLiveObject(it.Ref.Ref, isClusterScoped, kindClass)
-		attr, clusterStamped := directClaimAttribution(it.OwnerBinding, it.ExpectedOwner, it.Ref.UID, lookup.obj)
-		if !e.recordMemberClaim(it.Ref, kindClass, lookup, health.RollupMemberClaim{
+		attr, clusterStamped := health.ClaimUnverified, false
+		if it.Matcher != nil {
+			attr, clusterStamped = it.Matcher.MatchDirect(it.Ref.UID, lookup.obj)
+		}
+		claim := health.RollupMemberClaim{
 			ClaimID: it.ClaimID, Source: "direct", Attribution: attr, ClusterStamped: clusterStamped,
-		}) {
+		}
+		if lookup.exists != nil && !*lookup.exists && it.Ref.UID != "" {
+			claim.RequestedUID = it.Ref.UID
+		}
+		if !e.recordMemberClaim(it.Ref, kindClass, lookup, claim) {
 			e.batchBudgetHit = true
 			return
 		}
@@ -567,15 +612,15 @@ func (e *workloadHealthEvaluator) evaluateDirectItems(items []workloadHealthItem
 }
 
 type pendingManifestRelease struct {
-	req      workloadHealthHelmReq
+	req      normalizedWorkloadHealthHelm
 	manifest helm.StoredReleaseManifest
 }
 
-func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelmReq) {
+func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []normalizedWorkloadHealthHelm) {
 	if len(reqs) == 0 {
 		return
 	}
-	byNS := map[string][]workloadHealthHelmReq{}
+	byNS := map[string][]normalizedWorkloadHealthHelm{}
 	var namespaces []string
 	for _, hr := range reqs {
 		if _, exists := byNS[hr.StorageNamespace]; !exists {
@@ -585,7 +630,7 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelm
 	}
 	slices.Sort(namespaces)
 
-	var fallbackReqs []workloadHealthHelmReq
+	var fallbackReqs []normalizedWorkloadHealthHelm
 	var storageReleases []pendingManifestRelease
 	batchRemainingDecode := int64(maxWorkloadHealthDecodedBatchBytes)
 	helmClient := helm.GetClient(e.r.Context())
@@ -635,11 +680,12 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []workloadHealthHelm
 		for i, hr := range nsReqs {
 			relNames[i] = hr.ReleaseName
 		}
+		// Live impersonated/bearer-token Secret LIST carries no reusable authorization deadline.
+		e.tracker.markNonReusable()
 		manifests, err := helmClient.ReadStoredReleaseManifests(
 			e.r.Context(), storageNS, relNames, e.user, maxWorkloadHealthDecodedReleaseBytes, &batchRemainingDecode,
 		)
 		if err != nil {
-			e.tracker.markNonReusable()
 			if helm.ReleaseReadDeniedForCaller(err) || errors.Is(err, k8s.ErrSecretCollectionDisabled) {
 				fallbackReqs = append(fallbackReqs, nsReqs...)
 				continue
@@ -687,6 +733,8 @@ func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifes
 		switch m.Status {
 		case helm.StoredReleaseAbsent:
 			reasons = appendUniqueReason(reasons, "release_not_found")
+		case helm.StoredReleaseNotDeployed:
+			reasons = appendUniqueReason(reasons, "release_not_deployed")
 		case helm.StoredReleaseInvalid:
 			reasons = appendUniqueReason(reasons, "release_invalid")
 		case helm.StoredReleaseTruncated:
@@ -695,12 +743,10 @@ func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifes
 		if m.ParseErrors > 0 {
 			reasons = appendUniqueReason(reasons, "manifest_parse_error")
 		}
-		verified := m.Revision > 0 && (m.Status == helm.StoredReleaseComplete || m.Status == helm.StoredReleaseTruncated)
+		verified := m.Revision > 0 && m.Status == helm.StoredReleaseComplete
 		attr := health.ClaimUnverified
-		if hr.OwnerBinding == "mismatch" {
-			attr = health.ClaimContradictory
-		} else if hr.OwnerBinding == "bound" && verified {
-			attr = health.ClaimBound
+		if hr.Matcher != nil {
+			attr = hr.Matcher.MatchHelm(verified)
 		}
 
 		type candidate struct {
@@ -776,7 +822,7 @@ func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifes
 	}
 }
 
-func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []workloadHealthHelmReq) {
+func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []normalizedWorkloadHealthHelm) {
 	obsScan, err := helm.ScanObservedBatch(e.r.Context(), e.objectScope(), maxWorkloadHealthVisitedObjects, func(kind, group string) bool {
 		return health.ClassifyKind(group, kind) == health.KindClassNonWorkload
 	})
@@ -819,8 +865,8 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []wo
 			continue
 		}
 		attr := health.ClaimUnverified
-		if hr.OwnerBinding == "mismatch" {
-			attr = health.ClaimContradictory
+		if hr.Matcher != nil {
+			attr = hr.Matcher.MatchHelm(false)
 		}
 		visibleCount := 0
 		for _, rawRef := range refs {
@@ -839,7 +885,7 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []wo
 }
 
 func (e *workloadHealthEvaluator) recordHelmMember(
-	hr workloadHealthHelmReq, ref resourceid.Ref, kindClass health.KindClass, isClusterScoped bool,
+	hr normalizedWorkloadHealthHelm, ref resourceid.Ref, kindClass health.KindClass, isClusterScoped bool,
 	attr health.ClaimAttribution, visibleCount *int, reasons *[]string,
 ) bool {
 	if e.r.Context().Err() != nil {
@@ -863,7 +909,7 @@ func (e *workloadHealthEvaluator) recordHelmMember(
 	return true
 }
 
-func partialHelmResult(hr workloadHealthHelmReq, source string, reasons ...string) workloadHealthHelmResult {
+func partialHelmResult(hr normalizedWorkloadHealthHelm, source string, reasons ...string) workloadHealthHelmResult {
 	r := slices.Clone(reasons)
 	slices.Sort(r)
 	return workloadHealthHelmResult{
@@ -876,8 +922,8 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 	ref health.RollupMemberRef, kindClass health.KindClass, lookup liveObjectLookup, claim health.RollupMemberClaim,
 ) bool {
 	uid := lookup.uid
-	if uid == "" && lookup.exists != nil && !*lookup.exists {
-		uid = ref.UID
+	if lookup.exists != nil && !*lookup.exists {
+		uid = ""
 	}
 	key := health.RollupMemberRef{Ref: ref.Ref, UID: uid}
 	if existing := e.members[key]; existing != nil {
@@ -900,7 +946,7 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 	}
 	if kindClass == health.KindClassWorkload && lookup.exists != nil {
 		if *lookup.exists && lookup.obj != nil {
-			g := health.GradeWorkloadWithPods(lookup.obj, e.activePodsForWorkload(lookup.obj), e.now)
+			g := e.gradeLiveWorkload(lookup.obj)
 			m.Level, m.Reason, m.PodName, m.RolloutPhase = g.Level, g.Reason, g.PodName, g.RolloutPhase
 		} else if !*lookup.exists && lookup.collectionState == "synced" {
 			m.Level, m.Reason = health.FleetUnhealthy, "Missing"
@@ -1062,54 +1108,6 @@ func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workl
 	resp.DeniedClaims = []workloadHealthDeniedClaim{}
 	resp.HelmReleases = []workloadHealthHelmResult{}
 	return json.Marshal(resp)
-}
-
-func directClaimAttribution(
-	ownerBinding string, expected *workloadHealthExpectedOwner, suppliedUID string, obj apiruntime.Object,
-) (health.ClaimAttribution, bool) {
-	if ownerBinding == "mismatch" {
-		return health.ClaimContradictory, false
-	}
-	if obj == nil {
-		if ownerBinding == "bound" && expected != nil && expected.Kind != "" && expected.Name != "" {
-			return health.ClaimBound, false
-		}
-		return health.ClaimUnverified, false
-	}
-	acc, err := apimeta.Accessor(obj)
-	if err != nil {
-		return health.ClaimUnverified, false
-	}
-	if suppliedUID != "" && string(acc.GetUID()) != "" && string(acc.GetUID()) != suppliedUID {
-		return health.ClaimContradictory, false
-	}
-
-	ann := acc.GetAnnotations()
-	rawKind, rawName, rawCluster := ann["projectsveltos.io/owner-kind"], ann["projectsveltos.io/owner-name"], ann["projectsveltos.io/cluster"]
-	var claimKind, claimName, claimCluster string
-	for _, c := range gitops.Claims(resourceid.Ref{}, acc.GetLabels(), ann) {
-		if c.Source == gitops.ClaimSveltosProfile {
-			claimKind, claimName, claimCluster = c.Manager.Kind, c.Manager.Name, c.RegisteredCluster
-			break
-		}
-	}
-	if expected != nil {
-		if (expected.Kind != "" && rawKind != "" && rawKind != expected.Kind) ||
-			(expected.Name != "" && rawName != "" && rawName != expected.Name) ||
-			(expected.RegisteredCluster != "" && rawCluster != "" && rawCluster != expected.RegisteredCluster) {
-			return health.ClaimContradictory, false
-		}
-	}
-	if ownerBinding != "bound" || expected == nil || expected.Kind == "" || expected.Name == "" || claimKind != expected.Kind || claimName != expected.Name {
-		return health.ClaimUnverified, false
-	}
-	if expected.RegisteredCluster != "" {
-		if claimCluster == "" {
-			return health.ClaimUnverified, false
-		}
-		return health.ClaimBound, true
-	}
-	return health.ClaimBound, false
 }
 
 func objectUID(obj apiruntime.Object) string {

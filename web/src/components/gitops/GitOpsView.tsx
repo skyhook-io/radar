@@ -381,9 +381,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const baseCoveragePartial = rowsQuery.data?.coverageStatus === 'partial'
   const sveltosCoveragePartial = sveltosActive && (Boolean(sveltosOverview.data?.partial) || sveltosOverview.isError)
   const sveltosProfilesTruncated = sveltosActive && Boolean(
-    sveltosOverview.data?.truncated && (
-      !sveltosOverview.data.registrationsTruncated ||
-      (sveltosOverview.data.profiles?.length ?? 0) < (sveltosOverview.data.profilesPage?.total ?? 0)
+    sveltosOverview.data?.profilesPage?.hasMore || (
+      sveltosOverview.data?.truncated && !sveltosOverview.data.registrationsTruncated
     ),
   )
   const sveltosBudgetTruncated = sveltosProfilesTruncated

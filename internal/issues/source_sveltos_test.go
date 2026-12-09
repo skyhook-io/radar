@@ -1364,6 +1364,69 @@ func TestListSyncedDynamicNSRejectsUnsyncedBeforeListing(t *testing.T) {
 	}
 }
 
+func TestSveltosProfileFailedTargetProjectsThroughCallerAccess(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	visRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-a", "uid": "u-vis"}
+	hidRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "secret-b", "name": "aaa-secret", "uid": "u-hid"}
+
+	cpVisibleOnly := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "baseline", "uid": "cp-1"},
+		"status": map[string]any{
+			"matchingClusters": []any{visRef},
+			"failedClusters": []any{
+				map[string]any{"clusterRef": visRef, "failureMessage": "visible error"},
+			},
+		},
+	}}
+	cpMixed := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "baseline", "uid": "cp-1"},
+		"status": map[string]any{
+			"matchingClusters": []any{visRef, hidRef},
+			"failedClusters": []any{
+				map[string]any{"clusterRef": hidRef, "failureMessage": "secret failure detail"},
+				map[string]any{"clusterRef": visRef, "failureMessage": "visible error"},
+			},
+		},
+	}}
+	cpHiddenOnly := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "hidden-only", "uid": "cp-2"},
+		"status": map[string]any{
+			"matchingClusters": []any{hidRef},
+			"failedClusters": []any{
+				map[string]any{"clusterRef": hidRef, "failureMessage": "secret failure detail"},
+			},
+		},
+	}}
+
+	onlyTeamA := func(ref Ref) bool { return ref.Namespace == "" || ref.Namespace == "team-a" }
+	composeWith := func(cps ...*unstructured.Unstructured) []Issue {
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{cpGVR: cps},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false},
+		}
+		return Compose(p, Filters{Grouped: true, CanReadRelated: onlyTeamA})
+	}
+
+	base := composeWith(cpVisibleOnly)
+	mixed := composeWith(cpMixed, cpHiddenOnly)
+	if len(base) != 1 || len(mixed) != 1 {
+		t.Fatalf("issues len: base=%d mixed=%d (mixed=%+v)", len(base), len(mixed), mixed)
+	}
+	if mixed[0].Message != base[0].Message {
+		t.Fatalf("hidden failed target changed message:\n base = %q\nmixed = %q", base[0].Message, mixed[0].Message)
+	}
+	if strings.Contains(mixed[0].Message, "secret-b") || strings.Contains(mixed[0].Message, "aaa-secret") || strings.Contains(mixed[0].Message, "secret failure") {
+		t.Fatalf("message leaked hidden failed target: %q", mixed[0].Message)
+	}
+	if len(mixed[0].AffectedRefs) != 1 || mixed[0].AffectedRefs[0].Namespace != "team-a" {
+		t.Fatalf("affectedRefs = %+v, want only team-a/spoke-a", mixed[0].AffectedRefs)
+	}
+}
+
 type sveltosListBeforeSyncTestProvider struct {
 	*sveltosSyncTestProvider
 	listCalls int

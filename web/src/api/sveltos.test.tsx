@@ -500,3 +500,121 @@ it('settles profile and overview expected writes via expectedSatisfied and guard
   expect(client.getQueryData(profileKey)).toEqual(write2)
   expect(profResult?.data?.pages[0].paused).toBe(false)
 })
+
+it('publishes page 0 immediately, carries write hint across profile continuations, preserves authoritative paused row on reset, and clears truncated without partial', async () => {
+  const overviewKey = sveltosOverviewExpectedWriteKey('/api')
+  const write1: SveltosExpectedProfileWrite = {
+    kind: 'clusterprofiles',
+    namespace: '',
+    name: 'p-002',
+    uid: 'uid-p-002',
+    resourceVersion: '20',
+    paused: true,
+    pauseAnnotationPresent: true,
+    pauseState: 'paused',
+  }
+  client.setQueryData(overviewKey, write1)
+
+  let releasePage2!: () => void
+  let releaseResetPage2!: () => void
+  const requests: string[] = []
+  let resetFired = false
+
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    const cursor = url.searchParams.get('cursor')
+
+    if (!cursor) {
+      expect(url.searchParams.get('expectedProfile')).toBe('clusterprofiles/_/p-002')
+      expect(url.searchParams.get('expectedResourceVersion')).toBe('20')
+      expect(url.searchParams.get('expectedUid')).toBe('uid-p-002')
+      return Response.json(makeOverview({
+        partial: false,
+        truncated: true,
+        expectedSatisfied: true,
+        profiles: [
+          makeOverviewProfile('p-001', { uid: 'uid-p-001', resourceVersion: '10' }),
+        ],
+        profilesPage: { total: 2, limit: 1, hasMore: true, nextCursor: 'cur-2', pageReset: false },
+      }))
+    }
+
+    if (cursor === 'cur-2' && !resetFired) {
+      resetFired = true
+      expect(url.searchParams.get('expectedProfile')).toBe('clusterprofiles/_/p-002')
+      expect(url.searchParams.get('expectedResourceVersion')).toBe('20')
+      expect(url.searchParams.get('expectedUid')).toBe('uid-p-002')
+      await new Promise<void>(resolve => { releasePage2 = resolve })
+      // Simulate pageReset carrying a stale unpaused copy of p-001 while p-002 is on next page.
+      return Response.json(makeOverview({
+        partial: false,
+        truncated: true,
+        expectedSatisfied: false,
+        profiles: [
+          makeOverviewProfile('p-001', { uid: 'uid-p-001', resourceVersion: '10' }),
+        ],
+        profilesPage: { total: 2, limit: 1, hasMore: true, nextCursor: 'cur-2b', pageReset: true },
+      }))
+    }
+
+    if (cursor === 'cur-2b') {
+      expect(url.searchParams.get('expectedProfile')).toBe('clusterprofiles/_/p-002')
+      expect(url.searchParams.get('expectedResourceVersion')).toBe('20')
+      await new Promise<void>(resolve => { releaseResetPage2 = resolve })
+      return Response.json(makeOverview({
+        partial: false,
+        truncated: false,
+        expectedSatisfied: true,
+        profiles: [
+          makeOverviewProfile('p-002', {
+            uid: 'uid-p-002',
+            resourceVersion: '20',
+            paused: true,
+            pauseAnnotationPresent: true,
+            pauseState: 'paused',
+          }),
+        ],
+        profilesPage: { total: 2, limit: 1, hasMore: false, pageReset: false },
+      }))
+    }
+
+    return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
+  }))
+
+  let latest: ReturnType<typeof useSveltosOverview> | undefined
+  function Harness() {
+    latest = useSveltosOverview([], { refetchInterval: false })
+    return null
+  }
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+  })
+
+  // Page 0 must become usable immediately while page 2 is still blocked in background drain.
+  await vi.waitFor(() => expect(latest?.isSuccess).toBe(true))
+  await vi.waitFor(() => expect(releasePage2).toBeDefined())
+  expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001'])
+  expect(latest?.data?.truncated).toBe(true)
+  expect(latest?.data?.partial).toBe(false)
+  // Write hint must stay alive until profile drain settles.
+  expect(client.getQueryData(overviewKey)).toEqual(write1)
+
+  releasePage2()
+  await vi.waitFor(() => expect(releaseResetPage2).toBeDefined())
+  releaseResetPage2()
+
+  // Once drained: both profiles present, paused state authoritative, truncated=false, partial=false, write hint cleared.
+  await vi.waitFor(() => expect(latest?.data?.profiles?.length).toBe(2))
+  expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001', 'p-002'])
+  expect(latest?.data?.profiles?.[1].paused).toBe(true)
+  expect(latest?.data?.truncated).toBe(false)
+  expect(latest?.data?.partial).toBe(false)
+  expect(client.getQueryData(overviewKey)).toBeUndefined()
+  expect(requests).toHaveLength(3)
+})

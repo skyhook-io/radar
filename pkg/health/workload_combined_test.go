@@ -353,4 +353,113 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	if miss.Level != FleetUnhealthy || miss.Checked != 1 || miss.NotHealthy != 1 || miss.Worst == nil || miss.Worst.Reason != "Missing" {
 		t.Fatalf("bound proven miss got %+v", miss)
 	}
+
+	// 7. Bound healthy observation in chunk 1 + unverified unhealthy observation in chunk 2
+	// must stay confirmed healthy in either order.
+	boundHealthy := RollupMember{
+		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
+		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+		Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound}},
+	}
+	unverifiedUnhealthy := RollupMember{
+		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
+		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
+		Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimUnverified}},
+	}
+	for name, seq := range map[string][]RollupMember{
+		"bound-first":      {boundHealthy, unverifiedUnhealthy},
+		"unverified-first": {unverifiedUnhealthy, boundHealthy},
+	} {
+		got := RollupFleetHealth(seq, "")
+		if got.Checked != 1 || got.Level != FleetHealthy || got.NotHealthy != 0 {
+			t.Fatalf("%s: expected confirmed healthy (checked=1), got %+v", name, got)
+		}
+	}
+	// Two claims from ONE observation share that observation's grade.
+	singleObs := RollupFleetHealth([]RollupMember{{
+		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
+		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
+		Claims: []RollupMemberClaim{
+			{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound},
+			{ClaimID: "c-helm", Source: "helm", Attribution: ClaimUnverified},
+		},
+	}}, "")
+	if singleObs.Checked != 1 || singleObs.Level != FleetUnhealthy {
+		t.Fatalf("single observation with bound+unverified claims got %+v, want confirmed unhealthy", singleObs)
+	}
+
+	// 8. Single proven miss from direct ref (with requested UID) + Helm (without UID)
+	// folds into one checked unhealthy workload keyed by spoke/GK/namespace/name.
+	dupMiss := RollupFleetHealth([]RollupMember{
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", "old-uid"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound, RequestedUID: "old-uid"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimBound}}},
+	}, "")
+	if dupMiss.Checked != 1 || dupMiss.NotHealthy != 1 || dupMiss.Worst == nil || dupMiss.Worst.UID != "" {
+		t.Fatalf("duplicate proven miss got %+v, want checked=1 notHealthy=1 worst.UID=''", dupMiss)
+	}
+}
+
+func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	failedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt1", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Error"},
+	}
+	succeededPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt2", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+
+	completedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1", Namespace: "ns", UID: "j-1"},
+		Status: batchv1.JobStatus{
+			Succeeded: 1,
+			Failed:    1,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	got := GradeWorkloadWithPods(completedJob, []*corev1.Pod{failedPod, succeededPod}, now)
+	if got.Level != FleetNeutral || got.Reason != "Completed" {
+		t.Fatalf("completed job with retained failed retry pod = %+v, want neutral/Completed", got)
+	}
+
+	runningPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt2", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	retryingJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1", Namespace: "ns", UID: "j-1"},
+		Status:     batchv1.JobStatus{Active: 1, Failed: 1},
+	}
+	gotRetry := GradeWorkloadWithPods(retryingJob, []*corev1.Pod{failedPod, runningPod}, now)
+	if gotRetry.Level != FleetNeutral || gotRetry.Reason != "Running" {
+		t.Fatalf("running retry job with retained failed attempt = %+v, want neutral/Running", gotRetry)
+	}
+
+	lastSched := metav1.NewTime(now.Add(-5 * time.Minute))
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "ns", UID: "cj-1"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 * * * *"},
+		Status:     batchv1.CronJobStatus{LastScheduleTime: &lastSched},
+	}
+	gotCJ := GradeCronJobWithJobs(cj, []*batchv1.Job{completedJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, succeededPod}}, now)
+	if gotCJ.Level != FleetNeutral {
+		t.Fatalf("CronJob with completed retried Job = %+v, want neutral", gotCJ)
+	}
+
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-2", Namespace: "ns", UID: "j-2"},
+		Status: batchv1.JobStatus{
+			Failed: 2,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	gotCJFail := GradeCronJobWithJobs(cj, []*batchv1.Job{failedJob}, map[types.UID][]*corev1.Pod{"j-2": {failedPod}}, now)
+	if gotCJFail.Level != FleetUnhealthy || gotCJFail.PodName != "job-1-attempt1" {
+		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy with podName", gotCJFail)
+	}
 }

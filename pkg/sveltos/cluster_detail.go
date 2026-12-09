@@ -70,12 +70,12 @@ type clusterProfileEntry struct {
 func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 	targetAllowed := in.TargetNamespaceAllowed
-	if targetAllowed == nil {
+	if targetAllowed == nil && in.DisplayNamespaceAllowed == nil {
 		targetAllowed = in.RegistrationNamespaceAllowed
 	}
 	evaluated := evaluateProfiles(
 		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
-		in.SummariesRead, regs, targetAllowed,
+		in.SummariesRead, regs, targetAllowed, in.DisplayNamespaceAllowed,
 		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
 		in.Redact,
 	)
@@ -86,7 +86,8 @@ func evaluateProfiles(
 	clusterProfiles, profiles, summaries, reports []*unstructured.Unstructured,
 	summariesRead ScopeRead,
 	regs map[TargetKey]*unstructured.Unstructured,
-	targetAllowed func(ns string) bool,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
@@ -98,14 +99,15 @@ func evaluateProfiles(
 	if len(reports) > 0 {
 		idx.ReportsByOwner = indexReports(reports)
 	}
-	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, targetAllowed, rolloutSCRead, rolloutCAPIRead, redact)
+	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, callerAllowed, displayAllowed, rolloutSCRead, rolloutCAPIRead, redact)
 }
 
 func evaluateProfilesIndexed(
 	clusterProfiles, profiles []*unstructured.Unstructured,
 	idx *EvidenceIndex,
 	summariesRead ScopeRead,
-	targetAllowed func(ns string) bool,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
@@ -120,7 +122,7 @@ func evaluateProfilesIndexed(
 				profile: p,
 				delivery: readDeliveryIndexed(
 					p, idx.OwnedSummaries(p), idx.OwnedReports(p),
-					summariesRead, idx.Registrations, targetAllowed,
+					summariesRead, idx.Registrations, callerAllowed, displayAllowed,
 					rolloutSCRead, rolloutCAPIRead, redact,
 				),
 			})
@@ -194,6 +196,7 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 		normDests[normalizeTargetKey(k)] = v
 	}
 
+	liveRegs := make(map[TargetKey]*unstructured.Unstructured, len(in.SveltosClusters)+len(in.CAPIClusters))
 	for _, sc := range in.SveltosClusters {
 		if sc == nil {
 			continue
@@ -208,6 +211,7 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 		}
 		reg := registrationFromSveltosCluster(sc, in.Redact)
 		byKey[reg.Ref.Key()] = reg
+		liveRegs[reg.Ref.Key()] = sc
 	}
 
 	for _, cc := range in.CAPIClusters {
@@ -231,11 +235,14 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 		}
 		reg := registrationFromCAPICluster(ref, cc)
 		byKey[reg.Ref.Key()] = reg
+		liveRegs[reg.Ref.Key()] = cc
 	}
 
 	var byTarget map[TargetKey][]clusterProfileEntry
+	var staleMismatch map[TargetKey]bool
 	if withRollups {
 		byTarget = make(map[TargetKey][]clusterProfileEntry)
+		staleMismatch = make(map[TargetKey]bool)
 		for _, ep := range evaluated {
 			rawAPIVersions := matchingClusterAPIVersions(ep.profile)
 			for _, td := range ep.delivery.Targets {
@@ -247,6 +254,11 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 					continue
 				}
 				key := ref.Key()
+				resolved := ResolveRegistration(ref, liveRegs)
+				if td.Detail.StaleRegistration || resolved.UIDMismatch {
+					staleMismatch[key] = true
+					continue
+				}
 				apiVersion := rawAPIVersions[key]
 				byTarget[key] = append(byTarget[key], clusterProfileEntry{
 					profile:   ep.profile,
@@ -327,7 +339,7 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 			entries := byTarget[key]
 			sortClusterProfileEntries(entries)
 			unevaluated := globalUnevaluated + nsUnevaluated[reg.Ref.Namespace]
-			applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated)
+			applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated, staleMismatch[key])
 		}
 		if in.IncludeDestinations && !in.DestinationsDisabled {
 			if dest, ok := normDests[key]; ok {
@@ -376,6 +388,7 @@ func applyClusterRollup(
 	entries []clusterProfileEntry,
 	cpRead, pRead, sumRead ScopeRead,
 	unevaluatedProfiles int,
+	staleMismatch bool,
 ) {
 	ns := reg.Ref.Namespace
 	profilesPartial := !cpRead.ClusterComplete || !pRead.coversNamespace(ns)
@@ -391,7 +404,7 @@ func applyClusterRollup(
 	reg.ProfileCount = len(entries)
 	reg.ProfilesPartial = profilesPartial
 	reg.UnevaluatedProfiles = unevaluatedProfiles
-	reg.Partial = profilesPartial || (len(entries) > 0 && (summariesGap || anyRolloutUnverified))
+	reg.Partial = profilesPartial || staleMismatch || (len(entries) > 0 && (summariesGap || anyRolloutUnverified))
 	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
 	reg.HealthEligibleProfiles = healthEligible
 	reg.Delivery = &rollup
@@ -484,12 +497,17 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	}
 	evaluated := evaluateProfiles(
 		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
-		in.SummariesRead, singleReg, in.TargetNamespaceAllowed,
-		ScopeRead{}, ScopeRead{}, in.Redact,
+		in.SummariesRead, singleReg, in.TargetNamespaceAllowed, nil,
+		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead, in.Redact,
 	)
+	var liveRegMap map[TargetKey]*unstructured.Unstructured
+	if in.Registration != nil {
+		liveRegMap = indexRegistrations([]*unstructured.Unstructured{in.Registration})
+	}
 	var entries []clusterProfileEntry
 	var nonTargetingEvaluated []evaluatedProfile
 	var unevaluatedCount int
+	var staleMismatch bool
 	for _, ep := range evaluated {
 		if ep.delivery.TargetsNotEvaluated &&
 			(ep.profile.GetKind() == "ClusterProfile" || ep.profile.GetNamespace() == reg.Ref.Namespace) {
@@ -498,6 +516,11 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		matched := false
 		for _, td := range ep.delivery.Targets {
 			if td.Detail.Ref.Key() == targetKey {
+				resolved := ResolveRegistration(td.Detail.Ref, liveRegMap)
+				if td.Detail.StaleRegistration || resolved.UIDMismatch {
+					staleMismatch = true
+					break
+				}
 				entries = append(entries, clusterProfileEntry{
 					profile:   ep.profile,
 					delivery:  ep.delivery,
@@ -514,7 +537,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	}
 
 	sortClusterProfileEntries(entries)
-	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount)
+	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount, staleMismatch)
 
 	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
 	for _, e := range entries {

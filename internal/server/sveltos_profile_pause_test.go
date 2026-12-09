@@ -28,7 +28,7 @@ import (
 
 const sveltosResumePath = "/api/sveltos/clusterprofiles/_/platform/resume"
 const sveltosPausePath = "/api/sveltos/clusterprofiles/_/platform/pause"
-const sveltosReviewedVersion = `{"resourceVersion":"7"}`
+const sveltosReviewedVersion = `{"resourceVersion":"7","uid":"profile-uid"}`
 const sveltosProfileChanged = "the profile changed since you opened it; review it again"
 
 var sveltosClusterProfileTestGVR = schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
@@ -65,6 +65,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 				"matchingClusters": []any{map[string]any{"name": "spoke-a", "namespace": "fleet"}},
 			})
 			profile.SetResourceVersion("7")
+			profile.SetUID("profile-uid")
 			profile.SetAnnotations(map[string]string{"example.org/keep": "yes"})
 			srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, profile)
 			path := "/api/sveltos/" + scope.plural + "/" + scope.segment + "/platform/"
@@ -85,7 +86,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 				rec := serve(srv, http.MethodPost, path+step.verb, sveltosReviewedVersion)
 				var resp sveltosProfilePauseResponse
 				err := json.Unmarshal(rec.Body.Bytes(), &resp)
-				if rec.Code != http.StatusOK || err != nil || resp.Paused != step.paused || resp.PauseAnnotationPresent != step.paused || resp.PauseState != step.pauseState || resp.ResourceVersion != "7" {
+				if rec.Code != http.StatusOK || err != nil || resp.Paused != step.paused || resp.PauseAnnotationPresent != step.paused || resp.PauseState != string(step.pauseState) || resp.ResourceVersion != "7" || resp.UID != "profile-uid" {
 					t.Fatalf("%s: %d %s (%v)", step.verb, rec.Code, rec.Body, err)
 				}
 				actions := dyn.Actions()
@@ -127,6 +128,8 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		wantBodySubstr            string
 	}{
 		{name: "requires reviewed version", path: sveltosPausePath, body: "{}", version: "7", want: 400},
+		{name: "requires reviewed uid", path: sveltosPausePath, body: `{"resourceVersion":"7"}`, version: "7", want: 400},
+		{name: "requires reviewed resourceVersion", path: sveltosPausePath, body: `{"uid":"profile-uid"}`, version: "7", want: 400},
 		{name: "changed since review", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", want: 409, wantBodySubstr: sveltosProfileChanged},
 		{name: "mismatched uid rejected with zero patch", path: sveltosPausePath, body: `{"resourceVersion":"7","uid":"other-uid"}`, version: "7", want: 409, wantBodySubstr: sveltosProfileChanged},
 		{name: "mismatched uid rejected even when already paused", path: sveltosPausePath, body: `{"resourceVersion":"7","uid":"other-uid"}`, version: "7", paused: true, want: 409, wantBodySubstr: sveltosProfileChanged},
@@ -135,8 +138,10 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		{name: "resume to unblock deletion", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", paused: true, terminating: true, want: 200, wantPatch: true},
 		{name: "resume during deletion still requires current version", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", paused: true, terminating: true, want: 409},
 		{name: "terminating without pause cannot be resumed", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", terminating: true, want: 409},
-		{name: "already paused with an empty annotation", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", paused: true, want: 200},
-		{name: "already resumed", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", want: 200},
+		{name: "already paused with current version is no-op", path: sveltosPausePath, body: sveltosReviewedVersion, version: "7", paused: true, want: 200},
+		{name: "already resumed with current version is no-op", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", want: 200},
+		{name: "already paused with stale version conflicts", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", paused: true, want: 409, wantBodySubstr: sveltosProfileChanged},
+		{name: "already resumed with stale version conflicts", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", want: 409, wantBodySubstr: sveltosProfileChanged},
 		{name: "cluster profile with a namespace", path: "/api/sveltos/clusterprofiles/fleet/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
 		{name: "profile without a namespace", path: "/api/sveltos/profiles/_/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
 	} {
@@ -211,6 +216,7 @@ func TestSveltosProfilePauseErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
 			profile.SetResourceVersion("7")
+			profile.SetUID("profile-uid")
 			srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, profile)
 			dyn.PrependReactor(tc.verb, "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, tc.err
@@ -242,6 +248,7 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 			srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true})
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
 			profile.SetResourceVersion("7")
+			profile.SetUID("profile-uid")
 			var mu sync.Mutex
 			var requests []string
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +291,7 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 				}
 			} else {
 				var resp sveltosProfilePauseResponse
-				if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil || resp.ResourceVersion != "8" || !resp.Paused || !resp.PauseAnnotationPresent || resp.PauseState != sveltos.PauseRequested {
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil || resp.ResourceVersion != "8" || resp.UID != "profile-uid" || !resp.Paused || !resp.PauseAnnotationPresent || resp.PauseState != string(sveltos.PauseRequested) {
 					t.Fatalf("status = %d, response = %s (%v)", rec.Code, rec.Body, err)
 				}
 			}
@@ -303,6 +310,7 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 func TestSveltosProfilePauseSharedListener(t *testing.T) {
 	profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
 	profile.SetResourceVersion("7")
+	profile.SetUID("profile-uid")
 	srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true, ListenAddress: "0.0.0.0"}, profile)
 	url := "http://localhost" + sveltosPausePath
 	req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(sveltosReviewedVersion))
@@ -344,6 +352,7 @@ func TestSveltosProfilePauseUsesDiscoveryServedVersion(t *testing.T) {
 	v1GVR := schema.GroupVersionResource{Group: gitops.SveltosConfigGroup, Version: "v1", Resource: "clusterprofiles"}
 	profile := cnpgObj("config.projectsveltos.io/v1", "ClusterProfile", "", "platform", nil, nil)
 	profile.SetResourceVersion("7")
+	profile.SetUID("profile-uid")
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		v1GVR: "ClusterProfileList",
 	}, profile)
@@ -367,6 +376,38 @@ func TestSveltosProfilePauseUsesDiscoveryServedVersion(t *testing.T) {
 		if a.GetResource().Version != "v1" {
 			t.Fatalf("action used version %q, want v1", a.GetResource().Version)
 		}
+	}
+}
+
+func TestSveltosProfilePauseMutatingAdmissionRevertedReturnsConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		path       string
+		initialAnn map[string]string
+		storedAnn  map[string]string
+	}{
+		{name: "pause stripped by admission", path: sveltosPausePath, initialAnn: nil, storedAnn: nil},
+		{name: "resume re-added by admission", path: sveltosResumePath, initialAnn: map[string]string{sveltosPauseAnnotation: "true"}, storedAnn: map[string]string{sveltosPauseAnnotation: "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
+			profile.SetResourceVersion("7")
+			profile.SetUID("profile-uid")
+			if tc.initialAnn != nil {
+				profile.SetAnnotations(tc.initialAnn)
+			}
+			srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, profile)
+			dyn.PrependReactor("patch", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
+				returned := profile.DeepCopy()
+				returned.SetResourceVersion("8")
+				returned.SetAnnotations(tc.storedAnn)
+				return true, returned, nil
+			})
+			rec := serve(srv, http.MethodPost, tc.path, sveltosReviewedVersion)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }
 

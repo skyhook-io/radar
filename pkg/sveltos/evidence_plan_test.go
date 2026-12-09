@@ -48,8 +48,8 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
 			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
 		}
-		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"production"}) {
-			t.Fatalf("SveltosClusterNamespaces = %v, want [production]", plan.SveltosClusterNamespaces)
+		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"canary", "production"}) {
+			t.Fatalf("SveltosClusterNamespaces = %v, want [canary production]", plan.SveltosClusterNamespaces)
 		}
 		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
 			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
@@ -68,8 +68,26 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
 			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
 		}
+		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"canary", "production"}) {
+			t.Fatalf("SveltosClusterNamespaces = %v, want [canary production]", plan.SveltosClusterNamespaces)
+		}
 		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
 			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
+		}
+	})
+
+	t.Run("restricted caller ignores hidden wave holder and schedules zero extra reads", func(t *testing.T) {
+		onlyProd := func(ns string) bool { return ns == "production" }
+		planWithHidden := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{rolloutCP}, nil, onlyProd)
+		noWaveCP := rolloutCP.DeepCopy()
+		noWaveCP.Object["status"].(map[string]any)["updatingClusters"] = map[string]any{"clusters": []any{}}
+		planWithoutHidden := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{noWaveCP}, nil, onlyProd)
+		if !slices.Equal(planWithHidden.SveltosClusterNamespaces, planWithoutHidden.SveltosClusterNamespaces) ||
+			!slices.Equal(planWithHidden.ImplicitSummaryNamespaces, planWithoutHidden.ImplicitSummaryNamespaces) {
+			t.Fatalf("hidden wave holder changed plan: with=%+v without=%+v", planWithHidden, planWithoutHidden)
+		}
+		if len(planWithHidden.SveltosClusterNamespaces) != 0 {
+			t.Fatalf("unexpected registration probe from hidden wave holder: %+v", planWithHidden)
 		}
 	})
 }

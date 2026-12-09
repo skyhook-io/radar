@@ -13,7 +13,6 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/readreason"
-	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // GitOps tool input types
@@ -24,8 +23,8 @@ type manageGitOpsInput struct {
 	Kind            string  `json:"kind,omitempty" jsonschema:"Flux kind (kustomization, helmrelease, ...) or Sveltos (ClusterProfile, Profile)"`
 	Namespace       string  `json:"namespace,omitempty" jsonschema:"resource namespace (omit for ClusterProfile)"`
 	Name            string  `json:"name" jsonschema:"resource name"`
-	ResourceVersion *string `json:"resource_version,omitempty" jsonschema:"Sveltos only: reviewed resourceVersion; omit to bind to read"`
-	UID             *string `json:"uid,omitempty" jsonschema:"Sveltos only: reviewed UID; omit to skip check"`
+	ResourceVersion *string `json:"resource_version,omitempty" jsonschema:"Sveltos only (required): reviewed resourceVersion"`
+	UID             *string `json:"uid,omitempty" jsonschema:"Sveltos only (required): reviewed UID"`
 
 	// ArgoCD sync options (all optional; ignored for FluxCD/Sveltos).
 	Revision    string   `json:"revision,omitempty" jsonschema:"sync: single-source branch/tag/SHA. Omit: pin matching compared revisions, else resolve at run time. Branches float on retry."`
@@ -90,7 +89,6 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 
 	var result gitops.OperationResult
 	var sveltosResult *gitops.SveltosPauseResult
-	var sveltosRequestedPaused bool
 	var err error
 
 	switch tool {
@@ -193,22 +191,21 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		if name == "" {
 			return nil, nil, fmt.Errorf("name is required for Sveltos %s", entry.Kind)
 		}
-		var expectedRV string
-		if input.ResourceVersion != nil {
-			expectedRV = *input.ResourceVersion
-			if expectedRV == "" {
-				return nil, nil, fmt.Errorf("resource_version must not be empty when provided (omit to bind to the version read)")
-			}
+		if input.UID == nil {
+			return nil, nil, fmt.Errorf("uid is required for Sveltos %s", action)
 		}
-		var expectedUID string
-		if input.UID != nil {
-			expectedUID = *input.UID
-			if expectedUID == "" {
-				return nil, nil, fmt.Errorf("uid must not be empty when provided (omit to skip UID check)")
-			}
+		if *input.UID == "" {
+			return nil, nil, fmt.Errorf("uid must not be empty")
 		}
+		if input.ResourceVersion == nil {
+			return nil, nil, fmt.Errorf("resource_version is required for Sveltos %s", action)
+		}
+		if *input.ResourceVersion == "" {
+			return nil, nil, fmt.Errorf("resource_version must not be empty")
+		}
+		expectedRV := *input.ResourceVersion
+		expectedUID := *input.UID
 		entry = entry.Served(k8s.ServedGVRFor(ctx))
-		sveltosRequestedPaused = paused
 		res, pauseErr := gitops.SetSveltosProfilePaused(ctx, dynClient, entry, namespace, name, paused, gitops.SveltosPauseOptions{
 			ExpectedResourceVersion: expectedRV,
 			ExpectedUID:             expectedUID,
@@ -261,33 +258,15 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 	}
 
 	if sveltosResult != nil {
-		target := sveltosResult.Name
-		if sveltosResult.Namespace != "" {
-			target = sveltosResult.Namespace + "/" + sveltosResult.Name
-		}
-		if sveltosResult.PauseAnnotationPresent != sveltosRequestedPaused {
-			if sveltosRequestedPaused {
-				return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s without the pause annotation (resourceVersion %s)", sveltosResult.Kind, target, sveltosResult.ResourceVersion)
-			}
-			return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s with the pause annotation still set (resourceVersion %s)", sveltosResult.Kind, target, sveltosResult.ResourceVersion)
-		}
-		resp := map[string]any{
-			"status":                 "ok",
-			"message":                sveltosResult.Message,
-			"resourceVersion":        sveltosResult.ResourceVersion,
-			"paused":                 sveltosResult.PauseAnnotationPresent,
-			"pauseAnnotationPresent": sveltosResult.PauseAnnotationPresent,
-		}
-		if facts := sveltos.DescribeObject(sveltosResult.Profile); facts != nil && facts.Profile != nil {
-			resp["paused"] = facts.Profile.Paused
-			resp["pauseAnnotationPresent"] = facts.Profile.PauseAnnotationPresent
-			resp["pauseState"] = facts.Profile.PauseState
-			if facts.Profile.ReconciliationLabel != "" {
-				resp["reconciliationLabel"] = facts.Profile.ReconciliationLabel
-			}
-		}
-		if sveltosResult.NoChange {
-			resp["noChange"] = true
+		out := sveltosResult.Outcome
+		resp := struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+			gitops.SveltosPauseOutcome
+		}{
+			Status:              "ok",
+			Message:             sveltosResult.Message,
+			SveltosPauseOutcome: out,
 		}
 		return toJSONResult(resp)
 	}

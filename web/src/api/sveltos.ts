@@ -142,6 +142,74 @@ function mergeOverviewRegistrations(
   return next
 }
 
+function appendExpectedWriteParams(
+  params: URLSearchParams,
+  expected: SveltosExpectedProfileWrite | undefined,
+): void {
+  if (!expected?.resourceVersion) return
+  params.set('expectedProfile', `${expected.kind}/${expected.namespace || '_'}/${expected.name}`)
+  params.set('expectedResourceVersion', expected.resourceVersion)
+  if (expected.uid) params.set('expectedUid', expected.uid)
+}
+
+function findExpectedProfile(
+  profiles: SveltosProfileOverview[] | undefined,
+  expected: SveltosExpectedProfileWrite,
+): SveltosProfileOverview | undefined {
+  if (!profiles) return undefined
+  const expectedKind = expected.kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
+  return profiles.find(
+    p => p.kind === expectedKind && p.namespace === expected.namespace && p.name === expected.name,
+  )
+}
+
+function preserveAuthoritativeProfile(
+  profiles: SveltosProfileOverview[],
+  authoritative: SveltosProfileOverview | undefined,
+  expected: SveltosExpectedProfileWrite | undefined,
+): SveltosProfileOverview[] {
+  if (!authoritative || !expected?.resourceVersion) return profiles
+  return profiles.map(item => {
+    if (
+      item.kind === authoritative.kind &&
+      item.namespace === authoritative.namespace &&
+      item.name === authoritative.name &&
+      (!expected.uid || !item.uid || item.uid === expected.uid) &&
+      item.resourceVersion !== expected.resourceVersion
+    ) {
+      return authoritative
+    }
+    return item
+  })
+}
+
+function reconcileExpectedWriteOnOverview(
+  overview: SveltosOverview,
+  expectedKey: readonly string[],
+  sentExpected: SveltosExpectedProfileWrite | undefined,
+  queryClient: ReturnType<typeof useQueryClient>,
+  allowClear: boolean,
+): SveltosOverview {
+  const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+  if (!current) return overview
+  const satisfied = Boolean(sentExpected && isSameExpectedWrite(current, sentExpected) && overview.expectedSatisfied)
+  const item = findExpectedProfile(overview.profiles, current)
+  if (item) {
+    const uidReplaced = Boolean(current.uid && item.uid && item.uid !== current.uid)
+    if (satisfied || uidReplaced || item.resourceVersion === current.resourceVersion) {
+      if (allowClear) {
+        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+      }
+      return overview
+    }
+    return applyWrittenPauseToOverview(overview, current)
+  }
+  if (allowClear && satisfied) {
+    queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+  }
+  return overview
+}
+
 export function useSveltosOverview(
   namespaces: string[],
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
@@ -151,121 +219,205 @@ export function useSveltosOverview(
   const base = getApiBase()
   const ns = [...namespaces].sort().join(',')
   const include = options?.include?.trim() ?? ''
+  const queryKey = useMemo(
+    () => ['sveltos', 'overview', base, ns, include, ...gatedKey] as const,
+    [base, ns, include, gatedKey],
+  )
+  const drainRef = useRef<{ gen: number; controller: AbortController | null }>({
+    gen: 0,
+    controller: null,
+  })
+
+  useEffect(() => {
+    return () => {
+      drainRef.current.gen++
+      drainRef.current.controller?.abort()
+      drainRef.current.controller = null
+    }
+  }, [queryKey])
 
   const query = useQuery<SveltosOverview>({
-    queryKey: ['sveltos', 'overview', base, ns, include, ...gatedKey],
+    queryKey,
     queryFn: async ({ signal }) => {
+      drainRef.current.gen++
+      drainRef.current.controller?.abort()
+      drainRef.current.controller = null
+      const myGen = drainRef.current.gen
+
       const params = new URLSearchParams()
       if (ns) params.set('namespaces', ns)
       if (include) params.set('include', include)
       const expectedKey = sveltosOverviewExpectedWriteKey(base)
       const sentExpected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (sentExpected?.resourceVersion) {
-        params.set('expectedProfile', `${sentExpected.kind}/${sentExpected.namespace || '_'}/${sentExpected.name}`)
-        params.set('expectedResourceVersion', sentExpected.resourceVersion)
-        if (sentExpected.uid) params.set('expectedUid', sentExpected.uid)
-      }
+      appendExpectedWriteParams(params, sentExpected)
       const qs = params.toString()
       const firstPage = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
 
-      let merged: SveltosOverview = firstPage
-      // Drain subsequent pages for profiles and registrations up to MAX_OVERVIEW_DRAIN_PAGES
-      // so board search and facets see rows past page 1 in both Applications and Clusters modes.
-      if (firstPage.profilesPage?.hasMore && firstPage.profilesPage.nextCursor) {
-        let profiles = [...(firstPage.profiles ?? [])]
-        let page: SveltosOverviewPage | undefined = firstPage.profilesPage
-        let fetched = 1
-        let resetRetried = false
-        while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
-          const nextParams = new URLSearchParams()
-          if (ns) nextParams.set('namespaces', ns)
-          nextParams.set('include', 'profiles')
-          nextParams.set('cursor', page.nextCursor)
-          const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, signal))
-          fetched++
-          if (nextData.profilesPage?.pageReset) {
-            if (resetRetried) {
-              profiles = [...(nextData.profiles ?? [])]
-              page = nextData.profilesPage
-              break
-            }
-            resetRetried = true
-            profiles = [...(nextData.profiles ?? [])]
-            page = nextData.profilesPage
-            continue
-          }
-          profiles = mergeOverviewProfiles(profiles, nextData.profiles)
-          page = nextData.profilesPage
-        }
-        merged = {
-          ...merged,
-          profiles,
-          profilesPage: page,
-        }
-      }
+      const needsProfDrain = Boolean(firstPage.profilesPage?.hasMore && firstPage.profilesPage.nextCursor)
+      const needsRegDrain = Boolean(firstPage.registrationsPage?.hasMore && firstPage.registrationsPage.nextCursor)
+      const authoritativeProfile = sentExpected
+        ? (() => {
+          const found = findExpectedProfile(firstPage.profiles, sentExpected)
+          return found && (firstPage.expectedSatisfied || found.resourceVersion === sentExpected.resourceVersion) ? found : undefined
+        })()
+        : undefined
 
-      if (firstPage.registrationsPage?.hasMore && firstPage.registrationsPage.nextCursor) {
-        const includeTokens = include.split(',').map(t => t.trim()).filter(Boolean)
-        const regInclude = includeTokens.includes('destinations') ? 'registrations,destinations' : 'registrations'
-        let registrations = [...(firstPage.registrations ?? [])]
-        let page: SveltosOverviewPage | undefined = firstPage.registrationsPage
-        let fetched = 1
-        let resetRetried = false
-        while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
-          const nextParams = new URLSearchParams()
-          if (ns) nextParams.set('namespaces', ns)
-          nextParams.set('include', regInclude)
-          nextParams.set('registrationsCursor', page.nextCursor)
-          const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, signal))
-          fetched++
-          if (nextData.registrationsPage?.pageReset) {
-            if (resetRetried) {
-              registrations = [...(nextData.registrations ?? [])]
-              page = nextData.registrationsPage
-              break
-            }
-            resetRetried = true
-            registrations = [...(nextData.registrations ?? [])]
-            page = nextData.registrationsPage
-            continue
-          }
-          registrations = mergeOverviewRegistrations(registrations, nextData.registrations)
-          page = nextData.registrationsPage
-        }
-        merged = {
-          ...merged,
-          registrations,
-          registrationsPage: page,
-        }
-      }
-
-      const profHasMore = Boolean(merged.profilesPage?.hasMore)
-      const regHasMore = Boolean(merged.registrationsPage?.hasMore)
-      if (merged !== firstPage) {
-        merged = {
-          ...merged,
-          truncated: profHasMore || regHasMore,
-          registrationsTruncated: regHasMore,
-        }
-      }
-
-      const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (!current) return merged
-      if (sentExpected && isSameExpectedWrite(current, sentExpected) && firstPage.expectedSatisfied) {
-        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
-        return merged
-      }
-      if (!merged.profiles) return merged
-      const expectedKind = current.kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
-      const item = merged.profiles.find(
-        p => p.kind === expectedKind && p.namespace === current.namespace && p.name === current.name,
+      const publishedFirst = reconcileExpectedWriteOnOverview(
+        firstPage,
+        expectedKey,
+        sentExpected,
+        queryClient,
+        !needsProfDrain,
       )
-      if (!item) return merged
-      if ((current.uid && item.uid && item.uid !== current.uid) || item.resourceVersion === current.resourceVersion) {
-        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
-        return merged
+
+      if ((needsProfDrain || needsRegDrain) && !signal?.aborted) {
+        const controller = new AbortController()
+        drainRef.current.controller = controller
+        const drainSignal = controller.signal
+
+        void (async () => {
+          try {
+            let currentOverview = publishedFirst
+
+            const commit = (nextOverview: SveltosOverview, allowClear: boolean) => {
+              if (drainRef.current.gen !== myGen || drainSignal.aborted) return
+              const reconciled = reconcileExpectedWriteOnOverview(
+                nextOverview,
+                expectedKey,
+                sentExpected,
+                queryClient,
+                allowClear,
+              )
+              currentOverview = reconciled
+              queryClient.setQueryData<SveltosOverview>(queryKey, reconciled)
+            }
+
+            if (needsProfDrain && firstPage.profilesPage?.nextCursor) {
+              let profiles = [...(firstPage.profiles ?? [])]
+              let page: SveltosOverviewPage | undefined = firstPage.profilesPage
+              let fetched = 1
+              let resetRetried = false
+              let expectedSatisfied = Boolean(firstPage.expectedSatisfied)
+              let partial = Boolean(firstPage.partial)
+              let bestAuthoritative = authoritativeProfile
+
+              while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
+                if (drainRef.current.gen !== myGen || drainSignal.aborted) return
+                const nextParams = new URLSearchParams()
+                if (ns) nextParams.set('namespaces', ns)
+                nextParams.set('include', 'profiles')
+                nextParams.set('cursor', page.nextCursor)
+                appendExpectedWriteParams(nextParams, sentExpected)
+                const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, drainSignal))
+                if (drainRef.current.gen !== myGen || drainSignal.aborted) return
+                fetched++
+                partial = partial || Boolean(nextData.partial)
+                if (nextData.expectedSatisfied) expectedSatisfied = true
+                if (sentExpected) {
+                  const freshAuth = findExpectedProfile(nextData.profiles, sentExpected)
+                  if (freshAuth && (nextData.expectedSatisfied || freshAuth.resourceVersion === sentExpected.resourceVersion)) {
+                    bestAuthoritative = freshAuth
+                  }
+                }
+                if (nextData.profilesPage?.pageReset) {
+                  profiles = preserveAuthoritativeProfile([...(nextData.profiles ?? [])], bestAuthoritative, sentExpected)
+                  page = nextData.profilesPage
+                  const profHasMore = Boolean(page?.hasMore)
+                  const regHasMore = Boolean(currentOverview.registrationsPage?.hasMore)
+                  commit({
+                    ...currentOverview,
+                    expectedSatisfied,
+                    partial,
+                    profiles,
+                    profilesPage: page,
+                    truncated: profHasMore || regHasMore,
+                    registrationsTruncated: regHasMore,
+                  }, !profHasMore)
+                  if (resetRetried) break
+                  resetRetried = true
+                  continue
+                }
+                profiles = preserveAuthoritativeProfile(
+                  mergeOverviewProfiles(profiles, nextData.profiles),
+                  bestAuthoritative,
+                  sentExpected,
+                )
+                page = nextData.profilesPage
+                const profHasMore = Boolean(page?.hasMore)
+                const regHasMore = Boolean(currentOverview.registrationsPage?.hasMore)
+                commit({
+                  ...currentOverview,
+                  expectedSatisfied,
+                  partial,
+                  profiles,
+                  profilesPage: page,
+                  truncated: profHasMore || regHasMore,
+                  registrationsTruncated: regHasMore,
+                }, !profHasMore)
+              }
+              // Allow write-hint clearing once profile drain stops (even if capped by MAX_OVERVIEW_DRAIN_PAGES).
+              if (currentOverview.profilesPage?.hasMore) {
+                commit(currentOverview, true)
+              }
+            }
+
+            if (needsRegDrain && firstPage.registrationsPage?.nextCursor) {
+              const includeTokens = include.split(',').map(t => t.trim()).filter(Boolean)
+              const regInclude = includeTokens.includes('destinations') ? 'registrations,destinations' : 'registrations'
+              let registrations = [...(firstPage.registrations ?? [])]
+              let page: SveltosOverviewPage | undefined = firstPage.registrationsPage
+              let fetched = 1
+              let resetRetried = false
+              let partial = Boolean(currentOverview.partial)
+
+              while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
+                if (drainRef.current.gen !== myGen || drainSignal.aborted) return
+                const nextParams = new URLSearchParams()
+                if (ns) nextParams.set('namespaces', ns)
+                nextParams.set('include', regInclude)
+                nextParams.set('registrationsCursor', page.nextCursor)
+                const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, drainSignal))
+                if (drainRef.current.gen !== myGen || drainSignal.aborted) return
+                fetched++
+                partial = partial || Boolean(nextData.partial)
+                if (nextData.registrationsPage?.pageReset) {
+                  registrations = [...(nextData.registrations ?? [])]
+                  page = nextData.registrationsPage
+                  const profHasMore = Boolean(currentOverview.profilesPage?.hasMore)
+                  const regHasMore = Boolean(page?.hasMore)
+                  commit({
+                    ...currentOverview,
+                    partial,
+                    registrations,
+                    registrationsPage: page,
+                    truncated: profHasMore || regHasMore,
+                    registrationsTruncated: regHasMore,
+                  }, true)
+                  if (resetRetried) break
+                  resetRetried = true
+                  continue
+                }
+                registrations = mergeOverviewRegistrations(registrations, nextData.registrations)
+                page = nextData.registrationsPage
+                const profHasMore = Boolean(currentOverview.profilesPage?.hasMore)
+                const regHasMore = Boolean(page?.hasMore)
+                commit({
+                  ...currentOverview,
+                  partial,
+                  registrations,
+                  registrationsPage: page,
+                  truncated: profHasMore || regHasMore,
+                  registrationsTruncated: regHasMore,
+                }, true)
+              }
+            }
+          } catch {
+            // Keep the usable already-published pages if background continuation aborts or fails.
+          }
+        })()
       }
-      return applyWrittenPauseToOverview(merged, current)
+
+      return publishedFirst
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,

@@ -1102,6 +1102,15 @@ type SveltosTargetVisibility struct {
 	CheckFailed   bool
 }
 
+// CallerAllowed returns nil when the caller has unrestricted cluster-wide
+// target-namespace visibility, or the visibility predicate otherwise.
+func (v SveltosTargetVisibility) CallerAllowed() func(string) bool {
+	if v.AllNamespaces {
+		return nil
+	}
+	return v.Allowed
+}
+
 // SveltosTargetNamespaceVisibility computes pin ∩ ?namespaces= ∩ caller
 // namespace visibility so every derived Sveltos route (overview, join-inventory,
 // profile detail, cluster detail, MCP diagnose) projects target membership

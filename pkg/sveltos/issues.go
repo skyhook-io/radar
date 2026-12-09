@@ -375,7 +375,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 }
 
 func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
-	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, nil, ScopeRead{}, ScopeRead{}, redact)
+	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, nil, nil, ScopeRead{}, ScopeRead{}, redact)
 	profileLabel := "ClusterProfile " + u.GetName()
 	if u.GetKind() == "Profile" {
 		profileLabel = "Profile " + u.GetNamespace() + "/" + u.GetName()

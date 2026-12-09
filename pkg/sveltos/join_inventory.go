@@ -189,14 +189,16 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 			regOK = in.SveltosClustersRead.coversNamespace(ref.Namespace)
 		}
 		switch {
-		case sumOK && regOK:
-			return JoinRelationCoverage{Status: JoinCoverageVerified}
 		case !sumOK && !regOK:
 			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "summaries_and_registrations_unreadable"}
 		case !sumOK:
 			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "summaries_unreadable"}
-		default:
+		case !regOK:
 			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registrations_unreadable"}
+		case resolved.Object == nil:
+			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registration_absent"}
+		default:
+			return JoinRelationCoverage{Status: JoinCoverageVerified}
 		}
 	}
 

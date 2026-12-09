@@ -74,22 +74,63 @@ type SveltosPauseOptions struct {
 	ExpectedUID             string
 }
 
+type SveltosPauseOutcome struct {
+	UID                    string `json:"uid,omitempty"`
+	ResourceVersion        string `json:"resourceVersion"`
+	Paused                 bool   `json:"paused"`
+	PauseAnnotationPresent bool   `json:"pauseAnnotationPresent"`
+	PauseState             string `json:"pauseState"`
+	ReconciliationLabel    string `json:"reconciliationLabel,omitempty"`
+	NoChange               bool   `json:"noChange,omitempty"`
+}
+
+// SveltosProfilePauseState returns the reconciliation pause lifecycle state,
+// human-readable label, and whether reconciliation is paused/suspended for a
+// ClusterProfile or Profile.
+func SveltosProfilePauseState(profile *unstructured.Unstructured) (state, label string, paused, annPresent bool) {
+	if profile == nil {
+		return "active", "", false, false
+	}
+	_, annPresent = profile.GetAnnotations()[SveltosPauseAnnotation]
+	suspended, _, _ := unstructured.NestedBool(profile.Object, "status", "reconciliationSuspended")
+	reason, _, _ := unstructured.NestedString(profile.Object, "status", "suspensionReason")
+	paused = annPresent || suspended
+	if suspended {
+		if reason == "ClusterProfile is paused" || reason == "Profile is paused" {
+			if annPresent {
+				return "paused", "Paused", paused, annPresent
+			}
+			return "resume-requested", "Resume requested", paused, annPresent
+		}
+		return "suspended", "Suspended", paused, annPresent
+	}
+	if annPresent {
+		// Sveltos v1.18 Profile reconciler returns before persisting status,
+		// so the annotation is the only evidence of a paused Profile.
+		if profile.GetKind() == SveltosKindProfile {
+			return "paused", "Paused", paused, annPresent
+		}
+		return "pause-requested", "Pause requested", paused, annPresent
+	}
+	return "active", "", paused, annPresent
+}
+
 type SveltosPauseResult struct {
 	OperationResult
+	UID                    string
 	ResourceVersion        string
 	PauseAnnotationPresent bool
 	Terminating            bool
+	Outcome                SveltosPauseOutcome
 	Profile                *unstructured.Unstructured
 }
 
 // SetSveltosProfilePaused reads a Sveltos ClusterProfile or Profile and updates
-// only its pause annotation with a resourceVersion-bound merge patch. When
-// ExpectedUID is non-empty, a live profile with a different UID fails with
-// ErrVersionChanged before any write or no-op check. When
-// ExpectedResourceVersion is empty, the patch still binds to the version read
-// so a concurrent edit fails with ErrVersionChanged rather than overwriting.
-// A terminating profile can only be resumed while paused so Sveltos can finish
-// deletion and cleanup.
+// only its pause annotation with a resourceVersion-bound merge patch. Reviewed
+// ExpectedUID and ExpectedResourceVersion are checked before terminating or
+// no-op verdicts so stale or recreated profiles always fail with ErrVersionChanged.
+// After patching, the stored annotation is verified to match paused; any
+// separate controller suspension stays distinct from the annotation outcome.
 func SetSveltosProfilePaused(
 	ctx context.Context,
 	dynClient dynamic.Interface,
@@ -126,6 +167,9 @@ func SetSveltosProfilePaused(
 	if opts.ExpectedUID != "" && string(profile.GetUID()) != opts.ExpectedUID {
 		return SveltosPauseResult{}, ErrVersionChanged
 	}
+	if opts.ExpectedResourceVersion != "" && profile.GetResourceVersion() != opts.ExpectedResourceVersion {
+		return SveltosPauseResult{}, ErrVersionChanged
+	}
 
 	_, currentlyPaused := profile.GetAnnotations()[SveltosPauseAnnotation]
 	terminating := false
@@ -138,10 +182,6 @@ func SetSveltosProfilePaused(
 
 	if currentlyPaused == paused {
 		return buildSveltosPauseResult(entry, namespace, name, profile, paused, true, terminating), nil
-	}
-
-	if opts.ExpectedResourceVersion != "" && profile.GetResourceVersion() != opts.ExpectedResourceVersion {
-		return SveltosPauseResult{}, ErrVersionChanged
 	}
 
 	var value any
@@ -176,6 +216,15 @@ func SetSveltosProfilePaused(
 		}
 	}
 
+	_, storedPaused := updated.GetAnnotations()[SveltosPauseAnnotation]
+	if storedPaused != paused {
+		rv := updated.GetResourceVersion()
+		if paused {
+			return SveltosPauseResult{}, fmt.Errorf("%w: Kubernetes returned Sveltos %s %s without the pause annotation (resourceVersion %s)", ErrPauseMutationNotApplied, entry.Kind, target, rv)
+		}
+		return SveltosPauseResult{}, fmt.Errorf("%w: Kubernetes returned Sveltos %s %s with the pause annotation still set (resourceVersion %s)", ErrPauseMutationNotApplied, entry.Kind, target, rv)
+	}
+
 	return buildSveltosPauseResult(entry, namespace, name, updated, paused, false, terminating), nil
 }
 
@@ -197,17 +246,28 @@ func buildSveltosPauseResult(
 		stored = copyObj
 	}
 
+	pauseState, reconLabel, isPaused, ann := SveltosProfilePauseState(stored)
 	var (
+		uid       string
 		rv        string
-		ann       bool
 		operation = "pause"
 	)
 	if !requestedPaused {
 		operation = "resume"
 	}
 	if stored != nil {
+		uid = string(stored.GetUID())
 		rv = stored.GetResourceVersion()
-		_, ann = stored.GetAnnotations()[SveltosPauseAnnotation]
+	}
+
+	outcome := SveltosPauseOutcome{
+		UID:                    uid,
+		ResourceVersion:        rv,
+		Paused:                 isPaused,
+		PauseAnnotationPresent: ann,
+		PauseState:             pauseState,
+		ReconciliationLabel:    reconLabel,
+		NoChange:               noChange,
 	}
 
 	target := name
@@ -238,9 +298,11 @@ func buildSveltosPauseResult(
 			Name:      name,
 			NoChange:  noChange,
 		},
+		UID:                    uid,
 		ResourceVersion:        rv,
 		PauseAnnotationPresent: ann,
 		Terminating:            terminating,
+		Outcome:                outcome,
 		Profile:                stored,
 	}
 }

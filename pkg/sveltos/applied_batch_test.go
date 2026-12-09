@@ -414,35 +414,73 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		syncMode    string
-		paused      bool
-		deleting    bool
-		featStatus  string
-		lastApplied string
-		wantElig    HealthEligibility
-		wantCount   int
-		unreadSum   bool
+		name           string
+		syncMode       string
+		paused         bool
+		deleting       bool
+		featStatus     string
+		lastApplied    string
+		helmManaging   bool
+		cfgResources   []any
+		noSummary      bool
+		wantBoardCount int
+		wantAppElig    HealthEligibility
+		wantAppLast    string
+		unreadSum      bool
 	}{
-		{name: "init-prov", syncMode: "Continuous", featStatus: "Provisioning", wantElig: HealthEligibilityNotDeployed, wantCount: 0},
-		{name: "fail-first", syncMode: "Continuous", featStatus: "Failed", wantElig: HealthEligibilityNotDeployed, wantCount: 0},
-		{name: "fail-upgrade", syncMode: "Continuous", featStatus: "Failed", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityEligible, wantCount: 1},
-		{name: "paused-prov", syncMode: "Continuous", paused: true, featStatus: "Provisioned", wantElig: HealthEligibilityEligible, wantCount: 1},
-		{name: "dry-run", syncMode: "DryRun", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityDryRun, wantCount: 0},
-		{name: "cleaning", syncMode: "Continuous", deleting: true, featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityCleaning, wantCount: 0},
-		{name: "unread-sum", syncMode: "Continuous", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", unreadSum: true, wantElig: HealthEligibilityNotDeployed, wantCount: 0},
+		{name: "init-prov", syncMode: "Continuous", featStatus: "Provisioning", wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed},
+		{name: "precreated-empty-group", syncMode: "Continuous", noSummary: true, cfgResources: []any{}, wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed},
+		{name: "fail-first-with-timestamp", syncMode: "Continuous", featStatus: "Failed", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed, wantAppLast: ""},
+		{name: "helm-managing-only", syncMode: "Continuous", featStatus: "Provisioning", helmManaging: true, wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed},
+		{
+			name: "fail-upgrade-retained-applied", syncMode: "Continuous", featStatus: "Failed", lastApplied: "2026-12-08T17:30:00Z",
+			cfgResources:   []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "web", "lastAppliedTime": "2026-12-08T16:00:00Z"}},
+			wantBoardCount: 0, wantAppElig: HealthEligibilityEligible, wantAppLast: "2026-12-08T16:00:00Z",
+		},
+		{name: "paused-prov", syncMode: "Continuous", paused: true, featStatus: "Provisioned", wantBoardCount: 1, wantAppElig: HealthEligibilityEligible},
+		{name: "dry-run", syncMode: "DryRun", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityDryRun},
+		{name: "cleaning", syncMode: "Continuous", deleting: true, featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityCleaning},
+		{name: "unread-sum", syncMode: "Continuous", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", unreadSum: true, wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			uid := "uid-" + tc.name
 			cp := mkCP(tc.name, uid, tc.syncMode, tc.paused, tc.deleting)
-			sum := mkSum("sum-"+tc.name, tc.name, uid, tc.syncMode, tc.featStatus, tc.lastApplied)
+			var sums []*unstructured.Unstructured
 			sumRead := allRead
-			sums := []*unstructured.Unstructured{sum}
+			if !tc.noSummary {
+				sum := mkSum("sum-"+tc.name, tc.name, uid, tc.syncMode, tc.featStatus, tc.lastApplied)
+				if tc.helmManaging {
+					_ = unstructured.SetNestedSlice(sum.Object, []any{
+						map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Managing"},
+					}, "status", "helmReleaseSummaries")
+				}
+				sums = []*unstructured.Unstructured{sum}
+			}
 			if tc.unreadSum {
 				sumRead = noneRead
 				sums = nil
+			}
+			var cfgs []*unstructured.Unstructured
+			if tc.cfgResources != nil {
+				feats := []any{}
+				if len(tc.cfgResources) > 0 {
+					feats = []any{map[string]any{"featureID": "Resources", "resources": tc.cfgResources}}
+				}
+				cfgs = []*unstructured.Unstructured{{Object: map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+					"metadata": map[string]any{
+						"namespace": "fleet", "name": "sveltos--prod-eks", "uid": "cfg-1",
+						"labels":          map[string]any{"projectsveltos.io/cluster-name": "prod-eks", "projectsveltos.io/cluster-type": "Sveltos"},
+						"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": tc.name, "uid": uid}},
+					},
+					"status": map[string]any{
+						"clusterProfileResources": []any{
+							map[string]any{"clusterProfileName": tc.name, "Features": feats},
+						},
+					},
+				}}}
 			}
 			ov, err := BuildOverview(OverviewInput{
 				Context: "mgmt", Installed: true, IncludeProfiles: true,
@@ -452,8 +490,8 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BuildOverview: %v", err)
 			}
-			if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.HealthEligible != tc.wantCount {
-				t.Fatalf("overview healthEligible = %+v, want %d", ov.Profiles, tc.wantCount)
+			if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.HealthEligible != tc.wantBoardCount {
+				t.Fatalf("overview healthEligible = %+v, want %d", ov.Profiles, tc.wantBoardCount)
 			}
 			app := ResolveAppliedBatch(AppliedBatchInput{
 				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: tc.name, UID: uid}}},
@@ -463,10 +501,180 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 				SummariesRead:       sumRead,
 				SveltosClusters:     []*unstructured.Unstructured{reg},
 				SveltosClustersRead: allRead,
+				Configurations:      cfgs,
 				ConfigurationsRead:  allRead,
 			})
-			if len(app.Items) != 1 || app.Items[0].HealthEligibility != tc.wantElig {
-				t.Fatalf("applied healthEligibility = %+v, want %q", app.Items, tc.wantElig)
+			if len(app.Items) != 1 || app.Items[0].HealthEligibility != tc.wantAppElig {
+				t.Fatalf("applied healthEligibility = %+v, want %q", app.Items, tc.wantAppElig)
+			}
+			if app.Items[0].LastApplied != tc.wantAppLast {
+				t.Fatalf("applied lastApplied = %q, want %q", app.Items[0].LastApplied, tc.wantAppLast)
+			}
+		})
+	}
+}
+
+func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+
+	for _, kind := range []struct {
+		name, apiVersion, clusterKind, clusterGroup, clusterType, cfgPrefix string
+	}{
+		{"sveltos", ClusterGroup + "/v1beta1", "SveltosCluster", ClusterGroup, "Sveltos", "sveltos--"},
+		{"capi", CAPIGroup + "/v1beta1", "Cluster", CAPIGroup, "Capi", "capi--"},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			tk := TargetKey{Group: kind.clusterGroup, Kind: kind.clusterKind, Namespace: "fleet", Name: "edge"}
+			prof := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": "app", "uid": "cp-1"},
+				"spec":     map[string]any{"syncMode": "Continuous", "policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "fleet", "name": "cm"}}},
+				"status": map[string]any{
+					"matchingClusters": []any{
+						map[string]any{"apiVersion": kind.apiVersion, "kind": kind.clusterKind, "namespace": "fleet", "name": "edge", "uid": "uid-A"},
+					},
+				},
+			}}
+			sum := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+				"metadata": map[string]any{
+					"namespace": "fleet", "name": "app-sum", "uid": "sum-1",
+					"creationTimestamp": "2026-12-08T10:00:00Z",
+					"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+				},
+				"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "edge", "clusterType": kind.clusterType},
+				"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "old A failure"}}},
+			}}
+			cfg := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+				"metadata": map[string]any{
+					"namespace": "fleet", "name": kind.cfgPrefix + "edge", "uid": "cfg-1",
+					"creationTimestamp": "2026-12-08T10:00:00Z",
+					"labels":            map[string]any{"projectsveltos.io/cluster-name": "edge", "projectsveltos.io/cluster-type": kind.clusterType},
+					"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+				},
+				"status": map[string]any{
+					"clusterProfileResources": []any{
+						map[string]any{
+							"clusterProfileName": "app",
+							"Features": []any{map[string]any{
+								"featureID": "Resources",
+								"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T10:05:00Z"}},
+							}},
+						},
+					},
+				},
+			}}
+			regB := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": kind.apiVersion, "kind": kind.clusterKind,
+				"metadata": map[string]any{"namespace": "fleet", "name": "edge", "uid": "uid-B", "creationTimestamp": "2026-12-08T12:00:00Z"},
+				"status":   map[string]any{"ready": true},
+			}}
+
+			var sveltosRegs, capiRegs []*unstructured.Unstructured
+			if kind.clusterKind == "SveltosCluster" {
+				sveltosRegs = []*unstructured.Unstructured{regB}
+			} else {
+				capiRegs = []*unstructured.Unstructured{regB}
+			}
+
+			// 1. Board rows: recreated reg B must not receive A's failed delivery, and must be partial.
+			rows := BuildClusterRows(ClusterRowsInput{
+				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
+				SveltosClusters: sveltosRegs, CAPIClusters: capiRegs,
+				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+			})
+			if len(rows) != 1 || rows[0].Ref.UID != "uid-B" || rows[0].ProfileCount != 0 || !rows[0].Partial {
+				t.Fatalf("board rows for recreated %s = %+v, want UID uid-B with 0 profiles and Partial=true", kind.name, rows)
+			}
+
+			// 2. Cluster detail for B: must not attach A's failed delivery.
+			detail, err := BuildClusterDetail(ClusterDetailInput{
+				Target: ClusterRef{Group: kind.clusterGroup, Kind: kind.clusterKind, Namespace: "fleet", Name: "edge", UID: "uid-B"},
+				Registration: regB, ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
+				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+			})
+			if err != nil {
+				t.Fatalf("BuildClusterDetail: %v", err)
+			}
+			if len(detail.Profiles) != 0 || !detail.Registration.Partial {
+				t.Fatalf("cluster detail for recreated %s = profiles %d partial %v, want 0 and true", kind.name, len(detail.Profiles), detail.Registration.Partial)
+			}
+
+			// 3. Join inventory: relation to A is unverified with registration_uid_mismatch.
+			ji, err := BuildJoinInventory(JoinInventoryInput{
+				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
+				SveltosClusters: sveltosRegs, CAPIClusters: capiRegs,
+				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
+			})
+			if err != nil || len(ji.Relations) != 1 || ji.Relations[0].RegistrationUID != "uid-A" ||
+				ji.Relations[0].Coverage.Status != JoinCoverageUnverified || ji.Relations[0].Coverage.Reason != "registration_uid_mismatch" {
+				t.Fatalf("join inventory recreated = %+v (err=%v)", ji.Relations, err)
+			}
+
+			// 4. Applied requesting B while profile status still records A: ownerMismatch.
+			appMismatch := ResolveAppliedBatch(AppliedBatchInput{
+				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles:     []*unstructured.Unstructured{prof}, ClusterProfilesRead: allRead,
+				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
+				Configurations:      []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
+			})
+			if len(appMismatch.Items) != 1 || appMismatch.Items[0].CollectionState != AppliedStateOwnerMismatch || appMismatch.Items[0].OwnerBinding != OwnerBindingMismatch {
+				t.Fatalf("applied mismatch = %+v, want ownerMismatch/mismatch", appMismatch.Items)
+			}
+
+			// 5. Absent registration (deleted before recreation): join keeps recorded intent with unverified coverage.
+			jiAbsent, err := BuildJoinInventory(JoinInventoryInput{
+				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
+				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
+				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
+			})
+			if err != nil || len(jiAbsent.Relations) != 1 || jiAbsent.Relations[0].RegistrationUID != "uid-A" ||
+				jiAbsent.Relations[0].Coverage.Status != JoinCoverageUnverified || jiAbsent.Relations[0].Coverage.Reason != "registration_absent" {
+				t.Fatalf("join inventory absent = %+v (err=%v)", jiAbsent.Relations, err)
+			}
+
+			// 6. After status matches B, reused ClusterConfiguration predating B stays unverified until post-recreation apply.
+			profB := prof.DeepCopy()
+			_ = unstructured.SetNestedSlice(profB.Object, []any{
+				map[string]any{"apiVersion": kind.apiVersion, "kind": kind.clusterKind, "namespace": "fleet", "name": "edge", "uid": "uid-B"},
+			}, "status", "matchingClusters")
+			appPredate := ResolveAppliedBatch(AppliedBatchInput{
+				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
+				Configurations:      []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
+			})
+			if len(appPredate.Items) != 1 || appPredate.Items[0].OwnerBinding != OwnerBindingUnverified || !slices.Contains(appPredate.Items[0].Coverage.IncompleteReasons, "applied_predates_registration") {
+				t.Fatalf("applied predating B = %+v, want unverified + applied_predates_registration", appPredate.Items)
+			}
+
+			// Once applied timestamp is at/after B's creation, binding succeeds.
+			cfgPost := cfg.DeepCopy()
+			_ = unstructured.SetNestedSlice(cfgPost.Object, []any{
+				map[string]any{
+					"clusterProfileName": "app",
+					"Features": []any{map[string]any{
+						"featureID": "Resources",
+						"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T12:05:00Z"}},
+					}},
+				},
+			}, "status", "clusterProfileResources")
+			appPost := ResolveAppliedBatch(AppliedBatchInput{
+				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
+				Configurations:      []*unstructured.Unstructured{cfgPost}, ConfigurationsRead: allRead,
+			})
+			if len(appPost.Items) != 1 || appPost.Items[0].OwnerBinding != OwnerBindingBound {
+				t.Fatalf("applied post-recreation = %+v, want bound", appPost.Items)
 			}
 		})
 	}

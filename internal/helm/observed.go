@@ -225,24 +225,128 @@ func (s *stampScan) finishK3s() {
 	s.k3s = k3sHelmChartKeys(k3sConfigsUnknown, s.k3sCharts, s.k3sConfigs)
 }
 
+type observedScanOptions struct {
+	MaxVisited              int
+	SkipKind                func(kind, group string) bool
+	IncludeK3s              bool
+	RequireFluxMappingFirst bool
+	NoObjectDerivedExactSAR bool
+}
+
+type observedInventory struct {
+	scan                *stampScan
+	scanBudgetExceeded  bool
+	fluxMappingComplete bool
+}
+
+// scanObservedInventory is the single stamped-inventory reader shared by the
+// ordinary Helm inventory and bounded workload-health fallback.
+func scanObservedInventory(ctx context.Context, scope *ObjectScope, opts observedScanOptions) (*observedInventory, error) {
+	if scope == nil || scope.Provider == nil {
+		return nil, ErrObjectsUnavailable
+	}
+	ctx = k8s.CaptureConnection(ctx)
+	scan := &stampScan{
+		conn:    k8s.ConnectionFrom(ctx),
+		skipK3s: !opts.IncludeK3s,
+		seen:    map[string]bool{},
+	}
+
+	if !opts.RequireFluxMappingFirst {
+		warmHelmControllerKinds(ctx, scope.Provider)
+		skip := func(kind, group string) bool {
+			return skipScanKind(kind, group) || (opts.SkipKind != nil && opts.SkipKind(kind, group))
+		}
+		cov, _, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
+			MaxVisited:              opts.MaxVisited,
+			NoObjectDerivedExactSAR: opts.NoObjectDerivedExactSAR,
+			Skip:                    skip,
+		}, scan.add)
+		if errors.Is(err, search.ErrConnectionChanged) {
+			return nil, ErrConnectionChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+		scan.coverage = cov
+		if opts.IncludeK3s {
+			scan.finishK3s()
+		}
+		return &observedInventory{
+			scan:                scan,
+			scanBudgetExceeded:  exceeded,
+			fluxMappingComplete: !exceeded && cov.Status == resourceapi.CoverageComplete,
+		}, nil
+	}
+
+	_, fluxConfirmedAbsent := warmFluxHelmReleases(ctx, scope.Provider)
+	fluxMappingComplete := fluxConfirmedAbsent
+	remaining := opts.MaxVisited
+	budgetHit := false
+
+	if !fluxConfirmedAbsent {
+		fluxSkip := func(kind, group string) bool {
+			return !(kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup)
+		}
+		fluxCov, visited, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
+			MaxVisited:              remaining,
+			NoObjectDerivedExactSAR: opts.NoObjectDerivedExactSAR,
+			Skip:                    fluxSkip,
+		}, scan.add)
+		if errors.Is(err, search.ErrConnectionChanged) {
+			return nil, ErrConnectionChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+		if opts.MaxVisited > 0 {
+			remaining = max(remaining-visited, 0)
+		}
+		budgetHit = exceeded
+		fluxMappingComplete = !exceeded && fluxCov.Status == resourceapi.CoverageComplete
+	}
+
+	if !budgetHit && (opts.MaxVisited <= 0 || remaining > 0) {
+		candSkip := func(kind, group string) bool {
+			if skipScanKind(kind, group) {
+				return true
+			}
+			if kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup {
+				return true
+			}
+			return opts.SkipKind != nil && opts.SkipKind(kind, group)
+		}
+		cov, _, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
+			MaxVisited:              remaining,
+			NoObjectDerivedExactSAR: opts.NoObjectDerivedExactSAR,
+			Skip:                    candSkip,
+		}, scan.add)
+		if errors.Is(err, search.ErrConnectionChanged) {
+			return nil, ErrConnectionChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+		scan.coverage = cov
+		budgetHit = exceeded
+	}
+
+	return &observedInventory{
+		scan:                scan,
+		scanBudgetExceeded:  budgetHit,
+		fluxMappingComplete: fluxMappingComplete,
+	}, nil
+}
+
 // scanObservedReleases reads the stamps the caller can see. HelmReleases are
 // warmed because the scan reads only watched kinds and Radar may not have
 // started this one; the scan still decides whether this caller may read them.
 func scanObservedReleases(ctx context.Context, scope *ObjectScope) (*stampScan, error) {
-	ctx = k8s.CaptureConnection(ctx)
-	warmHelmControllerKinds(ctx, scope.Provider)
-
-	scan := &stampScan{conn: k8s.ConnectionFrom(ctx), seen: map[string]bool{}}
-	coverage, err := search.Scan(ctx, scope.Provider, scope.Access, skipScanKind, scan.add)
-	if errors.Is(err, search.ErrConnectionChanged) {
-		return nil, ErrConnectionChanged
-	}
+	inv, err := scanObservedInventory(ctx, scope, observedScanOptions{IncludeK3s: true})
 	if err != nil {
 		return nil, err
 	}
-	scan.coverage = coverage
-	scan.finishK3s()
-	return scan, nil
+	return inv.scan, nil
 }
 
 func warmFluxHelmReleases(ctx context.Context, provider search.Provider) (installed, confirmedAbsent bool) {
@@ -288,69 +392,20 @@ func ScanObservedBatch(
 	maxVisited int,
 	skipKind func(kind, group string) bool,
 ) (*ObservedBatchScan, error) {
-	if scope == nil || scope.Provider == nil {
-		return nil, ErrObjectsUnavailable
+	inv, err := scanObservedInventory(ctx, scope, observedScanOptions{
+		MaxVisited:              maxVisited,
+		SkipKind:                skipKind,
+		RequireFluxMappingFirst: true,
+		NoObjectDerivedExactSAR: true,
+	})
+	if err != nil {
+		return nil, err
 	}
-	ctx = k8s.CaptureConnection(ctx)
-	scan := &stampScan{conn: k8s.ConnectionFrom(ctx), skipK3s: true, seen: map[string]bool{}}
-
-	_, fluxConfirmedAbsent := warmFluxHelmReleases(ctx, scope.Provider)
-	fluxMappingComplete := fluxConfirmedAbsent
-	remaining := maxVisited
-	budgetHit := false
-
-	if !fluxConfirmedAbsent {
-		fluxSkip := func(kind, group string) bool {
-			return !(kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup)
-		}
-		fluxCov, visited, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
-			MaxVisited:              remaining,
-			NoObjectDerivedExactSAR: true,
-			Skip:                    fluxSkip,
-		}, scan.add)
-		if errors.Is(err, search.ErrConnectionChanged) {
-			return nil, ErrConnectionChanged
-		}
-		if err != nil {
-			return nil, err
-		}
-		if maxVisited > 0 {
-			remaining = max(remaining-visited, 0)
-		}
-		budgetHit = exceeded
-		fluxMappingComplete = !exceeded && fluxCov.Status == resourceapi.CoverageComplete
-	}
-
-	if !budgetHit && (maxVisited <= 0 || remaining > 0) {
-		candSkip := func(kind, group string) bool {
-			if skipScanKind(kind, group) {
-				return true
-			}
-			if kind == fluxHelmReleaseKind && group == fluxHelmReleaseGroup {
-				return true
-			}
-			return skipKind != nil && skipKind(kind, group)
-		}
-		cov, _, exceeded, err := search.ScanWithOptions(ctx, scope.Provider, scope.Access, search.ScanOptions{
-			MaxVisited:              remaining,
-			NoObjectDerivedExactSAR: true,
-			Skip:                    candSkip,
-		}, scan.add)
-		if errors.Is(err, search.ErrConnectionChanged) {
-			return nil, ErrConnectionChanged
-		}
-		if err != nil {
-			return nil, err
-		}
-		scan.coverage = cov
-		budgetHit = exceeded
-	}
-
 	return &ObservedBatchScan{
-		scan:                scan,
-		grouped:             groupStamped(scan.stamped),
-		scanBudgetExceeded:  budgetHit,
-		fluxMappingComplete: fluxMappingComplete,
+		scan:                inv.scan,
+		grouped:             groupStamped(inv.scan.stamped),
+		scanBudgetExceeded:  inv.scanBudgetExceeded,
+		fluxMappingComplete: inv.fluxMappingComplete,
 	}, nil
 }
 

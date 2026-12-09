@@ -272,7 +272,7 @@ func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, acti
 		// — both signal "request is well-formed but the resource isn't
 		// in a state where this verb can run".
 		status = http.StatusConflict
-	case errors.Is(err, gitops.ErrVersionChanged):
+	case errors.Is(err, gitops.ErrVersionChanged), errors.Is(err, gitops.ErrPauseMutationNotApplied):
 		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrAutoSyncEnabled):
 		status = http.StatusConflict

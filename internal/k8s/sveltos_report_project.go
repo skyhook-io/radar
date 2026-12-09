@@ -133,6 +133,15 @@ func (p *SveltosReportProjector) StructureFallback() bool {
 	return p != nil && p.structureFallback
 }
 
+// CanRead reports whether the caller is authorized to observe ClusterReport
+// existence in u's namespace without deep-copying or projecting report content.
+func (p *SveltosReportProjector) CanRead(ctx context.Context, u *unstructured.Unstructured) bool {
+	if !k8score.IsSveltosClusterReport(u) {
+		return true
+	}
+	return p.decisionForNamespace(ctx, u.GetNamespace()).Allowed()
+}
+
 // Project projects u to the caller's authorized view. Non-ClusterReport objects
 // are returned unchanged. Returns nil for a ClusterReport the caller is denied.
 func (p *SveltosReportProjector) Project(ctx context.Context, u *unstructured.Unstructured) *unstructured.Unstructured {

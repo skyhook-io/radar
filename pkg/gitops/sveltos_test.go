@@ -160,11 +160,14 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 			{name: "patch admission webhook 409 stays admission not conflict", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: webhookConflict, paused: true, wantAdmission: true},
 			{name: "read conflict", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", nil, false), verb: "get", inject: apierrors.NewConflict(gr, "p", nil), paused: true, wantErr: ErrVersionChanged},
 			{name: "version mismatch", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "8", nil, false), rv: "7", paused: true, wantErr: ErrVersionChanged},
+			{name: "version mismatch even when already paused", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "8", map[string]string{SveltosPauseAnnotation: "true"}, false), rv: "7", uid: "uid-1", paused: true, wantErr: ErrVersionChanged},
+			{name: "version mismatch even when already resumed", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "8", nil, false), rv: "7", uid: "uid-1", paused: false, wantErr: ErrVersionChanged},
 			{name: "uid mismatch", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", nil, false), rv: "7", uid: "uid-other", paused: true, wantErr: ErrVersionChanged},
 			{name: "uid mismatch even when already paused", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", map[string]string{SveltosPauseAnnotation: "true"}, false), rv: "7", uid: "uid-other", paused: true, wantErr: ErrVersionChanged},
 			{name: "patch conflict", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: apierrors.NewConflict(gr, "p", nil), rv: "7", paused: true, wantErr: ErrVersionChanged},
 			{name: "terminating pause", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", map[string]string{SveltosPauseAnnotation: "true"}, true), rv: "7", paused: true, wantErr: ErrResourceTerminating},
 			{name: "terminating unpaused resume", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", nil, true), rv: "7", paused: false, wantErr: ErrResourceTerminating},
+			{name: "terminating pause with stale version still conflicts first", obj: makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "8", map[string]string{SveltosPauseAnnotation: "true"}, true), rv: "7", uid: "uid-1", paused: true, wantErr: ErrVersionChanged},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var objs []runtime.Object
@@ -201,6 +204,36 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 							t.Fatalf("unexpected patch on UID mismatch: %v", dyn.Actions())
 						}
 					}
+				}
+			})
+		}
+	})
+
+	t.Run("mutating admission reverting pause annotation fails with ErrPauseMutationNotApplied", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			initialAnns map[string]string
+			wantPaused  bool
+			storedAnns  map[string]string
+		}{
+			{name: "pause stripped by admission", initialAnns: nil, wantPaused: true, storedAnns: nil},
+			{name: "resume re-added by admission", initialAnns: map[string]string{SveltosPauseAnnotation: "true"}, wantPaused: false, storedAnns: map[string]string{SveltosPauseAnnotation: "true"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				obj := makeSveltosProfile("v1beta1", SveltosKindClusterProfile, "", "p", "7", tc.initialAnns, false)
+				dyn := newFakeSveltosClient("v1beta1", obj)
+				dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+					returned := obj.DeepCopy()
+					returned.SetResourceVersion("8")
+					returned.SetAnnotations(tc.storedAnns)
+					return true, returned, nil
+				})
+				_, err := SetSveltosProfilePaused(context.Background(), dyn, cpEntry, "", "p", tc.wantPaused, SveltosPauseOptions{
+					ExpectedResourceVersion: "7",
+					ExpectedUID:             "uid-1",
+				})
+				if !errors.Is(err, ErrPauseMutationNotApplied) {
+					t.Fatalf("err = %v, want ErrPauseMutationNotApplied", err)
 				}
 			})
 		}

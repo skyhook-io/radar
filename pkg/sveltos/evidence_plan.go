@@ -76,7 +76,7 @@ func PlanDeliveryEvidenceForScope(
 		profileNS := p.GetNamespace()
 
 		matching := extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters"))
-		if HasActiveRolloutWave(p) {
+		if hasVisibleActiveRolloutWave(p, targetAllowed) {
 			hasMatchingInScope := false
 			for _, ref := range matching {
 				if !allowImplicit(ref.Namespace) {
@@ -95,7 +95,7 @@ func PlanDeliveryEvidenceForScope(
 					scNS[ref.Namespace] = true
 				}
 			}
-			if !plan.SummaryAllNamespaces && hasMatchingInScope {
+			if hasMatchingInScope {
 				for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
 					if !allowImplicit(ref.Namespace) {
 						continue
@@ -103,8 +103,13 @@ func PlanDeliveryEvidenceForScope(
 					if namespaced && ref.Namespace != profileNS {
 						continue
 					}
-					if !sumNS[ref.Namespace] {
+					if !plan.SummaryAllNamespaces && !sumNS[ref.Namespace] {
 						implicitSumNS[ref.Namespace] = true
+					}
+					if ref.Kind == "Cluster" {
+						capiNS[ref.Namespace] = true
+					} else {
+						scNS[ref.Namespace] = true
 					}
 				}
 			}
@@ -154,6 +159,8 @@ func PlanDeliveryEvidenceForClusterScope(
 	targetKey := normalizeTargetKey(target.Key())
 	sumNS := make(map[string]bool)
 	implicitSumNS := make(map[string]bool)
+	scNS := make(map[string]bool)
+	capiNS := make(map[string]bool)
 	repNS := make(map[string]bool)
 	if target.Namespace != "" {
 		sumNS[target.Namespace] = true
@@ -188,7 +195,14 @@ func PlanDeliveryEvidenceForClusterScope(
 			}
 		}
 
-		if targetsCluster && HasActiveRolloutWave(p) {
+		if targetsCluster && hasVisibleActiveRolloutWave(p, targetAllowed) {
+			if allowImplicit(target.Namespace) {
+				if target.Kind == "Cluster" || target.Group == CAPIGroup {
+					capiNS[target.Namespace] = true
+				} else {
+					scNS[target.Namespace] = true
+				}
+			}
 			for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
 				if !allowImplicit(ref.Namespace) {
 					continue
@@ -198,6 +212,11 @@ func PlanDeliveryEvidenceForClusterScope(
 				}
 				if !sumNS[ref.Namespace] {
 					implicitSumNS[ref.Namespace] = true
+				}
+				if ref.Kind == "Cluster" {
+					capiNS[ref.Namespace] = true
+				} else {
+					scNS[ref.Namespace] = true
 				}
 			}
 		}
@@ -210,6 +229,8 @@ func PlanDeliveryEvidenceForClusterScope(
 	return DeliveryEvidencePlan{
 		SummaryNamespaces:         sortedKeys(sumNS),
 		ImplicitSummaryNamespaces: sortedKeys(implicitSumNS),
+		SveltosClusterNamespaces:  sortedKeys(scNS),
+		CAPIClusterNamespaces:     sortedKeys(capiNS),
 		DryRunReportNamespaces:    sortedKeys(repNS),
 	}
 }

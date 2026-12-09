@@ -81,6 +81,9 @@ type DeliveryOptions struct {
 	// TargetNamespaceAllowed, when non-nil, projects target membership through
 	// the caller's target-namespace visibility before evaluation.
 	TargetNamespaceAllowed func(ns string) bool
+	// DisplayNamespaceAllowed, when non-nil, narrows displayed targets and counts
+	// after caller-scoped rollout wave evaluation.
+	DisplayNamespaceAllowed func(ns string) bool
 	// RolloutSveltosClustersRead and RolloutCAPIClustersRead, when populated,
 	// gate registration-identifying rollout reasons and halted-wave refs.
 	RolloutSveltosClustersRead ScopeRead
@@ -118,6 +121,7 @@ func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*un
 		read,
 		indexRegistrations(opts.Registrations),
 		opts.TargetNamespaceAllowed,
+		opts.DisplayNamespaceAllowed,
 		opts.RolloutSveltosClustersRead,
 		opts.RolloutCAPIClustersRead,
 		nil,
@@ -159,13 +163,26 @@ func registrationScopeCovers(ref ClusterRef, scRead, capiRead ScopeRead) bool {
 	return scRead.coversNamespace(ref.Namespace)
 }
 
+func combineNamespaceFilters(a, b func(ns string) bool) func(ns string) bool {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return func(ns string) bool {
+		return a(ns) && b(ns)
+	}
+}
+
 func readDeliveryIndexed(
 	profile *unstructured.Unstructured,
 	owned []*unstructured.Unstructured,
 	ownedReports map[TargetKey]*unstructured.Unstructured,
 	read ScopeRead,
 	regs map[TargetKey]*unstructured.Unstructured,
-	targetAllowed func(ns string) bool,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
@@ -180,7 +197,7 @@ func readDeliveryIndexed(
 	pauseState, reconLabel := profilePauseState(profile)
 	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
 
-	membership := SelectProfileMembership(profile, owned, regs, targetAllowed)
+	membership := SelectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
 
 	targetRefs := make([]ClusterRef, 0, len(membership.Active))
 	for _, m := range membership.Active {
@@ -206,21 +223,10 @@ func readDeliveryIndexed(
 		Total:   len(membership.Active) + len(membership.RemovalPreviews),
 		Cleanup: len(cleanup),
 	}
-	wave := parseRolloutWave(profile)
-	waveSummariesCovered := wave.allUpdatingNamespacesCovered(read)
-	if waveSummariesCovered && targetAllowed != nil {
-		for _, c := range wave.updating {
-			if !targetAllowed(c.Namespace) {
-				waveSummariesCovered = false
-				break
-			}
-		}
-	}
+	wave := parseRolloutWaveForScope(profile, callerAllowed)
+	waveSummariesCovered := !wave.grantUncertain && wave.allUpdatingNamespacesCovered(read)
 	visibleUpdating := make([]ClusterRef, 0, len(wave.updating))
 	for _, c := range wave.updating {
-		if targetAllowed != nil && !targetAllowed(c.Namespace) {
-			continue
-		}
 		if !registrationScopeCovers(c, rolloutSCRead, rolloutCAPIRead) {
 			continue
 		}
@@ -296,37 +302,72 @@ func readDeliveryIndexed(
 
 	var rolloutHaltedBy []ClusterRef
 	if counts.Waiting > 0 && len(wave.updatingSet) > 0 && waveSummariesCovered {
-		var haltedWave []ClusterRef
-		var hasFailed, hasConflict bool
-		var allHaltedVisibleRegs = true
+		waveStates := make(map[TargetKey]TargetState, len(wave.updatingSet))
 		for _, r := range rows {
-			if (r.Detail.State == StateFailed || r.Detail.State == StateConflict) && wave.updatingSet[normalizeTargetKey(r.Detail.Ref.Key())] {
-				if registrationScopeCovers(r.Detail.Ref, rolloutSCRead, rolloutCAPIRead) {
-					haltedWave = append(haltedWave, r.Detail.Ref)
-				} else {
-					allHaltedVisibleRegs = false
-					partial = true
-				}
-				if r.Detail.State == StateFailed {
-					hasFailed = true
-				} else {
-					hasConflict = true
-				}
+			nk := normalizeTargetKey(r.Detail.Ref.Key())
+			if wave.updatingSet[nk] {
+				waveStates[nk] = r.Detail.State
 			}
 		}
-		if len(haltedWave) == len(wave.updatingSet) && allHaltedVisibleRegs {
-			rolloutHaltedBy = haltedWave
-			haltedReason := buildWaitingReason(rolloutHaltedBy, true, hasConflict && !hasFailed, redact)
-			for i := range rows {
-				if rows[i].Detail.State == StateWaiting {
-					rows[i].Detail.Reason = haltedReason
+		if len(waveStates) < len(wave.updatingSet) && displayAllowed != nil {
+			callerMembership := SelectProfileMembership(profile, owned, regs, callerAllowed)
+			for _, m := range callerMembership.Active {
+				nk := normalizeTargetKey(m.Key)
+				if !wave.updatingSet[nk] {
+					continue
 				}
+				if _, already := waveStates[nk]; already {
+					continue
+				}
+				report := reportForTarget(profile, ownedReports, m.Key, m.Ref, m.Summary)
+				td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, false, false, "", dryRun, paused, false, m.Ref, m.Summary, report, m.ProfileFailure, read, redact)
+				waveStates[nk] = td.Detail.State
 			}
-		} else if !allHaltedVisibleRegs && (hasFailed || hasConflict) {
-			haltedReason := buildWaitingReason(nil, true, hasConflict && !hasFailed, redact)
-			for i := range rows {
-				if rows[i].Detail.State == StateWaiting {
-					rows[i].Detail.Reason = haltedReason
+		}
+		var haltedWave []ClusterRef
+		var failingCount int
+		var hasFailed, hasConflict bool
+		allHaltedVisibleRegs := true
+		for _, uRef := range wave.updating {
+			st := waveStates[normalizeTargetKey(uRef.Key())]
+			if st != StateFailed && st != StateConflict {
+				continue
+			}
+			failingCount++
+			if registrationScopeCovers(uRef, rolloutSCRead, rolloutCAPIRead) {
+				haltedWave = append(haltedWave, uRef)
+			} else {
+				allHaltedVisibleRegs = false
+				partial = true
+			}
+			if st == StateFailed {
+				hasFailed = true
+			} else {
+				hasConflict = true
+			}
+		}
+		if failingCount == len(wave.updatingSet) {
+			if allHaltedVisibleRegs {
+				slices.SortFunc(haltedWave, func(a, b ClusterRef) int {
+					return cmp.Or(
+						cmp.Compare(a.Namespace, b.Namespace),
+						cmp.Compare(a.Name, b.Name),
+						cmp.Compare(a.Kind, b.Kind),
+					)
+				})
+				rolloutHaltedBy = haltedWave
+				haltedReason := buildWaitingReason(rolloutHaltedBy, true, hasConflict && !hasFailed, redact)
+				for i := range rows {
+					if rows[i].Detail.State == StateWaiting {
+						rows[i].Detail.Reason = haltedReason
+					}
+				}
+			} else {
+				haltedReason := buildWaitingReason(nil, true, hasConflict && !hasFailed, redact)
+				for i := range rows {
+					if rows[i].Detail.State == StateWaiting {
+						rows[i].Detail.Reason = haltedReason
+					}
 				}
 			}
 		}
@@ -383,7 +424,7 @@ func checkRolloutUnverified(
 	summary, reg *unstructured.Unstructured,
 	nsCovered, waveSummariesCovered bool,
 ) (bool, string) {
-	if wave == nil || !wave.waveFull || wave.profilePaused || !nsCovered {
+	if wave == nil || (!wave.waveFull && !wave.grantUncertain) || wave.profilePaused || !nsCovered {
 		return false, ""
 	}
 	if wave.syncMode == "OneTime" && summary != nil {
@@ -398,6 +439,14 @@ func checkRolloutUnverified(
 	}
 	if reg != nil && !targetRegistrationEligible(reg, summary) {
 		return false, ""
+	}
+	if wave.grantUncertain {
+		if summary != nil && wave.syncMode != "OneTime" {
+			if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil && wave.specMatches(specCopy) {
+				return false, ""
+			}
+		}
+		return true, "rollout wave requires cluster-wide namespace access"
 	}
 	if !waveSummariesCovered {
 		return true, "active rollout wave summaries unreadable"

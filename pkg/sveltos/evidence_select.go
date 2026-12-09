@@ -73,14 +73,6 @@ func (idx *EvidenceIndex) ConfigForTarget(key TargetKey) *unstructured.Unstructu
 	return idx.ConfigsByTarget[normalizeTargetKey(key)]
 }
 
-// RegistrationForTarget returns the live registration object for target key, if present.
-func (idx *EvidenceIndex) RegistrationForTarget(key TargetKey) *unstructured.Unstructured {
-	if idx == nil || len(idx.Registrations) == 0 {
-		return nil
-	}
-	return idx.Registrations[normalizeTargetKey(key)]
-}
-
 // ResolvedRegistration binds a recorded target reference to its live
 // registration object when present and UID-compatible.
 //
@@ -163,9 +155,7 @@ type CleanupMember struct {
 // delivery evaluation, profile detail, and selectedTarget.
 type ProfileMembership struct {
 	Active                 []ActiveTargetMember
-	ActiveByKey            map[TargetKey]int
 	RemovalPreviews        []RemovalPreviewMember
-	RemovalPreviewByKey    map[TargetKey]int
 	Cleanup                []CleanupMember
 	HasClusterPausedTarget bool
 	HasNonRetriableFailure bool
@@ -322,11 +312,9 @@ func SelectProfileMembership(
 	}
 
 	active := make([]ActiveTargetMember, 0, len(targetOrder))
-	activeByKey := make(map[TargetKey]int, len(targetOrder))
 	for _, key := range targetOrder {
 		ref := targets[key]
 		resolved := ResolveRegistration(ref, regs)
-		activeByKey[key] = len(active)
 		active = append(active, ActiveTargetMember{
 			Key:            key,
 			Ref:            ref,
@@ -348,11 +336,9 @@ func SelectProfileMembership(
 		)
 	})
 	removals := make([]RemovalPreviewMember, 0, len(removalKeys))
-	removalByKey := make(map[TargetKey]int, len(removalKeys))
 	for _, key := range removalKeys {
 		ref := dryRunRemovalRefs[key]
 		resolved := ResolveRegistration(ref, regs)
-		removalByKey[key] = len(removals)
 		removals = append(removals, RemovalPreviewMember{
 			Key:          key,
 			Ref:          ref,
@@ -363,9 +349,7 @@ func SelectProfileMembership(
 
 	return ProfileMembership{
 		Active:                 active,
-		ActiveByKey:            activeByKey,
 		RemovalPreviews:        removals,
-		RemovalPreviewByKey:    removalByKey,
 		Cleanup:                cleanupMembers,
 		HasClusterPausedTarget: hasClusterPausedTarget,
 		HasNonRetriableFailure: hasNonRetriableFailure,

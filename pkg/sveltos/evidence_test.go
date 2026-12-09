@@ -1393,3 +1393,206 @@ func TestPlanFreshnessProducerThroughWire(t *testing.T) {
 		t.Fatalf("decoded target evidence plan freshness = %+v, want previousSpec / spec_copy_diff", decoded.Targets.Items)
 	}
 }
+
+func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "mixed", "uid": "cp-mixed"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "tpl"}},
+		},
+	}}
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed--sveltos--spoke"},
+		"status": map[string]any{
+			"releaseReports": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "web", "action": "Conflict", "message": "already managed by ClusterProfile/other"},
+			},
+		},
+	}}
+
+	// Real Resources failure alongside Helm conflict: PreviewState must be error,
+	// preserving both Failed=["Resources"] and ActionCounts.Conflict=1.
+	sumRealErr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed-sum"},
+		"spec": map[string]any{
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "tpl"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "template render error"},
+			},
+		},
+	}}
+	planErr := ReadPlanWithOptions(prof, rep, nil, sumRealErr, ReadPlanOptions{Detail: PlanDetailFull})
+	if planErr.PreviewState != PlanPreviewError {
+		t.Fatalf("mixed conflict+feature error previewState = %q, want %q", planErr.PreviewState, PlanPreviewError)
+	}
+	if !slices.Equal(planErr.Failed, []string{"Resources"}) {
+		t.Fatalf("plan.Failed = %v, want [Resources]", planErr.Failed)
+	}
+	if planErr.ActionCounts == nil || planErr.ActionCounts.Conflict != 1 {
+		t.Fatalf("plan.ActionCounts = %+v, want Conflict=1 preserved", planErr.ActionCounts)
+	}
+
+	// Helm conflict-only failure (explained by helmReleaseSummaries Conflict) stays wouldConflict.
+	sumConflictOnly := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed-sum"},
+		"spec": map[string]any{
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "cannot manage chart apps/web. already managed by ClusterProfile/other"},
+			},
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Conflict", "conflictMessage": "already managed by ClusterProfile/other"},
+			},
+		},
+	}}
+	planConflict := ReadPlanWithOptions(prof, rep, nil, sumConflictOnly, ReadPlanOptions{Detail: PlanDetailFull})
+	if planConflict.PreviewState != PlanPreviewWouldConflict || len(planConflict.Failed) != 0 {
+		t.Fatalf("helm-conflict-only plan = previewState %q failed %v, want wouldConflict and empty failed", planConflict.PreviewState, planConflict.Failed)
+	}
+}
+
+func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "tight-dry", "uid": "cp-tight"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "rules"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "active-1"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "active-2"},
+			},
+		},
+	}}
+	var sums, reps []*unstructured.Unstructured
+	mkOwner := []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "tight-dry", "uid": "cp-tight"}}
+	for i := 1; i <= 2; i++ {
+		name := fmt.Sprintf("active-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{"namespace": "fleet", "name": "sum-" + name, "uid": "uid-" + name, "ownerReferences": mkOwner},
+			"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": name, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+		reps = append(reps, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterReport",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "tight-dry--sveltos--" + name, "uid": "rep-" + name,
+				"labels":          map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": mkOwner,
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": name},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{
+						"action":   "Update",
+						"message":  "--- a\n+++ b\n+" + strings.Repeat("x", 3000),
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg-" + name},
+					},
+				},
+			},
+		}})
+	}
+	// 3 unmatched DryRun removal previews + 3 deleting cleanup summaries.
+	for i := 1; i <= 3; i++ {
+		rName := fmt.Sprintf("rem-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{"namespace": "fleet", "name": "sum-" + rName, "uid": "uid-" + rName, "ownerReferences": mkOwner},
+			"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": rName, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+		cName := fmt.Sprintf("clean-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "sum-" + cName, "uid": "uid-" + cName,
+				"deletionTimestamp": "2026-12-08T18:00:00Z",
+				"ownerReferences":   mkOwner,
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": cName, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+	}
+
+	baseIn := ProfileDetailInput{
+		Context:             "ctx",
+		Profile:             prof,
+		Summaries:           sums,
+		Reports:             reps,
+		SummariesRead:       allRead,
+		ReportsRead:         allRead,
+		ReportsFullRead:     allRead,
+		IncludePlanOverview: true,
+		ByteBudget:          MinByteBudget,
+	}
+	first, err := BuildProfileDetail(baseIn)
+	if err != nil {
+		t.Fatalf("first BuildProfileDetail: %v", err)
+	}
+	if first.CleanupTotal != 3 || first.RemovalPreviewsTotal != 3 {
+		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.CleanupTotal, first.RemovalPreviewsTotal)
+	}
+	// Drain cleanup from first page.
+	gotCleanup := len(first.Cleanup)
+	cur := first.CleanupCursor
+	for steps := 0; cur != "" && steps < 10; steps++ {
+		in := baseIn
+		in.CleanupCursor = cur
+		page, err := BuildProfileDetail(in)
+		if err != nil {
+			t.Fatalf("cleanup page %d: %v", steps+1, err)
+		}
+		if len(page.Cleanup) == 0 {
+			t.Fatalf("cleanup page %d returned 0 rows with cursor", steps+1)
+		}
+		gotCleanup += len(page.Cleanup)
+		cur = page.CleanupCursor
+	}
+	if gotCleanup != 3 {
+		t.Fatalf("drained cleanup = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotCleanup, len(first.Cleanup), first.CleanupTruncated, first.CleanupCursor)
+	}
+
+	// Drain removal previews from first page.
+	gotRemovals := len(first.RemovalPreviews)
+	rCur := first.RemovalPreviewsCursor
+	for steps := 0; rCur != "" && steps < 10; steps++ {
+		in := baseIn
+		in.RemovalPreviewsCursor = rCur
+		page, err := BuildProfileDetail(in)
+		if err != nil {
+			t.Fatalf("removal page %d: %v", steps+1, err)
+		}
+		if len(page.RemovalPreviews) == 0 {
+			t.Fatalf("removal page %d returned 0 rows with cursor", steps+1)
+		}
+		gotRemovals += len(page.RemovalPreviews)
+		rCur = page.RemovalPreviewsCursor
+	}
+	if gotRemovals != 3 {
+		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews), first.RemovalPreviewsTruncated, first.RemovalPreviewsCursor)
+	}
+}

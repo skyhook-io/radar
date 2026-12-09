@@ -60,7 +60,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	if in.ExplainCandidatesOnly {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
-		candidates, total, truncated := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, in.TargetNamespaceAllowed, needle, limit)
+		candidates, total, truncated := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
 		detail := ProfileDetail{
 			Context:           ctx,
 			ExpectedSatisfied: in.ExpectedSatisfied,
@@ -91,7 +91,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	idx := NewEvidenceIndex(in.Summaries, in.Reports, in.Configurations, in.SveltosClusters, in.CAPIClusters)
 	owned := idx.OwnedSummaries(in.Profile)
 	ownedReports := idx.OwnedReports(in.Profile)
-	membership := SelectProfileMembership(in.Profile, owned, idx.Registrations, in.TargetNamespaceAllowed)
+	membership := SelectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed))
 	d := readDeliveryIndexed(
 		in.Profile,
 		owned,
@@ -99,6 +99,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		in.SummariesRead,
 		idx.Registrations,
 		in.TargetNamespaceAllowed,
+		in.DisplayNamespaceAllowed,
 		in.RolloutSveltosClustersRead,
 		in.RolloutCAPIClustersRead,
 		in.Redact,
@@ -302,6 +303,16 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 						evidenceTruncated = true
 					}
 					d.Targets[i].Detail.Applied = ev
+					d.Targets[i].Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+						Profile:            in.Profile,
+						ProfileDryRun:      dryRun,
+						Summary:            d.Targets[i].Summary,
+						SummariesCovered:   in.SummariesRead.coversNamespace(ref.Namespace),
+						Cleaning:           d.Targets[i].Detail.Cleaning,
+						DryRunRemoval:      d.Targets[i].Detail.Unmatched,
+						AppliedState:       appliedState,
+						HasRecordedMembers: grp != nil && (len(grp.Resources) > 0 || len(grp.Charts) > 0),
+					})
 				} else if in.ConfigurationsRead.coversNamespace(ref.Namespace) {
 					d.Targets[i].Detail.Applied = &AppliedEvidence{
 						State: AppliedStateNoConfiguration,
@@ -925,11 +936,11 @@ func packProfileDetail(
 		minSelRow = selectedTargetFieldOverhead + jsonLen(boundSelectedTarget(*selectedTarget, 0))
 	}
 	minCleanupRow := 0
-	if explicitCleanupPage && len(cleanupWindow) > 0 {
+	if len(cleanupWindow) > 0 {
 		minCleanupRow = jsonLen(boundCleanupRecord(cleanupWindow[0], 0))
 	}
 	minRemovalRow := 0
-	if explicitRemovalPage && len(removalWindow) > 0 {
+	if len(removalWindow) > 0 {
 		minRemovalRow = jsonLen(boundTargetDetail(removalWindow[0], 0))
 	}
 	minRequired := minFirstRow + minSelRow + minCleanupRow + minRemovalRow
@@ -1090,7 +1101,7 @@ func packProfileDetail(
 			delta++
 		}
 		if used+delta+minRemovalRow > budget {
-			if len(packedCleanup) == 0 && explicitCleanupPage {
+			if len(packedCleanup) == 0 {
 				bounded := boundCleanupRecord(c, max(0, budget-used-minRemovalRow))
 				if used+jsonLen(bounded)+minRemovalRow <= budget {
 					packedCleanup = append(packedCleanup, bounded)
@@ -1109,9 +1120,7 @@ func packProfileDetail(
 	detail.Cleanup = packedCleanup
 	if nextCleanup := cleanupStart + len(packedCleanup); nextCleanup < cleanupTotal {
 		detail.CleanupTruncated = true
-		if len(packedCleanup) > 0 {
-			detail.CleanupCursor = cleanupCursorFn(nextCleanup)
-		}
+		detail.CleanupCursor = cleanupCursorFn(nextCleanup)
 	}
 
 	if len(removalWindow) > 0 {
@@ -1122,7 +1131,7 @@ func packProfileDetail(
 				delta++
 			}
 			if used+delta > budget {
-				if len(packedRemovals) == 0 && explicitRemovalPage {
+				if len(packedRemovals) == 0 {
 					bounded := boundTargetDetail(rp, max(0, budget-used))
 					if used+jsonLen(bounded) <= budget {
 						packedRemovals = append(packedRemovals, bounded)
@@ -1141,9 +1150,7 @@ func packProfileDetail(
 		detail.RemovalPreviews = packedRemovals
 		if nextRemoval := removalStart + len(packedRemovals); nextRemoval < removalTotal {
 			detail.RemovalPreviewsTruncated = true
-			if len(packedRemovals) > 0 {
-				detail.RemovalPreviewsCursor = removalCursorFn(nextRemoval)
-			}
+			detail.RemovalPreviewsCursor = removalCursorFn(nextRemoval)
 		}
 	}
 	return nil
@@ -1166,7 +1173,11 @@ func probeEnvelopeSize(detail ProfileDetail, start, targetsTotal, cleanupTotal, 
 		detail.RemovalPreviewsTruncated = true
 		detail.RemovalPreviewsCursor = sampleRemovalCursor
 	}
-	return jsonLen(detail)
+	size := jsonLen(detail)
+	if removalTotal > 0 {
+		size += len(`,"removalPreviews":[]`)
+	}
+	return size
 }
 
 func jsonLen(v any) int {

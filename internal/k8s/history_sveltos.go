@@ -158,6 +158,21 @@ func diffSveltosClusterReport(oldObj, newObj any) ([]FieldChange, []string) {
 	return d.changes, d.summary
 }
 
+// SveltosReportDiffIsMessageOnly reports whether every field in a ClusterReport
+// diff represents a .message change (no entry add/remove, action, chartVersion,
+// deletion, or other status change).
+func SveltosReportDiffIsMessageOnly(diff *DiffInfo) bool {
+	if diff == nil || len(diff.Fields) == 0 {
+		return false
+	}
+	for _, f := range diff.Fields {
+		if !strings.HasSuffix(f.Path, ".message") {
+			return false
+		}
+	}
+	return true
+}
+
 func diffSveltosCluster(oldObj, newObj any) ([]FieldChange, []string) {
 	oldU, newU, ok := unstructuredPair(oldObj, newObj)
 	if !ok {

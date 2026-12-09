@@ -2785,6 +2785,159 @@ func TestSveltosRolloutSplitPermissionParityAcrossRESTAndMCP(t *testing.T) {
 	}
 }
 
+func TestSveltosRolloutParityDestinationOnlyGrantAndNamespaceFilter(t *testing.T) {
+	canaryRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a", "uid": "sc-can-1"}
+	prodRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "production", "name": "prod-a", "uid": "sc-prod-1"}
+	dynObjs := []runtime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "canary", "name": "canary-a", "uid": "sc-can-1"},
+			"status":   map[string]any{"ready": true},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "production", "name": "prod-a", "uid": "sc-prod-1"},
+			"status":   map[string]any{"ready": true},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{"name": "canary-rollout", "uid": "cp-roll-2"},
+			"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+			"status": map[string]any{
+				"matchingClusters": []any{canaryRef, prodRef},
+				"updatingClusters": map[string]any{"clusters": []any{canaryRef}},
+			},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "canary", "name": "canary-rollout-sveltos-canary-a",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "canary-rollout", "uid": "cp-roll-2",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "canary", "clusterName": "canary-a", "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply error"}}},
+		}},
+	}
+
+	k8sClient := newParitySARClient(t, []string{"canary", "production"}, func(user, group, resource, namespace, verb string) bool {
+		if user == "full-user" {
+			return true
+		}
+		// dest-only-user: cluster-wide namespace visibility + summaries in both canary and production,
+		// registrations listable in production ONLY (denied in canary and cluster-wide).
+		switch {
+		case group == "" && resource == "pods" && verb == "list" && namespace == "":
+			return true
+		case group == sveltos.ConfigGroup && resource == "clusterprofiles" && namespace == "":
+			return true
+		case group == sveltos.ConfigGroup && resource == "clustersummaries" && (namespace == "canary" || namespace == "production"):
+			return true
+		case group == sveltos.ClusterGroup && resource == "sveltosclusters" && namespace == "production":
+			return true
+		case group == sveltos.ClusterGroup && resource == "sveltosclusters":
+			return false
+		case namespace == "canary" || namespace == "production":
+			return true
+		default:
+			return false
+		}
+	})
+	setupSveltosParityCluster(t, k8sClient, []string{"canary", "production"}, dynObjs)
+	srv := server.New(server.Config{
+		DevMode: true,
+		AuthConfig: auth.Config{
+			Mode: "proxy", Secret: "test-secret",
+			UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups",
+		},
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	t.Run("destination-only registration grant withholds canary wave-holder consistently across REST and MCP", func(t *testing.T) {
+		headers := http.Header{"X-Forwarded-User": {"dest-only-user"}}
+		session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", headers)
+
+		var restProf sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout", headers, &restProf)
+		var profProd *sveltos.TargetDetail
+		for i := range restProf.Targets.Items {
+			if restProf.Targets.Items[i].Ref.Name == "prod-a" {
+				profProd = &restProf.Targets.Items[i]
+			}
+		}
+		if profProd == nil || profProd.State != sveltos.StateWaiting {
+			t.Fatalf("REST profile detail prod-a = %+v, want waiting", profProd)
+		}
+		if strings.Contains(profProd.Reason, "canary-a") || len(restProf.Delivery.RolloutHaltedBy) != 0 {
+			t.Fatalf("REST profile detail leaked canary wave-holder: reason=%q halted=%+v", profProd.Reason, restProf.Delivery.RolloutHaltedBy)
+		}
+
+		var restCluster sveltos.ClusterDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/production/prod-a", headers, &restCluster)
+		if len(restCluster.Profiles) != 1 || restCluster.Profiles[0].State != sveltos.StateWaiting {
+			t.Fatalf("REST cluster detail profiles = %+v, want waiting", restCluster.Profiles)
+		}
+		if strings.Contains(restCluster.Profiles[0].Reason, "canary-a") {
+			t.Fatalf("REST cluster detail leaked canary wave-holder name: %q", restCluster.Profiles[0].Reason)
+		}
+		if restCluster.Profiles[0].Reason != profProd.Reason {
+			t.Fatalf("REST cluster reason %q != profile reason %q", restCluster.Profiles[0].Reason, profProd.Reason)
+		}
+
+		var mcpClusterDiag struct {
+			Sveltos *struct {
+				Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+			} `json:"sveltos"`
+		}
+		callMCPJSON(t, session, "diagnose", map[string]any{
+			"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "production", "name": "prod-a",
+		}, &mcpClusterDiag)
+		if len(mcpClusterDiag.Sveltos.Cluster.Profiles) != 1 ||
+			strings.Contains(mcpClusterDiag.Sveltos.Cluster.Profiles[0].Reason, "canary-a") ||
+			mcpClusterDiag.Sveltos.Cluster.Profiles[0].Reason != profProd.Reason {
+			t.Fatalf("MCP cluster diagnose profiles = %+v, want parity reason %q without canary-a", mcpClusterDiag.Sveltos.Cluster.Profiles, profProd.Reason)
+		}
+	})
+
+	t.Run("full grants with REST namespace filter matches unscoped profile detail and cluster detail", func(t *testing.T) {
+		headers := http.Header{"X-Forwarded-User": {"full-user"}}
+
+		var unscoped sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout", headers, &unscoped)
+		var filtered sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout?namespaces=production", headers, &filtered)
+		var cluster sveltos.ClusterDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/production/prod-a", headers, &cluster)
+
+		var unscopedProd, filteredProd *sveltos.TargetDetail
+		for i := range unscoped.Targets.Items {
+			if unscoped.Targets.Items[i].Ref.Name == "prod-a" {
+				unscopedProd = &unscoped.Targets.Items[i]
+			}
+		}
+		for i := range filtered.Targets.Items {
+			if filtered.Targets.Items[i].Ref.Name == "prod-a" {
+				filteredProd = &filtered.Targets.Items[i]
+			}
+		}
+		if unscopedProd == nil || filteredProd == nil || len(cluster.Profiles) != 1 {
+			t.Fatalf("missing prod-a across views: unscoped=%v filtered=%v cluster=%+v", unscopedProd, filteredProd, cluster.Profiles)
+		}
+		if filteredProd.State != sveltos.StateWaiting || filteredProd.RolloutPositionUnverified {
+			t.Fatalf("filtered profile detail misclassified prod-a as %+v, want waiting (verified)", filteredProd)
+		}
+		if filteredProd.Reason != unscopedProd.Reason || cluster.Profiles[0].Reason != unscopedProd.Reason {
+			t.Fatalf("reason mismatch: unscoped=%q filtered=%q cluster=%q", unscopedProd.Reason, filteredProd.Reason, cluster.Profiles[0].Reason)
+		}
+		if !strings.Contains(filteredProd.Reason, "canary-a") || len(filtered.Delivery.RolloutHaltedBy) != 1 {
+			t.Fatalf("filtered profile detail lost halted wave-holder: reason=%q halted=%+v", filteredProd.Reason, filtered.Delivery.RolloutHaltedBy)
+		}
+	})
+}
+
 func TestSveltosMCPGetChangesClusterReportMessageGating(t *testing.T) {
 	k8sClient := newParitySARClient(t, []string{"fleet"}, func(user, _, resource, namespace, _ string) bool {
 		switch user {

@@ -81,6 +81,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	var hasRollout bool
 	var available int32
 
+	var isJob bool
 	switch o := obj.(type) {
 	case *appsv1.Deployment:
 		base, rollout, hasRollout, available = Workload(o, now), WorkloadRollout(o), true, o.Status.AvailableReplicas
@@ -91,7 +92,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	case *appsv1.ReplicaSet:
 		base, available = Workload(o, now), o.Status.AvailableReplicas
 	case *batchv1.Job:
-		base = Workload(o, now)
+		base, isJob = Workload(o, now), true
 	case *batchv1.CronJob:
 		base = Workload(o, now)
 	case *corev1.PersistentVolumeClaim:
@@ -127,9 +128,26 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 		rp = rollout.Phase
 	}
 	if base.Level == LevelUnhealthy || base.Level == LevelDegraded {
+		g := verdictGrade(base, rp)
+		if isJob && base.Level == LevelUnhealthy {
+			if podName, podReason, podMsg, fatal := worstFatalPod(activePods, now, true); fatal {
+				g.PodName = podName
+				if podReason != "" {
+					g.Reason = podReason
+				}
+				if podMsg != "" {
+					g.Message = podMsg
+				}
+			}
+		}
+		return g
+	}
+	if isJob && base.Level == LevelNeutral && base.Reason == "Completed" {
 		return verdictGrade(base, rp)
 	}
-	if podName, podReason, podMsg, fatal := worstFatalActivePod(activePods, now); fatal {
+	// For non-terminal Jobs, retained failed retry attempts do not override an active run.
+	includeFailedPhase := !isJob
+	if podName, podReason, podMsg, fatal := worstFatalPod(activePods, now, includeFailedPhase); fatal {
 		lvl := FleetDegraded
 		if available == 0 {
 			lvl = FleetUnhealthy
@@ -170,9 +188,48 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 	}
 }
 
-func worstFatalActivePod(pods []*corev1.Pod, now time.Time) (name, reason, message string, found bool) {
+// GradeCronJobWithJobs grades a CronJob by evaluating each selected active or
+// latest Job's terminal status before considering its Pods, so retained failed
+// attempts from a retried-and-succeeded Job do not degrade the CronJob.
+func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, podsByJob map[types.UID][]*corev1.Pod, now time.Time) WorkloadGrade {
+	if cj == nil {
+		return WorkloadGrade{Level: FleetUnknown}
+	}
+	base := Workload(cj, now)
+	if base.Level == LevelUnhealthy || base.Level == LevelDegraded {
+		return verdictGrade(base, "")
+	}
+	var worst *WorkloadGrade
+	for _, j := range selectedJobs {
+		if j == nil {
+			continue
+		}
+		jg := GradeWorkloadWithPods(j, podsByJob[j.UID], now)
+		if jg.Level != FleetUnhealthy && jg.Level != FleetDegraded {
+			continue
+		}
+		if worst == nil ||
+			FleetLevelRank(jg.Level) > FleetLevelRank(worst.Level) ||
+			(jg.Level == worst.Level && jg.PodName < worst.PodName) {
+			cp := jg
+			worst = &cp
+		}
+	}
+	if worst != nil {
+		return *worst
+	}
+	return verdictGrade(base, "")
+}
+
+func worstFatalPod(pods []*corev1.Pod, now time.Time, includeFailedPhase bool) (name, reason, message string, found bool) {
 	for _, pod := range pods {
 		if pod == nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		if !includeFailedPhase && pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
 		r, msg, fatal := fatalPodFailure(pod, now)
@@ -324,6 +381,7 @@ type RollupMemberClaim struct {
 	Source         string           `json:"source"`
 	Attribution    ClaimAttribution `json:"attribution"`
 	ClusterStamped bool             `json:"clusterStamped,omitempty"`
+	RequestedUID   string           `json:"requestedUid,omitempty"`
 	ManagerID      string           `json:"-"`
 }
 
@@ -429,31 +487,49 @@ func preferMemberObservation(cand, cur RollupMember) bool {
 }
 
 // RollupFleetHealth folds caller-authorized workload members by distinct spoke
-// workload identity across direct refs, Helm claims, and chunks.
+// workload identity across direct refs, Helm claims, and chunks. Each claim is
+// evaluated against the observation(s) supporting it so an unverified observation
+// in one chunk cannot combine with a bound claim from another chunk.
 func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) FleetHealthRollup {
 	type claimKey struct{ claimID, source, managerID string }
+	type claimObs struct {
+		claim RollupMemberClaim
+		obs   RollupMember
+	}
 	type folded struct {
-		member RollupMember
-		claims map[claimKey]RollupMemberClaim
+		key       RollupMemberRef
+		kindClass KindClass
+		claims    map[claimKey]RollupMemberClaim
+		supports  []claimObs
 	}
 	attrRank := map[ClaimAttribution]int{ClaimBound: 0, ClaimUnverified: 1, ClaimContradictory: 2}
 
 	byKey := make(map[RollupMemberRef]*folded, len(members))
 	var order []RollupMemberRef
 	for _, m := range members {
-		entry := byKey[m.Ref]
+		foldKey := m.Ref
+		if m.Exists != nil && !*m.Exists {
+			foldKey.UID = ""
+			m.Ref.UID = ""
+		}
+		entry := byKey[foldKey]
 		if entry == nil {
-			entry = &folded{member: m, claims: make(map[claimKey]RollupMemberClaim, len(m.Claims))}
-			byKey[m.Ref] = entry
-			order = append(order, m.Ref)
-		} else if preferMemberObservation(m, entry.member) {
-			entry.member = m
+			entry = &folded{
+				key:       foldKey,
+				kindClass: m.KindClass,
+				claims:    make(map[claimKey]RollupMemberClaim, len(m.Claims)),
+			}
+			byKey[foldKey] = entry
+			order = append(order, foldKey)
+		} else if entry.kindClass == KindClassNonWorkload && m.KindClass != KindClassNonWorkload {
+			entry.kindClass = m.KindClass
 		}
 		for _, c := range m.Claims {
 			ck := claimKey{c.ClaimID, c.Source, c.ManagerID}
 			if prev, exists := entry.claims[ck]; !exists || attrRank[c.Attribution] > attrRank[prev.Attribution] {
 				entry.claims[ck] = c
 			}
+			entry.supports = append(entry.supports, claimObs{claim: c, obs: m})
 		}
 	}
 
@@ -463,8 +539,7 @@ func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) Fle
 
 	for _, key := range order {
 		entry := byKey[key]
-		m := entry.member
-		if m.KindClass == KindClassNonWorkload {
+		if entry.kindClass == KindClassNonWorkload {
 			continue
 		}
 		boundManagers := map[string]bool{}
@@ -474,12 +549,15 @@ func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) Fle
 			}
 		}
 		multiManager := len(boundManagers) > 1
+
+		effectiveAttr := make(map[claimKey]ClaimAttribution, len(entry.claims))
 		var hasBound, hasUnverified, hasConflict bool
-		for _, c := range entry.claims {
+		for ck, c := range entry.claims {
 			attr := c.Attribution
 			if attr == ClaimBound && multiManager && (c.Source == "helm" || !c.ClusterStamped) {
 				attr = ClaimUnverified
 			}
+			effectiveAttr[ck] = attr
 			switch attr {
 			case ClaimBound:
 				hasBound = true
@@ -492,25 +570,44 @@ func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) Fle
 		if hasConflict {
 			out.AttributionConflicts++
 		}
-		if m.KindClass == KindClassUngraded {
+		if entry.kindClass == KindClassUngraded {
 			if hasBound || hasUnverified {
 				out.NotGraded++
-				gk := m.Ref.Kind
-				if m.Ref.Group != "" {
-					gk = m.Ref.Group + "/" + m.Ref.Kind
+				gk := key.Kind
+				if key.Group != "" {
+					gk = key.Group + "/" + key.Kind
 				}
 				notGradedKindSet[gk] = true
 			}
 			continue
 		}
-		if hasBound {
-			if lvl, reason, ok := confirmedMemberLevel(m); ok {
-				confirmed.add(m, lvl, reason)
+
+		var bestBound *RollupMember
+		var bestUnverified *RollupMember
+		for _, sup := range entry.supports {
+			ck := claimKey{sup.claim.ClaimID, sup.claim.Source, sup.claim.ManagerID}
+			switch effectiveAttr[ck] {
+			case ClaimBound:
+				if bestBound == nil || preferMemberObservation(sup.obs, *bestBound) {
+					obs := sup.obs
+					bestBound = &obs
+				}
+			case ClaimUnverified:
+				if bestUnverified == nil || preferMemberObservation(sup.obs, *bestUnverified) {
+					obs := sup.obs
+					bestUnverified = &obs
+				}
+			}
+		}
+
+		if bestBound != nil {
+			if lvl, reason, ok := confirmedMemberLevel(*bestBound); ok {
+				confirmed.add(*bestBound, lvl, reason)
 			}
 			continue
 		}
-		if hasUnverified && m.Exists != nil && *m.Exists {
-			unverified.add(m, m.Level, m.Reason)
+		if bestUnverified != nil && bestUnverified.Exists != nil && *bestUnverified.Exists {
+			unverified.add(*bestUnverified, bestUnverified.Level, bestUnverified.Reason)
 		}
 	}
 

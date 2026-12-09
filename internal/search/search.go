@@ -664,15 +664,33 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
-			matchObject := u
-			if k8score.IsSveltosClusterReport(u) {
+			isReportObj := k8score.IsSveltosClusterReport(u)
+			var projectedReport *unstructured.Unstructured
+			reportProjected := false
+			projectReportObj := func() *unstructured.Unstructured {
+				if !isReportObj {
+					return u
+				}
+				if reportProjected {
+					return projectedReport
+				}
+				reportProjected = true
 				if opts.ProjectSveltosReport != nil {
-					matchObject = opts.ProjectSveltosReport(u)
-					if matchObject == nil {
+					projectedReport = opts.ProjectSveltosReport(u)
+				} else {
+					projectedReport = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				}
+				return projectedReport
+			}
+			if isReportObj {
+				if opts.CanReadSveltosReport != nil {
+					if !opts.CanReadSveltosReport(u) {
 						continue
 					}
-				} else {
-					matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				} else if opts.ProjectSveltosReport != nil {
+					if projectReportObj() == nil {
+						continue
+					}
 				}
 			}
 			if isSveltosReport {
@@ -685,7 +703,10 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				}
 				visited++
 				if inScope == nil || inScope[u.GetNamespace()] {
-					opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: matchObject})
+					visitObj := projectReportObj()
+					if visitObj != nil {
+						opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: visitObj})
+					}
 				}
 				continue
 			}
@@ -695,12 +716,20 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				continue
 			}
 			// The hard filters read identity only, so an object they reject
-			// never has its content (or a Trivy report's findings) built.
+			// never has its content (or a Sveltos/Trivy report's payload) built.
 			query := queryFor(clusterScoped)
 			if !matchesModifiers(query, c) {
 				continue
 			}
-			hitObject := matchObject
+			matchObject := u
+			hitObject := u
+			if isReportObj && (len(q.Tokens) > 0 || opts.Filter != nil || opts.Include != IncludeNone || opts.SummaryBuilder != nil) {
+				matchObject = projectReportObj()
+				if matchObject == nil {
+					continue
+				}
+				hitObject = matchObject
+			}
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)

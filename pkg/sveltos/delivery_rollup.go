@@ -208,21 +208,20 @@ func DeliveryUrgencyRank(u DeliveryUrgency) int {
 // TargetHealthEligibility. Both delivery rollups and POST /api/sveltos/applied
 // evaluate eligibility through this single rule.
 type HealthEligibilityInput struct {
-	Profile          *unstructured.Unstructured
-	ProfileDryRun    bool
-	Summary          *unstructured.Unstructured
-	SummariesCovered bool
-	Cleaning         bool
-	DryRunRemoval    bool
-	AppliedState     AppliedState
-	HasAppliedGroup  bool
+	Profile            *unstructured.Unstructured
+	ProfileDryRun      bool
+	Summary            *unstructured.Unstructured
+	SummariesCovered   bool
+	Cleaning           bool
+	DryRunRemoval      bool
+	AppliedState       AppliedState
+	HasRecordedMembers bool
 }
 
 // TargetHealthEligibility classifies whether a target delivery is eligible for
 // spoke workload health grading. DryRun and cleaning take precedence;
-// eligibility requires either a recorded applied group or positive Summary
-// deployment evidence (Provisioned feature, non-empty lastAppliedTime, or
-// Managing Helm release) when summaries are covered.
+// eligibility requires either recorded applied members or positive Summary
+// deployment status (Provisioned feature) when summaries are covered.
 func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
 	if in.ProfileDryRun || in.DryRunRemoval ||
 		(in.Profile != nil && nestedString(in.Profile.Object, "spec", "syncMode") == "DryRun") ||
@@ -237,7 +236,7 @@ func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
 	if in.AppliedState == AppliedStateUnavailable || in.AppliedState == AppliedStateOwnerMismatch || !in.SummariesCovered {
 		return HealthEligibilityNotDeployed
 	}
-	if in.AppliedState == AppliedStateRecorded && in.HasAppliedGroup {
+	if in.AppliedState == AppliedStateRecorded && in.HasRecordedMembers {
 		return HealthEligibilityEligible
 	}
 	if summaryHasDeploymentEvidence(in.Summary) {
@@ -251,12 +250,7 @@ func summaryHasDeploymentEvidence(summary *unstructured.Unstructured) bool {
 		return false
 	}
 	for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
-		if fm, ok := item.(map[string]any); ok && (nestedString(fm, "status") == "Provisioned" || nestedString(fm, "lastAppliedTime") != "") {
-			return true
-		}
-	}
-	for _, item := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
-		if hm, ok := item.(map[string]any); ok && nestedString(hm, "status") == "Managing" {
+		if fm, ok := item.(map[string]any); ok && nestedString(fm, "status") == "Provisioned" {
 			return true
 		}
 	}

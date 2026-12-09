@@ -35,6 +35,10 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 	return detectSveltosIssuesAt(gvr, kind, u, time.Now())
 }
 
+func detectSveltosIssuesWithAccess(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, canReadRelated func(Ref) bool) []Issue {
+	return detectSveltosIssuesAtWithAccess(gvr, kind, u, time.Now(), canReadRelated)
+}
+
 func sveltosSummaryOwner(u *unstructured.Unstructured) Ref {
 	ownerKind, ownerNS, ownerName, _, ok := sveltos.SummaryOwner(u)
 	if !ok {
@@ -154,6 +158,10 @@ func newSveltosIssue(gvr schema.GroupVersionResource, kind, namespace, name stri
 }
 
 func detectSveltosIssuesAt(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
+	return detectSveltosIssuesAtWithAccess(gvr, kind, u, now, nil)
+}
+
+func detectSveltosIssuesAtWithAccess(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time, canReadRelated func(Ref) bool) []Issue {
 	if u == nil || !sveltos.IsIssueKind(gvr.Group, kind) {
 		return nil
 	}
@@ -166,7 +174,7 @@ func detectSveltosIssuesAt(gvr schema.GroupVersionResource, kind string, u *unst
 	}
 	created := u.GetCreationTimestamp().Time
 	if kind == "ClusterProfile" || kind == "Profile" {
-		return detectSveltosProfileFindings(gvr, kind, u, findings, created)
+		return detectSveltosProfileFindings(gvr, kind, u, findings, created, canReadRelated)
 	}
 
 	var owner Ref
@@ -197,7 +205,7 @@ func detectSveltosIssuesAt(gvr schema.GroupVersionResource, kind string, u *unst
 	return out
 }
 
-func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, findings []sveltos.ObjectFinding, created time.Time) []Issue {
+func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, findings []sveltos.ObjectFinding, created time.Time, canReadRelated func(Ref) bool) []Issue {
 	var failedTargets []sveltos.ObjectFinding
 	var out []Issue
 	for _, f := range findings {
@@ -216,10 +224,13 @@ func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, 
 		return out
 	}
 
+	type authorizedFailedTarget struct {
+		ref     Ref
+		label   string
+		failure string
+	}
 	d := sveltos.ReadDeliveryWithOptions(u, nil, sveltos.ScopeRead{}, sveltos.DeliveryOptions{})
-	var targetRefs []Ref
-	var targetNames []string
-	var firstFailure string
+	var authorized []authorizedFailedTarget
 	for _, td := range d.Targets {
 		if td.Detail.ProfileFailure == "" {
 			continue
@@ -230,18 +241,42 @@ func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, 
 			Namespace: td.Detail.Ref.Namespace,
 			Name:      td.Detail.Ref.Name,
 		}
-		targetRefs = append(targetRefs, ref)
-		targetNames = append(targetNames, formatSveltosClusterLabel(ref))
-		if firstFailure == "" {
-			firstFailure = aicontext.RedactSecrets(td.Detail.ProfileFailure)
+		if canReadRelated != nil && !canReadRelated(ref) {
+			continue
 		}
+		authorized = append(authorized, authorizedFailedTarget{
+			ref:     ref,
+			label:   formatSveltosClusterLabel(ref),
+			failure: aicontext.RedactSecrets(td.Detail.ProfileFailure),
+		})
+	}
+	if len(authorized) == 0 {
+		return out
+	}
+	slices.SortFunc(authorized, func(a, b authorizedFailedTarget) int {
+		if c := strings.Compare(a.ref.Namespace, b.ref.Namespace); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.ref.Name, b.ref.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ref.Kind, b.ref.Kind)
+	})
+
+	targetRefs := make([]Ref, 0, len(authorized))
+	targetNames := make([]string, 0, len(authorized))
+	for _, item := range authorized {
+		targetRefs = append(targetRefs, item.ref)
+		targetNames = append(targetNames, item.label)
 	}
 	sortRefs(targetRefs)
-	slices.Sort(targetNames)
+	firstFailure := authorized[0].failure
 
-	msg := failedTargets[0].Message
-	if len(targetNames) > 1 {
-		profileLabel := sveltosProfileLabel(kind, u.GetNamespace(), u.GetName())
+	profileLabel := sveltosProfileLabel(kind, u.GetNamespace(), u.GetName())
+	var msg string
+	if len(authorized) == 1 {
+		msg = fmt.Sprintf("%s failed to reconcile target %s: %s", profileLabel, authorized[0].label, firstFailure)
+	} else {
 		msg = fmt.Sprintf("%s failed to reconcile %d targets (%s): %s",
 			profileLabel, len(targetNames), formatBoundedClusterNames(targetNames, maxSveltosInlineClusters), firstFailure)
 	}
@@ -385,6 +420,11 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		for _, ref := range d.RolloutHaltedBy {
 			if ref.Namespace != "" {
 				reqNS[ref.Namespace] = true
+				if ref.Group == sveltos.CAPIGroup && ref.Kind == "Cluster" {
+					reqCAPINS[ref.Namespace] = true
+				} else {
+					reqSCNS[ref.Namespace] = true
+				}
 			}
 			haltedNames = append(haltedNames, ref.Name)
 			haltedRefs = append(haltedRefs, Ref{

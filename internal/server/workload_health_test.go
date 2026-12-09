@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -271,11 +273,23 @@ metadata:
 	}
 	var got workloadHealthResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got.AuthExpiresAt != wantExp {
-		t.Fatalf("authExpiresAt = %q, want %q", got.AuthExpiresAt, wantExp)
+	if got.AuthExpiresAt != "" {
+		t.Fatalf("authExpiresAt = %q, want empty when live impersonated storage read participated", got.AuthExpiresAt)
 	}
 	if got.Coverage == nil || got.Coverage.Validate() != nil || got.Coverage.Status != "complete" {
 		t.Fatalf("coverage = %+v, err=%v", got.Coverage, got.Coverage.Validate())
+	}
+
+	// Direct-items-only request (no live storage read) preserves the cached SAR expiry.
+	directOnly := workloadHealthRequest{Items: reqBody.Items[:1]}
+	wd := servePostJSON(srv.Handler(), "/api/workloads/health", directOnly, "alice", "", "same-origin")
+	if wd.Code != http.StatusOK {
+		t.Fatalf("direct-only status = %d body = %s", wd.Code, wd.Body.String())
+	}
+	var gotDirect workloadHealthResponse
+	_ = json.Unmarshal(wd.Body.Bytes(), &gotDirect)
+	if gotDirect.AuthExpiresAt != wantExp {
+		t.Fatalf("direct-only authExpiresAt = %q, want %q", gotDirect.AuthExpiresAt, wantExp)
 	}
 
 	byName := map[string]health.RollupMember{}
@@ -699,5 +713,121 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	huge := `{"items":[{"claimId":"` + strings.Repeat("a", maxWorkloadHealthRequestBytes+1024) + `"}]}`
 	if w413 := servePostJSON(srv.Handler(), "/api/workloads/health", huge, "", "", "same-origin"); w413.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body = %d, want 413", w413.Code)
+	}
+}
+
+func TestWorkloadsHealth_ProvenMissDedupFailedUpgradeAndRetriedJob(t *testing.T) {
+	failedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "edge", Name: "migrator-fail", UID: "pod-fail",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: "migrator", UID: "u-job", Controller: boolPtr(true)}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Error"},
+	}
+	okPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "edge", Name: "migrator-ok", UID: "pod-ok",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: "migrator", UID: "u-job", Controller: boolPtr(true)}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+	completedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "edge", Name: "migrator", UID: "u-job", Annotations: map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "app"}},
+		Status: batchv1.JobStatus{
+			Succeeded:  1,
+			Failed:     1,
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+		},
+	}
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces("edge"), completedJob, failedPod, okPod)...))
+	setupWorkloadHealthDynamicCRDs(t, true)
+
+	v1Rel := &release.Release{
+		Name: "app", Namespace: "edge", Version: 1,
+		Info:     &release.Info{Status: release.StatusDeployed},
+		Chart:    &chart.Chart{Metadata: &chart.Metadata{Name: "app", Version: "1.0.0"}},
+		Manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: missing-dep\n  namespace: edge\n",
+	}
+	v2Rel := &release.Release{
+		Name: "app", Namespace: "edge", Version: 2,
+		Info:     &release.Info{Status: release.StatusFailed},
+		Chart:    &chart.Chart{Metadata: &chart.Metadata{Name: "app", Version: "2.0.0"}},
+		Manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: missing-dep\n  namespace: edge\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: v2-never-created\n  namespace: edge\n",
+	}
+	enc := func(r *release.Release) corev1.Secret {
+		raw, _ := json.Marshal(r)
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = gz.Write(raw)
+		_ = gz.Close()
+		return corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "edge",
+				Name:      fmt.Sprintf("sh.helm.release.v1.%s.v%d", r.Name, r.Version),
+				Labels:    map[string]string{"owner": "helm", "name": r.Name, "version": fmt.Sprintf("%d", r.Version)},
+			},
+			Type: "helm.sh/release.v1",
+			Data: map[string][]byte{"release": []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))},
+		}
+	}
+	listJSON, _ := json.Marshal(corev1.SecretList{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"},
+		Items:    []corev1.Secret{enc(v1Rel), enc(v2Rel)},
+	})
+	useInstrumentedHelmAndSARTransport(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, ProtoMajor: 1, ProtoMinor: 1,
+			Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body:   io.NopCloser(strings.NewReader(string(listJSON))),
+		}, nil
+	})
+
+	srv := newProxyAuthServer(t)
+	alice := &auth.UserPermissions{AllowedNamespaces: nil}
+	alice.SetCanI("list", "", "secrets", "", true)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
+
+	reqBody := workloadHealthRequest{
+		Items: []workloadHealthItemReq{
+			{ClaimID: "c-direct-miss", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "missing-dep"), UID: "old-dep-uid"}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-job", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("batch", "Job", "edge", "migrator")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+		},
+		HelmReleases: []workloadHealthHelmReq{
+			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
+		},
+	}
+	w := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "alice", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	var got workloadHealthResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+
+	if len(got.HelmReleases) != 1 || got.HelmReleases[0].ReleaseRevision != 1 || got.HelmReleases[0].Coverage.Status != "complete" {
+		t.Fatalf("helmReleases = %+v, want rev 1 complete", got.HelmReleases)
+	}
+	var missMembers []health.RollupMember
+	var jobMember *health.RollupMember
+	for i := range got.Members {
+		m := got.Members[i]
+		if m.Ref.Name == "v2-never-created" {
+			t.Fatalf("failed v2 revision leaked v2-never-created as member: %+v", m)
+		}
+		if m.Ref.Name == "missing-dep" {
+			missMembers = append(missMembers, m)
+		}
+		if m.Ref.Name == "migrator" {
+			jobMember = &got.Members[i]
+		}
+	}
+	if len(missMembers) != 1 || missMembers[0].Ref.UID != "" || len(missMembers[0].Claims) != 2 {
+		t.Fatalf("proven miss members = %+v, want 1 deduplicated member with UID='' and 2 claims", missMembers)
+	}
+	if jobMember == nil || jobMember.Level != health.FleetNeutral || jobMember.Reason != "Completed" {
+		t.Fatalf("completed retried job member = %+v, want neutral/Completed", jobMember)
+	}
+	rollup := health.RollupFleetHealth(got.Members, "")
+	if rollup.Checked != 2 || rollup.NotHealthy != 1 || rollup.Neutral != 1 {
+		t.Fatalf("rollup = %+v, want checked=2 notHealthy=1 neutral=1", rollup)
 	}
 }

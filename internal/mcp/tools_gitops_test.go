@@ -524,8 +524,18 @@ func TestManageGitOpsSveltosValidation(t *testing.T) {
 		},
 		{
 			name:    "empty resource_version rejected on Sveltos pause",
-			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("")},
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", UID: strPtr("profile-uid-1"), ResourceVersion: strPtr("")},
 			wantErr: "resource_version must not be empty",
+		},
+		{
+			name:    "missing resource_version rejected on Sveltos pause",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", UID: strPtr("profile-uid-1")},
+			wantErr: "resource_version is required for Sveltos",
+		},
+		{
+			name:    "missing uid rejected on Sveltos pause",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7")},
+			wantErr: "uid is required for Sveltos",
 		},
 		{
 			name:    "uid rejected on Argo sync",
@@ -544,7 +554,7 @@ func TestManageGitOpsSveltosValidation(t *testing.T) {
 		},
 		{
 			name:    "empty uid rejected on Sveltos pause",
-			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", UID: strPtr("")},
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", UID: strPtr(""), ResourceVersion: strPtr("7")},
 			wantErr: "uid must not be empty",
 		},
 		{
@@ -577,11 +587,10 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		resource        string
 		namespace       string
 		resourceVersion *string
+		uid             *string
 	}{
-		{name: "ClusterProfile explicit version", kindInput: "clusterprofile", canonicalKind: "ClusterProfile", resource: "clusterprofiles", resourceVersion: strPtr("7")},
-		{name: "ClusterProfile omitted version still CAS", kindInput: "ClusterProfile", canonicalKind: "ClusterProfile", resource: "clusterprofiles"},
-		{name: "Profile explicit version", kindInput: "PROFILE", canonicalKind: "Profile", resource: "profiles", namespace: "fleet", resourceVersion: strPtr("7")},
-		{name: "Profile omitted version still CAS", kindInput: "profile", canonicalKind: "Profile", resource: "profiles", namespace: "fleet"},
+		{name: "ClusterProfile", kindInput: "clusterprofile", canonicalKind: "ClusterProfile", resource: "clusterprofiles", resourceVersion: strPtr("7"), uid: strPtr("profile-uid-1")},
+		{name: "Profile", kindInput: "PROFILE", canonicalKind: "Profile", resource: "profiles", namespace: "fleet", resourceVersion: strPtr("7"), uid: strPtr("profile-uid-1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := makeSveltosProfileObj(tc.canonicalKind, tc.namespace, "platform", "7", map[string]string{"example.org/keep": "yes"}, false)
@@ -629,14 +638,18 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 
 			// Pause
 			res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: tc.resourceVersion,
+				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: tc.resourceVersion, UID: tc.uid,
 			})
 			if err != nil {
 				t.Fatalf("pause: %v", err)
 			}
 			out := decodeToolResult(t, res)
-			if out["status"] != "ok" || out["paused"] != true || out["resourceVersion"] != "8" {
+			if out["status"] != "ok" || out["paused"] != true || out["pauseAnnotationPresent"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("pause result = %+v", out)
+			}
+			wantPauseState := map[string]string{"ClusterProfile": string(sveltos.PauseRequested), "Profile": string(sveltos.PausePaused)}[tc.canonicalKind]
+			if out["pauseState"] != wantPauseState {
+				t.Fatalf("pauseState = %v, want %q", out["pauseState"], wantPauseState)
 			}
 			msg, _ := out["message"].(string)
 			for _, want := range []string{"Set the pause annotation", "once its controller sees it", "resourceVersion 8", "edits wait", "new matching clusters get nothing", "existing clusters keep"} {
@@ -645,16 +658,16 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				}
 			}
 
-			// Idempotent pause performs no patch.
+			// Idempotent pause with current version performs no patch.
 			dyn.ClearActions()
 			res, _, err = handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform",
+				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: strPtr("8"), UID: tc.uid,
 			})
 			if err != nil {
 				t.Fatalf("idempotent pause: %v", err)
 			}
 			out = decodeToolResult(t, res)
-			if out["noChange"] != true || out["resourceVersion"] != "8" {
+			if out["noChange"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("idempotent pause = %+v", out)
 			}
 			if msg, _ := out["message"].(string); !strings.Contains(msg, "pause annotation was already set") {
@@ -666,20 +679,23 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				}
 			}
 
+			// Stale version on already-paused profile is rejected rather than silently returning noChange.
+			if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: strPtr("7"), UID: tc.uid,
+			}); err == nil || !strings.Contains(err.Error(), "changed") {
+				t.Fatalf("stale no-op pause err = %v, want conflict/changed error", err)
+			}
+
 			// Resume
 			nextRV = "9"
-			var resumeRV *string
-			if tc.resourceVersion != nil {
-				resumeRV = strPtr("8")
-			}
 			res, _, err = handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-				Tool: "sveltos", Action: "resume", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: resumeRV,
+				Tool: "sveltos", Action: "resume", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: strPtr("8"), UID: tc.uid,
 			})
 			if err != nil {
 				t.Fatalf("resume: %v", err)
 			}
 			out = decodeToolResult(t, res)
-			if out["status"] != "ok" || out["paused"] != false || out["resourceVersion"] != "9" {
+			if out["status"] != "ok" || out["paused"] != false || out["pauseAnnotationPresent"] != false || out["pauseState"] != string(sveltos.PauseActive) || out["resourceVersion"] != "9" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("resume result = %+v", out)
 			}
 			msg, _ = out["message"].(string)
@@ -716,6 +732,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				"kind":             "ClusterProfile",
 				"name":             "platform",
 				"resource_version": "6",
+				"uid":              "profile-uid-1",
 			},
 		})
 		if err != nil {
@@ -805,7 +822,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		_ = unstructured.SetNestedField(obj.Object, true, "status", "reconciliationSuspended")
 		dyn := setupSveltosManageGitOps(t, obj)
 		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err != nil {
 			t.Fatalf("no-op resume: %v", err)
@@ -829,7 +846,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 	t.Run("version changed before patch", func(t *testing.T) {
 		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "8", nil, false))
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"),
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Fatalf("err = %v, want conflict/changed error", err)
@@ -873,7 +890,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 	t.Run("whitespace resource_version compared verbatim and conflicts with zero patches", func(t *testing.T) {
 		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr(" "),
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr(" "), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Fatalf("err = %v, want conflict/changed error", err)
@@ -891,17 +908,34 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 			return true, nil, apierrors.NewConflict(cpGVR.GroupResource(), "platform", nil)
 		})
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Fatalf("err = %v, want conflict/changed error", err)
 		}
 	})
 
+	t.Run("mutating admission reverting pause annotation fails", func(t *testing.T) {
+		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
+		dyn := setupSveltosManageGitOps(t, obj)
+		dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+			returned := obj.DeepCopy()
+			returned.SetResourceVersion("8")
+			returned.SetAnnotations(nil)
+			return true, returned, nil
+		})
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
+		})
+		if !errors.Is(err, gitops.ErrPauseMutationNotApplied) {
+			t.Fatalf("err = %v, want ErrPauseMutationNotApplied", err)
+		}
+	})
+
 	t.Run("terminating pause refused", func(t *testing.T) {
 		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", map[string]string{sveltos.PauseAnnotation: "true"}, true))
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "being deleted") {
 			t.Fatalf("err = %v, want terminating error", err)
@@ -911,7 +945,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 	t.Run("terminating unpaused resume refused", func(t *testing.T) {
 		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, true))
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "being deleted") {
 			t.Fatalf("err = %v, want terminating error", err)
@@ -921,7 +955,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 	t.Run("terminating paused resume allowed", func(t *testing.T) {
 		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", map[string]string{sveltos.PauseAnnotation: "true"}, true))
 		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"),
+			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err != nil {
 			t.Fatalf("resume terminating paused: %v", err)
@@ -935,7 +969,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		setupSveltosManageGitOps(t)
 		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "missing",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "missing", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Fatalf("err = %v, want not found", err)
@@ -948,7 +982,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`User "alice" cannot get resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`))
 		})
 		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err != nil {
 			t.Fatalf("unexpected transport err: %v", err)
@@ -965,7 +999,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`User "alice" cannot patch resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`))
 		})
 		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err != nil {
 			t.Fatalf("unexpected transport err: %v", err)
@@ -993,7 +1027,7 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 					return true, nil, tc.err
 				})
 				res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-					Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+					Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 				})
 				if err != nil {
 					t.Fatalf("unexpected transport err: %v", err)
@@ -1025,7 +1059,7 @@ func TestManageGitOpsSveltosNamespacePin(t *testing.T) {
 	// Profile outside the pin fails before touching Kubernetes.
 	dyn.ClearActions()
 	_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "fleet", Name: "out-pin",
+		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "fleet", Name: "out-pin", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 	})
 	if err == nil || !strings.Contains(err.Error(), ReasonOutsideNamespacePin) {
 		t.Fatalf("outside pin err = %v, want %s", err, ReasonOutsideNamespacePin)
@@ -1036,14 +1070,14 @@ func TestManageGitOpsSveltosNamespacePin(t *testing.T) {
 
 	// Profile inside the pin succeeds.
 	if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "apps", Name: "in-pin",
+		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "apps", Name: "in-pin", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 	}); err != nil {
 		t.Fatalf("inside pin Profile pause failed: %v", err)
 	}
 
 	// ClusterProfile succeeds under a namespace pin.
 	if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
-		Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "cluster-wide",
+		Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "cluster-wide", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 	}); err != nil {
 		t.Fatalf("ClusterProfile pause under pin failed: %v", err)
 	}
@@ -1068,7 +1102,7 @@ func TestManageGitOpsRejectsNonServingConnection(t *testing.T) {
 			name  string
 			input manageGitOpsInput
 		}{
-			{name: "sveltos", input: manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform"}},
+			{name: "sveltos", input: manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1")}},
 			{name: "argocd", input: manageGitOpsInput{Tool: "argocd", Action: "refresh", Namespace: "argocd", Name: "demo"}},
 			{name: "fluxcd", input: manageGitOpsInput{Tool: "fluxcd", Action: "reconcile", Kind: "kustomization", Namespace: "flux-system", Name: "demo"}},
 		} {
@@ -1097,7 +1131,7 @@ func TestManageGitOpsRejectsNonServingConnection(t *testing.T) {
 		dyn.ClearActions()
 
 		_, _, err := handleManageGitOps(openingCtx, nil, manageGitOpsInput{
-			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 		})
 		if err == nil {
 			t.Fatalf("expected error for unadmitted opening connection")
@@ -1124,7 +1158,7 @@ func TestManageGitOpsRejectsNonServingConnection(t *testing.T) {
 		var callErr error
 		k8s.WithClusterConfiguration(func() {
 			_, _, callErr = handleManageGitOps(boundCtx, nil, manageGitOpsInput{
-				Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+				Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
 			})
 		})
 		if callErr == nil {

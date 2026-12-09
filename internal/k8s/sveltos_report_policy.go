@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -34,6 +35,9 @@ type ReportAccessDecision struct {
 	Tier ReportAccessTier
 	// Checked is false when a required SAR failed or was skipped due to budget exhaustion.
 	Checked bool
+	// ExpiresAt is the earliest non-zero expiry across cached/fresh source decisions
+	// that produced this verdict (zero when no bounded source expiry is known).
+	ExpiresAt time.Time
 }
 
 // Allowed reports whether the caller may read the ClusterReport at all (Tiers 1-3).
@@ -44,12 +48,27 @@ func (d ReportAccessDecision) Allowed() bool {
 // ReportAccessChecker supplies cached and fresh exact-kind SAR checks for
 // config.projectsveltos.io clusterreports and clustersummaries.
 type ReportAccessChecker struct {
-	Unauthenticated bool
-	Budget          *readscope.StagedBudget
-	SummaryStage    readscope.AccessStage
-	ReportStage     readscope.AccessStage
-	Cached          func(group, resource, namespace, verb string) (allowed, ok bool)
-	Check           func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool)
+	Unauthenticated  bool
+	Budget           *readscope.StagedBudget
+	SummaryStage     readscope.AccessStage
+	ReportStage      readscope.AccessStage
+	Cached           func(group, resource, namespace, verb string) (allowed, ok bool)
+	CachedWithExpiry func(group, resource, namespace, verb string) (allowed, ok bool, expiresAt time.Time)
+	Check            func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool)
+	CheckWithExpiry  func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool, expiresAt time.Time)
+}
+
+func earliestNonZeroTime(a, b time.Time) time.Time {
+	switch {
+	case a.IsZero():
+		return b
+	case b.IsZero():
+		return a
+	case b.Before(a):
+		return b
+	default:
+		return a
+	}
 }
 
 func (c ReportAccessChecker) summaryStage() readscope.AccessStage {
@@ -66,27 +85,44 @@ func (c ReportAccessChecker) reportStage() readscope.AccessStage {
 	return readscope.StageReportDetails
 }
 
-func (c ReportAccessChecker) checkScoped(ctx context.Context, group, resource, namespace, verb string, stage readscope.AccessStage) (allowed, checked bool) {
+func (c ReportAccessChecker) lookupCached(group, resource, namespace, verb string) (allowed, ok bool, expiresAt time.Time) {
+	if c.CachedWithExpiry != nil {
+		return c.CachedWithExpiry(group, resource, namespace, verb)
+	}
 	if c.Cached != nil {
-		if namespace != "" {
-			if allAllowed, ok := c.Cached(group, resource, "", verb); ok && allAllowed {
-				return true, true
-			}
+		allowed, ok = c.Cached(group, resource, namespace, verb)
+		return allowed, ok, time.Time{}
+	}
+	return false, false, time.Time{}
+}
+
+func (c ReportAccessChecker) cachedScoped(group, resource, namespace, verb string) (allowed, ok bool, expiresAt time.Time) {
+	if namespace != "" {
+		if allAllowed, hit, exp := c.lookupCached(group, resource, "", verb); hit && allAllowed {
+			return true, true, exp
 		}
-		if v, ok := c.Cached(group, resource, namespace, verb); ok {
-			return v, true
-		}
+	}
+	return c.lookupCached(group, resource, namespace, verb)
+}
+
+func (c ReportAccessChecker) checkScopedWithExpiry(ctx context.Context, group, resource, namespace, verb string, stage readscope.AccessStage) (allowed, checked bool, expiresAt time.Time) {
+	if v, ok, exp := c.cachedScoped(group, resource, namespace, verb); ok {
+		return v, true, exp
 	}
 	if ctx.Err() != nil {
-		return false, false
+		return false, false, time.Time{}
 	}
 	if c.Budget != nil && !c.Budget.Consume(stage) {
-		return false, false
+		return false, false, time.Time{}
+	}
+	if c.CheckWithExpiry != nil {
+		return c.CheckWithExpiry(ctx, group, resource, namespace, verb)
 	}
 	if c.Check == nil {
-		return false, false
+		return false, false, time.Time{}
 	}
-	return c.Check(ctx, group, resource, namespace, verb)
+	allowed, checked = c.Check(ctx, group, resource, namespace, verb)
+	return allowed, checked, time.Time{}
 }
 
 // EvaluateClusterReportAccess evaluates the unified four-tier ClusterReport
@@ -95,21 +131,85 @@ func EvaluateClusterReportAccess(ctx context.Context, checker ReportAccessChecke
 	if checker.Unauthenticated {
 		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
 	}
-	exactAllowed, exactChecked := checker.checkScoped(ctx, sveltos.ConfigGroup, "clusterreports", namespace, verb, checker.reportStage())
+	exactAllowed, exactChecked, exactExp := checker.checkScopedWithExpiry(ctx, sveltos.ConfigGroup, "clusterreports", namespace, verb, checker.reportStage())
 	if exactAllowed {
-		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true, ExpiresAt: exactExp}
 	}
-	sumAllowed, sumChecked := checker.checkScoped(ctx, sveltos.ConfigGroup, "clustersummaries", namespace, verb, checker.summaryStage())
+	sumAllowed, sumChecked, sumExp := checker.checkScopedWithExpiry(ctx, sveltos.ConfigGroup, "clustersummaries", namespace, verb, checker.summaryStage())
+	exp := earliestNonZeroTime(exactExp, sumExp)
 	if sumAllowed {
 		if exactChecked {
-			return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}
+			return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true, ExpiresAt: exp}
 		}
-		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}
+		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false, ExpiresAt: exp}
 	}
 	return ReportAccessDecision{
-		Tier:    ReportAccessDenied,
-		Checked: exactChecked && sumChecked,
+		Tier:      ReportAccessDenied,
+		Checked:   exactChecked && sumChecked,
+		ExpiresAt: exp,
 	}
+}
+
+// EvaluateClusterReportExistenceCached answers whether a caller can observe
+// ClusterReport existence (Tier 1, 2, or 3) using cached decisions only.
+func EvaluateClusterReportExistenceCached(checker ReportAccessChecker, namespace, verb string) (ReportAccessDecision, bool) {
+	if checker.Unauthenticated {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}, true
+	}
+	exactAllowed, exactHit, exactExp := checker.cachedScoped(sveltos.ConfigGroup, "clusterreports", namespace, verb)
+	if exactHit && exactAllowed {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true, ExpiresAt: exactExp}, true
+	}
+	sumAllowed, sumHit, sumExp := checker.cachedScoped(sveltos.ConfigGroup, "clustersummaries", namespace, verb)
+	if sumHit && sumAllowed {
+		if exactHit {
+			return ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true, ExpiresAt: earliestNonZeroTime(exactExp, sumExp)}, true
+		}
+		return ReportAccessDecision{Tier: ReportAccessStructure, Checked: false, ExpiresAt: sumExp}, true
+	}
+	if exactHit && sumHit {
+		return ReportAccessDecision{Tier: ReportAccessDenied, Checked: true, ExpiresAt: earliestNonZeroTime(exactExp, sumExp)}, true
+	}
+	return ReportAccessDecision{}, false
+}
+
+// EvaluateClusterReportExistence answers whether a caller can observe
+// ClusterReport existence (Tier 1, 2, or 3), short-circuiting on either cached
+// or fresh exact/summary grants without forcing an unnecessary second SAR.
+func EvaluateClusterReportExistence(ctx context.Context, checker ReportAccessChecker, namespace, verb string) ReportAccessDecision {
+	if decision, ok := EvaluateClusterReportExistenceCached(checker, namespace, verb); ok {
+		return decision
+	}
+	return EvaluateClusterReportAccess(ctx, checker, namespace, verb)
+}
+
+// EvaluateClusterReportExactCached answers whether a caller holds Tier 1 exact
+// clusterreports access using cached decisions only.
+func EvaluateClusterReportExactCached(checker ReportAccessChecker, namespace, verb string) (ReportAccessDecision, bool) {
+	if checker.Unauthenticated {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}, true
+	}
+	exactAllowed, exactHit, exactExp := checker.cachedScoped(sveltos.ConfigGroup, "clusterreports", namespace, verb)
+	if !exactHit {
+		return ReportAccessDecision{}, false
+	}
+	if exactAllowed {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true, ExpiresAt: exactExp}, true
+	}
+	return ReportAccessDecision{Tier: ReportAccessDenied, Checked: true, ExpiresAt: exactExp}, true
+}
+
+// EvaluateClusterReportExact evaluates Tier 1 exact clusterreports access only
+// (used when gating message-only ClusterReport updates).
+func EvaluateClusterReportExact(ctx context.Context, checker ReportAccessChecker, namespace, verb string) ReportAccessDecision {
+	if checker.Unauthenticated {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
+	}
+	exactAllowed, exactChecked, exactExp := checker.checkScopedWithExpiry(ctx, sveltos.ConfigGroup, "clusterreports", namespace, verb, checker.reportStage())
+	if exactAllowed {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true, ExpiresAt: exactExp}
+	}
+	return ReportAccessDecision{Tier: ReportAccessDenied, Checked: exactChecked, ExpiresAt: exactExp}
 }
 
 // ReportNamespaceAccess holds the partitioned result of evaluating the unified

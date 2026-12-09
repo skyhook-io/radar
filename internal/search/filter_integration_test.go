@@ -241,3 +241,83 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 		t.Fatalf("secret-source name hit wire = %s, want SveltosSecretSourceWithheld without visibleChange", nameWire)
 	}
 }
+
+func TestSearchSveltosReportOrderingExistenceBeforeCountAndIdentityBeforeProject(t *testing.T) {
+	crGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+	mkReport := func(name, appLabel string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": "fleet",
+				"labels":    map[string]any{"app": appLabel},
+			},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "message": "payload-" + name, "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+				},
+			},
+		}}
+	}
+	repDenied := mkReport("rep-denied", "web")
+	repExcluded := mkReport("rep-excluded", "other")
+	repMatch := mkReport("rep-match", "web")
+
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			crGVR: {repDenied, repExcluded, repMatch},
+		},
+		kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+		namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+	}
+
+	projected := map[string]int{}
+	res, err := Search(context.Background(), p, Parse("kind:ClusterReport label:app=web"), Options{
+		Include: IncludeNone,
+		CanReadSveltosReport: func(u *unstructured.Unstructured) bool {
+			return u.GetName() != "rep-denied"
+		},
+		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			projected[u.GetName()]++
+			return k8score.RedactSveltosReportCopy(u, nil)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Searched != 2 {
+		t.Fatalf("res.Searched = %d, want 2 (denied report excluded before counting)", res.Searched)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Name != "rep-match" {
+		t.Fatalf("hits = %+v, want only rep-match", res.Hits)
+	}
+	if projected["rep-denied"] != 0 || projected["rep-excluded"] != 0 {
+		t.Fatalf("denied or label-excluded reports were projected: %+v", projected)
+	}
+	if projected["rep-match"] != 0 {
+		t.Fatalf("IncludeNone identity-only match projected report content unnecessarily: %+v", projected)
+	}
+
+	// Token search still projects the matching report while skipping label-excluded rows.
+	projected = map[string]int{}
+	tokenRes, err := Search(context.Background(), p, Parse("kind:ClusterReport label:app=web payload-rep-match"), Options{
+		Include: IncludeRaw,
+		CanReadSveltosReport: func(u *unstructured.Unstructured) bool {
+			return u.GetName() != "rep-denied"
+		},
+		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			projected[u.GetName()]++
+			return k8score.RedactSveltosReportCopy(u, nil)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokenRes.Hits) != 1 || tokenRes.Hits[0].Name != "rep-match" {
+		t.Fatalf("token hits = %+v, want rep-match", tokenRes.Hits)
+	}
+	if projected["rep-excluded"] != 0 || projected["rep-match"] != 1 {
+		t.Fatalf("projected counts = %+v, want rep-excluded=0 rep-match=1", projected)
+	}
+}
