@@ -680,6 +680,9 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, nil, poolsInput); got != nil || checkedNodes {
 		t.Errorf("missing node facts under early-filter verdict must fail closed, got diag=%+v checkedNodes=%v", got, checkedNodes)
 	}
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, offPoolNodes[:1], poolsInput); got != nil || checkedNodes {
+		t.Errorf("partial node snapshot (1 of 2 nodes) under early-filter verdict must fail closed, got diag=%+v checkedNodes=%v", got, checkedNodes)
+	}
 	onPoolBrokenNodes := []NodeFacts{
 		{Name: "gpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-broken"}},
 		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},

@@ -525,10 +525,11 @@ func matchKarpenterPinnedPoolBlocker(
 	}
 	// Taint and unschedulable filters run before NodeAffinity, so a live node
 	// belonging to a pinned pool may have failed one of those early filters.
-	// Only override when the live node inventory affirmatively proves no live
-	// node belongs to any pinned pool; fail closed if node facts are absent.
+	// Only override when the live node inventory matches the scheduler's node
+	// count and affirmatively proves no live node belongs to any pinned pool;
+	// fail closed if node facts are absent or partial.
 	if hasEarlyFilter {
-		if total > 0 && len(nodes) == 0 {
+		if total > 0 && len(nodes) != total {
 			return nil, false
 		}
 		for _, p := range diag.Pools {
