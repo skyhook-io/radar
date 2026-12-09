@@ -82,4 +82,29 @@ describe('RowActionMenu', () => {
     expect(expanded()).toBe('false')
     expect(document.activeElement).toBe(trigger())
   })
+
+  it('in portal mode returns to the trigger when Tab leaves either end of the menu', () => {
+    const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')!
+    const tab = (shiftKey = false) => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true }))
+    })
+    act(() => root.render(<RowActionMenu portal items={[
+      { key: 'a', label: 'First', onClick: vi.fn() },
+      { key: 'b', label: 'Last', onClick: vi.fn() },
+    ]} />))
+
+    act(() => trigger().click())
+    menu().querySelectorAll('button')[0].focus()
+    tab()
+    expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    menu().querySelectorAll('button')[1].focus()
+    tab()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+
+    act(() => trigger().click())
+    tab(true)
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+  })
 })

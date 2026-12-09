@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useId, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useId, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Check, Loader2, MoreVertical } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Tooltip } from './Tooltip'
@@ -198,6 +198,19 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       : { right: window.innerWidth - anchor.right, top: anchor.bottom + 4 }
     : undefined
   const wrap = (menu: ReactNode) => (portal ? createPortal(menu, document.body) : menu)
+  // Tab past either end of a portaled menu returns to the trigger, so the
+  // page's focus order carries on from the row instead of the end of the body.
+  const onPortalKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !menuRef.current) return
+    const items = Array.from(menuRef.current.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const active = document.activeElement
+    const leaving = items.length === 0 || (e.shiftKey ? active === items[0] || active === menuRef.current : active === items.at(-1))
+    if (!leaving) return
+    e.preventDefault()
+    ref.current?.querySelector('button')?.focus()
+    setOpen(false)
+    onOpenChange?.(false)
+  }
 
   return (
     <div ref={ref} className="relative inline-block">
@@ -240,6 +253,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
           )}
           style={{ ...portalPlacement, ...overlayTransitionStyle(isOpen, 'menu') }}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={portal ? onPortalKeyDown : undefined}
         >
           {renderOpenItems ? renderOpenItems(renderItems, open) : renderItems(items, note)}
         </div>,
