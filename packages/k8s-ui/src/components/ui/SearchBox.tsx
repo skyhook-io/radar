@@ -61,7 +61,7 @@ export function SearchBox({
 
   return (
     <div className={clsx('relative', className)}>
-      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-theme-text-tertiary" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-theme-text-tertiary" />
       <Input
         ref={inputRef}
         aria-label={ariaLabel}

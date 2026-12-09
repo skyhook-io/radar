@@ -34,7 +34,14 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
+  const [offsetState, setOffset] = useState(0)
+  const [prevClassFilter, setPrevClassFilter] = useState(classFilter)
+  let offset = offsetState
+  if (prevClassFilter !== classFilter) {
+    setPrevClassFilter(classFilter)
+    setOffset(0)
+    offset = 0
+  }
 
   const query = useGPUDevices({
     classId: classFilter || undefined,
@@ -91,7 +98,9 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     return [...groups.values()]
   }, [data?.items])
 
-  if (query.isError && !data) {
+  const hasListControlsState = Boolean(search || classFilter || offset > 0)
+
+  if (query.isError && !data && !hasListControlsState) {
     return (
       <LoadErrorState
         title="Could not load GPU devices"
@@ -206,11 +215,20 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         )}
       </div>
 
-      {query.isPending && !data ? (
+      {query.isError && !data ? (
+        <LoadErrorState
+          title="Could not load GPU devices"
+          error={query.error}
+          fallback="Unexpected error while reading GPU devices."
+          onRetry={() => query.refetch()}
+        />
+      ) : query.isPending && !data ? (
         <ListSkeleton />
       ) : grouped.length === 0 ? (
         <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-6 text-sm text-theme-text-tertiary">
-          {data && data.offset > 0 ? 'No GPU devices on this page.' : 'No GPU devices match this filter.'}
+          {data && data.offset > 0 && data.total > 0
+            ? 'No GPU devices on this page.'
+            : 'No GPU devices match this filter.'}
         </div>
       ) : (
         <div className="space-y-5">
@@ -251,12 +269,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         </div>
       )}
 
-      {data && (
+      {(data || offset > 0) && (
         <OffsetPager
-          offset={data.offset}
-          count={data.items.length}
-          total={data.total}
-          hasMore={data.hasMore}
+          offset={data?.offset ?? offset}
+          count={data?.items.length}
+          total={data?.total}
+          hasMore={data?.hasMore ?? false}
           pageSize={PAGE_SIZE}
           onOffset={setOffset}
         />

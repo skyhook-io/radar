@@ -278,21 +278,29 @@ export function OffsetPager({
   onOffset,
 }: {
   offset: number
-  count: number
-  total: number
+  count?: number
+  total?: number
   hasMore: boolean
   pageSize: number
   onOffset: (offset: number) => void
 }) {
   if (offset === 0 && !hasMore) return null
+  const prevOffset =
+    count === 0 && total !== undefined
+      ? Math.max(0, Math.min(offset - pageSize, Math.floor(Math.max(total - 1, 0) / pageSize) * pageSize))
+      : Math.max(0, offset - pageSize)
   return (
     <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
-      <span>{pageRangeText({ offset, count, total })}</span>
+      <span>
+        {count !== undefined && total !== undefined
+          ? pageRangeText({ offset, count, total })
+          : ''}
+      </span>
       <div className="flex items-center gap-2">
         <button
           type="button"
           disabled={offset === 0}
-          onClick={() => onOffset(Math.max(0, offset - pageSize))}
+          onClick={() => onOffset(prevOffset)}
           className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
         >
           Previous

@@ -66,11 +66,30 @@ describe('OffsetPager', () => {
     expect(onOffset).toHaveBeenCalledWith(0)
   })
 
-  it('keeps Previous available on an empty page past the end', () => {
+  it('keeps Previous available on an empty page past the end and jumps to the last non-empty page', () => {
     const onOffset = vi.fn()
-    render(<OffsetPager {...base} offset={50} count={0} total={43} hasMore={false} onOffset={onOffset} />)
+    render(<OffsetPager {...base} offset={150} count={0} total={43} hasMore={false} onOffset={onOffset} />)
     expect(container.textContent).toContain('No rows on this page · 43 in total')
     expect(button('Previous').disabled).toBe(false)
+    act(() => button('Previous').click())
+    expect(onOffset).toHaveBeenCalledWith(0)
+
+    onOffset.mockClear()
+    render(<OffsetPager {...base} offset={150} count={0} total={80} hasMore={false} onOffset={onOffset} />)
+    act(() => button('Previous').click())
+    expect(onOffset).toHaveBeenCalledWith(50)
+
+    onOffset.mockClear()
+    render(<OffsetPager {...base} offset={50} count={0} total={0} hasMore={false} onOffset={onOffset} />)
+    act(() => button('Previous').click())
+    expect(onOffset).toHaveBeenCalledWith(0)
+  })
+
+  it('stays mounted with Previous enabled while a later page is loading or failed', () => {
+    const onOffset = vi.fn()
+    render(<OffsetPager pageSize={50} offset={50} hasMore={false} onOffset={onOffset} />)
+    expect(button('Previous').disabled).toBe(false)
+    expect(button('Next').disabled).toBe(true)
     act(() => button('Previous').click())
     expect(onOffset).toHaveBeenCalledWith(0)
   })

@@ -80,7 +80,9 @@ export function GPUWorkloads({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
-  if (query.isError && !data) {
+  const hasListControlsState = Boolean(search || classFilter || offset > 0)
+
+  if (query.isError && !data && !hasListControlsState) {
     return (
       <LoadErrorState
         title="Could not load GPU workloads"
@@ -311,7 +313,14 @@ export function GPUWorkloads({
         )}
       </div>
 
-      {query.isPending && !data ? (
+      {query.isError && !data ? (
+        <LoadErrorState
+          title="Could not load GPU workloads"
+          error={query.error}
+          fallback="Unexpected error while reading GPU workloads."
+          onRetry={() => query.refetch()}
+        />
+      ) : query.isPending && !data ? (
         <ListSkeleton />
       ) : (
         <SectionTable
@@ -327,7 +336,7 @@ export function GPUWorkloads({
           onInspect={onInspect}
           inspected={inspected}
           empty={
-            data && data.offset > 0
+            data && data.offset > 0 && data.total > 0
               ? 'No GPU workloads on this page.'
               : 'No active GPU workloads match this filter.'
           }
@@ -335,12 +344,12 @@ export function GPUWorkloads({
         />
       )}
 
-      {data && (
+      {(data || offset > 0) && (
         <OffsetPager
-          offset={data.offset}
-          count={data.items.length}
-          total={data.total}
-          hasMore={data.hasMore}
+          offset={data?.offset ?? offset}
+          count={data?.items.length}
+          total={data?.total}
+          hasMore={data?.hasMore ?? false}
           pageSize={PAGE_SIZE}
           onOffset={setOffset}
         />

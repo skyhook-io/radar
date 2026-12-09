@@ -1,24 +1,27 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@skyhook-io/k8s-ui'
 import type { GPUDevicesResponse } from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
 
-const calls: { q?: string; offset: number }[] = []
-let response: Partial<GPUDevicesResponse> = {}
+const calls: { classId?: string; q?: string; offset: number }[] = []
+let response: Partial<GPUDevicesResponse> | undefined = {}
+let queryState: { isPending?: boolean; isError?: boolean; error?: unknown } = {}
 
 vi.mock('../../api/gpus', () => ({
-  useGPUDevices: (args: { q?: string; offset: number }) => {
-    calls.push({ q: args.q, offset: args.offset })
+  useGPUDevices: (args: { classId?: string; q?: string; offset: number }) => {
+    calls.push({ classId: args.classId, q: args.q, offset: args.offset })
     return {
-      data: { context: 'c', generatedAt: '', items: [], total: 0, limit: 50, offset: 0, hasMore: false, classes: [], coverage: {}, ...response },
-      isPending: false,
-      isError: false,
+      data: response
+        ? { context: 'c', generatedAt: '', items: [], total: 0, limit: 50, offset: args.offset, hasMore: false, classes: [], coverage: {}, ...response }
+        : undefined,
+      isPending: queryState.isPending ?? false,
+      isError: queryState.isError ?? false,
       isRefetchError: false,
-      error: null,
+      error: queryState.error ?? null,
       dataUpdatedAt: 0,
       refetch: vi.fn(),
     }
@@ -38,6 +41,7 @@ let root: Root
 beforeEach(() => {
   calls.length = 0
   response = {}
+  queryState = {}
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -47,11 +51,12 @@ afterEach(() => {
   container.remove()
 })
 
-function render() {
+function render(entry = '/gpus/devices', extra?: React.ReactNode) {
   act(() => {
     root.render(
-      <MemoryRouter initialEntries={['/gpus/devices']}>
+      <MemoryRouter initialEntries={[entry]}>
         <KeyboardShortcutProvider>
+          {extra}
           <GPUDevices onInspect={vi.fn()} inspected={null} />
         </KeyboardShortcutProvider>
       </MemoryRouter>,
@@ -66,28 +71,66 @@ function type(el: HTMLInputElement, value: string) {
 }
 
 describe('GPUDevices list controls', () => {
-  it('focuses the filter with /', () => {
+  it('focuses the filter with / and lets clicks through the search icon', () => {
     render()
     expect(document.activeElement).not.toBe(input())
     act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
     expect(document.activeElement).toBe(input())
+    expect(container.querySelector('svg')?.getAttribute('class')).toContain('pointer-events-none')
   })
 
   it('pages forward, and a new search starts again from the first page', () => {
     response = { items: [row], total: 240, hasMore: true }
     render()
     act(() => button('Next').click())
-    expect(calls.at(-1)).toEqual({ q: undefined, offset: 50 })
+    expect(calls.at(-1)).toEqual({ classId: undefined, q: undefined, offset: 50 })
     act(() => type(input(), 'a100'))
-    expect(calls.at(-1)).toEqual({ q: 'a100', offset: 0 })
+    expect(calls.at(-1)).toEqual({ classId: undefined, q: 'a100', offset: 0 })
   })
 
-  it('says the page is empty, not the filter, when the list shrank under an open page', () => {
-    response = { items: [], offset: 50, total: 43, hasMore: false }
+  it('says the page is empty, not the filter, when the list shrank under an open page and jumps back to valid rows', () => {
+    response = { items: [row], total: 240, hasMore: true }
+    render()
+    act(() => button('Next').click())
+    act(() => button('Next').click())
+    act(() => button('Next').click())
+    expect(calls.at(-1)?.offset).toBe(150)
+
+    response = { items: [], offset: 150, total: 43, hasMore: false }
     render()
     expect(container.textContent).toContain('No GPU devices on this page.')
     expect(container.textContent).not.toContain('match this filter')
     expect(container.textContent).toContain('No rows on this page · 43 in total')
     expect(button('Previous').disabled).toBe(false)
+    act(() => button('Previous').click())
+    expect(calls.at(-1)?.offset).toBe(0)
+  })
+
+  it('resets offset to 0 when the URL class filter changes', () => {
+    response = { items: [row], total: 240, hasMore: true }
+    render('/gpus/devices?class=a100', <Link to="/gpus/devices">All devices</Link>)
+    act(() => button('Next').click())
+    expect(calls.at(-1)).toEqual({ classId: 'a100', q: undefined, offset: 50 })
+    const allLink = container.querySelector('a')!
+    act(() => allLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })))
+    expect(calls.at(-1)).toEqual({ classId: undefined, q: undefined, offset: 0 })
+  })
+
+  it('keeps search and pager controls available when a paged or filtered request fails', () => {
+    response = { items: [row], total: 240, hasMore: true }
+    render()
+    act(() => button('Next').click())
+    expect(calls.at(-1)?.offset).toBe(50)
+
+    response = undefined
+    queryState = { isError: true, error: new Error('page 503') }
+    render()
+    expect(container.textContent).toContain('Could not load GPU devices')
+    expect(container.textContent).toContain('page 503')
+    expect(input()).not.toBeNull()
+    expect(button('Retry')).toBeDefined()
+    expect(button('Previous').disabled).toBe(false)
+    act(() => button('Previous').click())
+    expect(calls.at(-1)?.offset).toBe(0)
   })
 })
