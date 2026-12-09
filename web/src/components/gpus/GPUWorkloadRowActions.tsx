@@ -38,8 +38,9 @@ export function GPUWorkloadRowActions({ row }: { row: GPUWorkloadRow }) {
   const kueue = useRowKueue(row, adapter, opened)
   const items = [scale.item, kueue.item].filter((item): item is RowActionItem => item !== null)
 
+  // The dialogs portal out of the row, but React still bubbles their clicks to it.
   return (
-    <>
+    <div className="contents" onClick={(e) => e.stopPropagation()}>
       <RowActionMenu
         portal
         ariaLabel={`Actions for ${row.ref.name}`}
@@ -48,7 +49,7 @@ export function GPUWorkloadRowActions({ row }: { row: GPUWorkloadRow }) {
       />
       {scale.dialog}
       {kueue.dialog}
-    </>
+    </div>
   )
 }
 

@@ -61,4 +61,25 @@ describe('RowActionMenu', () => {
     const owner = item('Show Ownernone found')!
     expect(document.getElementById(owner.getAttribute('aria-describedby')!)?.textContent).toBe('Nothing to show.')
   })
+
+  it('in portal mode renders outside the row, takes focus, and closes on scroll or Escape', () => {
+    const onAction = vi.fn()
+    const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')
+    const expanded = () => trigger().getAttribute('aria-expanded')
+    act(() => root.render(<RowActionMenu portal items={[{ key: 'a', label: 'Act', onClick: onAction }]} />))
+
+    act(() => trigger().click())
+    expect(container.contains(menu())).toBe(false)
+    expect(document.activeElement).toBe(menu())
+    act(() => { menu()!.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    expect(expanded()).toBe('true')
+
+    act(() => { window.dispatchEvent(new Event('scroll')) })
+    expect(expanded()).toBe('false')
+
+    act(() => trigger().click())
+    act(() => { menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(expanded()).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+  })
 })

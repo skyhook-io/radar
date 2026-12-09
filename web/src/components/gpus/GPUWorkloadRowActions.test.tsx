@@ -186,6 +186,22 @@ describe('GPUWorkloadRowActions', () => {
     expect(calls.find((c) => c.url.endsWith('/scale/execute'))?.body?.parameters).toEqual({ replicas })
   }
 
+  it('keeps clicks in its dialog from reaching the table row', async () => {
+    const onRowClick = vi.fn()
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <div onClick={onRowClick}><GPUWorkloadRowActions row={deployment} /></div>
+        </QueryClientProvider>,
+      ))
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('button[aria-label="Increase replicas"]')).not.toBeNull())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    expect(onRowClick).not.toHaveBeenCalled()
+  })
+
   it('says a workload scaled to zero leaves the list', async () => {
     await scaleTo(0)
     expect(showApiSuccess).toHaveBeenCalledWith('Scaled to 0. It no longer uses GPUs, so it leaves this list.')

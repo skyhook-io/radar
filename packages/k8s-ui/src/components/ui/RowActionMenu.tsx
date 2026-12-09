@@ -73,6 +73,12 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     return () => observer.disconnect()
   }, [open, shouldRender, note, renderOpenItems])
 
+  // A portaled menu sits at the end of the document, so Tab from the trigger
+  // would skip it: move focus in on open and back to the trigger on Escape.
+  useEffect(() => {
+    if (portal && open && shouldRender) menuRef.current?.focus({ preventScroll: true })
+  }, [portal, open, shouldRender])
+
   useEffect(() => {
     if (!open) return
     const close = () => {
@@ -89,6 +95,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
+      if (portal && menuRef.current?.contains(document.activeElement)) ref.current?.querySelector('button')?.focus()
       setOpen(false)
       onOpenChange?.(false)
     }
@@ -217,8 +224,9 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
           ref={menuRef}
           role="menu"
           inert={!open}
+          tabIndex={portal ? -1 : undefined}
           className={clsx(
-            'z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+            'z-50 min-w-[180px] outline-none rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
             portal ? 'fixed' : 'absolute right-0',
             openUp ? 'origin-bottom-right' : 'origin-top-right',
             !portal && (openUp ? 'bottom-full mb-1' : 'top-full mt-1'),
