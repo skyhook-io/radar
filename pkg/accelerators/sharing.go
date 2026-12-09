@@ -91,11 +91,11 @@ func ClassifyNodeResourceSharing(node *corev1.Node, key string, refCount int64) 
 		return NodeSharingResult{Mode: SharingUnknown, Unit: DefaultUnitForKey(key)}
 	}
 	if key == "nvidia.com/gpu" {
+		if IsSingleModeMIG(node) {
+			return classifySingleModeMIG(node, "", refCount)
+		}
 		if NodeHasHAMi(node) {
 			return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
-		}
-		if nodeIsSingleMIG(node) {
-			return classifySingleModeMIG(node, "", refCount)
 		}
 
 		strategy := labels[labelNVIDIAGPUSharingStrategy]
@@ -167,29 +167,26 @@ func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabe
 		return NodeSharingResult{Mode: SharingUnknown, Unit: UnitGPU}
 	}
 	if profile != "" {
-		if nodeIsSingleMIG(node) {
+		if IsSingleModeMIG(node) {
 			return classifySingleModeMIG(node, profile, 0)
 		}
 		keyIsShared := nodeHasPositiveResource(node, corev1.ResourceName("nvidia.com/mig-"+profile+".shared"))
 		return classifyMIGProfileSharing(node, profile, keyIsShared)
 	}
 	if hasDCGMMIGLabel {
-		if nodeIsSingleMIG(node) {
+		if IsSingleModeMIG(node) {
 			return classifySingleModeMIG(node, "", 0)
 		}
 		return classifyAllMIGNodeSharing(node)
+	}
+	if IsSingleModeMIG(node) {
+		return classifySingleModeMIG(node, "", 0)
 	}
 	if NodeHasHAMi(node) {
 		return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
 	}
 	if nodeIsAllMIG(node) {
-		if nodeIsSingleMIG(node) {
-			return classifySingleModeMIG(node, "", 0)
-		}
 		return classifyAllMIGNodeSharing(node)
-	}
-	if nodeIsSingleMIG(node) {
-		return classifySingleModeMIG(node, "", 0)
 	}
 	if nodeHasPositiveResource(node, "nvidia.com/gpu.shared") && !nodeHasPositiveResource(node, "nvidia.com/gpu") {
 		return ClassifyNodeResourceSharing(node, "nvidia.com/gpu.shared", 0)
@@ -218,7 +215,7 @@ func classifyMIGProfileSharing(node *corev1.Node, profile string, keyIsShared bo
 	}
 	migMode, migStratRec, migStratActive := classifySharingStrategy(migStrategy)
 	if !migStratRec {
-		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitShare}
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: defaultUnit}
 	}
 	if migStratActive {
 		factor := migReplicas
@@ -400,33 +397,46 @@ func classifyAllMIGNodeSharing(node *corev1.Node) NodeSharingResult {
 }
 
 func mergeMIGResults(results []NodeSharingResult) NodeSharingResult {
-	// Fail closed when multiple MIG profiles exist and no profile label
-	// distinguishes which slice a telemetry series came from: SharingUnknown
-	// (shared) > SharingMPS > SharingTimeSliced > SharingMIG.
-	best := NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, Unit: UnitMIGSlice}
-	bestRank := 0
-	for _, r := range results {
-		rank := 0
-		switch {
-		case r.Shared && r.Mode == SharingUnknown:
-			rank = 3
-		case r.Mode == SharingMPS:
-			rank = 2
-		case r.Mode == SharingTimeSliced:
-			rank = 1
+	// When multiple MIG profiles exist on a node and telemetry did not carry a
+	// GPU_I_PROFILE label to identify which slice produced a series:
+	// - If every candidate profile agrees on (Mode, Shared), return that mode.
+	// - If candidate profiles disagree, report SharingUnknown while preserving
+	//   Shared=true if any candidate is shared so readings fail closed to
+	//   device scope rather than asserting a specific mode we cannot prove.
+	first := results[0]
+	allSame := true
+	anyShared := first.Shared
+	sameFactor := true
+	for _, r := range results[1:] {
+		if r.Shared {
+			anyShared = true
 		}
-		if rank > bestRank {
-			bestRank = rank
-			best = NodeSharingResult{
-				Mode:          r.Mode,
-				Shared:        r.Shared,
-				SharingFactor: r.SharingFactor,
-				MIG:           true,
-				Unit:          r.Unit,
-			}
+		if r.Mode != first.Mode || r.Shared != first.Shared {
+			allSame = false
+		}
+		if r.SharingFactor != first.SharingFactor {
+			sameFactor = false
 		}
 	}
-	return best
+	if allSame {
+		factor := first.SharingFactor
+		if !sameFactor {
+			factor = 0
+		}
+		return NodeSharingResult{
+			Mode:          first.Mode,
+			Shared:        first.Shared,
+			SharingFactor: factor,
+			MIG:           true,
+			Unit:          first.Unit,
+		}
+	}
+	return NodeSharingResult{
+		Mode:   SharingUnknown,
+		Shared: anyShared,
+		MIG:    true,
+		Unit:   UnitMIGSlice,
+	}
 }
 
 func classifySharingStrategy(raw string) (mode SharingMode, recognized bool, active bool) {
@@ -454,14 +464,14 @@ func parseReplicasLabel(raw string) (replicas int, present bool, valid bool) {
 	return n, true, true
 }
 
-func nodeIsSingleMIG(node *corev1.Node) bool {
+// IsSingleModeMIG reports whether node has active NVIDIA GFD single-mode MIG
+// partitioning (mig.strategy=single with a "-MIG-" profile suffix on
+// nvidia.com/gpu.product). GPU Operator defaults to mig.strategy=single on all
+// GPU nodes even when MIG is disabled or unsupported (T4/L4/A10G).
+func IsSingleModeMIG(node *corev1.Node) bool {
 	if node == nil {
 		return false
 	}
-	// NVIDIA GPU Operator defaults to mig.strategy=single on every GPU node
-	// (including GPUs with MIG disabled or unsupported like T4/L4/A10G). GFD
-	// only appends "-MIG-<profile>" to nvidia.com/gpu.product when single-mode
-	// MIG partitioning is actually active.
 	return strings.EqualFold(strings.TrimSpace(node.Labels[labelNVIDIAMIGStrategy]), "single") &&
 		strings.Contains(strings.ToUpper(node.Labels[labelNVIDIAGPUProduct]), "-MIG-")
 }

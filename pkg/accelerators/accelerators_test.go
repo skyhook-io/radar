@@ -411,6 +411,37 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (1, true, true)", phys, exact, provable)
 		}
 	})
+
+	t.Run("active single-mode MIG takes precedence over stale hami annotation and stays consistent across entrypoints", func(t *testing.T) {
+		node := makeNode("mig-single-hami", map[string]string{
+			"nvidia.com/mig.strategy": "single",
+			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-3g.40gb",
+			"nvidia.com/gpu.count":    "8",
+		}, map[string]string{
+			"hami.io/node-handshake": "2026-01-01",
+		}, map[string]string{"nvidia.com/gpu": "8"}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 1 || entries[0].Sharing != SharingMIG || entries[0].MIGProfile != "3g.40gb" || entries[0].Unit != UnitMIGSlice {
+			t.Fatalf("ClassifyNode single-mode MIG = %+v, want SharingMIG 3g.40gb", entries)
+		}
+		gpuRes := ClassifyNodeGPUSharing(node, "", false)
+		if gpuRes.Mode != SharingMIG || gpuRes.Shared || !gpuRes.MIG || gpuRes.MIGProfile != "3g.40gb" {
+			t.Fatalf("ClassifyNodeGPUSharing single-mode MIG = %+v, want SharingMIG 3g.40gb", gpuRes)
+		}
+	})
+
+	t.Run("disagreeing MIG profiles without DCGM profile fail closed to unknown shared", func(t *testing.T) {
+		node := makeNode("mig-mixed-profiles", map[string]string{
+			"nvidia.com/mig-1g.10gb.replicas": "2",
+		}, nil, map[string]string{
+			"nvidia.com/mig-1g.10gb": "4",
+			"nvidia.com/mig-3g.40gb": "2",
+		}, true)
+		res := ClassifyNodeGPUSharing(node, "", true)
+		if res.Mode != SharingUnknown || !res.Shared || !res.MIG {
+			t.Fatalf("disagreeing MIG profiles without profile label = %+v, want SharingUnknown + Shared=true + MIG=true", res)
+		}
+	})
 }
 
 func TestDRADiscoveryAndKueue(t *testing.T) {

@@ -1658,6 +1658,9 @@ func podHasHAMi(pod *corev1.Pod) bool {
 }
 
 func physicalGPUCountForNode(node *corev1.Node) int {
+	if node == nil || accelerators.IsSingleModeMIG(node) {
+		return 0
+	}
 	if raw := strings.TrimSpace(node.Labels["nvidia.com/gpu.count"]); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			return n
