@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -152,8 +151,7 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 	if user == nil || s.permCache == nil {
 		tracker.markNonReusable()
 	}
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	r = withRequestAuthState(r, tracker, budget)
 
 	eval := &workloadHealthEvaluator{

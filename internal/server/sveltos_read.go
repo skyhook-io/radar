@@ -381,6 +381,9 @@ func authorizeSveltosKindList(
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return target, nil, false, nil, nil, true
 		}
+		if len(access.Unchecked) > 0 || access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
+			markRequestAuthNonReusable(ctx)
+		}
 		reportAccess = &access
 		if target.namespaces == nil {
 			if access.Allowed != nil {
@@ -542,6 +545,9 @@ func authorizeSveltosPerKindNamespacedList(
 		allowed, unchecked = readscope.BudgetedNamespaceAccessWith(ctx, nsList, consume, cached, func(ns string) (bool, bool) {
 			return readAuth.canReadExactDecision(ctx, spec.Group, spec.Resource, ns, "list")
 		})
+		if len(unchecked) > 0 {
+			markRequestAuthNonReusable(ctx)
+		}
 		decided := make(map[string]bool, len(allowed)+len(unchecked))
 		for _, ns := range allowed {
 			decided[ns] = true

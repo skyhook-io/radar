@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -129,8 +128,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
 		tracker.markNonReusable()
 	}
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	r = withRequestAuthState(r, tracker, budget)
 	readAuth := s.sveltosReadAuth(r)
 
@@ -324,7 +322,7 @@ func parseSveltosAppliedRequest(req *sveltosAppliedRequest) (parsedAppliedReq, e
 		if rawKey == "" || strings.Contains(rawKey, "*") {
 			return out, fmt.Errorf("invalid target key %q", t.Key)
 		}
-		tk, err := parseSveltosTargetKey(rawKey)
+		tk, err := sveltos.ParseTargetKey(rawKey)
 		if err != nil {
 			return out, fmt.Errorf("invalid target %q: %v", t.Key, err)
 		}

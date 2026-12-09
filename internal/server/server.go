@@ -2127,7 +2127,10 @@ func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth
 		return true, true
 	}
 	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
-		decision := k8s.EvaluateClusterReportAccess(ctx, s.sveltosReportAccessCheckerForUser(ctx, user, nil), namespace, verb)
+		decision := k8s.EvaluateClusterReportAccess(ctx, s.sveltosReportAccessCheckerForUser(ctx, user, requestAuthBudget(ctx)), namespace, verb)
+		if !decision.Checked {
+			markRequestAuthNonReusable(ctx)
+		}
 		return decision.Allowed(), decision.Checked
 	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
@@ -2136,6 +2139,7 @@ func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
+	genStr := strconv.FormatUint(generation, 10)
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	state := requestAuthStateFrom(ctx)
 	if state != nil {
@@ -2146,7 +2150,7 @@ func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth
 			return allowed, true
 		}
 		if consumeBudget && state.budget != nil {
-			if ctx.Err() != nil || state.budget.Add(-1) < 0 {
+			if ctx.Err() != nil || !state.budget.Consume(readscope.StagePrimaryInventory) {
 				if state.tracker != nil {
 					state.tracker.markNonReusable()
 				}
@@ -2173,19 +2177,30 @@ func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth
 
 func (s *Server) sveltosReportAccessCheckerForUser(ctx context.Context, user *auth.User, budget *readscope.StagedBudget) k8s.ReportAccessChecker {
 	if user == nil || s.permCache == nil {
+		markRequestAuthNonReusable(ctx)
 		return k8s.ReportAccessChecker{Unauthenticated: true}
 	}
-	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
+	if budget == nil {
+		budget = requestAuthBudget(ctx)
+	}
+	genStr := strconv.FormatUint(k8s.BoundOrCurrent(ctx).ClientGeneration(), 10)
 	return k8s.ReportAccessChecker{
 		Budget: budget,
 		Cached: func(group, resource, namespace, verb string) (bool, bool) {
+			perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 			if perms == nil {
 				return false, false
 			}
-			return perms.CanI(verb, group, resource, namespace)
+			allowed, hit, exp := s.accessReviews.CachedWithExpiry(perms, genStr, pkgauth.AccessReviewQuestion{
+				Verb: verb, Group: group, Resource: resource, Namespace: namespace,
+			})
+			if hit {
+				recordRequestAuthExpiry(ctx, exp)
+			}
+			return allowed, hit
 		},
 		Check: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
-			return s.canReadUserDecisionMode(checkCtx, user, group, resource, namespace, verb, false)
+			return s.canReadUserDecisionModeBudgeted(checkCtx, user, group, resource, namespace, verb, false, false)
 		},
 	}
 }
@@ -2218,7 +2233,11 @@ func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured
 	if len(items) == 0 {
 		return items
 	}
-	return s.newSveltosReportProjector(r, "list", readscope.NewStagedBudget(readscope.MaxAccessChecks)).ProjectList(r.Context(), items)
+	budget := requestAuthBudget(r.Context())
+	if budget == nil {
+		budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	}
+	return s.newSveltosReportProjector(r, "list", budget).ProjectList(r.Context(), items)
 }
 
 // canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's

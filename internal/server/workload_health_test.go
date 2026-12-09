@@ -34,6 +34,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -671,8 +672,7 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	dan := &auth.UserPermissions{AllowedNamespaces: []string{"app", "other-ns"}}
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), authSrv.permCache).Set("dan", nil, dan)
 	tracker := &authExpiryTracker{}
-	zeroBudget := new(atomic.Int32)
-	zeroBudget.Store(0) // exhausted before ClusterFirstNamespaceAccess runs
+	zeroBudget := readscope.NewStagedBudget(0) // exhausted before ClusterFirstNamespaceAccess runs
 	reqEx := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
 	reqEx = reqEx.WithContext(k8s.CaptureConnection(auth.ContextWithUser(reqEx.Context(), &auth.User{Username: "dan"})))
 	reqEx = withRequestAuthState(reqEx, tracker, zeroBudget)

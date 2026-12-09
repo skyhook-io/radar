@@ -41,8 +41,10 @@ var (
 		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
+		"POST /api/sveltos/applied",
 		"POST /api/sveltos/join-inventory",
 		"POST /api/sveltos/overview",
+		"POST /api/workloads/health",
 		"PUT /api/substrate/connection",
 	}
 )
@@ -56,6 +58,8 @@ func integrationWriteActions(method, route string) ([]string, error) {
 	family, _, _ := strings.Cut(strings.TrimPrefix(route, "/api/"), "/")
 	action := method + " " + route
 	switch {
+	case slices.Contains(nonMutatingIntegrationRoutes, action):
+		return nil, nil
 	case action == "POST /api/workloads/{kind}/{namespace}/{name}/pause",
 		action == "POST /api/workloads/{kind}/{namespace}/{name}/resume":
 		return nil, nil
@@ -65,8 +69,6 @@ func integrationWriteActions(method, route string) ([]string, error) {
 		return nil, nil
 	case !slices.Contains(integrationRouteFamilies, family):
 		return nil, fmt.Errorf("%s: classify /api/%s as an integration or non-integration route family", action, family)
-	case slices.Contains(nonMutatingIntegrationRoutes, action):
-		return nil, nil
 	case route == "/api/resource-actions/{group}/{kind}/{verb}/execute":
 		return resourceActionIntegrationWriteActions(action)
 	case strings.Contains(route, "{action}"):

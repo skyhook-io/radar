@@ -63,7 +63,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	searchBudget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	searchBudget := requestAuthBudget(r.Context())
+	if searchBudget == nil {
+		searchBudget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	}
 	var reportProjector *k8s.SveltosReportProjector
 	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
 	var reportFallback func() bool

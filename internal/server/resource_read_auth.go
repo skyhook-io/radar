@@ -86,8 +86,14 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		return listAuthorization{namespaces: namespaces}, nil
 	}
 	if resourceGroup == sveltos.ConfigGroup && resource == "clusterreports" {
-		budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		budget := requestAuthBudget(r.Context())
+		if budget == nil {
+			budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		}
 		access := k8s.EvaluateClusterReportAccessNamespaces(r.Context(), s.sveltosReportAccessChecker(r, budget), namespaces, "list")
+		if len(access.Unchecked) > 0 || access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
+			markRequestAuthNonReusable(r.Context())
+		}
 		authz := listAuthorization{
 			namespaces:   access.Allowed,
 			reportAccess: &access,

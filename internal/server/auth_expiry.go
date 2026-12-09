@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
@@ -55,10 +55,10 @@ type requestAuthStateKey struct{}
 
 type requestAuthState struct {
 	tracker *authExpiryTracker
-	budget  *atomic.Int32
+	budget  *readscope.StagedBudget
 }
 
-func withRequestAuthState(r *http.Request, tracker *authExpiryTracker, budget *atomic.Int32) *http.Request {
+func withRequestAuthState(r *http.Request, tracker *authExpiryTracker, budget *readscope.StagedBudget) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), requestAuthStateKey{}, &requestAuthState{
 		tracker: tracker,
 		budget:  budget,
@@ -68,6 +68,13 @@ func withRequestAuthState(r *http.Request, tracker *authExpiryTracker, budget *a
 func requestAuthStateFrom(ctx context.Context) *requestAuthState {
 	state, _ := ctx.Value(requestAuthStateKey{}).(*requestAuthState)
 	return state
+}
+
+func requestAuthBudget(ctx context.Context) *readscope.StagedBudget {
+	if state := requestAuthStateFrom(ctx); state != nil {
+		return state.budget
+	}
+	return nil
 }
 
 func recordRequestAuthExpiry(ctx context.Context, exp time.Time) {
@@ -86,10 +93,11 @@ func connectionSessionGen(conn *k8s.Connection) string {
 	if conn == nil {
 		return ""
 	}
+	gen := fmt.Sprintf("g%d", conn.ClientGeneration())
 	if id := conn.ID(); id != "" {
-		return id
+		return id + ":" + gen
 	}
-	return fmt.Sprintf("g%d", conn.ClientGeneration())
+	return gen
 }
 
 func callerAuthDigest(r *http.Request) string {

@@ -369,3 +369,105 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 		t.Fatalf("unavailable = %+v", unavail.Items)
 	}
 }
+
+func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	noneRead := ScopeRead{Covers: func(string) bool { return false }}
+	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}
+	targetRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod-eks"}
+	reg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+	}}
+	mkCP := func(name, uid, syncMode string, paused, deleting bool) *unstructured.Unstructured {
+		meta := map[string]any{"name": name, "uid": uid}
+		if paused {
+			meta["annotations"] = map[string]any{PauseAnnotation: "true"}
+		}
+		if deleting {
+			meta["deletionTimestamp"] = "2026-12-08T18:00:00Z"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": meta,
+			"spec":     map[string]any{"syncMode": syncMode, "policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "fleet", "name": name}}},
+			"status":   map[string]any{"matchingClusters": []any{targetRef}},
+		}}
+	}
+	mkSum := func(name, ownerName, ownerUID, syncMode, featStatus, lastApplied string) *unstructured.Unstructured {
+		fs := map[string]any{"featureID": "Resources", "status": featStatus}
+		if lastApplied != "" {
+			fs["lastAppliedTime"] = lastApplied
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": name, "uid": "sum-" + ownerUID,
+				"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": ownerName, "uid": ownerUID}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet", "clusterName": "prod-eks", "clusterType": "Sveltos",
+				"clusterProfileSpec": map[string]any{"syncMode": syncMode},
+			},
+			"status": map[string]any{"featureSummaries": []any{fs}},
+		}}
+	}
+
+	cases := []struct {
+		name        string
+		syncMode    string
+		paused      bool
+		deleting    bool
+		featStatus  string
+		lastApplied string
+		wantElig    HealthEligibility
+		wantCount   int
+		unreadSum   bool
+	}{
+		{name: "init-prov", syncMode: "Continuous", featStatus: "Provisioning", wantElig: HealthEligibilityNotDeployed, wantCount: 0},
+		{name: "fail-first", syncMode: "Continuous", featStatus: "Failed", wantElig: HealthEligibilityNotDeployed, wantCount: 0},
+		{name: "fail-upgrade", syncMode: "Continuous", featStatus: "Failed", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityEligible, wantCount: 1},
+		{name: "paused-prov", syncMode: "Continuous", paused: true, featStatus: "Provisioned", wantElig: HealthEligibilityEligible, wantCount: 1},
+		{name: "dry-run", syncMode: "DryRun", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityDryRun, wantCount: 0},
+		{name: "cleaning", syncMode: "Continuous", deleting: true, featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantElig: HealthEligibilityCleaning, wantCount: 0},
+		{name: "unread-sum", syncMode: "Continuous", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", unreadSum: true, wantElig: HealthEligibilityNotDeployed, wantCount: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			uid := "uid-" + tc.name
+			cp := mkCP(tc.name, uid, tc.syncMode, tc.paused, tc.deleting)
+			sum := mkSum("sum-"+tc.name, tc.name, uid, tc.syncMode, tc.featStatus, tc.lastApplied)
+			sumRead := allRead
+			sums := []*unstructured.Unstructured{sum}
+			if tc.unreadSum {
+				sumRead = noneRead
+				sums = nil
+			}
+			ov, err := BuildOverview(OverviewInput{
+				Context: "mgmt", Installed: true, IncludeProfiles: true,
+				ClusterProfiles: []*unstructured.Unstructured{cp}, Summaries: sums, SveltosClusters: []*unstructured.Unstructured{reg},
+				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: sumRead,
+			})
+			if err != nil {
+				t.Fatalf("BuildOverview: %v", err)
+			}
+			if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.HealthEligible != tc.wantCount {
+				t.Fatalf("overview healthEligible = %+v, want %d", ov.Profiles, tc.wantCount)
+			}
+			app := ResolveAppliedBatch(AppliedBatchInput{
+				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: tc.name, UID: uid}}},
+				ClusterProfiles:     []*unstructured.Unstructured{cp},
+				ClusterProfilesRead: allRead,
+				Summaries:           sums,
+				SummariesRead:       sumRead,
+				SveltosClusters:     []*unstructured.Unstructured{reg},
+				SveltosClustersRead: allRead,
+				ConfigurationsRead:  allRead,
+			})
+			if len(app.Items) != 1 || app.Items[0].HealthEligibility != tc.wantElig {
+				t.Fatalf("applied healthEligibility = %+v, want %q", app.Items, tc.wantElig)
+			}
+		})
+	}
+}

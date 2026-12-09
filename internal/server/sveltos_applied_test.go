@@ -22,6 +22,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -369,5 +370,51 @@ func TestSveltosAppliedHandler_SharedWithoutAuthOriginsAndCursorReset(t *testing
 	_ = json.Unmarshal(wReset.Body.Bytes(), &resetResp)
 	if !resetResp.StreamReset || resetResp.ResetReason != "connection_changed" || len(resetResp.Items) != 1 {
 		t.Fatalf("expected streamReset connection_changed, got %+v", resetResp)
+	}
+}
+
+func TestRequestAuthState_StagedBudgetExpiryAndReportCheckerParity(t *testing.T) {
+	setupSveltosAppliedTestCluster(t, nil, []string{"fleet"}, nil)
+	srv := newProxyAuthServer(t)
+
+	exp := time.Now().UTC().Add(45 * time.Second).Truncate(time.Second)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("carol", nil, perms)
+	if got := k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Get("carol", nil); got != nil {
+		got.ExpiresAt = exp
+	}
+
+	// Exhausted StagedBudget on requestAuthState forces Tier 3 structure fallback
+	// on clusterreports via computeSearchKindRBACWith and must omit authExpiresAt.
+	tracker := &authExpiryTracker{}
+	zeroBudget := readscope.NewStagedBudget(0)
+	req := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
+	req = req.WithContext(k8s.CaptureConnection(auth.ContextWithUser(req.Context(), &auth.User{Username: "carol"})))
+	req = withRequestAuthState(req, tracker, zeroBudget)
+
+	_, _ = srv.getUserNamespacesWithStatus(req, nil)
+	if tracker.expiresAt() != exp.Format(time.RFC3339) {
+		t.Fatalf("expiresAt after namespace lookup = %q, want %q", tracker.expiresAt(), exp.Format(time.RFC3339))
+	}
+	gate := srv.computeSearchKindRBAC(req)
+	allowed, _, _ := gate([]string{"fleet"}, sveltos.ConfigGroup, "clusterreports")
+	if len(allowed) != 1 || allowed[0] != "fleet" {
+		t.Fatalf("expected Tier 3 structure admission for fleet, got allowed=%v", allowed)
+	}
+	if tracker.expiresAt() != "" {
+		t.Fatalf("Tier 3 structure fallback on exhausted StagedBudget must omit authExpiresAt, got %q", tracker.expiresAt())
+	}
+
+	// Cached exact grant records expiry through sveltosReportAccessChecker without spending budget.
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", true)
+	tracker2 := &authExpiryTracker{}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
+	req2 = req2.WithContext(k8s.CaptureConnection(auth.ContextWithUser(req2.Context(), &auth.User{Username: "carol"})))
+	req2 = withRequestAuthState(req2, tracker2, readscope.NewStagedBudget(0))
+	gate2 := srv.computeSearchKindRBAC(req2)
+	allowed2, _, unchecked2 := gate2([]string{"fleet"}, sveltos.ConfigGroup, "clusterreports")
+	if len(allowed2) != 1 || len(unchecked2) != 0 || tracker2.expiresAt() != exp.Format(time.RFC3339) {
+		t.Fatalf("cached report grant got allowed=%v unchecked=%v exp=%q, want exp=%q", allowed2, unchecked2, tracker2.expiresAt(), exp.Format(time.RFC3339))
 	}
 }

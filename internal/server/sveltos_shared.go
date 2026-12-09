@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -12,6 +13,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -33,25 +35,37 @@ func (s *Server) sveltosReadAuth(r *http.Request) SveltosReadAuth {
 	user := auth.UserFromContext(r.Context())
 	var cached func(group, resource, namespace, verb string) (bool, bool)
 	if user != nil && s.permCache != nil {
-		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
-		if perms != nil {
-			cached = func(group, resource, namespace, verb string) (bool, bool) {
-				return perms.CanI(verb, group, resource, namespace)
+		genStr := strconv.FormatUint(k8s.BoundOrCurrent(r.Context()).ClientGeneration(), 10)
+		cached = func(group, resource, namespace, verb string) (bool, bool) {
+			perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
+			if perms == nil {
+				return false, false
 			}
+			allowed, hit, exp := s.accessReviews.CachedWithExpiry(perms, genStr, pkgauth.AccessReviewQuestion{
+				Verb: verb, Group: group, Resource: resource, Namespace: namespace,
+			})
+			if hit {
+				recordRequestAuthExpiry(r.Context(), exp)
+			}
+			return allowed, hit
 		}
+	}
+	budget := requestAuthBudget(r.Context())
+	if budget == nil {
+		budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	}
 	return SveltosReadAuth{
 		CanReadDecision: func(_ context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return s.canReadDecision(r, group, resource, namespace, verb)
 		},
 		CanReadExactDecision: func(_ context.Context, group, resource, namespace, verb string) (bool, bool) {
-			return s.canReadExactDecision(r, group, resource, namespace, verb)
+			return s.canReadDecisionModeBudgeted(r, group, resource, namespace, verb, false, false)
 		},
 		CachedDecision: cached,
 		UserNamespacesStatus: func(_ context.Context) ([]string, bool) {
 			return s.getUserNamespacesWithStatus(r, nil)
 		},
-		Budget: readscope.NewStagedBudget(readscope.MaxAccessChecks),
+		Budget: budget,
 	}
 }
 
@@ -102,9 +116,13 @@ func (a SveltosReadAuth) clusterFirstCanRead(ctx context.Context, group, resourc
 			return a.CachedDecision(group, resource, ns, verb)
 		}
 	}
-	return readscope.ClusterFirstNamespaceAccessWith(ctx, namespaces, a.ensureBudget().StageConsumer(stage), cached, func(ns string) (bool, bool) {
+	allowed, denied, unchecked = readscope.ClusterFirstNamespaceAccessWith(ctx, namespaces, a.ensureBudget().StageConsumer(stage), cached, func(ns string) (bool, bool) {
 		return a.canReadExactDecision(ctx, group, resource, ns, verb)
 	})
+	if len(unchecked) > 0 {
+		markRequestAuthNonReusable(ctx)
+	}
+	return allowed, denied, unchecked
 }
 
 func (a SveltosReadAuth) userNamespacesStatus(ctx context.Context) ([]string, bool) {

@@ -204,26 +204,63 @@ func DeliveryUrgencyRank(u DeliveryUrgency) int {
 	}
 }
 
-// TargetHealthEligibility classifies whether a single evaluated target can be
-// graded for spoke workload health.
-func TargetHealthEligibility(profileDryRun bool, td TargetDelivery) HealthEligibility {
-	if profileDryRun || td.Detail.State == StateDryRun || td.Detail.State == StateWouldConflict || td.Detail.Unmatched {
+// HealthEligibilityInput holds the delivery and applied evidence evaluated by
+// TargetHealthEligibility. Both delivery rollups and POST /api/sveltos/applied
+// evaluate eligibility through this single rule.
+type HealthEligibilityInput struct {
+	Profile          *unstructured.Unstructured
+	ProfileDryRun    bool
+	Summary          *unstructured.Unstructured
+	SummariesCovered bool
+	Cleaning         bool
+	DryRunRemoval    bool
+	AppliedState     AppliedState
+	HasAppliedGroup  bool
+}
+
+// TargetHealthEligibility classifies whether a target delivery is eligible for
+// spoke workload health grading. DryRun and cleaning take precedence;
+// eligibility requires either a recorded applied group or positive Summary
+// deployment evidence (Provisioned feature, non-empty lastAppliedTime, or
+// Managing Helm release) when summaries are covered.
+func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
+	if in.ProfileDryRun || in.DryRunRemoval ||
+		(in.Profile != nil && nestedString(in.Profile.Object, "spec", "syncMode") == "DryRun") ||
+		SummarySyncMode(in.Summary) == "DryRun" {
 		return HealthEligibilityDryRun
 	}
-	if td.Summary != nil && nestedString(td.Summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun" {
-		return HealthEligibilityDryRun
-	}
-	if td.Detail.Cleaning || td.Detail.State == StateCleanup {
+	if in.Cleaning ||
+		(in.Summary != nil && isSummaryCleaning(in.Summary)) ||
+		(in.Profile != nil && in.Profile.GetDeletionTimestamp() != nil) {
 		return HealthEligibilityCleaning
 	}
-	if td.Summary == nil {
+	if in.AppliedState == AppliedStateUnavailable || in.AppliedState == AppliedStateOwnerMismatch || !in.SummariesCovered {
 		return HealthEligibilityNotDeployed
 	}
-	if td.Detail.LastApplied == "" &&
-		(td.Detail.State == StateWaiting || td.Detail.State == StateNotStarted || td.Detail.State == StatePaused || td.Detail.State == StateUnknown) {
-		return HealthEligibilityNotDeployed
+	if in.AppliedState == AppliedStateRecorded && in.HasAppliedGroup {
+		return HealthEligibilityEligible
 	}
-	return HealthEligibilityEligible
+	if summaryHasDeploymentEvidence(in.Summary) {
+		return HealthEligibilityEligible
+	}
+	return HealthEligibilityNotDeployed
+}
+
+func summaryHasDeploymentEvidence(summary *unstructured.Unstructured) bool {
+	if summary == nil {
+		return false
+	}
+	for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
+		if fm, ok := item.(map[string]any); ok && (nestedString(fm, "status") == "Provisioned" || nestedString(fm, "lastAppliedTime") != "") {
+			return true
+		}
+	}
+	for _, item := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
+		if hm, ok := item.(map[string]any); ok && nestedString(hm, "status") == "Managing" {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildProfileDeliveryRollup computes the single Go-derived DeliveryRollup for
@@ -519,8 +556,17 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if !p.isRegistration && p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {
 			p.partial = true
 		}
-		if td.Detail.HealthEligibility == HealthEligibilityEligible ||
-			(td.Detail.HealthEligibility == "" && TargetHealthEligibility(p.dryRun, td) == HealthEligibilityEligible) {
+		elig := td.Detail.HealthEligibility
+		if elig == "" {
+			elig = TargetHealthEligibility(HealthEligibilityInput{
+				ProfileDryRun:    p.dryRun || td.Detail.State == StateDryRun || td.Detail.State == StateWouldConflict,
+				Summary:          td.Summary,
+				SummariesCovered: p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) || (p.summariesRead.Covers == nil && td.Summary != nil),
+				Cleaning:         td.Detail.Cleaning || td.Detail.State == StateCleanup,
+				DryRunRemoval:    td.Detail.Unmatched,
+			})
+		}
+		if elig == HealthEligibilityEligible {
 			counts.HealthEligible++
 		}
 		lastApplied = latestTimestamp(lastApplied, td.Detail.LastApplied)

@@ -52,17 +52,6 @@ func (s *Server) sveltosCursorHMACKey() []byte {
 	return s.sveltosCursorKey
 }
 
-func sveltosSessionGen(conn *k8s.Connection) string {
-	if conn == nil {
-		return ""
-	}
-	gen := fmt.Sprintf("g%d", conn.ClientGeneration())
-	if id := conn.ID(); id != "" {
-		return id + ":" + gen
-	}
-	return gen
-}
-
 func sveltosCallerIdentityKey(r *http.Request) string {
 	if r == nil {
 		return "local"
@@ -102,33 +91,6 @@ func sveltosShortDigest(parts ...string) string {
 	}
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum[:8])
-}
-
-func (s *Server) sveltosAuthExpiresAt(r *http.Request, cov map[string]*resourceapi.Coverage) string {
-	if r == nil || s.permCache == nil {
-		return ""
-	}
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		return ""
-	}
-	// If any participating kind hit a permission-check failure, omit authExpiresAt
-	// to signal zero cross-request reuse.
-	for _, c := range cov {
-		if c == nil {
-			continue
-		}
-		for _, g := range c.Gaps {
-			if g.Code == readreason.UserPermissionCheckFailed {
-				return ""
-			}
-		}
-	}
-	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
-	if perms == nil || perms.ExpiresAt.IsZero() {
-		return ""
-	}
-	return perms.ExpiresAt.UTC().Format(time.RFC3339)
 }
 
 func (s *Server) writeSveltosTargetsLimitExceeded(w http.ResponseWriter, msg string) {
@@ -562,7 +524,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		}
 	}
 
-	sessionGen := sveltosSessionGen(conn)
+	sessionGen := connectionSessionGen(conn)
 	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
 
 	overview, buildErr := sveltos.BuildOverview(sveltos.OverviewInput{
@@ -730,26 +692,41 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	tracker := &authExpiryTracker{}
+	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
+		tracker.markNonReusable()
+	}
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	budget.Reserve(readscope.StagePrimaryInventory, 32)
+	r = withRequestAuthState(r, tracker, budget)
+	readAuth := s.sveltosReadAuth(r)
+
 	var cpRead, pRead, sumRead, scRead, capiRead sveltosKindRead
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+		cpRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
 	})
 	wg.Go(func() {
-		pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, requested)
+		pRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
 	})
 	wg.Go(func() {
-		sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+		sumRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+	})
+	wg.Wait()
+	budget.Finish(readscope.StagePrimaryInventory)
+	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+	wg.Go(func() {
+		scRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
 	})
 	wg.Go(func() {
-		scRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
-	})
-	wg.Go(func() {
-		capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, requested)
+		capiRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, requested)
 	})
 	wg.Wait()
 
-	if cpRead.Changed || pRead.Changed || sumRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -793,9 +770,9 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	slices.Sort(mkStrings)
 	inputParts = append(inputParts, "kinds="+strings.Join(slices.Compact(mkStrings), ","))
 
-	sessionGen := sveltosSessionGen(conn)
+	sessionGen := connectionSessionGen(conn)
 	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
-	authExpiresAt := s.sveltosAuthExpiresAt(r, coverage)
+	authExpiresAt := tracker.expiresAt()
 
 	inv, buildErr := sveltos.BuildJoinInventory(sveltos.JoinInventoryInput{
 		Context:             conn.ContextName(),
@@ -889,7 +866,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	}
 	var selectedTarget *sveltos.TargetKey
 	if rawTarget := strings.TrimSpace(q.Get("target")); rawTarget != "" {
-		tk, err := parseSveltosTargetKey(rawTarget)
+		tk, err := sveltos.ParseTargetKey(rawTarget)
 		if err != nil {
 			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid target: %v", err))
 			return
@@ -927,15 +904,9 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 	// Enforce an exact per-kind `get` decision on the requested profile kind so
 	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	r = withRequestAuthState(r, nil, budget)
 	readAuth := s.sveltosReadAuth(r)
-	readAuth.Budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	if auth.UserFromContext(r.Context()) != nil {
-		if readAuth.CachedDecision == nil {
-			readAuth.Budget.Consume(readscope.StagePrimaryInventory)
-		} else if _, cached := readAuth.CachedDecision(sveltos.ConfigGroup, kindPlural, namespace, "get"); !cached {
-			readAuth.Budget.Consume(readscope.StagePrimaryInventory)
-		}
-	}
 	if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, kindPlural, namespace, "get"); !allowed {
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
@@ -1145,8 +1116,9 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 
 	// Gate target.Namespace before reading anything so hidden or out-of-pin
 	// namespaces never disclose existence, pin membership, or secondary coverage.
+	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	r = withRequestAuthState(r, nil, budget)
 	readAuth := s.sveltosReadAuth(r)
-	readAuth.Budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
 	selection, selCode := readAuth.namespaceSelection(r.Context(), conn, started, []string{target.Namespace})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)
@@ -1601,7 +1573,7 @@ func parseSveltosExplainParam(q url.Values) ([]sveltos.TargetKey, error) {
 			if count > maxExplainTargetsParam {
 				return nil, fmt.Errorf("explain exceeds maximum of %d entries", maxExplainTargetsParam)
 			}
-			tk, err := parseSveltosTargetKey(p)
+			tk, err := sveltos.ParseTargetKey(p)
 			if err != nil {
 				return nil, fmt.Errorf("invalid explain entry %q: %v", p, err)
 			}
@@ -1612,10 +1584,6 @@ func parseSveltosExplainParam(q url.Values) ([]sveltos.TargetKey, error) {
 		return nil, errors.New("explain must not be empty")
 	}
 	return out, nil
-}
-
-func parseSveltosTargetKey(raw string) (sveltos.TargetKey, error) {
-	return sveltos.ParseTargetKey(raw)
 }
 
 func parseSveltosProfilePath(rawKind, rawNS, rawName string) (kindPlural, namespace, name string, err error) {
@@ -1693,7 +1661,7 @@ func parseSveltosManagersQuery(q url.Values) (sveltos.ManagersInput, []string, e
 	var targets []sveltos.TargetKey
 	for _, rawVal := range q["target"] {
 		for _, part := range strings.Split(rawVal, ",") {
-			tk, err := parseSveltosTargetKey(part)
+			tk, err := sveltos.ParseTargetKey(part)
 			if err != nil {
 				return sveltos.ManagersInput{}, nil, fmt.Errorf("invalid target %q: %v", part, err)
 			}
@@ -1723,7 +1691,7 @@ func parseSveltosManagersQuery(q url.Values) (sveltos.ManagersInput, []string, e
 		if annotatedRaw == "" {
 			return sveltos.ManagersInput{}, nil, errors.New("annotatedTarget is required")
 		}
-		tk, err := parseSveltosTargetKey(annotatedRaw)
+		tk, err := sveltos.ParseTargetKey(annotatedRaw)
 		if err != nil {
 			return sveltos.ManagersInput{}, nil, fmt.Errorf("invalid annotatedTarget %q: %v", annotatedRaw, err)
 		}

@@ -2,12 +2,14 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
@@ -24,16 +26,23 @@ type trivyCountAccess struct {
 }
 
 func (s *Server) newTrivyCountAccess(r *http.Request) *trivyCountAccess {
+	budget := requestAuthBudget(r.Context())
+	if budget == nil {
+		budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	}
 	return &trivyCountAccess{
 		s:      s,
 		r:      r,
-		budget: readscope.NewStagedBudget(readscope.MaxAccessChecks),
+		budget: budget,
 	}
 }
 
 func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []string) (allowed, denied []string, all, complete bool) {
 	if gvr.Group == sveltos.ConfigGroup && gvr.Resource == "clusterreports" {
 		access := k8s.EvaluateClusterReportAccessNamespaces(a.r.Context(), a.s.sveltosReportAccessChecker(a.r, a.budget), namespaces, "list")
+		if len(access.Unchecked) > 0 || access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
+			markRequestAuthNonReusable(a.r.Context())
+		}
 		if namespaces == nil {
 			if access.Allowed == nil {
 				return nil, nil, true, true
@@ -50,15 +59,22 @@ func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []s
 	if user == nil || a.s.permCache == nil {
 		return namespaces, nil, namespaces == nil, true
 	}
-	perms := k8s.PermissionCacheFor(a.r.Context(), a.s.permCache).Get(user.Username, user.Groups)
+	genStr := strconv.FormatUint(k8s.BoundOrCurrent(a.r.Context()).ClientGeneration(), 10)
 	cached := func(ns string) (bool, bool) {
+		perms := k8s.PermissionCacheFor(a.r.Context(), a.s.permCache).Get(user.Username, user.Groups)
 		if perms == nil {
 			return false, false
 		}
-		return perms.CanI("list", gvr.Group, gvr.Resource, ns)
+		v, hit, exp := a.s.accessReviews.CachedWithExpiry(perms, genStr, pkgauth.AccessReviewQuestion{
+			Verb: "list", Group: gvr.Group, Resource: gvr.Resource, Namespace: ns,
+		})
+		if hit {
+			recordRequestAuthExpiry(a.r.Context(), exp)
+		}
+		return v, hit
 	}
 	check := func(ns string) (bool, bool) {
-		return a.s.canReadExactDecision(a.r, gvr.Group, gvr.Resource, ns, "list")
+		return a.s.canReadDecisionModeBudgeted(a.r, gvr.Group, gvr.Resource, ns, "list", false, false)
 	}
 	allowed, denied, unchecked := readscope.ClusterFirstNamespaceAccessWith(
 		a.r.Context(),
@@ -67,6 +83,9 @@ func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []s
 		cached,
 		check,
 	)
+	if len(unchecked) > 0 {
+		markRequestAuthNonReusable(a.r.Context())
+	}
 	if namespaces == nil && allowed == nil && len(denied) == 0 && len(unchecked) == 0 {
 		return nil, nil, true, true
 	}

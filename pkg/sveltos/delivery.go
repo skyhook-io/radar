@@ -584,7 +584,14 @@ func evaluateTarget(
 		NeedsAttention: failed || hasConflicts,
 		Delivered:      state == StateDelivered,
 	}
-	td.Detail.HealthEligibility = TargetHealthEligibility(profileDryRun, td)
+	td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+		Profile:          profile,
+		ProfileDryRun:    profileDryRun,
+		Summary:          summary,
+		SummariesCovered: read.coversNamespace(ref.Namespace),
+		Cleaning:         cleaning,
+		DryRunRemoval:    dryRunRemoval,
+	})
 	return td
 }
 

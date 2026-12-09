@@ -33,15 +33,6 @@ const (
 	OwnerBindingMismatch   OwnerBinding = "mismatch"
 )
 
-type HealthEligibility string
-
-const (
-	HealthEligibilityEligible    HealthEligibility = "eligible"
-	HealthEligibilityDryRun      HealthEligibility = "dryRun"
-	HealthEligibilityCleaning    HealthEligibility = "cleaning"
-	HealthEligibilityNotDeployed HealthEligibility = "notDeployed"
-)
-
 type AppliedPairCoverage struct {
 	Status            string   `json:"status"`
 	IncompleteReasons []string `json:"incompleteReasons,omitempty"`
@@ -394,8 +385,10 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 	for _, p := range pairs {
 		wanted[p.Target] = true
 	}
+	evIdx := NewEvidenceIndex(in.Summaries, nil, in.Configurations, in.SveltosClusters, in.CAPIClusters)
+
 	configs := make(map[TargetKey]indexedConfig, len(wanted))
-	for tk, cfg := range indexConfigurations(in.Configurations) {
+	for tk, cfg := range evIdx.ConfigsByTarget {
 		if !wanted[tk] || cfg == nil {
 			continue
 		}
@@ -406,9 +399,6 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		}
 		configs[tk] = indexedConfig{uid: string(cfg.GetUID()), groups: groups}
 	}
-	allRegs := make([]*unstructured.Unstructured, 0, len(in.SveltosClusters)+len(in.CAPIClusters))
-	allRegs = append(allRegs, in.SveltosClusters...)
-	allRegs = append(allRegs, in.CAPIClusters...)
 
 	profiles := make(map[appliedProfileKey]*unstructured.Unstructured, len(in.ClusterProfiles)+len(in.Profiles))
 	for _, p := range in.ClusterProfiles {
@@ -422,28 +412,23 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		}
 	}
 
-	summaries := make(map[string]map[TargetKey]*unstructured.Unstructured)
-	for _, s := range in.Summaries {
-		if !isSummaryObject(s) {
-			continue
-		}
-		ref, ok := SummaryTarget(s)
-		if !ok {
-			continue
-		}
-		_, _, _, ownerUID, ok := SummaryOwner(s)
-		if !ok || ownerUID == "" {
-			continue
-		}
-		tk := normalizeTargetKey(ref.Key())
-		if summaries[ownerUID] == nil {
-			summaries[ownerUID] = make(map[TargetKey]*unstructured.Unstructured)
-		}
-		if cur := summaries[ownerUID][tk]; cur == nil || compareSummaryPreference(s, cur) < 0 {
-			summaries[ownerUID][tk] = s
+	summaries := make(map[string]map[TargetKey]*unstructured.Unstructured, len(evIdx.SummariesByOwner))
+	for ownerUID, owned := range evIdx.SummariesByOwner {
+		for _, s := range owned {
+			ref, ok := SummaryTarget(s)
+			if !ok {
+				continue
+			}
+			tk := normalizeTargetKey(ref.Key())
+			if summaries[ownerUID] == nil {
+				summaries[ownerUID] = make(map[TargetKey]*unstructured.Unstructured)
+			}
+			if cur := summaries[ownerUID][tk]; cur == nil || compareSummaryPreference(s, cur) < 0 {
+				summaries[ownerUID][tk] = s
+			}
 		}
 	}
-	return appliedIndex{configs: configs, regs: indexRegistrations(allRegs), profiles: profiles, summaries: summaries}
+	return appliedIndex{configs: configs, regs: evIdx.Registrations, profiles: profiles, summaries: summaries}
 }
 
 func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx appliedIndex) pairEvidence {
@@ -598,7 +583,13 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		}
 	}
 
-	item.HealthEligibility = deriveHealthEligibility(ev.profile, ev.summary, ev.sumCovered, item.CollectionState, ev.groupFound)
+	item.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+		Profile:          ev.profile,
+		Summary:          ev.summary,
+		SummariesCovered: ev.sumCovered,
+		AppliedState:     item.CollectionState,
+		HasAppliedGroup:  ev.groupFound,
+	})
 	item.LastApplied = derivePairLastApplied(ev.summary, resources, charts)
 	if len(reasons) > 0 {
 		slices.Sort(reasons)
@@ -652,34 +643,6 @@ func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact 
 		)
 	})
 	return resources, charts, missingStorageNS
-}
-
-func deriveHealthEligibility(profile, summary *unstructured.Unstructured, sumCovered bool, state AppliedState, groupFound bool) HealthEligibility {
-	if (profile != nil && nestedString(profile.Object, "spec", "syncMode") == "DryRun") || SummarySyncMode(summary) == "DryRun" {
-		return HealthEligibilityDryRun
-	}
-	if (summary != nil && isSummaryCleaning(summary)) || (profile != nil && profile.GetDeletionTimestamp() != nil) {
-		return HealthEligibilityCleaning
-	}
-	if state == AppliedStateUnavailable || state == AppliedStateOwnerMismatch || !sumCovered {
-		return HealthEligibilityNotDeployed
-	}
-	if state == AppliedStateRecorded && groupFound {
-		return HealthEligibilityEligible
-	}
-	if summary != nil {
-		for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
-			if fm, ok := item.(map[string]any); ok && (nestedString(fm, "status") == "Provisioned" || nestedString(fm, "lastAppliedTime") != "") {
-				return HealthEligibilityEligible
-			}
-		}
-		for _, item := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
-			if hm, ok := item.(map[string]any); ok && nestedString(hm, "status") == "Managing" {
-				return HealthEligibilityEligible
-			}
-		}
-	}
-	return HealthEligibilityNotDeployed
 }
 
 func derivePairLastApplied(summary *unstructured.Unstructured, resources []AppliedBatchResource, charts []AppliedBatchChart) string {
