@@ -18,8 +18,8 @@ type UnhealthyPodDevice struct {
 // UnhealthyPodDevices lists the devices of a non-terminal Pod that the kubelet
 // reports Unhealthy, across init, app and ephemeral containers. Healthy,
 // Unknown and absent health are not faults. A terminal Pod's statuses are no
-// longer updated, so it reports none; a container that completed and will not
-// run again no longer uses its devices, though the kubelet keeps reporting them.
+// longer updated, so it reports none; a container that exited and will not run
+// again no longer uses its devices, though the kubelet keeps reporting them.
 func UnhealthyPodDevices(pod *corev1.Pod) []UnhealthyPodDevice {
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 		return nil
@@ -27,7 +27,7 @@ func UnhealthyPodDevices(pod *corev1.Pod) []UnhealthyPodDevice {
 	var out []UnhealthyPodDevice
 	for i, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses, pod.Status.EphemeralContainerStatuses} {
 		for _, cs := range statuses {
-			if containerCompleted(pod, cs, i == 0) {
+			if i < 2 && containerDone(pod, cs, i == 0) {
 				continue
 			}
 			for _, rs := range cs.AllocatedResourcesStatus {
@@ -47,15 +47,35 @@ func UnhealthyPodDevices(pod *corev1.Pod) []UnhealthyPodDevice {
 	return out
 }
 
-// containerCompleted reports a container that exited successfully and will not
-// be started again: an init container other than a sidecar, or an app
-// container of a Pod that restarts only on failure or never.
-func containerCompleted(pod *corev1.Pod, cs corev1.ContainerStatus, init bool) bool {
-	if cs.State.Terminated == nil || cs.State.Terminated.ExitCode != 0 {
+// containerDone reports a container that has exited and will not be started
+// again. A non-sidecar init container is never rerun after it succeeds; a
+// container's own restart policy overrides the Pod's. A container with restart
+// rules counts as one that may restart, whatever its exit code.
+func containerDone(pod *corev1.Pod, cs corev1.ContainerStatus, init bool) bool {
+	t := cs.State.Terminated
+	if t == nil {
 		return false
 	}
-	if init {
-		return !restartableInitContainer(pod, cs.Name)
+	policy := pod.Spec.RestartPolicy
+	if policy == "" {
+		policy = corev1.RestartPolicyAlways
 	}
-	return pod.Spec.RestartPolicy == corev1.RestartPolicyOnFailure || pod.Spec.RestartPolicy == corev1.RestartPolicyNever
+	containers := pod.Spec.Containers
+	if init {
+		containers = pod.Spec.InitContainers
+		if policy == corev1.RestartPolicyAlways {
+			policy = corev1.RestartPolicyOnFailure
+		}
+	}
+	for i := range containers {
+		if c := &containers[i]; c.Name == cs.Name {
+			if len(c.RestartPolicyRules) > 0 {
+				return false
+			}
+			if c.RestartPolicy != nil {
+				policy = corev1.RestartPolicy(*c.RestartPolicy)
+			}
+		}
+	}
+	return policy == corev1.RestartPolicyNever || (policy == corev1.RestartPolicyOnFailure && t.ExitCode == 0)
 }

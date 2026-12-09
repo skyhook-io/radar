@@ -21,10 +21,11 @@ func TestUnhealthyPodDevices(t *testing.T) {
 	draUnhealthy := dev("gpu.nvidia.com/node-1/gpu-0", corev1.ResourceHealthStatusUnhealthy)
 	draUnhealthy.Message = &msg
 
-	completed := func(name string, rs ...corev1.ResourceStatus) corev1.ContainerStatus {
+	exited := func(name string, code int32, rs ...corev1.ResourceStatus) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: name, AllocatedResourcesStatus: rs,
-			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code}}}
 	}
+	completed := func(name string, rs ...corev1.ResourceStatus) corev1.ContainerStatus { return exited(name, 0, rs...) }
 	always := corev1.ContainerRestartPolicyAlways
 	unhealthyGPU := res("nvidia.com/gpu", dev("GPU-0", corev1.ResourceHealthStatusUnhealthy))
 
@@ -101,6 +102,31 @@ func TestUnhealthyPodDevices(t *testing.T) {
 		{
 			name:   "completed app container that restarts",
 			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyAlways},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("trainer", unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
+			name:   "failed app container that will not restart",
+			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{exited("prep", 1, unhealthyGPU)}},
+		},
+		{
+			name:   "failed app container that restarts on failure",
+			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyOnFailure},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{exited("trainer", 1, unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
+			name:   "container restart policy overrides the Pod's",
+			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "trainer", RestartPolicy: &always}}},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("trainer", unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
+			name: "container restart rules may restart it",
+			spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "trainer", RestartPolicyRules: []corev1.ContainerRestartRule{{
+				Action: corev1.ContainerRestartRuleActionRestart, ExitCodes: &corev1.ContainerRestartRuleOnExitCodes{Operator: corev1.ContainerRestartRuleOnExitCodesOpIn, Values: []int32{0}},
+			}}}}},
 			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("trainer", unhealthyGPU)}},
 			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
 		},

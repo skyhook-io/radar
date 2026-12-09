@@ -38,3 +38,17 @@ func TestDeviceUnhealthyRowsLinkTheirNodes(t *testing.T) {
 		}
 	}
 }
+
+// A DRA driver message quoting a forbidden error keeps the device diagnosis.
+func TestDeviceUnhealthyKeepsReasonOverForbiddenDriverMessage(t *testing.T) {
+	p := &fakeProvider{problems: []k8s.Detection{{
+		Kind: "Pod", Namespace: "ml", Name: "train-a", Severity: "critical", Reason: k8s.PodDeviceUnhealthyReason,
+		Message:    `Container trainer: claim:gpu/single device gpu.example.com/pool/gpu-0 is Unhealthy (resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:driver:default" cannot list resource "resourceslices").`,
+		Cause:      "The kubelet reports a device allocated to this Pod as Unhealthy.",
+		DeviceNode: "gpu-1", OnsetUnknown: true,
+	}}}
+	out := Compose(p, Filters{Limit: NoLimit})
+	if len(out) != 1 || out[0].Category != issuesapi.CategoryDeviceUnhealthy || out[0].Cause == "" || findFact(out[0].DiagnosticContext, factDeviceNode) == nil {
+		t.Fatalf("got %+v, want a device_unhealthy row with its cause and node", out)
+	}
+}

@@ -153,7 +153,7 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		issueTiming = ""
 		issueTimingBasis = ""
 	}
-	if isForbiddenMessage(p.Message) && !isBatchFailureProblem(p.Kind, p.Reason) {
+	if isForbiddenMessage(p.Message) && forbiddenMessageOverridesReason(p.Kind, p.Reason) {
 		if reason != "RBACForbidden" {
 			// Detector diagnoses describe the original reason and would mislead
 			// after the message promotes the issue to an RBAC failure.
