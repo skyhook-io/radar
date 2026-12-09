@@ -241,6 +241,9 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
 	}
+	if p.DeviceNode != "" && reason == p.Reason {
+		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{deviceNodeFact([]string{p.DeviceNode}, false)}}
+	}
 	if reason == p.Reason {
 		if ctx := networkPolicyIsolationContext(p); ctx != nil {
 			iss.DiagnosticContext = ctx

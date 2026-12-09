@@ -72,6 +72,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   workload_degraded: 'Workload degraded',
   high_restart: 'High restart count',
   pod_evicted: 'Pod evicted',
+  device_unhealthy: 'Device unhealthy',
   missing_config_ref: 'Missing reference',
   pdb_blocks_evictions: 'Evictions blocked',
   secret_sync_failed: 'Secret sync failed',

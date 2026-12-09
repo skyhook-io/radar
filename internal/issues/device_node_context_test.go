@@ -1,0 +1,40 @@
+package issues
+
+import (
+	"testing"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
+)
+
+// A workload's unhealthy-device row names every member's node; each flat row
+// keeps its own Pod's node.
+func TestDeviceUnhealthyRowsLinkTheirNodes(t *testing.T) {
+	det := func(pod, node string) k8s.Detection {
+		return k8s.Detection{
+			Kind: "Pod", Namespace: "ml", Name: pod, Severity: "critical", Reason: k8s.PodDeviceUnhealthyReason,
+			Message: "Container trainer: nvidia.com/gpu device GPU-1 is Unhealthy.", DeviceNode: node,
+			OwnerGroup: "batch", OwnerKind: "Job", OwnerName: "train", OnsetUnknown: true,
+		}
+	}
+	p := &fakeProvider{problems: []k8s.Detection{det("train-a", "gpu-1"), det("train-b", "gpu-2")}}
+
+	grouped := Compose(p, Filters{Limit: NoLimit, Grouped: true})
+	if len(grouped) != 1 || grouped[0].Category != issuesapi.CategoryDeviceUnhealthy || grouped[0].Kind != "Job" {
+		t.Fatalf("grouped = %+v, want one device_unhealthy row on the Job", grouped)
+	}
+	f := findFact(grouped[0].DiagnosticContext, factDeviceNode)
+	if f == nil || len(f.Refs) != 2 || f.Refs[0].Name != "gpu-1" || f.Refs[1].Name != "gpu-2" ||
+		f.Message != "The kubelets on 2 nodes report these pods' devices Unhealthy." {
+		t.Fatalf("grouped device_node fact = %+v", f)
+	}
+
+	for _, i := range Compose(p, Filters{Limit: NoLimit}) {
+		want := map[string]string{"train-a": "gpu-1", "train-b": "gpu-2"}[i.Name]
+		f := findFact(i.DiagnosticContext, factDeviceNode)
+		if f == nil || len(f.Refs) != 1 || f.Refs[0] != (Ref{Kind: "Node", Name: want}) ||
+			f.Message != "The kubelet on node "+want+" reports this pod's device Unhealthy." {
+			t.Errorf("flat %s device_node fact = %+v", i.Name, f)
+		}
+	}
+}
