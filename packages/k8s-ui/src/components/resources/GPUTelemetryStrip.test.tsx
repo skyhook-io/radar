@@ -108,8 +108,8 @@ describe('NodeGPUTelemetryStrip', () => {
 
   it.each([
     ['mig', 'MIG 1g.5gb'],
-    ['mps', 'MPS'],
-    ['hami', 'HAMi'],
+    ['mps', 'MPS shared'],
+    ['hami', 'Shared vGPU (HAMi)'],
     ['dra', 'DRA'],
     ['unknown', 'Sharing unknown'],
     ['something-new', 'Sharing unknown'],
@@ -118,13 +118,13 @@ describe('NodeGPUTelemetryStrip', () => {
   })
 
   it.each([
-    ['prometheus_unavailable', 'GPU metrics need Prometheus'],
-    ['query_failed', 'GPU metrics could not be read'],
-    ['access_denied', 'GPU metrics not permitted'],
-    ['scope_unprovable', 'GPU metrics withheld for this cluster'],
-    ['exporter_absent', 'No DCGM Exporter metrics found'],
-    ['no_series_for_target', 'No GPU readings for this node'],
-    ['future_state', 'GPU metrics state unknown'],
+    ['prometheus_unavailable', 'GPU activity not connected'],
+    ['query_failed', 'GPU activity unavailable'],
+    ['access_denied', 'GPU activity not permitted'],
+    ['scope_unprovable', 'GPU activity withheld for this cluster'],
+    ['exporter_absent', 'GPU activity not found: no DCGM Exporter metrics'],
+    ['no_series_for_target', 'No GPU activity readings for this node'],
+    ['future_state', 'GPU activity state unknown'],
   ])('renders %s with its reason and no reading', (status, title) => {
     const html = node(unavailable(status, `reason for ${status}`))
     expect(html).toContain(title)
@@ -139,9 +139,9 @@ describe('NodeGPUTelemetryStrip', () => {
   })
 
   it('renders loading and request errors without a reading', () => {
-    expect(node(undefined, { loading: true })).toContain('Loading GPU metrics')
+    expect(node(undefined, { loading: true })).toContain('Loading GPU activity')
     const html = node(undefined, { error: 'metrics connection changed; retry the request' })
-    expect(html).toContain('GPU metrics could not be read')
+    expect(html).toContain('GPU activity unavailable')
     expect(html).toContain('metrics connection changed')
   })
 })
@@ -191,13 +191,13 @@ describe('WorkloadGPUTelemetryStrip', () => {
   it('distinguishes a workload with no Pods from one with no readings', () => {
     expect(workload(unavailable('no_series_for_target', 'r', { target, pods: 0 }))).toContain('It has no running Pods right now.')
     const html = workload(unavailable('no_series_for_target', 'No curated readings matched.', { target, pods: 3 }))
-    expect(html).toContain('No GPU readings for this workload')
+    expect(html).toContain('No GPU activity readings for this workload')
     expect(html).toContain('No curated readings matched.')
   })
 
   it('renders access_denied from a 403 body', () => {
     const html = workload(unavailable('access_denied', 'GPU telemetry for a workload requires permission.', { target, error: 'GPU telemetry for a workload requires permission.' }))
-    expect(html).toContain('GPU metrics not permitted')
+    expect(html).toContain('GPU activity not permitted')
     expect(html).not.toContain('%')
   })
 })

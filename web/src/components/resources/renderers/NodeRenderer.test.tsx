@@ -136,22 +136,27 @@ describe('web NodeRenderer /allocated polling', () => {
   })
 
   it('asks for GPU telemetry only on GPU nodes and hides the section on an older Radar', () => {
-    const node = (capacity: Record<string, string>) => ({
-      metadata: { name: 'n1', uid: 'u1', labels: {} },
+    const node = (capacity: Record<string, string>, labels: Record<string, string> = {}) => ({
+      metadata: { name: 'n1', uid: 'u1', labels },
       spec: {},
       status: { nodeInfo: {}, capacity, allocatable: capacity, conditions: [] },
     })
     const render = (data: any) => renderToStaticMarkup(<MemoryRouter><NodeRenderer data={data} /></MemoryRouter>)
 
-    expect(render(node({ cpu: '4', 'aws.amazon.com/neuron': '1' }))).not.toContain('GPU Utilization')
+    expect(render(node({ cpu: '4', 'aws.amazon.com/neuron': '1' }))).not.toContain('GPU activity')
     expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
-    expect(render(node({ cpu: '4', 'amd.com/gpu': '1' }))).not.toContain('GPU Utilization')
+    expect(render(node({ cpu: '4', 'amd.com/gpu': '1' }))).not.toContain('GPU activity')
     expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
 
-    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).toContain('GPU Utilization')
+    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).toContain('GPU activity')
     expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', true)
 
+    expect(render(node({ cpu: '4' }, { 'hami.io/node-handshake': 'Reported' }))).toContain('GPU activity')
+    expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', true)
+    expect(render(node({ cpu: '4', 'volcano.sh/vgpu-number': '10' }))).not.toContain('GPU activity')
+    expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
+
     useNodeGPUTelemetryMock.mockReturnValue({ supported: false, data: undefined, isLoading: false, error: null })
-    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).not.toContain('GPU Utilization')
+    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).not.toContain('GPU activity')
   })
 })

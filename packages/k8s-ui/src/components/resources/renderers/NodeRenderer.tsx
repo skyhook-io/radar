@@ -1098,7 +1098,7 @@ export function NodeRenderer({
       </Section>
 
       {gpuTelemetry && (
-        <Section title="GPU Utilization" icon={Gauge} defaultExpanded>
+        <Section title="GPU activity" icon={Gauge} defaultExpanded>
           <NodeGPUTelemetryStrip input={gpuTelemetry} />
         </Section>
       )}

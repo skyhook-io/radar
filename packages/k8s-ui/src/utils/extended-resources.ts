@@ -257,10 +257,18 @@ export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
 
-// GPU keys DCGM Exporter can measure: NVIDIA's own families and Volcano's
-// NVIDIA vGPU. Other vendors' GPUs have no DCGM metrics.
+// Mirrors nodeHasGPUSignals in internal/prometheus/gpu.go, the GPU telemetry
+// engine's rule for a GPU node, so the page asks exactly when the engine
+// treats the node as one.
 export function isDcgmGpuKey(key: string): boolean {
-  return isGpuResourceKey(key) && (key.startsWith('nvidia.com/') || key.startsWith('volcano.sh/vgpu'))
+  return key === 'nvidia.com/gpu' || key === 'nvidia.com/gpu.shared' || key.startsWith('nvidia.com/mig-') ||
+    key === 'nvidia.com/gpumem' || key === 'nvidia.com/gpucores' || key === 'nvidia.com/vgpu'
+}
+
+export function nodeHasDcgmGpuSignals(node: any): boolean {
+  if (Object.entries(node?.status?.capacity || {}).some(([key, value]) => isDcgmGpuKey(key) && asCount(value) !== 0)) return true
+  return Object.keys(node?.metadata?.labels || {}).some((key) =>
+    key.startsWith('nvidia.com/gpu.') || key.startsWith('nvidia.com/mig.') || key.startsWith('hami.io/'))
 }
 
 const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {

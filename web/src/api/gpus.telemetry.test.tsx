@@ -79,7 +79,7 @@ it('reads the workload route and shows access_denied from its 403 body', async (
   }
   const m = await mount('supported', gpuDeployment, () => json(body, 403))
   try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU metrics not permitted'))
+    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU activity not permitted'))
     expect(m.telemetryRequests()).toEqual(['/c/review/api/prometheus/gpu/workloads/Deployment/ml/trainer'])
   } finally {
     m.unmount()
@@ -142,7 +142,7 @@ it.each([200, 502])('a query_failed answer (HTTP %i) keeps the last readings und
 it('a query_failed first answer names the failure', async () => {
   const m = await mount('supported', gpuDeployment, () => json(queryFailedBody))
   try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU metrics could not be read'), { timeout: 3000 })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU activity unavailable'), { timeout: 3000 })
     expect(m.host.textContent).toContain('Prometheus query timed out')
   } finally {
     m.unmount()

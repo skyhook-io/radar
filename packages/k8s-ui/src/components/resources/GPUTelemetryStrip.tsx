@@ -20,19 +20,21 @@ export interface GPUTelemetryInput {
 const MAX_FRESH_SAMPLE_AGE_SECONDS = 300
 
 const STATE_TITLES: Record<string, string> = {
-  prometheus_unavailable: 'GPU metrics need Prometheus',
-  query_failed: 'GPU metrics could not be read',
-  access_denied: 'GPU metrics not permitted',
-  scope_unprovable: 'GPU metrics withheld for this cluster',
-  exporter_absent: 'No DCGM Exporter metrics found',
+  prometheus_unavailable: 'GPU activity not connected',
+  query_failed: 'GPU activity unavailable',
+  access_denied: 'GPU activity not permitted',
+  scope_unprovable: 'GPU activity withheld for this cluster',
+  exporter_absent: 'GPU activity not found: no DCGM Exporter metrics',
 }
 
+// Same words as the Node Accelerators card (getAcceleratorSharingLabel in
+// utils/extended-resources.ts).
 const SHARING_LABELS: Record<string, string> = {
   exclusive: 'Exclusive',
   mig: 'MIG',
   time_sliced: 'Time-sliced',
-  mps: 'MPS',
-  hami: 'HAMi',
+  mps: 'MPS shared',
+  hami: 'Shared vGPU (HAMi)',
   dra: 'DRA',
 }
 
@@ -99,14 +101,14 @@ function Notice({ title, children }: { title: string; children?: ReactNode }) {
 }
 
 function StateNotice({ input, emptyTitle }: { input: GPUTelemetryInput; emptyTitle: string }) {
-  if (input.loading && !input.data) return <p role="status" className="text-xs text-theme-text-tertiary">Loading GPU metrics…</p>
-  if (!input.data) return <Notice title="GPU metrics could not be read">{input.error}</Notice>
+  if (input.loading && !input.data) return <p role="status" className="text-xs text-theme-text-tertiary">Loading GPU activity…</p>
+  if (!input.data) return <Notice title="GPU activity unavailable">{input.error}</Notice>
   const { status, reason, clusterScope } = input.data
   if (status === 'scope_unprovable' && isClusterScopeWithheld(clusterScope)) {
     return <ClusterScopeNote scope={clusterScope} title={STATE_TITLES.scope_unprovable} />
   }
   if (status === 'no_series_for_target') return <Notice title={emptyTitle}>{reason}</Notice>
-  return <Notice title={STATE_TITLES[status] ?? 'GPU metrics state unknown'}>{reason}</Notice>
+  return <Notice title={STATE_TITLES[status] ?? 'GPU activity state unknown'}>{reason}</Notice>
 }
 
 function ComputeValue({ device }: { device: GPUDeviceTelemetry }) {
@@ -214,7 +216,7 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
     return (
       <div className="space-y-2">
         {input.refreshNotice}
-        <StateNotice input={input} emptyTitle="No GPU readings for this node" />
+        <StateNotice input={input} emptyTitle="No GPU activity readings for this node" />
         <SourceLine />
       </div>
     )
@@ -250,8 +252,8 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
       <div className="space-y-2">
         {input.refreshNotice}
         {noPods
-          ? <Notice title="No GPU readings for this workload">It has no running Pods right now.</Notice>
-          : <StateNotice input={input} emptyTitle="No GPU readings for this workload" />}
+          ? <Notice title="No GPU activity readings for this workload">It has no running Pods right now.</Notice>
+          : <StateNotice input={input} emptyTitle="No GPU activity readings for this workload" />}
         <SourceLine />
       </div>
     )

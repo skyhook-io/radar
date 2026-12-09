@@ -333,7 +333,7 @@ async function fetchGPUTelemetry(path: string, signal: AbortSignal, base: string
     if (!(err instanceof ApiError && typeof err.data?.status === 'string' && Array.isArray(err.data.devices))) throw err
     body = err.data as unknown as GPUTelemetryResponse
   }
-  if (body.status === 'query_failed') throw new Error(body.reason || body.error || 'GPU metrics could not be read')
+  if (body.status === 'query_failed') throw new Error(body.reason || body.error || 'GPU activity unavailable')
   return body
 }
 

@@ -13,8 +13,8 @@ export function WorkloadGPUTelemetry({ kind, namespace, name, resource }: {
   const query = useWorkloadGPUTelemetry(kind, namespace, name, requestsGpu)
   if (!requestsGpu || !query.supported) return null
   return (
-    <section aria-label="GPU utilization" className="mb-4 space-y-2">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">GPU utilization</h3>
+    <section aria-label="GPU activity" className="mb-4 space-y-2">
+      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">GPU activity</h3>
       <WorkloadGPUTelemetryStrip input={{ data: query.data, loading: query.isLoading, error: query.error?.message, refreshNotice: <RefreshFailedNotice queries={[query]} />, updatedAt: query.dataUpdatedAt }} />
     </section>
   )
