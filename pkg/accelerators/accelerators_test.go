@@ -435,14 +435,14 @@ func TestAttentionCapAndProblemsFirstDevices(t *testing.T) {
 	n2 := makeNode("gpu-2", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100", "nvidia.com/gpu.count": "8"}, nil, map[string]string{"nvidia.com/gpu": "8"}, false)
 	p1 := makePod("ml", "job-1", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "4"})
 
-	issues := []AttentionItem{
-		{ID: "i1", Severity: issuesapi.SeverityWarning, Kind: "Pod", Namespace: "ml", Name: "job-1", Title: "Warning 1"},
-		{ID: "i2", Severity: issuesapi.SeverityCritical, Kind: "Node", Name: "gpu-2", Title: "Node NotReady"},
-		{ID: "i3", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-2", Title: "DiskPressure"},
-		{ID: "i4", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-1", Title: "Notice 1"},
-		{ID: "i5", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-1", Title: "Notice 2"},
-		{ID: "i6", Severity: issuesapi.SeverityWarning, Kind: "Pod", Namespace: "ml", Name: "job-1", Title: "Notice 3"},
-		{ID: "i7", Severity: issuesapi.SeverityCritical, Kind: "Node", Name: "cpu-node", Title: "Unrelated CPU node"},
+	issues := []AttentionInput{
+		{Item: AttentionItem{ID: "i1", Severity: issuesapi.SeverityWarning, Kind: "Pod", Namespace: "ml", Name: "job-1", Title: "Warning 1"}},
+		{Item: AttentionItem{ID: "i2", Severity: issuesapi.SeverityCritical, Kind: "Node", Name: "gpu-2", Title: "Node NotReady"}},
+		{Item: AttentionItem{ID: "i3", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-2", Title: "DiskPressure"}},
+		{Item: AttentionItem{ID: "i4", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-1", Title: "Notice 1"}},
+		{Item: AttentionItem{ID: "i5", Severity: issuesapi.SeverityWarning, Kind: "Node", Name: "gpu-1", Title: "Notice 2"}},
+		{Item: AttentionItem{ID: "i6", Severity: issuesapi.SeverityWarning, Kind: "Pod", Namespace: "ml", Name: "job-1", Title: "Notice 3"}},
+		{Item: AttentionItem{ID: "i7", Severity: issuesapi.SeverityCritical, Kind: "Node", Name: "cpu-node", Title: "Unrelated CPU node"}},
 	}
 
 	model := BuildWorkspace(WorkspaceInput{
@@ -469,7 +469,7 @@ func TestAttentionCapAndProblemsFirstDevices(t *testing.T) {
 
 func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 	t.Run("compute-domain IMEX driver is not classified as GPU", func(t *testing.T) {
-		if IsGPUDRADriver("compute-domain.nvidia.com") {
+		if isGPUDRADriver("compute-domain.nvidia.com") {
 			t.Fatalf("compute-domain.nvidia.com must not be classified as a GPU DRA driver")
 		}
 	})
@@ -752,11 +752,11 @@ func TestPhysicalInventoryMixedVendorsAndDRACompleteness(t *testing.T) {
 func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
 	node := makeNode("gpu-1", map[string]string{"nvidia.com/gpu.count": "4"}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
 	pods := make([]*corev1.Pod, 0, 6)
-	issues := make([]AttentionItem, 0, 6)
+	issues := make([]AttentionInput, 0, 6)
 	for i := 0; i < 5; i++ {
 		name := "worker-" + string(rune('a'+i))
 		pods = append(pods, makePod("ml", name, "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}))
-		issues = append(issues, AttentionItem{
+		issues = append(issues, AttentionInput{Item: AttentionItem{
 			ID:        "same-canonical-id",
 			Severity:  "warning",
 			Reason:    "OOMKilled",
@@ -765,9 +765,9 @@ func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
 			Namespace: "ml",
 			Name:      name,
 			Category:  AttentionWorkload,
-		})
+		}})
 	}
-	issues = append(issues, AttentionItem{
+	issues = append(issues, AttentionInput{Item: AttentionItem{
 		ID:       "node-issue-1",
 		Severity: "critical",
 		Reason:   "NodeNotReady",
@@ -775,7 +775,7 @@ func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
 		Kind:     "Node",
 		Name:     "gpu-1",
 		Category: AttentionDevice,
-	})
+	}})
 	model := BuildWorkspace(WorkspaceInput{
 		Nodes:      []*corev1.Node{node},
 		NodesState: SourceFull,
@@ -851,9 +851,9 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			Pods:           []*corev1.Pod{draPod, neuronPod},
 			PodsState:      SourceFull,
 			ResourceClaims: []*unstructured.Unstructured{claimDirect, claimTemplate},
-			Issues: []AttentionItem{
-				{ID: "dra-iss", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "DRA pending", Kind: "Pod", Namespace: "ml", Name: "dra-trainer"},
-				{ID: "neuron-iss", Severity: issuesapi.SeverityCritical, Reason: "OOMKilled", Title: "Neuron OOM", Kind: "Pod", Namespace: "ml", Name: "neuron-pod"},
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "dra-iss", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "DRA pending", Kind: "Pod", Namespace: "ml", Name: "dra-trainer"}},
+				{Item: AttentionItem{ID: "neuron-iss", Severity: issuesapi.SeverityCritical, Reason: "OOMKilled", Title: "Neuron OOM", Kind: "Pod", Namespace: "ml", Name: "neuron-pod"}},
 			},
 		})
 		if model.Waiting.UnscheduledGPUPods.Value == nil || *model.Waiting.UnscheduledGPUPods.Value != 1 {
@@ -998,9 +998,9 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			PodsState:           SourceFull,
 			KueueWorkloads:      []*unstructured.Unstructured{kueueAwaiting, kueueAdmitted},
 			KueueWorkloadsState: SourceFull,
-			Issues: []AttentionItem{
-				{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-a", OwnerKind: "Deployment", OwnerGroup: "apps", OwnerName: "llm-inference"},
-				{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-b", OwnerKind: "Deployment", OwnerGroup: "apps", OwnerName: "llm-inference"},
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-a"}, OwnerKind: "Deployment", OwnerGroup: "apps", OwnerNamespace: "ml", OwnerName: "llm-inference"},
+				{Item: AttentionItem{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-b"}, OwnerKind: "Deployment", OwnerGroup: "apps", OwnerNamespace: "ml", OwnerName: "llm-inference"},
 			},
 		})
 		if len(model.Classes) != 1 || model.Classes[0].NotAllocatable != 2 {
@@ -1013,7 +1013,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Fatalf("expected 2 sibling Pod issues with shared Radar ID to fold into 1 item, got total=%d len=%d (%+v)", model.AttentionTotal, len(model.Attention), model.Attention)
 		}
 		folded := model.Attention[0]
-		if folded.Kind != "Deployment" || folded.Name != "llm-inference" || folded.AffectedCount != 2 || folded.GPURequested != 4 {
+		if folded.Kind != "Deployment" || folded.Name != "llm-inference" || folded.AffectedCount != 2 || folded.RequestedGPUs != 4 {
 			t.Errorf("unexpected folded attention item: %+v", folded)
 		}
 		if folded.WaitingSince == nil || !folded.WaitingSince.Equal(t1.Time) {
@@ -1057,6 +1057,30 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 		if !model.AttentionLowerBound {
 			t.Errorf("denied ResourceClaims must mark AttentionLowerBound=true")
+		}
+
+		// Syncing DRA ResourceSlices must also mark AttentionLowerBound=true,
+		// and promoting a mirror Pod to a cluster-scoped Node owner must clear Namespace.
+		mirrorModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{healthy},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{pHealthy},
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceSyncing,
+			Issues: []AttentionInput{
+				{
+					Item:           AttentionItem{ID: "mirror-1", Severity: issuesapi.SeverityWarning, Reason: "CrashLoopBackOff", Title: "Mirror pod failing", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					OwnerKind:      "Node",
+					OwnerNamespace: "",
+					OwnerName:      "gpu-ok",
+				},
+			},
+		})
+		if !mirrorModel.AttentionLowerBound {
+			t.Errorf("syncing ResourceSlices must mark AttentionLowerBound=true")
+		}
+		if len(mirrorModel.Attention) != 1 || mirrorModel.Attention[0].Kind != "Node" || mirrorModel.Attention[0].Namespace != "" || mirrorModel.Attention[0].Name != "gpu-ok" {
+			t.Errorf("promoting Pod issue to cluster-scoped Node owner must clear Namespace, got %+v", mirrorModel.Attention)
 		}
 	})
 }

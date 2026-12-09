@@ -14,17 +14,14 @@ import (
 //
 // NodeName is empty when spec.nodeName is not set (e.g. pool- or selector-
 // scoped slices). PoolName falls back to NodeName or slice Name when
-// spec.pool.name is absent. ResourceSliceCount is spec.pool.resourceSliceCount
-// (all slices declared in the pool, including slices without GPU devices).
+// spec.pool.name is absent.
 type DRASliceInfo struct {
-	Name               string
-	NodeName           string
-	PoolName           string
-	PoolGeneration     int64
-	ResourceSliceCount int64
-	Driver             string
-	Product            string
-	DeviceCount        int64
+	Name        string
+	NodeName    string
+	PoolName    string
+	Driver      string
+	Product     string
+	DeviceCount int64
 }
 
 // ClassifyResourceSlice returns (info, true) only when slice is a populated
@@ -37,7 +34,7 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 	}
 	driver, _, _ := unstructured.NestedString(slice.Object, "spec", "driver")
 	driver = strings.TrimSpace(driver)
-	if !IsGPUDRADriver(driver) {
+	if !isGPUDRADriver(driver) {
 		return DRASliceInfo{}, false
 	}
 	devices, found, _ := unstructured.NestedSlice(slice.Object, "spec", "devices")
@@ -50,8 +47,6 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 	}
 	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
 	poolName, _, _ := unstructured.NestedString(slice.Object, "spec", "pool", "name")
-	poolGen, _, _ := unstructured.NestedInt64(slice.Object, "spec", "pool", "generation")
-	sliceCount, _, _ := unstructured.NestedInt64(slice.Object, "spec", "pool", "resourceSliceCount")
 	if poolName == "" {
 		if nodeName != "" {
 			poolName = nodeName
@@ -61,14 +56,12 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 	}
 	product := extractDRAProduct(gpuDevices, driver)
 	return DRASliceInfo{
-		Name:               slice.GetName(),
-		NodeName:           strings.TrimSpace(nodeName),
-		PoolName:           strings.TrimSpace(poolName),
-		PoolGeneration:     poolGen,
-		ResourceSliceCount: sliceCount,
-		Driver:             driver,
-		Product:            product,
-		DeviceCount:        int64(len(gpuDevices)),
+		Name:        slice.GetName(),
+		NodeName:    strings.TrimSpace(nodeName),
+		PoolName:    strings.TrimSpace(poolName),
+		Driver:      driver,
+		Product:     product,
+		DeviceCount: int64(len(gpuDevices)),
 	}, true
 }
 
@@ -150,7 +143,7 @@ func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string
 	}
 	driver, _, _ = unstructured.NestedString(slice.Object, "spec", "driver")
 	driver = strings.TrimSpace(driver)
-	if !IsGPUDRADriver(driver) {
+	if !isGPUDRADriver(driver) {
 		return "", "", 0, 0, false
 	}
 	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
@@ -193,7 +186,7 @@ func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 			}
 			driver, _, _ := unstructured.NestedString(res, "driver")
 			driver = strings.TrimSpace(driver)
-			if IsGPUDRADriver(driver) {
+			if isGPUDRADriver(driver) {
 				return driver
 			}
 		}
@@ -219,11 +212,11 @@ func GPUClaimDrivers(claims []*unstructured.Unstructured) map[string]string {
 	return out
 }
 
-// PodGPUClaimDrivers returns the count of distinct readable GPU ResourceClaims
-// referenced by pod, grouped by DRA driver — covering both direct
-// spec.resourceClaims[].resourceClaimName and template-generated
+// PodGPUClaimKeys returns a map of "namespace/claimName" -> GPU DRA driver for
+// all distinct readable GPU ResourceClaims referenced by pod, covering both
+// direct spec.resourceClaims[].resourceClaimName and template-generated
 // status.resourceClaimStatuses[].resourceClaimName.
-func PodGPUClaimDrivers(pod *corev1.Pod, claimDrivers map[string]string) map[string]int64 {
+func PodGPUClaimKeys(pod *corev1.Pod, claimDrivers map[string]string) map[string]string {
 	if pod == nil || len(claimDrivers) == 0 {
 		return nil
 	}
@@ -244,6 +237,16 @@ func PodGPUClaimDrivers(pod *corev1.Pod, claimDrivers map[string]string) map[str
 			}
 		}
 	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return seen
+}
+
+// PodGPUClaimDrivers returns the count of distinct readable GPU ResourceClaims
+// referenced by pod, grouped by DRA driver.
+func PodGPUClaimDrivers(pod *corev1.Pod, claimDrivers map[string]string) map[string]int64 {
+	seen := PodGPUClaimKeys(pod, claimDrivers)
 	if len(seen) == 0 {
 		return nil
 	}

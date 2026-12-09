@@ -69,15 +69,6 @@ const (
 	AttentionWorkload AttentionCategory = "workload"
 )
 
-// TelemetryState describes the observable Prometheus / GPU telemetry state.
-type TelemetryState string
-
-const (
-	TelemetryPrometheusUnavailable TelemetryState = "prometheus_unavailable"
-	TelemetryNotQueried            TelemetryState = "not_queried"
-	TelemetryConfiguredFailed      TelemetryState = "configured_failed"
-)
-
 // Certainty aliases Radar's shared certainty vocabulary from pkg/capacityapi.
 type Certainty = capacityapi.Certainty
 
@@ -178,10 +169,10 @@ func ParseMIGProfile(key string) (string, bool) {
 	return profile, true
 }
 
-// IsGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
+// isGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
 // device driver. IMEX / Compute Domain channel drivers (compute-domain.nvidia.com)
 // are excluded because they advertise fabric channels rather than GPUs.
-func IsGPUDRADriver(driver string) bool {
+func isGPUDRADriver(driver string) bool {
 	d := strings.ToLower(strings.TrimSpace(driver))
 	switch d {
 	case "gpu.nvidia.com",

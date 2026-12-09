@@ -17,7 +17,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   generatedAt: '2026-12-07T00:00:00Z',
   discovered: true,
   discoverySources: ['nodes', 'pods'],
-  capacityAccessible: true,
   coverage: {
     nodes: { state: 'full' },
     pods: { state: 'full' },
@@ -95,8 +94,8 @@ const sampleWorkspace: GPUWorkspaceResponse = {
     unscheduledGpuRequests: { value: 4, certainty: 'exact' },
     kueueAwaitingWorkloads: { value: 3, certainty: 'exact' },
   },
-  telemetry: {
-    state: 'prometheus_unavailable',
+  prometheus: {
+    state: 'absent',
     detail: 'Prometheus is not connected.',
   },
   workloadsInScope: {
@@ -109,14 +108,14 @@ const sampleWorkspace: GPUWorkspaceResponse = {
       {
         ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'llama3-finetune' },
         pods: 2,
-        wholeGpus: 4,
-        primaryProduct: 'NVIDIA A100 80GB',
+        gpus: 4,
+        product: 'NVIDIA A100 80GB',
       },
       {
         ref: { kind: 'StatefulSet', group: 'apps', namespace: 'inference', name: 'vllm-chat' },
         pods: 1,
-        wholeGpus: 2,
-        primaryProduct: 'NVIDIA A100 80GB',
+        gpus: 2,
+        product: 'NVIDIA A100 80GB',
       },
     ],
     totalWorkloads: 2,
@@ -125,15 +124,15 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         namespace: 'ml',
         workloads: 1,
         pods: 2,
-        wholeGpus: 4,
-        primaryProduct: 'NVIDIA A100 80GB',
+        gpus: 4,
+        product: 'NVIDIA A100 80GB',
       },
       {
         namespace: 'inference',
         workloads: 1,
         pods: 1,
-        wholeGpus: 2,
-        primaryProduct: 'NVIDIA A100 80GB',
+        gpus: 2,
+        product: 'NVIDIA A100 80GB',
       },
     ],
     totalNamespaces: 2,
@@ -227,7 +226,7 @@ describe('GPUOverview', () => {
           name: 'llm-inference',
           category: 'workload',
           affectedCount: 2,
-          gpuRequested: 4,
+          requestedGpus: 4,
           waitingSince: new Date(Date.now() - 10 * 60_000).toISOString(),
         },
       ],
@@ -251,7 +250,7 @@ describe('GPUOverview', () => {
     expect(html).toContain('2 not allocatable')
     expect(html).toContain('2 issues')
     expect(html).toContain('2 pods')
-    expect(html).toContain('4 GPUs requested')
+    expect(html).toContain('4 GPU requests')
     expect(html).toContain('waiting ')
   })
 
@@ -291,7 +290,6 @@ describe('GPUOverview', () => {
   it('degrades gracefully when list nodes is denied and omits fabricated unallocated count', () => {
     const deniedData: GPUWorkspaceResponse = {
       ...sampleWorkspace,
-      capacityAccessible: false,
       coverage: {
         nodes: { state: 'denied' },
         pods: { state: 'partial' },
@@ -565,18 +563,18 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).not.toContain('Integrations')
   })
 
-  it('shows honest not_queried telemetry copy when Prometheus is connected', () => {
-    const notQueried: GPUWorkspaceResponse = {
+  it('shows honest connected Prometheus copy when Prometheus is connected', () => {
+    const connected: GPUWorkspaceResponse = {
       ...sampleWorkspace,
-      telemetry: {
-        state: 'not_queried',
+      prometheus: {
+        state: 'connected',
         detail: 'Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.',
       },
     }
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
-          data={notQueried}
+          data={connected}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
           refetchError={null}

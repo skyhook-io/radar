@@ -71,11 +71,9 @@ type AcceleratorClass struct {
 
 // AttentionItem is a slim projection of a GPU-related Radar Issue.
 // The Overview response groups sibling Pod issues sharing a canonical Radar
-// Issue ID (aggregating affected Pod count, GPU demand, and earliest
+// Issue ID (aggregating affected Pod count, requested GPU demand, and earliest
 // PodScheduled=False wait time, and promoting the display/inspect subject to
 // the permission-filtered Issue Owner when set) before capping at 5 items.
-// OwnerKind/OwnerGroup/OwnerName are internal inputs from Radar's Issue
-// projection and omitted from JSON.
 type AttentionItem struct {
 	ID            string             `json:"id"`
 	Severity      issuesapi.Severity `json:"severity"`
@@ -86,13 +84,21 @@ type AttentionItem struct {
 	Group         string             `json:"group,omitempty"`
 	Namespace     string             `json:"namespace,omitempty"`
 	Name          string             `json:"name"`
-	OwnerKind     string             `json:"-"`
-	OwnerGroup    string             `json:"-"`
-	OwnerName     string             `json:"-"`
 	Category      AttentionCategory  `json:"category"`
 	AffectedCount int                `json:"affectedCount,omitempty"`
-	GPURequested  int64              `json:"gpuRequested,omitempty"`
+	RequestedGPUs int64              `json:"requestedGpus,omitempty"`
 	WaitingSince  *time.Time         `json:"waitingSince,omitempty"`
+}
+
+// AttentionInput wraps an AttentionItem with optional permission-filtered
+// controller owner metadata so BuildWorkspace can promote grouped Pod issues
+// to their controller root without leaking internal owner fields onto the wire.
+type AttentionInput struct {
+	Item           AttentionItem
+	OwnerKind      string
+	OwnerGroup     string
+	OwnerNamespace string
+	OwnerName      string
 }
 
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
@@ -122,12 +128,6 @@ type DeviceRow struct {
 	Issues         []AttentionItem `json:"issues"`
 }
 
-// TelemetryStatus describes the observable Prometheus / GPU telemetry state.
-type TelemetryStatus struct {
-	State  TelemetryState `json:"state"`
-	Detail string         `json:"detail"`
-}
-
 // WaitingSummary carries the plain count of unbound, non-terminal, non-gated,
 // non-DaemonSet GPU Pods and their scheduling-effective */gpu request totals
 // (neutral units until scheduled onto a specific node/sharing mode) within
@@ -152,8 +152,8 @@ type WorkspaceInput struct {
 	ResourceSlicesState SourceState
 	ResourceClaims      []*unstructured.Unstructured
 	ResourceClaimsState SourceState
-	Issues              []AttentionItem // Caller-visible active Radar Issues
-	WorkloadSubjects    map[string]bool // optional SubjectKey set for root workload issues
+	Issues              []AttentionInput // Caller-visible active Radar Issues
+	WorkloadSubjects    map[string]bool  // optional SubjectKey set for root workload issues
 }
 
 // WorkspaceModel is the pure computed read model shared by /api/gpus/workspace
@@ -545,7 +545,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if KueueWorkloadRequestsGPU(wl) {
 			hasGPU = true
 			addSource(DiscoveryKueueWorkloads)
-			if IsKueueWorkloadAwaitingAdmission(wl) {
+			if isKueueWorkloadAwaitingAdmission(wl) {
 				kueueAwaitingCount++
 			}
 		}
@@ -829,7 +829,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	matchedByID := map[string]AttentionItem{}
 	matchedSubjectsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
-	recordMatched := func(iss AttentionItem) {
+	recordMatched := func(inp AttentionInput) {
+		iss := inp.Item
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		key := iss.ID
 		if key == "" {
@@ -843,14 +844,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					prev.AffectedCount = 1
 				}
 				prev.AffectedCount++
-				prev.GPURequested += iss.GPURequested
+				prev.RequestedGPUs += iss.RequestedGPUs
 				if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 					prev.WaitingSince = iss.WaitingSince
 				}
-				if prev.OwnerKind != "" && prev.OwnerName != "" {
-					prev.Kind = prev.OwnerKind
-					prev.Group = prev.OwnerGroup
-					prev.Name = prev.OwnerName
+				if inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
+					prev.Kind = inp.OwnerKind
+					prev.Group = inp.OwnerGroup
+					prev.Namespace = inp.OwnerNamespace
+					prev.Name = inp.OwnerName
 				}
 			}
 			// Keep higher-severity or device-categorized representative.
@@ -862,20 +864,23 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			matchedByID[key] = prev
 			return
 		}
-		if iss.OwnerKind != "" && iss.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
-			iss.Kind = iss.OwnerKind
-			iss.Group = iss.OwnerGroup
-			iss.Name = iss.OwnerName
+		if inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
+			iss.Kind = inp.OwnerKind
+			iss.Group = inp.OwnerGroup
+			iss.Namespace = inp.OwnerNamespace
+			iss.Name = inp.OwnerName
 			iss.AffectedCount = 1
 		}
 		matchedByID[key] = iss
 		matchedSubjectsByID[key] = map[string]struct{}{sub: {}}
 		matchedOrder = append(matchedOrder, key)
 	}
-	for _, iss := range in.Issues {
+	for _, inp := range in.Issues {
+		iss := inp.Item
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
 			iss.Category = AttentionDevice
+			inp.Item = iss
 			for cid := range nodeClassSets[iss.Name] {
 				countClassIssue(cid, iss.ID)
 			}
@@ -886,7 +891,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				nodeIssueSeen[iss.Name][iss.ID] = struct{}{}
 				nodeIssues[iss.Name] = append(nodeIssues[iss.Name], iss)
 			}
-			recordMatched(iss)
+			recordMatched(inp)
 		} else if iss.Group == "" && iss.Kind == "Pod" && gpuPodKeys[subKey] {
 			iss.Category = AttentionWorkload
 			if cid := gpuPodClass[subKey]; cid != "" {
@@ -894,12 +899,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			if meta, ok := gpuPodPending[subKey]; ok {
 				iss.WaitingSince = meta.waitingSince
-				iss.GPURequested = meta.wholeGPUReq
+				iss.RequestedGPUs = meta.wholeGPUReq
 			}
-			recordMatched(iss)
+			inp.Item = iss
+			recordMatched(inp)
 		} else if in.WorkloadSubjects[subKey] {
 			iss.Category = AttentionWorkload
-			recordMatched(iss)
+			inp.Item = iss
+			recordMatched(inp)
 		}
 	}
 	matchedAttention := make([]AttentionItem, 0, len(matchedOrder))
@@ -937,7 +944,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	claimsComplete := in.ResourceClaimsState == "" ||
 		in.ResourceClaimsState == SourceFull ||
 		in.ResourceClaimsState == SourceNotInstalled
-	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete
+	slicesComplete := in.ResourceSlicesState == "" ||
+		in.ResourceSlicesState == SourceFull ||
+		in.ResourceSlicesState == SourceNotInstalled
+	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete
 
 	// Compute node-level unallocated counts per class so an over-requested
 	// faulted node (allocatable=0, requested>0) never cancels genuinely

@@ -29,11 +29,13 @@ type KueueClassification struct {
 	Deleting  bool
 }
 
-// AwaitingAdmission reports whether the Workload counts as waiting for
-// admission: it names a queue, is not a concurrent-admission variant or being
-// deleted, is not admitted or finished, and is not withdrawn. A parent counts
-// once for its job. Consumers that count waiting Workloads use this rather
-// than restating the rule.
+// AwaitingAdmission reports whether the Workload is eligible for admission
+// evaluation: it names a queue, is not a concurrent-admission variant or being
+// deleted, is not admitted or finished, and is not withdrawn. This broader
+// eligibility predicate still includes AdmissionCheck-rejected Workloads (used
+// when partitioning rejected vs active populations or surfacing issues);
+// consumers counting actively waiting demand should use
+// ActivelyAwaitingAdmission instead. A parent counts once for its job.
 func (c KueueClassification) AwaitingAdmission() bool {
 	return c.QueueName != "" && !c.Variant && !c.Deleting && c.Admission.Inactive == nil &&
 		c.Phase != rc.KueuePhaseAdmitted && c.Phase != rc.KueuePhaseFinished

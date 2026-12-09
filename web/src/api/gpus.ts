@@ -39,10 +39,10 @@ export type DiscoverySource =
 export type AttentionSeverity = 'critical' | 'warning'
 export type AttentionCategory = 'device' | 'workload'
 
-export type TelemetryState =
-  | 'prometheus_unavailable'
-  | 'not_queried'
+export type PrometheusAvailabilityState =
+  | 'connected'
   | 'configured_failed'
+  | 'absent'
 
 export interface CountFact {
   value: number | null
@@ -70,6 +70,7 @@ export interface AcceleratorClass {
   singleNodeName?: string
   allocatable: CountFact
   requested: CountFact
+  // Optional in TS for Radar Hub connected to pre-redesign Radar agents; Go always emits a CountFact.
   unallocated?: CountFact
   notAllocatable?: number
   attentionCount: number
@@ -87,7 +88,7 @@ export interface GPUAttentionItem {
   name: string
   category: AttentionCategory
   affectedCount?: number
-  gpuRequested?: number
+  requestedGpus?: number
   waitingSince?: string
 }
 
@@ -114,13 +115,14 @@ export interface GPUDeviceRow {
   issues: GPUAttentionItem[]
 }
 
-export interface GPUTelemetryStatus {
-  state: TelemetryState
+export interface GPUPrometheusStatus {
+  state: PrometheusAvailabilityState
   detail: string
 }
 
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
+  // Optional in TS for Radar Hub connected to pre-redesign Radar agents; Go always emits a CountFact.
   unscheduledGpuRequests?: CountFact
   kueueAwaitingWorkloads?: CountFact
 }
@@ -134,8 +136,8 @@ export interface GPUHolderUnit {
 export interface GPUHolderRow {
   ref: GPUWorkloadRef
   pods: number
-  wholeGpus: number
-  primaryProduct?: string
+  gpus: number
+  product?: string
   otherUnits?: GPUHolderUnit[]
 }
 
@@ -143,8 +145,8 @@ export interface GPUNamespaceHolderRow {
   namespace: string
   workloads: number
   pods: number
-  wholeGpus: number
-  primaryProduct?: string
+  gpus: number
+  product?: string
   otherUnits?: GPUHolderUnit[]
 }
 
@@ -172,7 +174,6 @@ export interface GPUWorkspaceResponse {
   generatedAt: string
   discovered: boolean
   discoverySources: DiscoverySource[]
-  capacityAccessible: boolean
   forcedNamespace?: string
   coverage: Record<string, WorkspaceKindCoverage>
   physicalInventory: PhysicalGPUInventory
@@ -183,7 +184,7 @@ export interface GPUWorkspaceResponse {
   deviceAttentionCount: number
   workloadAttentionCount: number
   waiting: GPUWaitingSummary
-  telemetry?: GPUTelemetryStatus
+  prometheus?: GPUPrometheusStatus
   workloadsInScope?: GPUWorkloadsScopeSummary
   holders?: GPUOverviewHolders
 }

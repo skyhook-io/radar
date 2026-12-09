@@ -75,16 +75,16 @@ function formatHolderUnits(units?: GPUHolderUnit[]): string {
 }
 
 function formatHolderCount(
-  wholeGpus: number,
-  primaryProduct?: string,
+  gpus: number,
+  product?: string,
   otherUnits?: GPUHolderUnit[],
 ): string {
   const otherText = formatHolderUnits(otherUnits)
-  if (wholeGpus > 0) {
-    const shortProd = primaryProduct ? compactProductName(primaryProduct) : ''
+  if (gpus > 0) {
+    const shortProd = product ? compactProductName(product) : ''
     const base = shortProd
-      ? `${wholeGpus.toLocaleString()} × ${shortProd}`
-      : `${wholeGpus.toLocaleString()} ${wholeGpus === 1 ? 'GPU' : 'GPUs'}`
+      ? `${gpus.toLocaleString()} × ${shortProd}`
+      : `${gpus.toLocaleString()} ${gpus === 1 ? 'GPU' : 'GPUs'}`
     return otherText ? `${base} + ${otherText}` : base
   }
   return otherText || '0 GPUs'
@@ -172,11 +172,17 @@ function ClassAllocationRow({
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
   const req = row.requested.certainty !== 'unknown' ? row.requested.value : null
+  const unalloc =
+    row.unallocated && row.unallocated.certainty !== 'unknown' ? row.unallocated.value : null
+  // Prefer node-level occupancy (alloc - unalloc) so an over-requested faulted
+  // sibling node never draws a 100% full bar while healthy nodes still have free GPUs.
+  const occupied =
+    alloc !== null && unalloc !== null ? Math.max(0, alloc - unalloc) : req
   const pct =
-    alloc !== null && alloc > 0 && req !== null
-      ? Math.min(100, Math.max(0, (req / alloc) * 100))
+    alloc !== null && alloc > 0 && occupied !== null
+      ? Math.min(100, Math.max(0, (occupied / alloc) * 100))
       : 0
-  const hasBar = alloc !== null && alloc > 0
+  const hasBar = alloc !== null && alloc > 0 && occupied !== null
 
   const reqDisplay =
     req === null
@@ -309,23 +315,23 @@ function ClassAllocationRow({
 function HolderBarRow({
   title,
   subtitle,
-  wholeGpus,
+  gpus,
   maxGpus,
-  primaryProduct,
+  product,
   otherUnits,
   selected,
   onClick,
 }: {
   title: string
   subtitle: string
-  wholeGpus: number
+  gpus: number
   maxGpus: number
-  primaryProduct?: string
+  product?: string
   otherUnits?: GPUHolderUnit[]
   selected?: boolean
   onClick: () => void
 }) {
-  const pct = maxGpus > 0 && wholeGpus > 0 ? Math.max(4, (wholeGpus / maxGpus) * 100) : 0
+  const pct = maxGpus > 0 && gpus > 0 ? Math.max(4, (gpus / maxGpus) * 100) : 0
   return (
     <button
       type="button"
@@ -348,7 +354,7 @@ function HolderBarRow({
       </div>
 
       <span className="shrink-0 font-mono text-xs tabular-nums text-theme-text-primary">
-        {formatHolderCount(wholeGpus, primaryProduct, otherUnits)}
+        {formatHolderCount(gpus, product, otherUnits)}
       </span>
     </button>
   )
@@ -396,8 +402,8 @@ export function GPUOverview({
     routerNavigate(path)
   }
 
-  const canOpenCapacity = data.capacityAccessible && !capacityDisabled
   const nodesDenied = data.coverage.nodes?.state === 'denied'
+  const canOpenCapacity = !nodesDenied && !capacityDisabled
   const podsPartialOrDenied =
     data.coverage.pods?.state === 'partial' || data.coverage.pods?.state === 'denied'
   const claimsIncomplete =
@@ -440,8 +446,8 @@ export function GPUOverview({
   const holders = data.holders
   const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
   const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders?.byNamespace ?? []
-  const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.wholeGpus), 0)
-  const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.wholeGpus), 0)
+  const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
+  const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
 
   const holdersCoverageReason = [
     podsPartialOrDenied ? `Pod visibility is limited (${podsCoverageText})` : '',
@@ -668,11 +674,11 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary">
             <PhysicalInventorySummary inventory={data.physicalInventory} />
 
-            {data.telemetry && (
+            {data.prometheus && (
               <div className="flex items-center gap-2">
                 <Tooltip
                   content={
-                    data.telemetry.detail ||
+                    data.prometheus.detail ||
                     'Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.'
                   }
                 >
@@ -680,9 +686,9 @@ export function GPUOverview({
                     <span>
                       GPU activity:{' '}
                       <span className="text-theme-text-secondary">
-                        {data.telemetry.state === 'not_queried'
+                        {data.prometheus.state === 'connected'
                           ? 'not enabled yet'
-                          : data.telemetry.state === 'configured_failed'
+                          : data.prometheus.state === 'configured_failed'
                             ? 'unavailable'
                             : 'not connected'}
                       </span>
@@ -690,7 +696,7 @@ export function GPUOverview({
                     <Info className="h-3 w-3" />
                   </span>
                 </Tooltip>
-                {settingsAvailable && data.telemetry.state !== 'not_queried' && (
+                {settingsAvailable && data.prometheus.state !== 'connected' && (
                   <button
                     type="button"
                     onClick={openMetricsSettings}
@@ -711,7 +717,10 @@ export function GPUOverview({
               {data.discoverySources
                 .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
                 .join(', ')}
-              ), but no nodes currently advertise allocatable GPU inventory.
+              ),{' '}
+              {data.coverage.nodes?.state && data.coverage.nodes.state !== 'full'
+                ? `but node inventory is ${coverageLabel(data.coverage.nodes) || data.coverage.nodes.state} so allocatable GPU supply cannot be verified.`
+                : 'but no nodes currently advertise allocatable GPU inventory.'}
             </span>
             {pendingDemandBadge}
           </div>
@@ -776,7 +785,7 @@ export function GPUOverview({
                 const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
                 const hasMetaChips =
                   (row.affectedCount !== undefined && row.affectedCount > 1) ||
-                  (row.gpuRequested !== undefined && row.gpuRequested > 0) ||
+                  (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
                   Boolean(waitingLabel)
                 return (
                   <div
@@ -818,9 +827,9 @@ export function GPUOverview({
                               {row.affectedCount} pods
                             </Badge>
                           ) : null}
-                          {row.gpuRequested && row.gpuRequested > 0 ? (
+                          {row.requestedGpus && row.requestedGpus > 0 ? (
                             <Badge tone="note" size="sm">
-                              {row.gpuRequested} {row.gpuRequested === 1 ? 'GPU' : 'GPUs'} requested
+                              {row.requestedGpus} {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
                             </Badge>
                           ) : null}
                           {waitingLabel ? (
@@ -946,9 +955,9 @@ export function GPUOverview({
                     key={`${row.ref.group ?? ''}/${row.ref.kind}/${row.ref.namespace ?? ''}/${row.ref.name}`}
                     title={row.ref.name}
                     subtitle={`${row.ref.namespace ? `${row.ref.namespace} · ` : ''}${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
-                    wholeGpus={row.wholeGpus}
+                    gpus={row.gpus}
                     maxGpus={maxWorkloadGPUs}
-                    primaryProduct={row.primaryProduct}
+                    product={row.product}
                     otherUnits={row.otherUnits}
                     selected={isInspected(row.ref.kind, row.ref.group, row.ref.namespace, row.ref.name)}
                     onClick={() =>
@@ -974,9 +983,9 @@ export function GPUOverview({
                   key={row.namespace}
                   title={row.namespace}
                   subtitle={`${row.workloads} ${row.workloads === 1 ? 'workload' : 'workloads'} · ${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
-                  wholeGpus={row.wholeGpus}
+                  gpus={row.gpus}
                   maxGpus={maxNamespaceGPUs}
-                  primaryProduct={row.primaryProduct}
+                  product={row.product}
                   otherUnits={row.otherUnits}
                   onClick={() => navigate(gpusWorkloadsPath(undefined, row.namespace))}
                 />

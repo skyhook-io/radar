@@ -6,12 +6,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 )
 
-// IsKueueWorkloadAwaitingAdmission reports whether workload is actively
+// isKueueWorkloadAwaitingAdmission reports whether workload is actively
 // awaiting Kueue admission using Radar's shared schedulinginsight classifier.
-func IsKueueWorkloadAwaitingAdmission(workload *unstructured.Unstructured) bool {
+func isKueueWorkloadAwaitingAdmission(workload *unstructured.Unstructured) bool {
 	if workload == nil {
 		return false
 	}
@@ -56,6 +57,10 @@ func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
 }
 
 func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
+	if classified, ok := schedulinginsight.ClassifyKueueWorkload(workload); ok {
+		return classified.Phase == resourcecontext.KueuePhaseFinished
+	}
+	// Fallback for test/partial unstructured fixtures missing apiVersion/kind.
 	conds, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
 	if !found {
 		return false

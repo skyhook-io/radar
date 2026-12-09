@@ -178,8 +178,8 @@ func TestGPUsWorkspaceDiscoveryIndependentOfNamespacePicker(t *testing.T) {
 	if resp.WorkloadsInScope == nil || resp.WorkloadsInScope.Total != 0 {
 		t.Errorf("expected workloadsInScope total=0, got %+v", resp.WorkloadsInScope)
 	}
-	if !resp.CapacityAccessible {
-		t.Errorf("expected capacityAccessible=true")
+	if resp.Coverage["nodes"].State != integration.KindCoverageFull {
+		t.Errorf("expected coverage.nodes.state=full, got %+v", resp.Coverage["nodes"])
 	}
 	// Full response with zero matched issues must serialize attention as [] (not null).
 	var raw map[string]json.RawMessage
@@ -225,9 +225,6 @@ func TestGPUsWorkspaceDeniedListNodesDegradesGracefully(t *testing.T) {
 	}
 	if resp.Coverage["nodes"].State != integration.KindCoverageDenied {
 		t.Errorf("coverage.nodes.state = %q, want denied", resp.Coverage["nodes"].State)
-	}
-	if resp.CapacityAccessible {
-		t.Errorf("expected capacityAccessible=false when list nodes denied")
 	}
 	if len(resp.Classes) != 1 || resp.Classes[0].Allocatable.Certainty != accelerators.CertaintyUnknown {
 		t.Errorf("expected degraded class with unknown allocatable, got %+v", resp.Classes)
@@ -812,7 +809,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	})
-	// MIG-only bound Pod must stay in OtherUnit and never sum into WholeGPUs.
+	// MIG-only bound Pod must stay in OtherUnits and never sum into GPUs.
 	pods = append(pods, &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "mig-pod", Namespace: "team-mig"},
 		Spec: corev1.PodSpec{
@@ -849,8 +846,8 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	if len(holders.ByWorkload) != 8 {
 		t.Fatalf("expected top-8 workload cap, got %d", len(holders.ByWorkload))
 	}
-	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].WholeGPUs != 10 {
-		t.Errorf("expected train-10 (10 GPUs) ranked #1, got %+v", holders.ByWorkload[0])
+	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].GPUs != 10 || holders.ByWorkload[0].Product == "" {
+		t.Errorf("expected train-10 (10 GPUs, uniform product) ranked #1, got %+v", holders.ByWorkload[0])
 	}
 	for _, r := range holders.ByWorkload {
 		if r.Ref.Name == "pending-giant" {
@@ -860,23 +857,23 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	if holders.TotalNamespaces != 3 || len(holders.ByNamespace) != 3 {
 		t.Fatalf("expected 3 namespaces, got %+v", holders.ByNamespace)
 	}
-	// team-b has 2+4+6+8+10 = 30 whole GPUs; team-a has 1+3+5+7+9 = 25; team-mig has 0 whole GPUs + "3 slices".
-	if holders.ByNamespace[0].Namespace != "team-b" || holders.ByNamespace[0].WholeGPUs != 30 {
-		t.Errorf("expected team-b with 30 whole GPUs first, got %+v", holders.ByNamespace[0])
+	// team-b has 2+4+6+8+10 = 30 GPUs; team-a has 1+3+5+7+9 = 25; team-mig has 0 GPUs + "3 MIG slices".
+	if holders.ByNamespace[0].Namespace != "team-b" || holders.ByNamespace[0].GPUs != 30 {
+		t.Errorf("expected team-b with 30 GPUs first, got %+v", holders.ByNamespace[0])
 	}
-	if holders.ByNamespace[2].Namespace != "team-mig" || holders.ByNamespace[2].WholeGPUs != 0 ||
+	if holders.ByNamespace[2].Namespace != "team-mig" || holders.ByNamespace[2].GPUs != 0 ||
 		len(holders.ByNamespace[2].OtherUnits) != 1 || holders.ByNamespace[2].OtherUnits[0].Unit != accelerators.UnitMIGSlice || holders.ByNamespace[2].OtherUnits[0].Quantity != 3 {
-		t.Errorf("expected team-mig with 0 whole GPUs and structured 3 MIG slices, got %+v", holders.ByNamespace[2])
+		t.Errorf("expected team-mig with 0 GPUs and structured 3 MIG slices, got %+v", holders.ByNamespace[2])
 	}
 
 	// Namespace picker filter must scope holders strictly to selected namespaces.
 	filtered := computeGPUOverviewHolders(snap, roots, []string{"team-mig"}, false)
-	if filtered.TotalWorkloads != 1 || filtered.ByWorkload[0].WholeGPUs != 0 ||
+	if filtered.TotalWorkloads != 1 || filtered.ByWorkload[0].GPUs != 0 ||
 		len(filtered.ByWorkload[0].OtherUnits) != 1 || filtered.ByWorkload[0].OtherUnits[0].Quantity != 3 {
 		t.Errorf("expected namespace-scoped MIG holder, got %+v", filtered)
 	}
 
-	// When list nodes is denied, nvidia.com/gpu requests must stay in neutral OtherUnits, not WholeGPUs.
+	// When list nodes is denied, nvidia.com/gpu requests must stay in neutral OtherUnits, not GPUs.
 	deniedSnap := &gpuClusterSnapshot{
 		nodesState: accelerators.SourceDenied,
 		pods:       pods[:1],
@@ -884,8 +881,180 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{NodesState: accelerators.SourceDenied, Pods: pods[:1], PodsState: accelerators.SourceFull}),
 	}
 	deniedHolders := computeGPUOverviewHolders(deniedSnap, roots, nil, false)
-	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].WholeGPUs != 0 ||
+	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].Product != "" ||
 		len(deniedHolders.ByWorkload[0].OtherUnits) != 1 || deniedHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown {
-		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu in neutral OtherUnits, got %+v", deniedHolders.ByWorkload)
+		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu in neutral OtherUnits and omit Product, got %+v", deniedHolders.ByWorkload)
+	}
+
+	// Mixing a known-product Pod and an unknown-product Pod in one holder must omit Product,
+	// and two Pods sharing one DRA ResourceClaim must count as 1 distinct claim in both Holders and Workloads.
+	unknownNode := gpuTestNode("gpu-unlabeled", map[string]string{}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	claimName := "shared-dra-claim"
+	draPodA := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "mix-a", Namespace: "team-mix"},
+		Spec: corev1.PodSpec{
+			NodeName:       "gpu-h100-1",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}},
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	draPodB := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "mix-b", Namespace: "team-mix"},
+		Spec: corev1.PodSpec{
+			NodeName:       "gpu-unlabeled",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}},
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	mixPods := []*corev1.Pod{draPodA, draPodB}
+	mixNodes := []*corev1.Node{node, unknownNode}
+	mixRoots := map[string]GPUWorkloadRef{
+		"team-mix/mix-a": {Kind: "Deployment", Group: "apps", Namespace: "team-mix", Name: "shared-app"},
+		"team-mix/mix-b": {Kind: "Deployment", Group: "apps", Namespace: "team-mix", Name: "shared-app"},
+	}
+	mixSnap := &gpuClusterSnapshot{
+		nodes:           mixNodes,
+		nodesState:      accelerators.SourceFull,
+		pods:            mixPods,
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"team-mix/shared-dra-claim": "gpu.nvidia.com"},
+		model:           accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: mixNodes, NodesState: accelerators.SourceFull, Pods: mixPods, PodsState: accelerators.SourceFull}),
+	}
+	mixHolders := computeGPUOverviewHolders(mixSnap, mixRoots, nil, false)
+	if len(mixHolders.ByWorkload) != 1 {
+		t.Fatalf("expected 1 mixed workload holder, got %+v", mixHolders.ByWorkload)
+	}
+	if mixHolders.ByWorkload[0].Product != "" {
+		t.Errorf("mixed known+unknown product holder must omit Product, got %q", mixHolders.ByWorkload[0].Product)
+	}
+	if len(mixHolders.ByWorkload[0].OtherUnits) != 1 || mixHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitDRAClaim || mixHolders.ByWorkload[0].OtherUnits[0].Quantity != 1 {
+		t.Errorf("expected 1 deduplicated DRA claim on holder, got %+v", mixHolders.ByWorkload[0].OtherUnits)
+	}
+	wlRows := aggregateGPUWorkloads(mixSnap, mixRoots, nil)
+	if len(wlRows) != 1 {
+		t.Fatalf("expected 1 workload row, got %+v", wlRows)
+	}
+	var draQty int64
+	for _, req := range wlRows[0].Requests {
+		if req.Unit == accelerators.UnitDRAClaim {
+			draQty += req.Quantity
+		}
+	}
+	if draQty != 1 {
+		t.Errorf("expected 1 deduplicated DRA claim on workload row (matching holders), got %d (%+v)", draQty, wlRows[0].Requests)
+	}
+
+	// Unlabeled GPU node ("Unidentified NVIDIA GPU") must omit Product on its own (without DRA masking),
+	// and a Pod bound to a missing/deleted Node must stay in neutral OtherUnits rather than resolved GPUs.
+	unlabeledOnlyPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "unlabeled-run", Namespace: "team-u"},
+		Spec: corev1.PodSpec{
+			NodeName: "gpu-unlabeled",
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	deletedNodePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "ghost-run", Namespace: "team-u"},
+		Spec: corev1.PodSpec{
+			NodeName: "deleted-gpu-node",
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	uPods := []*corev1.Pod{unlabeledOnlyPod, deletedNodePod}
+	uSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{unknownNode},
+		nodesState: accelerators.SourceFull,
+		pods:       uPods,
+		podsState:  accelerators.SourceFull,
+		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{unknownNode}, NodesState: accelerators.SourceFull, Pods: uPods, PodsState: accelerators.SourceFull}),
+	}
+	uHolders := computeGPUOverviewHolders(uSnap, map[string]GPUWorkloadRef{}, nil, false)
+	if len(uHolders.ByWorkload) != 2 {
+		t.Fatalf("expected 2 holder rows, got %+v", uHolders.ByWorkload)
+	}
+	for _, r := range uHolders.ByWorkload {
+		switch r.Ref.Name {
+		case "unlabeled-run":
+			if r.GPUs != 2 || r.Product != "" {
+				t.Errorf("unlabeled GPU node holder must report gpus=2 and omit synthetic Unidentified product, got %+v", r)
+			}
+		case "ghost-run":
+			if r.GPUs != 0 || len(r.OtherUnits) != 1 || r.OtherUnits[0].Unit != accelerators.UnitUnknown {
+				t.Errorf("pod bound to missing/deleted node must stay in neutral OtherUnits, got %+v", r)
+			}
+		}
+	}
+
+	// Shared DRA claim classID resolution must be independent of Pod iteration order (pending before bound vs bound before pending).
+	draSlice := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-h100"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-h100-1",
+				"pool":     map[string]any{"name": "gpu-h100-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
+			},
+		},
+	}
+	draPending := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-p", Namespace: "team-dra"},
+		Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	draBound := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-b", Namespace: "team-dra"},
+		Spec:       corev1.PodSpec{NodeName: "gpu-h100-1", ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	draRoots := map[string]GPUWorkloadRef{
+		"team-dra/dra-p": {Kind: "Deployment", Group: "apps", Namespace: "team-dra", Name: "dra-app"},
+		"team-dra/dra-b": {Kind: "Deployment", Group: "apps", Namespace: "team-dra", Name: "dra-app"},
+	}
+	draModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:               []*corev1.Node{node},
+		NodesState:          accelerators.SourceFull,
+		Pods:                []*corev1.Pod{draPending, draBound},
+		PodsState:           accelerators.SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{draSlice},
+		ResourceSlicesState: accelerators.SourceFull,
+	})
+	rowsOrder1 := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodes:           []*corev1.Node{node},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{draPending, draBound},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"team-dra/shared-dra-claim": "gpu.nvidia.com"},
+		model:           draModel,
+	}, draRoots, nil)
+	rowsOrder2 := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodes:           []*corev1.Node{node},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{draBound, draPending},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: map[string]string{"team-dra/shared-dra-claim": "gpu.nvidia.com"},
+		model:           draModel,
+	}, draRoots, nil)
+	if len(rowsOrder1) != 1 || len(rowsOrder2) != 1 || len(rowsOrder1[0].Requests) != 1 || len(rowsOrder2[0].Requests) != 1 {
+		t.Fatalf("expected 1 deduplicated DRA request in both orders, got %+v vs %+v", rowsOrder1, rowsOrder2)
+	}
+	if rowsOrder1[0].Requests[0].ClassID == "" || rowsOrder1[0].Requests[0].ClassID != rowsOrder2[0].Requests[0].ClassID {
+		t.Errorf("DRA claim classID must resolve identically regardless of Pod order: order1=%q order2=%q", rowsOrder1[0].Requests[0].ClassID, rowsOrder2[0].Requests[0].ClassID)
 	}
 }
