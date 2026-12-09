@@ -287,25 +287,29 @@ func normalizeForeignCheck(f ForeignCheck) (ForeignCheck, error) {
 	if !viewScopeMetricName.MatchString(f.Reference) || len(f.Keys) == 0 {
 		return f, fmt.Errorf("invalid foreign check on %q", f.Reference)
 	}
-	labels, refs := map[string]bool{}, map[string]bool{}
-	for _, k := range f.Keys {
-		if !validViewLabel(k.Label) || !validViewLabel(k.Reference) || labels[k.Label] || refs[k.Reference] || k.Label == "exported_namespace" {
+	labelOwner, refs := map[string]int{}, map[string]bool{}
+	for i, k := range f.Keys {
+		if !validViewLabel(k.Label) || !validViewLabel(k.Reference) || refs[k.Reference] || k.Label == "exported_namespace" {
 			return f, fmt.Errorf("invalid or repeated foreign check key %q→%q", k.Label, k.Reference)
 		}
-		labels[k.Label], refs[k.Reference] = true, true
+		if _, exists := labelOwner[k.Label]; exists {
+			return f, fmt.Errorf("invalid or repeated foreign check key %q→%q", k.Label, k.Reference)
+		}
+		labelOwner[k.Label], refs[k.Reference] = i, true
 	}
 	var normAlts map[string][]string
 	for _, primary := range slices.Sorted(maps.Keys(f.KeyAltLabels)) {
 		rawAlts := f.KeyAltLabels[primary]
-		if !labels[primary] {
+		ownerIdx, ok := labelOwner[primary]
+		if !ok {
 			return f, fmt.Errorf("foreign check alt labels for unknown key %q", primary)
 		}
 		alts := make([]string, 0, len(rawAlts))
 		for _, alt := range rawAlts {
-			if !validViewLabel(alt) || alt == "exported_namespace" || labels[alt] {
+			if _, exists := labelOwner[alt]; !validViewLabel(alt) || alt == "exported_namespace" || exists {
 				return f, fmt.Errorf("invalid or repeated foreign check alt label %q for %q", alt, primary)
 			}
-			labels[alt] = true
+			labelOwner[alt] = ownerIdx
 			alts = append(alts, alt)
 		}
 		if len(alts) > 0 {
@@ -317,20 +321,16 @@ func normalizeForeignCheck(f ForeignCheck) (ForeignCheck, error) {
 		}
 	}
 	f.KeyAltLabels = normAlts
-	for _, k := range f.Keys {
-		if k.Label != k.Reference && labels[k.Reference] {
+	for i, k := range f.Keys {
+		if owner, exists := labelOwner[k.Reference]; exists && owner != i {
 			return f, fmt.Errorf("foreign check key %q→%q renames onto another key label", k.Label, k.Reference)
 		}
-		for _, alt := range f.KeyAltLabels[k.Label] {
-			if alt != k.Reference && labels[k.Reference] {
-				return f, fmt.Errorf("foreign check alt key %q→%q renames onto another key label", alt, k.Reference)
-			}
-		}
 	}
-	if f.NamespaceExported && !labels["namespace"] {
+	_, hasNS := labelOwner["namespace"]
+	if f.NamespaceExported && !hasNS {
 		return f, errors.New("foreign check reads exported_namespace but has no namespace key")
 	}
-	if f.Namespace != "" && !labels["namespace"] {
+	if f.Namespace != "" && !hasNS {
 		return f, errors.New("foreign check keeps to a namespace but has no namespace key")
 	}
 	f.Keys = slices.Clone(f.Keys)

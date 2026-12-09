@@ -2844,7 +2844,7 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
     const sevenHtml = renderCapacity("/capacity", (client) =>
       client.setQueryData(["capacity", "overview"], sevenData),
     );
-    expect(sevenHtml).toContain("+2 more resources ▾");
+    expect(sevenHtml).toContain("+2 more resources");
     expect(sevenHtml).not.toContain("hugepages-2Mi");
 
     // Interactive expand/collapse keeps the same disclosure button mounted so
@@ -2890,7 +2890,7 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       });
       expect(document.activeElement).toBe(toggle);
       expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-      expect(toggle?.textContent).toContain("Show less");
+      expect(toggle?.textContent).toContain("Hide 2 resources");
       expect(panel?.textContent).toContain("hugepages-2Mi");
       expect(panel?.style.gridTemplateRows).toBe("1fr");
       expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(false);

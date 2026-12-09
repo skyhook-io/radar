@@ -19,6 +19,7 @@ const (
 	labelNVIDIAGPUSharingStrategy = "nvidia.com/gpu.sharing-strategy"
 	labelNVIDIAMIGStrategy        = "nvidia.com/mig.strategy"
 	labelGKEAccelerator           = "cloud.google.com/gke-accelerator"
+	labelGKEAcceleratorCount      = "cloud.google.com/gke-accelerator-count"
 	labelGKETPUAccelerator        = "cloud.google.com/gke-tpu-accelerator"
 	labelGKEGPUSharingStrategy    = "cloud.google.com/gke-gpu-sharing-strategy"
 	labelGKEMaxSharedClients      = "cloud.google.com/gke-max-shared-clients-per-gpu"
@@ -322,35 +323,49 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 		}
 	}
 	if nvidiaCount == 0 {
-		// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
-		// the number of MIG instances rather than physical cards, so do not claim
-		// a physical card count from it. Also withhold gpu.count when it cannot
-		// account for the minimum physical cards implied by advertised whole
-		// GPUs and MIG partitions (e.g. GFD's per-model gpu.count=1 on a
-		// heterogeneous L4 + A100-MIG node).
-		if !IsSingleModeMIG(node) {
-			replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
-			if replicas == 0 {
-				replicas = parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
+		replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
+		if replicas == 0 {
+			replicas = parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
+		}
+		minCards := int64(0)
+		if wholeGPUObserved > 0 {
+			minWhole := int64(1)
+			if replicas >= 1 {
+				minWhole = (wholeGPUObserved + replicas - 1) / replicas
 			}
+			minCards += minWhole
+		}
+		if hasMIGKeys {
+			minCards++
+		}
+		singleMIG := IsSingleModeMIG(node)
+		// Prefer GKE's explicit physical accelerator count when present: it
+		// tracks attached VM hardware regardless of MIG partitioning or sharing
+		// (only check minCards on non-single-MIG nodes where nvidia.com/gpu
+		// represents whole/shared GPUs rather than MIG instances).
+		if c := parsePositiveInt64(node.Labels[labelGKEAcceleratorCount]); c > 0 && (singleMIG || c >= minCards) {
+			nvidiaCount = c
+		} else if !singleMIG {
+			// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
+			// the number of MIG instances rather than physical cards, so do not claim
+			// a physical card count from it. Also withhold gpu.count when it cannot
+			// account for the minimum physical cards implied by advertised whole
+			// GPUs and MIG partitions (e.g. GFD's per-model gpu.count=1 on a
+			// heterogeneous L4 + A100-MIG node).
 			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
-				var minCards int64
-				if wholeGPUObserved > 0 {
-					minWhole := int64(1)
-					if replicas >= 1 {
-						minWhole = (wholeGPUObserved + replicas - 1) / replicas
-					}
-					minCards += minWhole
-				}
-				if hasMIGKeys {
-					minCards++
-				}
 				if c >= minCards {
 					nvidiaCount = c
 				}
-			} else if wholeGPUAlloc > 0 && !hasMIGKeys {
-				if replicas >= 1 && wholeGPUAlloc%replicas == 0 {
-					nvidiaCount = wholeGPUAlloc / replicas
+			} else if !hasMIGKeys && replicas >= 1 {
+				// Use capacity (falling back to allocatable when capacity is absent)
+				// so a degraded multi-GPU shared node (capacity=16, allocatable=8,
+				// max-clients=8) still reports 2 physical cards rather than 1.
+				wholeBasis := wholeGPUCap
+				if wholeBasis == 0 {
+					wholeBasis = wholeGPUAlloc
+				}
+				if wholeBasis > 0 && wholeBasis%replicas == 0 {
+					nvidiaCount = wholeBasis / replicas
 				}
 			}
 		}

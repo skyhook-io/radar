@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   type CapacityCertainty,
   type CapacityQuantityObservation,
@@ -10,7 +10,14 @@ import {
   parseQuantityToNumber,
 } from "@skyhook-io/k8s-ui/utils/format";
 import { LinkButton, SectionCard, formatQuantity, quantityResourceRank, resourceLabel } from "./shared";
-import { CertaintyGlyph, Collapse, certaintyGlyph, certaintyValueLabel } from "@skyhook-io/k8s-ui";
+import {
+  CertaintyGlyph,
+  Collapse,
+  CollapseChevron,
+  certaintyGlyph,
+  certaintyValueLabel,
+  useDisclosure,
+} from "@skyhook-io/k8s-ui";
 
 // Karpenter scheduling capacity — the fleet-level "how full is Karpenter, and
 // how much is knocking at the door" bar. Karpenter-pooled nodes only: on mixed
@@ -288,7 +295,7 @@ export function ClusterSchedulingCard({
     [scheduling, pending],
   );
   const [expanded, setExpanded] = useState(false);
-  const overflowId = useId();
+  const overflowDisclosure = useDisclosure(expanded);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
   // Never collapse for a single orphan row ("+1 more resource" takes as much
@@ -329,15 +336,17 @@ export function ClusterSchedulingCard({
       {collapsible && (
         <div className="flex flex-col">
           <LinkButton
-            ariaExpanded={expanded}
-            ariaControls={overflowId}
+            ariaExpanded={overflowDisclosure.buttonProps["aria-expanded"]}
+            ariaControls={overflowDisclosure.buttonProps["aria-controls"]}
             onClick={() => setExpanded((open) => !open)}
+            className="inline-flex w-fit items-center gap-1"
           >
+            <CollapseChevron open={expanded} inheritColor className="h-3.5 w-3.5" />
             {expanded
-              ? "Show less ▴"
-              : `+${overflowRows.length} more resources ▾`}
+              ? `Hide ${overflowRows.length} resources`
+              : `+${overflowRows.length} more resources`}
           </LinkButton>
-          <Collapse id={overflowId} open={expanded} mountLazily>
+          <Collapse id={overflowDisclosure.panelId} open={expanded} mountLazily>
             <div className="flex flex-col gap-3 pt-3">
               {overflowRows.map((row) => (
                 <SchedulingBarRowView key={row.resource} row={row} />

@@ -586,13 +586,18 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			{"AMIAuthorizationFailure: not authorized for ami-123", "AMIAuthorizationFailure"},
 			{"SubscriptionQuotaReached: quota exceeded for Standard_NC24ads_A100_v4", "SubscriptionQuotaReached"},
 			{"RegionalQuotaReached: regional vCPU quota limit reached", "RegionalQuotaReached"},
+			{"regional on-demand vCPU quota limit for subscription has been reached", "RegionalQuotaReached"},
 			{"SKUNotAvailable: Standard_ND96asr_v4 unavailable in zone 1", "SKUNotAvailable"},
 			{"InvalidAvailabilityZone: zone not supported", "InvalidAvailabilityZone"},
-			{"ZonalAllocationFailure: unable to allocate VM", "AllocationFailure"},
+			{"OverconstrainedZonalAllocationFailure: unable to allocate VM", "OverconstrainedZonalAllocationFailure"},
+			{"OverconstrainedAllocationFailure: unable to allocate VM", "OverconstrainedAllocationFailure"},
+			{"ZonalAllocationFailure: unable to allocate VM", "ZonalAllocationFailure"},
+			{"AllocationFailure: unable to allocate VM", "AllocationFailure"},
 			{"googleapi: Error 503: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS", "ZONE_RESOURCE_POOL_EXHAUSTED"},
 			{"googleapi: Error 400: IP_SPACE_EXHAUSTED in subnetwork", "IP_SPACE_EXHAUSTED"},
 			{"MACHINE_TYPE_UNSUPPORTED in zone us-central1-a", "MACHINE_TYPE_UNSUPPORTED"},
 			{"googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS", "QUOTA_EXCEEDED"},
+			{"googleapi: Error 403: quotaExceeded for GPUS_ALL_REGIONS", "QUOTA_EXCEEDED"},
 		}
 		for i, tc := range cases {
 			poolName := fmt.Sprintf("cloud-pool-%d", i)
@@ -608,6 +613,41 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			if !ok || summary.LatestReason != tc.want {
 				t.Errorf("message %q => reason %q (ok=%v), want %q", tc.message, summary.LatestReason, ok, tc.want)
 			}
+		}
+	})
+
+	t.Run("end_to_end_condition_diffs_and_direct_events_for_azure_aws_gcp_launch_failures", func(t *testing.T) {
+		events := []timeline.TimelineEvent{
+			{
+				ID: "aks-cond", Seq: 1, Timestamp: now.Add(-5 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "aks-claim-1", UID: "aks-1", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "aks-gpu"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00SubscriptionQuotaReached"}}},
+			},
+			{
+				ID: "aks-ev", Seq: 2, Timestamp: now.Add(-4 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "aks-claim-2", UID: "aks-2", EventType: timeline.EventTypeWarning,
+				Reason: "SKUNotAvailable", Message: "SKU unavailable in zone",
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "aks-gpu"},
+			},
+			{
+				ID: "aws-cond", Seq: 3, Timestamp: now.Add(-3 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "aws-claim-1", UID: "aws-1", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "aws-gpu"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00UserDataSizeLimitExceeded"}}},
+			},
+		}
+		got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
+		aks, ok := got["aks-gpu"]
+		if !ok || aks.LaunchFailures != 2 || !aks.Repeated() || aks.LatestReason != "SKUNotAvailable" {
+			t.Fatalf("aks-gpu summary = %+v, want 2 launch failures (SubscriptionQuotaReached + SKUNotAvailable)", aks)
+		}
+		aws, ok := got["aws-gpu"]
+		if !ok || aws.LaunchFailures != 1 || aws.LatestReason != "UserDataSizeLimitExceeded" {
+			t.Fatalf("aws-gpu summary = %+v, want 1 launch failure (UserDataSizeLimitExceeded)", aws)
 		}
 	})
 }

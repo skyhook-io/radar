@@ -1310,3 +1310,40 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
+	t.Run("gke_degraded_shared_node_uses_capacity_not_allocatable", func(t *testing.T) {
+		n := makeNode("gke-degraded", map[string]string{
+			"cloud.google.com/gke-gpu-sharing-strategy":       "time-sharing",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "8",
+		}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+		n.Status.Capacity = corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("16")}
+		count, exact, provable := NodePhysicalGPUCount(n)
+		if !provable || !exact || count != 2 {
+			t.Fatalf("degraded 2-GPU GKE shared node (cap=16, alloc=8, clients=8) = (%d, exact=%v, provable=%v), want (2, true, true)", count, exact, provable)
+		}
+	})
+
+	t.Run("gke_accelerator_count_covers_shared_and_single_mode_mig", func(t *testing.T) {
+		migNode := makeNode("gke-mig-2gpu", map[string]string{
+			"cloud.google.com/gke-accelerator":        "nvidia-tesla-a100",
+			"cloud.google.com/gke-accelerator-count":  "2",
+			"cloud.google.com/gke-gpu-partition-size": "1g.5gb",
+		}, nil, map[string]string{"nvidia.com/gpu": "14"}, true)
+		count, exact, provable := NodePhysicalGPUCount(migNode)
+		if !provable || !exact || count != 2 {
+			t.Fatalf("GKE 2-GPU MIG node = (%d, exact=%v, provable=%v), want (2, true, true)", count, exact, provable)
+		}
+
+		sharedNode := makeNode("gke-shared-2gpu", map[string]string{
+			"cloud.google.com/gke-accelerator-count":          "2",
+			"cloud.google.com/gke-gpu-sharing-strategy":       "mps",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "4",
+		}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+		sharedNode.Status.Capacity = corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8")}
+		count, exact, provable = NodePhysicalGPUCount(sharedNode)
+		if !provable || !exact || count != 2 {
+			t.Fatalf("GKE 2-GPU MPS node = (%d, exact=%v, provable=%v), want (2, true, true)", count, exact, provable)
+		}
+	})
+}

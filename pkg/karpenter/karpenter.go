@@ -242,11 +242,16 @@ var nodeClaimFailureReasons = map[string]bool{
 	"AccountPendingVerification":        true,
 	"SpotQuotaExceeded":                 true,
 	"UserDataSizeLimitExceeded":         true,
-	// Azure AKS Karpenter provider CreateError reasons lacking "fail"/"error".
-	"SubscriptionQuotaReached": true,
-	"RegionalQuotaReached":     true,
-	"SKUNotAvailable":          true,
-	"InvalidAvailabilityZone":  true,
+	// Azure AKS Karpenter provider CreateError reasons (including the ones
+	// lacking "fail"/"error" plus allocation failures for taxonomy parity).
+	"SubscriptionQuotaReached":              true,
+	"RegionalQuotaReached":                  true,
+	"SKUNotAvailable":                       true,
+	"InvalidAvailabilityZone":               true,
+	"AllocationFailure":                     true,
+	"ZonalAllocationFailure":                true,
+	"OverconstrainedAllocationFailure":      true,
+	"OverconstrainedZonalAllocationFailure": true,
 }
 
 // IsFailedLifecycleCondition reports whether a NodeClaim lifecycle condition

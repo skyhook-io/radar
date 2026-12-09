@@ -670,3 +670,50 @@ func TestForeignCheckSplitAndBounded(t *testing.T) {
 		})
 	}
 }
+
+// NodeForeignCheckAny with all four DCGM host/node label spellings (including
+// "node" matching the reference key itself) must normalize without collision
+// and catch foreign-cluster Nodes regardless of which label carries them.
+func TestForeignCheckNodeAltLabels(t *testing.T) {
+	ksmNode := func(cluster map[string]string, node string) map[string]string {
+		s := map[string]string{"__name__": "kube_node_info", "node": node}
+		for k, v := range cluster {
+			s[k] = v
+		}
+		return s
+	}
+	dcgm := ViewMetric{
+		Name:            "DCGM_FI_DEV_GPU_UTIL",
+		AnchorLabel:     "hostname",
+		AnchorAltLabels: []string{"Hostname", "node", "kubernetes_node"},
+		AnchorValues:    []string{"node-a"},
+		Foreign:         NodeForeignCheckAny("hostname", "Hostname", "node", "kubernetes_node"),
+	}
+	base := []map[string]string{
+		ksmNode(clusterA, "node-a"),
+		ksmNode(clusterB, "node-b"),
+	}
+	for _, labelKey := range []string{"hostname", "Hostname", "node", "kubernetes_node"} {
+		t.Run("foreign_via_"+labelKey, func(t *testing.T) {
+			series := append(slices.Clone(base),
+				map[string]string{"__name__": dcgm.Name, labelKey: "node-a"},
+				map[string]string{"__name__": dcgm.Name, labelKey: "node-b"},
+			)
+			store := &evaluatingStore{t: t, series: series}
+			scope, err := decideViewScope(context.Background(), store, viewRequest(false, dcgm), time.Now(), clusterA, true)
+			if err != nil || scope.State != ViewScopeLabelMissing {
+				t.Fatalf("label %q with foreign node: scope = %+v, err = %v (want label_missing)", labelKey, scope, err)
+			}
+		})
+		t.Run("ours_only_via_"+labelKey, func(t *testing.T) {
+			series := append(slices.Clone(base),
+				map[string]string{"__name__": dcgm.Name, labelKey: "node-a"},
+			)
+			store := &evaluatingStore{t: t, series: series}
+			scope, err := decideViewScope(context.Background(), store, viewRequest(false, dcgm), time.Now(), clusterA, true)
+			if err != nil || scope.State != ViewScopeUnlabeled {
+				t.Fatalf("label %q with ours only: scope = %+v, err = %v (want unlabeled)", labelKey, scope, err)
+			}
+		})
+	}
+}

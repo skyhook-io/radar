@@ -116,14 +116,20 @@ var knownFailureTokens = []struct {
 	// Azure AKS / karpenter-provider-azure concrete quota, SKU, zone, and allocation errors.
 	{"subscriptionquotareached", "SubscriptionQuotaReached"},
 	{"regionalquotareached", "RegionalQuotaReached"},
+	{"regional on-demand vcpu quota", "RegionalQuotaReached"},
+	{"regional spot vcpu quota", "RegionalQuotaReached"},
 	{"skunotavailable", "SKUNotAvailable"},
 	{"invalidavailabilityzone", "InvalidAvailabilityZone"},
+	{"overconstrainedzonalallocationfailure", "OverconstrainedZonalAllocationFailure"},
+	{"overconstrainedallocationfailure", "OverconstrainedAllocationFailure"},
+	{"zonalallocationfailure", "ZonalAllocationFailure"},
 	{"allocationfailure", "AllocationFailure"},
 	// GCP / karpenter-provider-gcp concrete capacity, IP, machine-type, and quota errors.
 	{"zone_resource_pool_exhausted", "ZONE_RESOURCE_POOL_EXHAUSTED"},
 	{"ip_space_exhausted", "IP_SPACE_EXHAUSTED"},
 	{"machine_type_unsupported", "MACHINE_TYPE_UNSUPPORTED"},
 	{"quota_exceeded", "QUOTA_EXCEEDED"},
+	{"quotaexceeded", "QUOTA_EXCEEDED"},
 	// Generic Karpenter wrapper/block reasons last so concrete cloud errors above always win.
 	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
 	{"insufficientcapacityerror", "InsufficientCapacityError"},
