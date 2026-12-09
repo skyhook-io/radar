@@ -219,6 +219,31 @@ describe("capacityActionForIssue subject carry", () => {
       label: "View pool activity →",
     });
   });
+
+  it("does not link pinned NotReady/untolerated NodePool issues to Capacity Activity — falls through to Demand", () => {
+    const pinnedPoolIssue = issue({
+      source: "scheduling",
+      capacity_relevant: true,
+      kind: "Deployment",
+      group: "apps",
+      namespace: "ml",
+      name: "gpu-job",
+      diagnostic_context: {
+        role: "context",
+        facts: [
+          {
+            type: "karpenter_pinned_pool",
+            message: 'Pod targets Ready NodePool "gpu-batch", which requires tolerating taint nvidia.com/gpu=true:NoSchedule.',
+            refs: [{ group: "karpenter.sh", kind: "NodePool", name: "gpu-batch" }],
+          },
+        ],
+      },
+    });
+    expect(capacityActionForIssue(pinnedPoolIssue, true)).toEqual({
+      href: "/capacity/demand?owner=ml%2FDeployment%2Fgpu-job",
+      label: "View in Capacity →",
+    });
+  });
 });
 
 describe('issue subject links', () => {

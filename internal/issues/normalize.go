@@ -7,6 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
@@ -153,7 +154,13 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		issueTiming = ""
 		issueTimingBasis = ""
 	}
-	if isForbiddenMessage(p.Message) && !isBatchFailureProblem(p.Kind, p.Reason) {
+	forbiddenMsg := p.Message
+	if p.Degraded != nil && (p.KarpenterPoolProvisioning != nil || p.KarpenterPinnedPool != nil) {
+		// Classify RBACForbidden from the baseline scheduler verdict so
+		// NodePool controller text never alters reason/category/ID before RBAC.
+		forbiddenMsg = p.Degraded.Message
+	}
+	if isForbiddenMessage(forbiddenMsg) && !isBatchFailureProblem(p.Kind, p.Reason) {
 		if reason != "RBACForbidden" {
 			// Detector diagnoses describe the original reason and would mislead
 			// after the message promotes the issue to an RBAC failure.
@@ -237,6 +244,12 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		if ctx := karpenterPoolProvisioningContext(p.KarpenterPoolProvisioning); ctx != nil {
 			iss.DiagnosticContext = ctx
 		}
+	}
+	if p.KarpenterPinnedPool != nil && reason == p.Reason {
+		if ctx := karpenterPinnedPoolContext(p.KarpenterPinnedPool); ctx != nil {
+			iss.DiagnosticContext = ctx
+		}
+		iss.KarpenterSchedulingKey = karpenterPinnedPoolKey(p.KarpenterPinnedPool)
 	}
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
@@ -363,6 +376,53 @@ func karpenterPoolProvisioningContext(prov *k8s.KarpenterPoolProvisioning) *issu
 			Refs:    refs,
 		}},
 	}
+}
+
+func karpenterPinnedPoolContext(diag *k8s.KarpenterPinnedPoolDiagnosis) *issuesapi.DiagnosticContext {
+	if diag == nil || diag.PoolName == "" {
+		return nil
+	}
+	var message string
+	switch diag.Kind {
+	case capacitymodel.PinnedNodePoolNotReady:
+		if detail := k8s.FormatPinnedPoolReadyDetail(diag, false); detail != "" {
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", diag.PoolName, detail)
+		} else {
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady.", diag.PoolName)
+		}
+	case capacitymodel.PinnedNodePoolUntoleratedTaint:
+		taintWord := "taint"
+		if len(diag.UntoleratedTaints) > 1 {
+			taintWord = "taints"
+		}
+		message = fmt.Sprintf("Pod targets Ready NodePool %q, which requires tolerating %s %s.", diag.PoolName, taintWord, k8s.FormatOperatorTaints(diag.UntoleratedTaints, 3))
+	default:
+		return nil
+	}
+	return &issuesapi.DiagnosticContext{
+		Role: issuesapi.DiagnosticRoleContext,
+		Facts: []issuesapi.DiagnosticFact{{
+			Type:    factKarpenterPinnedPool,
+			Message: message,
+			Refs:    []Ref{{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: diag.PoolName}},
+		}},
+	}
+}
+
+func karpenterPinnedPoolKey(diag *k8s.KarpenterPinnedPoolDiagnosis) string {
+	if diag == nil || diag.PoolName == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "pinned:%s\x1f%s\x1f%s\x1f%s\x1f%s", diag.Kind, diag.PoolName, diag.ReadyConditionType, diag.ReadyReason, diag.ReadyMessage)
+	if diag.NodeClassRef != nil {
+		fmt.Fprintf(&b, "\x1f%s/%s/%s", diag.NodeClassRef.Group, diag.NodeClassRef.Kind, diag.NodeClassRef.Name)
+	}
+	for _, t := range diag.UntoleratedTaints {
+		b.WriteByte('\x1d')
+		b.WriteString(t.ToString())
+	}
+	return b.String()
 }
 
 // TimingSummary recomputes an issue's timing_summary from its current timing

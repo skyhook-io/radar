@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if .Values.ingress.enabled -}}
 {{- if .Values.httpRoute.enabled -}}
 {{- fail "Enable only ONE of ingress.enabled or httpRoute.enabled, not both." -}}
@@ -43,4 +44,5 @@ spec:
                   number: {{ $svcPort }}
           {{- end }}
     {{- end }}
+{{- end }}
 {{- end }}

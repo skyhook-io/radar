@@ -592,6 +592,15 @@ type Issue struct {
 	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
 	// do not alter blocker-view membership.
 	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
+	// KarpenterSchedulingKey carries the untruncated structured identity of a
+	// Karpenter scheduling diagnosis (pool names, readiness details, and full
+	// untolerated taint list) so workload grouping detects disagreement even
+	// when display text truncates past 3 items.
+	KarpenterSchedulingKey string `json:"-"`
+	// MixedSchedulingGroup marks a grouped workload scheduling row whose
+	// headline was neutralized because sibling pods disagree, so Pod-level
+	// RelatedIssues drilldowns return that Pod's own authorized diagnosis.
+	MixedSchedulingGroup bool `json:"-"`
 
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
