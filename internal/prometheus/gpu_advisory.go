@@ -305,8 +305,9 @@ func collectGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, pod
 }
 
 // gpuAdvisoryEveryGPUObserved reports whether the devices account for every
-// GPU the workload's current Pods request: no Pod cut by the scope cap, and as
-// many devices for each Pod as it requests.
+// accelerator the workload's current Pods request (whole GPUs, MIG slices and
+// any other kind): no Pod cut by the scope cap, and as many devices for each
+// Pod as it requests.
 func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope, cache *k8s.ResourceCache) bool {
 	if podScope.Partial() || len(podScope.CurrentPods) == 0 {
 		return false
@@ -319,7 +320,14 @@ func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope
 	}
 	for _, name := range podScope.CurrentPods {
 		pod := cachedPod(cache, podScope.Namespace, name)
-		if pod == nil || seen[name] < max(1, accelerators.EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"]) {
+		if pod == nil {
+			return false
+		}
+		var requested int64
+		for _, n := range accelerators.EffectivePodAcceleratorRequests(pod) {
+			requested += n
+		}
+		if seen[name] < max(1, requested) {
 			return false
 		}
 	}

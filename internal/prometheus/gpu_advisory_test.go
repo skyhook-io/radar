@@ -422,20 +422,23 @@ func TestGPUAdvisory_ScalePointerOnlyWhenEveryGPUFires(t *testing.T) {
 func TestGPUAdvisory_NoScalePointerWithoutEveryGPUObserved(t *testing.T) {
 	node := gpuNode("n1", "2", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
 	p0 := gpuPod("ml", "trainer-0", "uid-0", "n1", nil, nil)
-	p1 := gpuPod("ml", "trainer-1", "uid-1", "n1", nil, nil)
+	p1 := gpuPod("ml", "trainer-1", "uid-1", "n1", corev1.ResourceList{
+		"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/mig-1g.5gb": resource.MustParse("1"),
+	}, nil)
 	cache := initGPUCache(t, node, p0, p1)
 	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "trainer"}
 	for name, c := range map[string]struct {
 		maxPods int
 		series  []prom.Series
 	}{
-		"a Pod with no readings": {10, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
-		"Pods cut by the scope cap": {1, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
+		"a Pod with no readings":       {10, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
+		"Pods cut by the scope cap":    {1, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
+		"a MIG slice with no readings": {10, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01), podGPUSeries("ml", "trainer-1", "uid-1", "1", 0.01)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			scope := PodScopeFromPods("Deployment", "ml", "trainer", []*corev1.Pod{p0, p1}, c.maxPods)
 			resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: advisoryQuerier(c.series...), resolve: singleClusterScopeResolver(), cache: cache}, target, &scope, advisoryNow)
-			if err != nil || len(resp.Devices) != 1 || !resp.Devices[0].Fire {
+			if err != nil || len(resp.Devices) == 0 || !resp.Devices[0].Fire {
 				t.Fatalf("resp = %+v err = %v", resp, err)
 			}
 			if resp.ReviewedActions != nil {
