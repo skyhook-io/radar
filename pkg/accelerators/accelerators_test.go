@@ -2019,9 +2019,10 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if len(taintedModel.Classes) != 1 ||
 			taintedModel.Classes[0].Allocatable.Value == nil || *taintedModel.Classes[0].Allocatable.Value != 2 ||
-			taintedModel.Classes[0].NotAllocatable != 1 ||
-			len(taintedModel.Devices) != 1 || taintedModel.Devices[0].NotAllocatable != 1 {
-			t.Errorf("NoSchedule-tainted DRA device must keep total advertised count (want 2) and surface blocking slice taint in Class+Device NotAllocatable (want 1), got classes=%+v devices=%+v", taintedModel.Classes, taintedModel.Devices)
+			taintedModel.Classes[0].TaintedCount != 1 || taintedModel.Classes[0].NotAllocatable != 0 ||
+			len(taintedModel.Devices) != 1 || taintedModel.Devices[0].TaintedCount != 1 ||
+			taintedModel.Devices[0].NotAllocatable != 0 || taintedModel.Devices[0].SliceName != "slice-tainted-dra" {
+			t.Errorf("NoSchedule-tainted DRA device must keep total advertised count (want 2), surface taint in Class+Device TaintedCount=1 (NotAllocatable=0), and carry SliceName, got classes=%+v devices=%+v", taintedModel.Classes, taintedModel.Devices)
 		}
 
 		// Pre-admission Kueue Workload expressing demand solely through a PodSet
@@ -2124,9 +2125,10 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if len(taintedDynMIGModel.Classes) != 1 ||
 			taintedDynMIGModel.Classes[0].Allocatable.Certainty != CertaintyUnknown ||
-			taintedDynMIGModel.Classes[0].NotAllocatable != 1 ||
-			len(taintedDynMIGModel.Devices) != 1 || taintedDynMIGModel.Devices[0].NotAllocatable != 1 {
-			t.Errorf("tainted dynamic DRA MIG must keep Allocatable=unknown and preserve NotAllocatable=1 on class+device, got classes=%+v devices=%+v",
+			taintedDynMIGModel.Classes[0].TaintedCount != 1 || taintedDynMIGModel.Classes[0].NotAllocatable != 0 ||
+			len(taintedDynMIGModel.Devices) != 1 || taintedDynMIGModel.Devices[0].TaintedCount != 1 ||
+			taintedDynMIGModel.Devices[0].NotAllocatable != 0 || taintedDynMIGModel.Devices[0].SliceName != "dra-dyn-mig-tainted" {
+			t.Errorf("tainted dynamic DRA MIG must keep Allocatable=unknown, preserve TaintedCount=1 (NotAllocatable=0), and carry SliceName, got classes=%+v devices=%+v",
 				taintedDynMIGModel.Classes, taintedDynMIGModel.Devices)
 		}
 
@@ -2330,6 +2332,47 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if unknownAMD.ConfirmedExclusive || unknownAMD.Unit != UnitUnknown || unknownAMD.UnitLabel != "GPU units" {
 			t.Errorf("unconfirmed sharing amd.com/gpu on observed node must use UnitUnknown/'GPU units', got %+v", unknownAMD)
+		}
+
+		// Bound Pod referencing a missing/unallocated DRA claim must populate
+		// UnresolvedBoundDRAPodNamespaces, whereas a bound Pod referencing an
+		// allocated non-GPU claim must NOT trigger uncertainty.
+		missingBoundClaimName := "lagging-claim"
+		boundUnresolvedPod := makePod("ml", "bound-dra-lag", "gpu-node-1", corev1.PodRunning, nil)
+		boundUnresolvedPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+			{Name: "gpu", ResourceClaimName: &missingBoundClaimName},
+		}
+		nonGPUClaimName := "nic-claim"
+		boundNonGPUPod := makePod("net", "bound-nic", "gpu-node-1", corev1.PodRunning, nil)
+		boundNonGPUPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+			{Name: "nic", ResourceClaimName: &nonGPUClaimName},
+		}
+		nonGPUClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": nonGPUClaimName, "namespace": "net"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "network.example.com", "pool": "p1", "device": "nic-0"}},
+					},
+				},
+			},
+		}}
+		boundDRAModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", nil, nil, map[string]string{"nvidia.com/gpu": "4"}, true)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{boundUnresolvedPod, boundNonGPUPod},
+			PodsState:           SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{nonGPUClaim},
+			ResourceClaimsState: SourceFull,
+			SkipAttention:       true,
+		})
+		if !boundDRAModel.UnresolvedBoundDRAPodNamespaces["ml"] {
+			t.Errorf("bound Pod with missing/unallocated DRA claim must mark UnresolvedBoundDRAPodNamespaces[ml]=true, got %+v", boundDRAModel.UnresolvedBoundDRAPodNamespaces)
+		}
+		if boundDRAModel.UnresolvedBoundDRAPodNamespaces["net"] {
+			t.Errorf("bound Pod with positively allocated non-GPU DRA claim must NOT mark UnresolvedBoundDRAPodNamespaces[net], got %+v", boundDRAModel.UnresolvedBoundDRAPodNamespaces)
 		}
 	})
 }

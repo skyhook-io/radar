@@ -631,31 +631,43 @@ func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
 // proven allocated to a non-GPU driver. Without DeviceClass resolution, such
 // unallocated claims may target GPUs, so callers must not emit an unqualified
 // exact 0 pending count or unqualified empty attention state.
-func podHasUnresolvedPendingDRAClaim(pod *corev1.Pod, allocatedNonGPU map[string]bool, gpuClaimDrivers map[string]string) bool {
-	if pod == nil || pod.Spec.NodeName != "" || len(pod.Spec.ResourceClaims) == 0 {
+// podHasUnresolvedDRAClaim reports whether pod references any DRA ResourceClaim
+// (explicit spec.resourceClaims or status.extendedResourceClaimStatus) that is
+// neither confirmed as a GPU claim nor positively proven non-GPU (i.e. missing
+// from the informer cache or still lacking status.allocation).
+func podHasUnresolvedDRAClaim(pod *corev1.Pod, allocatedNonGPU map[string]bool, gpuClaimDrivers map[string]string) bool {
+	if pod == nil {
 		return false
 	}
-	statusByRef := make(map[string]string, len(pod.Status.ResourceClaimStatuses))
-	for _, st := range pod.Status.ResourceClaimStatuses {
-		if st.Name != "" && st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
-			statusByRef[st.Name] = *st.ResourceClaimName
+	if len(pod.Spec.ResourceClaims) > 0 {
+		statusByRef := make(map[string]string, len(pod.Status.ResourceClaimStatuses))
+		for _, st := range pod.Status.ResourceClaimStatuses {
+			if st.Name != "" && st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
+				statusByRef[st.Name] = *st.ResourceClaimName
+			}
 		}
-	}
-	for _, ref := range pod.Spec.ResourceClaims {
-		claimName := ""
-		if ref.ResourceClaimName != nil && *ref.ResourceClaimName != "" {
-			claimName = *ref.ResourceClaimName
-		} else if gen := statusByRef[ref.Name]; gen != "" {
-			claimName = gen
-		}
-		if claimName == "" {
+		for _, ref := range pod.Spec.ResourceClaims {
+			claimName := ""
+			if ref.ResourceClaimName != nil && *ref.ResourceClaimName != "" {
+				claimName = *ref.ResourceClaimName
+			} else if gen := statusByRef[ref.Name]; gen != "" {
+				claimName = gen
+			}
+			if claimName == "" {
+				return true
+			}
+			key := pod.Namespace + "/" + claimName
+			if gpuClaimDrivers[key] != "" || allocatedNonGPU[key] {
+				continue
+			}
 			return true
 		}
-		key := pod.Namespace + "/" + claimName
-		if gpuClaimDrivers[key] != "" || allocatedNonGPU[key] {
-			continue
+	}
+	if ext := pod.Status.ExtendedResourceClaimStatus; ext != nil && ext.ResourceClaimName != "" {
+		key := pod.Namespace + "/" + ext.ResourceClaimName
+		if gpuClaimDrivers[key] == "" && !allocatedNonGPU[key] {
+			return true
 		}
-		return true
 	}
 	return false
 }

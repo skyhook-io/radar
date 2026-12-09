@@ -1562,7 +1562,8 @@ describe('GPUView coverage-aware empty states', () => {
           unit: 'dra_device',
           unitLabel: 'DRA devices',
           allocatable: { value: 1, certainty: 'exact' },
-          notAllocatable: 1,
+          taintedCount: 1,
+          sliceName: 'slice-h100-0',
           requested: { value: null, certainty: 'unknown' },
           pods: { value: null, certainty: 'unknown' },
           nodeReady: true,
@@ -1635,7 +1636,7 @@ describe('GPUView coverage-aware empty states', () => {
                 allocatable: { value: 1, certainty: 'exact' },
                 requested: { value: null, certainty: 'unknown' },
                 unallocated: { value: null, certainty: 'unknown' },
-                notAllocatable: 1,
+                taintedCount: 1,
               },
             ],
           }}
@@ -1702,7 +1703,7 @@ describe('GPUView coverage-aware empty states', () => {
                 allocatable: { value: null, certainty: 'unknown' },
                 requested: { value: null, certainty: 'unknown' },
                 unallocated: { value: null, certainty: 'unknown' },
-                notAllocatable: 2,
+                taintedCount: 2,
                 unquantified: true,
               },
             ],
@@ -2029,7 +2030,7 @@ describe('GPUView coverage-aware empty states', () => {
                 allocatable: { value: null, certainty: 'unknown' },
                 requested: { value: null, certainty: 'unknown' },
                 unallocated: { value: null, certainty: 'unknown' },
-                notAllocatable: 1,
+                taintedCount: 1,
                 poolIncomplete: true,
                 unquantified: false,
               },
@@ -2251,6 +2252,119 @@ describe('GPUView coverage-aware empty states', () => {
       host.remove()
       client.clear()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows DRA ResourceSlice names in Devices and opens the ResourceSlice drawer on pool rows and slice links', async () => {
+    const inspected: unknown[] = []
+    const devicesClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    devicesClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'dra-slice-test',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      items: [
+        {
+          id: 'dra/slice-pool-1',
+          nodeName: '',
+          poolName: 'pool-h100',
+          sliceName: 'slice-pool-1',
+          nodeAccessible: false,
+          classId: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/11111111',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: 4, certainty: 'exact' },
+          taintedCount: 1,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          issues: [],
+        },
+        {
+          id: 'dra/slice-node-2',
+          nodeName: 'gpu-dra-1',
+          sliceName: 'slice-node-2',
+          nodeAccessible: true,
+          classId: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/11111111',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: 4, certainty: 'exact' },
+          taintedCount: 0,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          nodeReady: true,
+          unschedulable: false,
+          issues: [],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, resourceSlices: { state: 'full' } },
+      nodeReadOnly: false,
+      sliceReadOnly: false,
+    } satisfies GPUDevicesResponse)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={devicesClient}>
+            <MemoryRouter initialEntries={['/gpus/devices']}>
+              <GPUDevices onInspect={(res) => inspected.push(res)} inspected={null} />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+      expect(host.textContent).toContain('slice-pool-1')
+      expect(host.textContent).toContain('slice-node-2')
+      expect(host.textContent).toContain('1 tainted')
+
+      // Clicking the pool row opens ResourceSlice slice-pool-1 directly.
+      const poolRow = [...host.querySelectorAll('tbody tr')].find((tr) =>
+        tr.textContent?.includes('slice-pool-1'),
+      )
+      expect(poolRow).toBeTruthy()
+      await act(async () => {
+        ;(poolRow as HTMLElement).click()
+      })
+      expect(inspected.at(-1)).toEqual({
+        kind: 'ResourceSlice',
+        group: 'resource.k8s.io',
+        namespace: '',
+        name: 'slice-pool-1',
+      })
+
+      // Clicking the inline slice button on a node-local DRA row opens ResourceSlice slice-node-2.
+      const sliceBtn = [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'slice-node-2',
+      )
+      expect(sliceBtn).toBeTruthy()
+      await act(async () => {
+        sliceBtn!.click()
+      })
+      expect(inspected.at(-1)).toEqual({
+        kind: 'ResourceSlice',
+        group: 'resource.k8s.io',
+        namespace: '',
+        name: 'slice-node-2',
+      })
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      devicesClient.clear()
     }
   })
 })

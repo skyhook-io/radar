@@ -54,17 +54,14 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
       onApply={namespaces => {
         onApply?.()
         const expectedContext = scope?.context
-        enqueueNamespaceWrite({
+        void enqueueNamespaceWrite({
           namespaces,
           shouldRun: () =>
             !expectedContext ||
             !scopeContextRef.current ||
             scopeContextRef.current === expectedContext,
-          run: () =>
-            typeof setActive.mutateAsync === 'function'
-              ? setActive.mutateAsync({ namespaces })
-              : Promise.resolve(setActive.mutate({ namespaces })),
-        })
+          run: () => setActive.mutateAsync({ namespaces }),
+        }).catch(() => undefined)
       }}
       disabled={disabled}
       disabledTooltip={disabledTooltip}

@@ -215,7 +215,7 @@ function describeClassBar({
   excessLowerBound: boolean
 }): string {
   if (row.sharing === 'dra') {
-    return 'DRA supply counts advertised devices in winning ResourceSlices (claim-specific eligibility depends on device taints, tolerations, and admin taint rules). DRA allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
+    return 'DRA supply counts advertised devices in published DRA ResourceSlices (claim eligibility depends on device taints and tolerations). DRA allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
   }
   if (nodesDenied) {
     return 'Node supply is unknown because list nodes is denied.'
@@ -337,6 +337,7 @@ function ClassAllocationRow({
     excessAboveAllocatable > 0 ||
     (row.unavailableUnallocated !== undefined && row.unavailableUnallocated > 0) ||
     (row.notAllocatable !== undefined && row.notAllocatable > 0) ||
+    (row.taintedCount !== undefined && row.taintedCount > 0) ||
     Boolean(row.poolIncomplete) ||
     row.attentionCount > 0
 
@@ -494,34 +495,34 @@ function ClassAllocationRow({
             </Tooltip>
           ) : null}
 
-          {row.notAllocatable && row.notAllocatable > 0 ? (
-            row.sharing === 'dra' ? (
-              row.unquantified ? (
-                <Tooltip content="Advertised dynamic DRA MIG placements carrying NoSchedule or NoExecute slice taints (dynamic placements can overlap on one physical GPU, so total allocatable MIG slices stays unknown). Claims with matching tolerations may still schedule, and external admin taint rules are not reflected here.">
-                  <span>
-                    <Badge tone="note" size="sm">
-                      {row.notAllocatable} tainted advertised {row.notAllocatable === 1 ? 'placement' : 'placements'}
-                    </Badge>
-                  </span>
-                </Tooltip>
-              ) : (
-                <Tooltip content="Advertised DRA devices carrying NoSchedule or NoExecute slice taints. Claims with matching tolerations may still schedule, and external admin taint rules are not reflected here.">
-                  <span>
-                    <Badge tone="note" size="sm">
-                      {row.notAllocatable} with blocking slice {row.notAllocatable === 1 ? 'taint' : 'taints'}
-                    </Badge>
-                  </span>
-                </Tooltip>
-              )
-            ) : (
-              <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
+          {row.taintedCount && row.taintedCount > 0 ? (
+            row.unquantified ? (
+              <Tooltip content="Advertised dynamic DRA MIG placements carrying NoSchedule or NoExecute device taints (dynamic placements can overlap on one physical GPU, so total allocatable MIG slices stays unknown). Claims with matching tolerations may still schedule.">
                 <span>
                   <Badge tone="note" size="sm">
-                    {row.notAllocatable} {notAllocUnitLabel} not allocatable
+                    {row.taintedCount} tainted advertised {row.taintedCount === 1 ? 'placement' : 'placements'}
+                  </Badge>
+                </span>
+              </Tooltip>
+            ) : (
+              <Tooltip content="Advertised DRA devices carrying NoSchedule or NoExecute device taints. Claims with matching tolerations may still schedule.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    {row.taintedCount} with blocking slice {row.taintedCount === 1 ? 'taint' : 'taints'}
                   </Badge>
                 </span>
               </Tooltip>
             )
+          ) : null}
+
+          {row.notAllocatable && row.notAllocatable > 0 ? (
+            <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
+              <span>
+                <Badge tone="note" size="sm">
+                  {row.notAllocatable} {notAllocUnitLabel} not allocatable
+                </Badge>
+              </span>
+            </Tooltip>
           ) : null}
 
           {row.poolIncomplete ? (
@@ -865,7 +866,7 @@ export function GPUOverview({
                 </Badge>
               ) : null}
               {waitingLabel ? (
-                <Tooltip content="Time since PodScheduled=False transition.">
+                <Tooltip content="Time since Kubernetes marked this Pod unschedulable.">
                   <span className="tabular-nums">waiting {waitingLabel}</span>
                 </Tooltip>
               ) : null}

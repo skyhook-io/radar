@@ -2277,6 +2277,91 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	if !karpAllowedResp.CapacityDemandAccessible {
 		t.Errorf("CapacityDemandAccessible must be true when Nodes and Karpenter NodePools are readable, got false")
 	}
+
+	// 6. Bound Pod referencing a missing/unallocated DRA ResourceClaim must mark
+	// Holders.LowerBound=true for its namespace, while a positively non-GPU
+	// allocated claim keeps Holders.LowerBound=false.
+	claimKind := k8s.APIResource{Group: "resource.k8s.io", Version: "v1", Kind: "ResourceClaim", Name: "resourceclaims", Namespaced: true, Verbs: []string{"get", "list", "watch"}}
+	sliceKind := k8s.APIResource{Group: "resource.k8s.io", Version: "v1", Kind: "ResourceSlice", Name: "resourceslices", Namespaced: false, Verbs: []string{"get", "list", "watch"}}
+	otherNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
+	boundLagDRAPod := gpuTestPod("ml", "bound-dra-lag-0", "gpu-1", corev1.PodRunning, nil, nil)
+	boundLagDRAPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptrString("lagging-claim")}}
+	boundNonGPUPod := gpuTestPod("other", "bound-nic-0", "gpu-1", corev1.PodRunning, nil, nil)
+	boundNonGPUPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "nic", ResourceClaimName: ptrString("nic-claim")}}
+	nonGPUClaimObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceClaim",
+		"metadata":   map[string]any{"name": "nic-claim", "namespace": "other"},
+		"status": map[string]any{
+			"allocation": map[string]any{
+				"devices": map[string]any{
+					"results": []any{map[string]any{"driver": "network.example.com", "pool": "p1", "device": "nic-0"}},
+				},
+			},
+		},
+	}}
+	draSliceObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceSlice",
+		"metadata":   map[string]any{"name": "slice-pool-a"},
+		"spec": map[string]any{
+			"driver": "gpu.nvidia.com",
+			"pool":   map[string]any{"name": "pool-a", "generation": int64(1), "resourceSliceCount": int64(1)},
+			"devices": []any{
+				map[string]any{
+					"name":       "gpu-0",
+					"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA H100"}},
+				},
+			},
+		},
+	}}
+	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, otherNS, boundPod, boundLagDRAPod, boundNonGPUPod}, []k8s.APIResource{claimKind, sliceKind}, nonGPUClaimObj, draSliceObj)
+
+	s6 := newTestServer(t)
+	mlLagRec := httptest.NewRecorder()
+	s6.handleGPUsWorkspace(mlLagRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=ml", nil))
+	var mlLagResp GPUWorkspaceResponse
+	if err := json.Unmarshal(mlLagRec.Body.Bytes(), &mlLagResp); err != nil {
+		t.Fatalf("decode ml lag workspace: %v", err)
+	}
+	if mlLagResp.Holders == nil || !mlLagResp.Holders.LowerBound {
+		t.Errorf("bound Pod with unresolved DRA claim in ml must set Holders.LowerBound=true, got %+v", mlLagResp.Holders)
+	}
+	otherRec := httptest.NewRecorder()
+	s6.handleGPUsWorkspace(otherRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=other", nil))
+	var otherResp GPUWorkspaceResponse
+	if err := json.Unmarshal(otherRec.Body.Bytes(), &otherResp); err != nil {
+		t.Fatalf("decode other workspace: %v", err)
+	}
+	if otherResp.Holders == nil || otherResp.Holders.LowerBound {
+		t.Errorf("bound Pod with positively allocated non-GPU claim in other must keep Holders.LowerBound=false, got %+v", otherResp.Holders)
+	}
+
+	// 7. Devices response must expose SliceName on DRA rows and SliceReadOnly
+	// when the caller can list but not get resource.k8s.io/resourceslices.
+	s7 := newAuthServer(auth.Config{Mode: "proxy"})
+	permsSliceRO := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsSliceRO.SetCanI("list", "", "nodes", "", true)
+	permsSliceRO.SetCanI("get", "", "nodes", "", true)
+	permsSliceRO.SetCanI("list", "", "pods", "", false)
+	permsSliceRO.SetCanI("list", "", "pods", "ml", true)
+	permsSliceRO.SetCanI("list", "resource.k8s.io", "resourceslices", "", true)
+	permsSliceRO.SetCanI("get", "resource.k8s.io", "resourceslices", "", false)
+	permsSliceRO.SetCanI("list", "resource.k8s.io", "resourceclaims", "", false)
+	permsSliceRO.SetCanI("list", "resource.k8s.io", "resourceclaims", "ml", true)
+	s7.seedUserPerms("slice-ro", nil, permsSliceRO)
+	devSliceRec := httptest.NewRecorder()
+	s7.handleGPUsDevices(devSliceRec, requestWithUser(http.MethodGet, "/api/gpus/devices?q=slice-pool-a", &auth.User{Username: "slice-ro"}))
+	if devSliceRec.Code != http.StatusOK {
+		t.Fatalf("slice-ro devices status = %d: %s", devSliceRec.Code, devSliceRec.Body.String())
+	}
+	var devSliceResp GPUDevicesResponse
+	if err := json.Unmarshal(devSliceRec.Body.Bytes(), &devSliceResp); err != nil {
+		t.Fatalf("decode slice-ro devices: %v", err)
+	}
+	if !devSliceResp.SliceReadOnly || len(devSliceResp.Items) != 1 || devSliceResp.Items[0].SliceName != "slice-pool-a" {
+		t.Errorf("Devices must expose SliceName, search by SliceName, and set SliceReadOnly=true when get resourceslices is denied, got %+v", devSliceResp)
+	}
 }
 
 type blockingRelayTransport struct {

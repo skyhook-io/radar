@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
+import { getApiBase, setApiBase } from './api/config'
+import { enqueueNamespaceWrite } from './utils/namespaceWriteCoordinator'
 import { RadarApp } from './RadarApp'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -397,5 +399,65 @@ describe('RadarApp non-GPU namespace URL synchronization', () => {
       sessionStorage.clear()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('discards a queued cluster-A namespace write when Hub switches apiBase to cluster B mid-flight', async () => {
+    const prevBase = getApiBase()
+    setApiBase('/c/cluster-a/api')
+    const dispatched: Array<{ base: string; namespaces: string[] }> = []
+    let releaseFirst!: () => void
+    try {
+      const p1 = enqueueNamespaceWrite({
+        namespaces: ['ml'],
+        run: () =>
+          new Promise<void>((resolve) => {
+            dispatched.push({ base: getApiBase(), namespaces: ['ml'] })
+            releaseFirst = resolve
+          }),
+      })
+      const p2 = enqueueNamespaceWrite({
+        namespaces: ['payments'],
+        run: async () => {
+          dispatched.push({ base: getApiBase(), namespaces: ['payments'] })
+        },
+      })
+
+      // Hub switches clusters while cluster-A's first write is still in flight.
+      setApiBase('/c/cluster-b/api')
+      releaseFirst()
+      await Promise.all([p1, p2])
+
+      expect(dispatched).toEqual([{ base: '/c/cluster-a/api', namespaces: ['ml'] }])
+    } finally {
+      setApiBase(prevBase)
+    }
+  })
+
+  it('lets a clear-all write supersede a queued Back write behind an in-flight switch', async () => {
+    const dispatched: string[][] = []
+    let releaseFirst!: () => void
+    const p1 = enqueueNamespaceWrite({
+      namespaces: ['ml'],
+      run: () =>
+        new Promise<void>((resolve) => {
+          dispatched.push(['ml'])
+          releaseFirst = resolve
+        }),
+    })
+    const p2 = enqueueNamespaceWrite({
+      namespaces: ['payments'],
+      run: async () => {
+        dispatched.push(['payments'])
+      },
+    })
+    const pClear = enqueueNamespaceWrite({
+      namespaces: [],
+      run: async () => {
+        dispatched.push([])
+      },
+    })
+    releaseFirst()
+    await Promise.all([p1, p2, pClear])
+    expect(dispatched).toEqual([['ml'], []])
   })
 })

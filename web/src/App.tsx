@@ -81,12 +81,13 @@ import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/Diagn
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
 import {
+  cancelPendingNamespaceWrites,
   enqueueNamespaceWrite,
   getInFlightNamespaceKey,
   isNamespaceWriteActive,
   useIsNamespaceWriteActive,
 } from './utils/namespaceWriteCoordinator'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -1627,6 +1628,44 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const namespaceWriteActive = useIsNamespaceWriteActive()
   const namespaceScopeContextRef = useRef(namespaceScope?.context)
   namespaceScopeContextRef.current = namespaceScope?.context
+  const scopeActives = useMemo(() => namespaceScope?.actives ?? [], [namespaceScope?.actives])
+  const namespaceScopeKey = useMemo(() => namespaceScope ? [...scopeActives].sort().join(',') : null, [namespaceScope, scopeActives])
+  const namespaceScopeKeyRef = useRef(namespaceScopeKey)
+  namespaceScopeKeyRef.current = namespaceScopeKey
+  const appMountedRef = useRef(true)
+  useEffect(() => {
+    appMountedRef.current = true
+    return () => {
+      appMountedRef.current = false
+      cancelPendingNamespaceWrites()
+    }
+  }, [])
+  const submitNamespaceWrite = useCallback(
+    (
+      nextNamespaces: string[],
+      options?: { expectedContext?: string; seenScopeKey?: string | null; checkExternalSupersede?: boolean },
+    ) => {
+      const expectedContext = options?.expectedContext ?? namespaceScopeContextRef.current
+      return enqueueNamespaceWrite({
+        namespaces: nextNamespaces,
+        shouldRun: () => {
+          if (!appMountedRef.current) return false
+          if (expectedContext && namespaceScopeContextRef.current && namespaceScopeContextRef.current !== expectedContext) {
+            return false
+          }
+          if (options?.checkExternalSupersede) {
+            const currentScopeKey = namespaceScopeKeyRef.current
+            if (currentScopeKey !== options.seenScopeKey && currentScopeKey !== getInFlightNamespaceKey()) {
+              return false
+            }
+          }
+          return true
+        },
+        run: () => setActiveNamespace.mutateAsync({ namespaces: nextNamespaces }),
+      })
+    },
+    [setActiveNamespace],
+  )
   // Defer the state flip to onSuccess. Setting namespaces to [] before the
   // server-side pref has actually been cleared makes React Query refetch
   // under the new empty key while a Radar that applies the stored pick to
@@ -1644,12 +1683,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const clearAllNamespaces = useCallback(() => {
     if (namespaceScope?.cacheScoped) return
     if (namespaces.length === 0) return
-    setActiveNamespace.mutate(
-      { namespaces: [] },
-      // A clear answered after a newer switch landed must not override it.
-      { onSuccess: (_scope, _vars, start) => { if (isAppliedNamespaceSwitch(start)) setNamespaces([]) } },
-    )
-  }, [namespaceScope?.cacheScoped, namespaces.length, setActiveNamespace])
+    void submitNamespaceWrite([]).then((scope) => {
+      if (scope && appMountedRef.current && !isNamespaceWriteActive()) {
+        setNamespaces([])
+      }
+    }).catch(() => undefined)
+  }, [namespaceScope?.cacheScoped, namespaces.length, submitNamespaceWrite])
   // A change's timeline event, in its namespace (all namespaces for a
   // cluster-scoped event). See openTimelineEventIn.
   const openTimelineEvent = useCallback((target: IssueTimelineEventTarget) => {
@@ -1657,10 +1696,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       currentNamespaces: namespaces,
       cacheScoped: Boolean(namespaceScope?.cacheScoped),
       setNamespaces,
-      requestNamespaces: (picked) => setActiveNamespace.mutate({ namespaces: picked }),
+      requestNamespaces: (picked) => { void submitNamespaceWrite(picked).catch(() => undefined) },
       navigate: (search) => navigate({ pathname: '/timeline', search: search.toString() }),
     })
-  }, [namespaceScope?.cacheScoped, namespaces, navigate, setActiveNamespace])
+  }, [namespaceScope?.cacheScoped, namespaces, navigate, submitNamespaceWrite])
   const timelineEventLinks = useMemo(() => ({
     onTimelineEventClick: openTimelineEvent,
     canOpenTimelineEvent: (target: IssueTimelineEventTarget) => canOpenTimelineEvent(target, Boolean(namespaceScope?.cacheScoped)),
@@ -1670,18 +1709,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // namespace scope from then on, so no kind keeps a Namespace column filter.
   const [namespacePickerFlash, setNamespacePickerFlash] = useState(0)
   const applyNamespacesToAllSections = useCallback(
-    (picked: string[]) => setActiveNamespace.mutateAsync({ namespaces: picked }).then(() => {
+    (picked: string[]) => submitNamespaceWrite(picked).then((scope) => {
+      if (!scope) return
       kindFilterStore?.clearColumn('namespace')
       setNamespacePickerFlash(n => n + 1)
     }),
-    [setActiveNamespace, kindFilterStore],
+    [submitNamespaceWrite, kindFilterStore],
   )
   const issuesShowNamespace = useMemo(() => {
     if (namespaceScope?.cacheScoped) {
       if (!namespaceScope.namespaceRescope) return undefined
       return {
         mode: 'switch' as const,
-        show: (ns: string) => { setNamespaces([ns]); setActiveNamespace.mutate({ namespaces: [ns] }) },
+        show: (ns: string) => { setNamespaces([ns]); void submitNamespaceWrite([ns]).catch(() => undefined) },
       }
     }
     return {
@@ -1689,40 +1729,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       show: (ns: string) => {
         const next = namespaces.includes(ns) ? namespaces : [...namespaces, ns]
         setNamespaces(next)
-        setActiveNamespace.mutate({ namespaces: next })
+        void submitNamespaceWrite(next).catch(() => undefined)
       },
     }
-  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, setActiveNamespace])
+  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, submitNamespaceWrite])
   const initialBookmarkReconciledRef = useRef(false)
-  const scopeActives = useMemo(() => namespaceScope?.actives ?? [], [namespaceScope?.actives])
-  const namespaceScopeKey = useMemo(() => namespaceScope ? [...scopeActives].sort().join(',') : null, [namespaceScope, scopeActives])
-  const namespaceScopeKeyRef = useRef(namespaceScopeKey)
-  namespaceScopeKeyRef.current = namespaceScopeKey
-  const submitNamespaceWrite = useCallback(
-    (
-      nextNamespaces: string[],
-      options?: { expectedContext?: string; seenScopeKey?: string | null; checkExternalSupersede?: boolean },
-    ) => {
-      const expectedContext = options?.expectedContext ?? namespaceScopeContextRef.current
-      enqueueNamespaceWrite({
-        namespaces: nextNamespaces,
-        shouldRun: () => {
-          if (expectedContext && namespaceScopeContextRef.current && namespaceScopeContextRef.current !== expectedContext) {
-            return false
-          }
-          if (options?.checkExternalSupersede) {
-            const currentScopeKey = namespaceScopeKeyRef.current
-            if (currentScopeKey !== options.seenScopeKey && currentScopeKey !== getInFlightNamespaceKey()) {
-              return false
-            }
-          }
-          return true
-        },
-        run: () => setActiveNamespace.mutateAsync({ namespaces: nextNamespaces }),
-      })
-    },
-    [setActiveNamespace],
-  )
   useEffect(() => {
     if (!namespaceScope) return
     const sortedScope = [...scopeActives].sort()
@@ -1755,7 +1766,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           stateNamespaces: sortedState,
           scopeActives: sortedScope,
         })
-        submitNamespaceWrite(sortedState, { expectedContext: namespaceScope.context })
+        void submitNamespaceWrite(sortedState, { expectedContext: namespaceScope.context }).catch(() => undefined)
         return
       }
     }
@@ -1852,11 +1863,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],
           })
-          submitNamespaceWrite(urlNamespaces, {
+          void submitNamespaceWrite(urlNamespaces, {
             expectedContext: namespaceScope.context,
             seenScopeKey: namespaceScopeKey,
             checkExternalSupersede: true,
-          })
+          }).catch(() => undefined)
         }
       }
     }
@@ -2217,7 +2228,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
               setNamespaces(ns)
-              setActiveNamespace.mutate({ namespaces: ns })
+              void submitNamespaceWrite(ns).catch(() => undefined)
             }}
             onToggleTheme={toggleTheme}
             onShowDiagnostics={() => setShowDiagnostics(true)}
@@ -2480,7 +2491,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         error={availableNamespacesError?.message}
                         onSelect={(ns) => {
                           setNamespaces([ns])
-                          setActiveNamespace.mutate({ namespaces: [ns] })
+                          void submitNamespaceWrite([ns]).catch(() => undefined)
                           // Large clusters need server-side filtering — reconnect SSE with namespace
                           setForceNamespaceFilter([ns])
                         }}
@@ -2523,7 +2534,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                     onDownloadBlob={desktopBlobDownload}
                     paused={topologyPaused}
                     onTogglePause={handleTogglePause}
-                    onMaximizeNamespace={(ns) => setActiveNamespace.mutate({ namespaces: [ns] })}
+                    onMaximizeNamespace={(ns) => { void submitNamespaceWrite([ns]).catch(() => undefined) }}
                     namespacesKey={namespaces.join(',')}
                     focusNodeId={topologyFocus?.id}
                     focusNonce={topologyFocus?.nonce}
@@ -2538,7 +2549,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         {namespaces.length === 1 && (
                           <TopologyBreadcrumb
                             namespace={namespaces[0]}
-                            onClear={() => setActiveNamespace.mutate({ namespaces: [] })}
+                            onClear={() => { void submitNamespaceWrite([]).catch(() => undefined) }}
                           />
                         )}
                         <TopologySearch
@@ -2613,7 +2624,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             availableNamespacesError={availableNamespacesError?.message}
             onNamespaceSelect={(ns) => {
               setNamespaces([ns])
-              setActiveNamespace.mutate({ namespaces: [ns] })
+              void submitNamespaceWrite([ns]).catch(() => undefined)
             }}
             onOpenDiagnostics={() => { setDiagnosticsFocus('timeline'); setShowDiagnostics(true) }}
           />
@@ -2672,7 +2683,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
         {/* Traffic view */}
         {!viewsSyncGated && mainView === 'traffic' && (
-          <TrafficView namespaces={namespaces} onSetNamespaces={(ns) => { setNamespaces(ns); setActiveNamespace.mutate({ namespaces: ns }) }} />
+          <TrafficView namespaces={namespaces} onSetNamespaces={(ns) => { setNamespaces(ns); void submitNamespaceWrite(ns).catch(() => undefined) }} />
         )}
 
         {/* Cost detail view */}
@@ -2857,7 +2868,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             if (namespace) {
               params.set('namespaces', namespace)
               setNamespaces([namespace])
-              setActiveNamespace.mutate({ namespaces: [namespace] })
+              void submitNamespaceWrite([namespace]).catch(() => undefined)
             } else {
               // A cluster-scoped subject changes nothing about scope, so the
               // destination keeps the current one. That means a namespace

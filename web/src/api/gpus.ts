@@ -75,6 +75,7 @@ export interface AcceleratorClass {
   unavailableUnallocated?: number
   excessRequested?: CountFact
   notAllocatable?: number
+  taintedCount?: number
   poolIncomplete?: boolean
   unquantified?: boolean
   attentionCount: number
@@ -108,6 +109,7 @@ export interface GPUDeviceRow {
   id: string
   nodeName: string
   poolName?: string
+  sliceName?: string
   nodeAccessible: boolean
   classId: string
   family: AcceleratorFamily
@@ -121,6 +123,7 @@ export interface GPUDeviceRow {
   unitLabel: string
   allocatable: CountFact
   notAllocatable?: number
+  taintedCount?: number
   poolIncomplete?: boolean
   unquantified?: boolean
   requested: CountFact
@@ -223,6 +226,8 @@ export interface GPUDevicesResponse {
   coverage: Record<string, WorkspaceKindCoverage>
   /** True when the caller can list Nodes but lacks get Nodes (disable Node drawer click). */
   nodeReadOnly?: boolean
+  /** True when the caller can list DRA ResourceSlices but lacks get ResourceSlices. */
+  sliceReadOnly?: boolean
 }
 
 export interface GPUWorkloadRequestEntry {

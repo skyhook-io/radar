@@ -8,6 +8,7 @@ import {
   SearchBox,
   TruncatedText,
   formatUpdatedAgo,
+  useDebouncedValue,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
@@ -63,6 +64,7 @@ export function GPUWorkloads({
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, 250, (v) => v === '')
   const [offsetState, setOffset] = useState(0)
 
   const scopeKey = `${[...namespaces].sort().join(',')}\0${classFilter}`
@@ -77,7 +79,7 @@ export function GPUWorkloads({
   const query = useGPUWorkloads({
     namespaces,
     classId: classFilter || undefined,
-    q: search || undefined,
+    q: debouncedSearch.trim() || undefined,
     limit: PAGE_SIZE,
     offset,
   })

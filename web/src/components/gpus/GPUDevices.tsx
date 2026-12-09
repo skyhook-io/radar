@@ -151,18 +151,48 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     {
       header: 'Node / Pool',
       width: '30%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <BreakText
-            value={row.nodeName || (row.poolName ? `Pool: ${row.poolName}` : row.id)}
-            after="-"
-            className="font-medium text-theme-text-primary"
-          />
-          <Sub>
-            <span className="font-mono text-[11px]">{row.resourceKey}</span>
-          </Sub>
-        </div>
-      ),
+      cell: (row) => {
+        const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
+        const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
+        return (
+          <div className="min-w-0">
+            <BreakText
+              value={row.nodeName || (row.poolName ? `Pool: ${row.poolName}` : row.id)}
+              after="-"
+              className="font-medium text-theme-text-primary"
+            />
+            <Sub>
+              <span className="font-mono text-[11px]">{row.resourceKey}</span>
+              {row.sliceName && (
+                <>
+                  <span className="mx-1 text-theme-text-tertiary">·</span>
+                  {canInspectNode && canInspectSlice ? (
+                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onInspect({
+                            kind: 'ResourceSlice',
+                            group: 'resource.k8s.io',
+                            namespace: '',
+                            name: row.sliceName!,
+                          })
+                        }}
+                        className="font-mono text-[11px] text-accent hover:underline"
+                      >
+                        {row.sliceName}
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <span className="font-mono text-[11px]">{row.sliceName}</span>
+                  )}
+                </>
+              )}
+            </Sub>
+          </div>
+        )
+      },
     },
     {
       header: 'Allocatable / Advertised',
@@ -177,7 +207,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               : row.unquantified
                 ? 'Dynamic DRA MIG placements can overlap on one physical GPU, so total allocatable MIG slices is not fixed.'
                 : row.sharing === 'dra'
-                  ? 'Total advertised DRA devices in this winning ResourceSlice; claim-specific eligibility depends on device taints, tolerations, and external admin taint rules.'
+                  ? 'Total advertised DRA devices in this published ResourceSlice; claim eligibility depends on device taints and tolerations.'
                   : undefined
           }
         />
@@ -197,8 +227,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       header: 'Status',
       width: '22%',
       cell: (row) => {
-        const draTainted = row.sharing === 'dra' && (row.notAllocatable ?? 0) > 0
-        const reducedCapacity = row.sharing !== 'dra' && (row.notAllocatable ?? 0) > 0
+        const draTainted = (row.taintedCount ?? 0) > 0
+        const reducedCapacity = (row.notAllocatable ?? 0) > 0
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <DeviceHealthDot
@@ -212,8 +242,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             {draTainted && (
               <Badge severity="warning" size="sm">
                 {row.unquantified
-                  ? `${row.notAllocatable} tainted ${row.notAllocatable === 1 ? 'placement' : 'placements'}`
-                  : `${row.notAllocatable} tainted`}
+                  ? `${row.taintedCount} tainted ${row.taintedCount === 1 ? 'placement' : 'placements'}`
+                  : `${row.taintedCount} tainted`}
               </Badge>
             )}
             {reducedCapacity && (
@@ -365,11 +395,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               columns={columns}
               rows={group.rows}
               rowKey={(r) => r.id}
-              rowResource={(r) =>
-                !data?.nodeReadOnly && r.nodeAccessible && r.nodeName
-                  ? { kind: 'Node', group: '', namespace: '', name: r.nodeName }
-                  : null
-              }
+              rowResource={(r) => {
+                if (!data?.nodeReadOnly && r.nodeAccessible && r.nodeName) {
+                  return { kind: 'Node', group: '', namespace: '', name: r.nodeName }
+                }
+                if (!data?.sliceReadOnly && r.sliceName) {
+                  return { kind: 'ResourceSlice', group: 'resource.k8s.io', namespace: '', name: r.sliceName }
+                }
+                return null
+              }}
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."
