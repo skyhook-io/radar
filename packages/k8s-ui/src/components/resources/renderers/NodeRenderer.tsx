@@ -12,6 +12,7 @@ import {
   formatRelativeAgeTime,
   parseCPUToNanocores,
   parseMemoryToBytes,
+  parseQuantity,
   parseQuantityToNumber,
 } from '../../../utils/format'
 import {
@@ -304,6 +305,182 @@ function formatExactRequestPercent(reqVal: number, allocVal: number): string | n
   return `${rounded}%`
 }
 
+function NodeInUseLabel({ hasAllocatable }: { hasAllocatable: boolean }) {
+  const tip = hasAllocatable
+    ? 'Live whole-node usage from metrics-server vs. allocatable (includes system daemons).'
+    : 'Live whole-node usage from metrics-server (includes system daemons).'
+  return (
+    <div className="text-[10px] text-theme-text-tertiary">
+      <WithTooltip tip={tip}>
+        <span
+          tabIndex={0}
+          role="note"
+          aria-label={`In Use: ${tip}`}
+          className="cursor-help border-b border-dotted border-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+        >
+          In Use
+        </span>
+      </WithTooltip>
+    </div>
+  )
+}
+
+function exactRequestMarker(
+  allocated: NodeAllocatedResources | undefined,
+  resourceKey: 'cpu' | 'memory',
+  allocValue: number,
+  parseValue: (value: string) => number,
+  formatValue: (value: string) => string,
+): { markerPercent: number; formatted: string; percentLabel: string } | undefined {
+  if (allocated?.certainty !== 'exact' || !(allocValue > 0)) return undefined
+  const rawRequested = allocated.requests[resourceKey] ?? '0'
+  const reqVal = parseValue(rawRequested)
+  if (!Number.isFinite(reqVal) || reqVal <= 0) return undefined
+  const percentLabel = formatExactRequestPercent(reqVal, allocValue)
+  if (!percentLabel) return undefined
+  return {
+    markerPercent: Math.min(100, (reqVal / allocValue) * 100),
+    formatted: formatValue(rawRequested),
+    percentLabel,
+  }
+}
+
+function NodePodsCapacityCard({
+  capacityPods,
+  allocatablePods,
+  observedPods,
+  allocated,
+  allocatedLoading,
+  allocatedUnavailable,
+  allocatedError,
+  allocatedUnsupported,
+}: {
+  capacityPods?: string
+  allocatablePods?: string
+  observedPods?: number
+  allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
+  allocatedUnavailable?: boolean
+  allocatedError?: string
+  allocatedUnsupported?: boolean
+}) {
+  const podsCapNum = capacityPods !== undefined ? parseQuantity(capacityPods) : null
+  const podsCapFmt = podsCapNum !== null ? String(podsCapNum) : (capacityPods ?? '-')
+  const podsAllocNum = allocatablePods !== undefined ? parseQuantity(allocatablePods) : null
+  const podsAllocFmt = podsAllocNum !== null ? String(podsAllocNum) : (allocatablePods ?? '-')
+
+  const errorTitle = allocatedError
+    ? `Pod requests unavailable: ${allocatedError}`
+    : 'Pod requests unavailable — failed to load scheduled requests.'
+
+  let body: React.ReactNode
+  if (allocatedUnsupported || (!allocated && !allocatedLoading && !allocatedUnavailable)) {
+    body = (
+      <div>
+        <div className="text-sm font-semibold text-theme-text-primary tabular-nums">
+          {observedPods !== undefined ? observedPods : '-'}
+          <span className="text-xs font-normal text-theme-text-tertiary"> / {podsAllocFmt} alloc</span>
+        </div>
+        <div className="text-[11px] text-theme-text-tertiary">observed in scope</div>
+      </div>
+    )
+  } else if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    body = (
+      <div>
+        <div className="text-sm font-semibold text-theme-text-primary tabular-nums">
+          <span className="font-mono text-theme-text-tertiary">
+            <span aria-hidden="true">–</span>
+            <span className="sr-only">Pods scheduled: loading</span>
+          </span>
+          <span className="text-xs font-normal text-theme-text-tertiary"> / {podsAllocFmt} alloc</span>
+        </div>
+        <div className="text-[11px] text-theme-text-tertiary">scheduled</div>
+      </div>
+    )
+  } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
+    const coverageDetail = allocated && allocated.certainty !== 'exact'
+      ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
+      : undefined
+    const unavailableTitle = allocatedUnavailable ? errorTitle : coverageDetail
+    body = (
+      <div>
+        <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-secondary tabular-nums">
+          <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
+          <span>Unavailable</span>
+        </div>
+        <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
+      </div>
+    )
+  } else if (allocated.certainty === 'lower_bound') {
+    const rawPods = allocated.requests.pods
+    const podsNum = rawPods !== undefined ? parseQuantityToNumber(rawPods) : 0
+    const coverageDetail = describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
+    if (!Number.isFinite(podsNum) || podsNum <= 0) {
+      const zeroBoundTitle = `Pods scheduled: none observed in scope. ${coverageDetail}`
+      body = (
+        <div>
+          <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-secondary tabular-nums">
+            <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
+            <span>None in scope</span>
+          </div>
+          <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
+        </div>
+      )
+    } else {
+      const lowerBoundTitle = `Pods scheduled: at least ${podsNum}. ${coverageDetail}`
+      body = (
+        <div>
+          <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-primary tabular-nums">
+            <CertaintyGlyph certainty="lower_bound" title={lowerBoundTitle} />
+            <span>
+              {podsNum}
+              <span className="text-xs font-normal text-theme-text-tertiary"> / {podsAllocFmt} alloc</span>
+            </span>
+          </div>
+          <div className="text-[11px] text-theme-text-tertiary">visible in scope</div>
+        </div>
+      )
+    }
+  } else {
+    const rawPods = allocated.requests.pods
+    const podsNum = rawPods !== undefined ? parseQuantityToNumber(rawPods) : 0
+    const podsPct = podsAllocNum !== null && podsAllocNum > 0
+      ? formatExactRequestPercent(podsNum, podsAllocNum)
+      : null
+    const pctPart = podsPct !== null ? ` · ${podsPct} of allocatable` : ''
+    const exactTitle = `Scheduled non-terminal Pods${pctPart}`
+    const exactAriaLabel = `Pods scheduled: ${podsNum}${podsAllocNum !== null ? ` of ${podsAllocFmt}` : ''} (${exactTitle})`
+    body = (
+      <div>
+        <WithTooltip tip={exactTitle}>
+          <span
+            tabIndex={0}
+            role="note"
+            aria-label={exactAriaLabel}
+            className="inline-block cursor-help rounded text-sm font-semibold text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+          >
+            {podsNum}
+            <span className="text-xs font-normal text-theme-text-tertiary"> / {podsAllocFmt} alloc</span>
+          </span>
+        </WithTooltip>
+        <div className="text-[11px] text-theme-text-tertiary tabular-nums">
+          {podsPct !== null ? `scheduled · ${podsPct}` : 'scheduled'}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Pods</span>
+        <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {podsCapFmt}</span>
+      </div>
+      {body}
+    </div>
+  )
+}
+
 function NodeCapacityRequestedRow({
   allocated,
   allocatedLoading,
@@ -321,7 +498,7 @@ function NodeCapacityRequestedRow({
   allocatedUnavailable?: boolean
   allocatedError?: string
   allocatedUnsupported?: boolean
-  resourceKey: 'cpu' | 'memory'
+  resourceKey: 'cpu' | 'memory' | 'ephemeral-storage'
   allocValue: number
   parseValue: (value: string) => number
   formatValue: (value: string) => string
@@ -331,7 +508,12 @@ function NodeCapacityRequestedRow({
   // caller did not supply allocated state at all.
   if (allocatedUnsupported || (!allocated && !allocatedUnavailable && !allocatedLoading)) return null
 
-  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+  const resourceLabel =
+    resourceKey === 'cpu'
+      ? 'CPU'
+      : resourceKey === 'memory'
+        ? 'Memory'
+        : 'Ephemeral storage'
   const errorTitle = allocatedError
     ? `Pod requests unavailable: ${allocatedError}`
     : 'Pod requests unavailable — failed to load scheduled requests.'
@@ -655,6 +837,10 @@ export function NodeRenderer({
   const memAllocBytes = allocatable.memory ? parseMemoryToBytes(allocatable.memory) : 0
   const memPct = memUsedRaw && memAllocBytes > 0 ? (parseMemoryToBytes(memUsedRaw) / memAllocBytes) * 100 : null
 
+  const storageAllocBytes = allocatable['ephemeral-storage'] ? parseMemoryToBytes(allocatable['ephemeral-storage']) : 0
+  const cpuReqMarker = exactRequestMarker(currentAllocated, 'cpu', cpuAllocNano, parseCPUToNanocores, formatCPUString)
+  const memReqMarker = exactRequestMarker(currentAllocated, 'memory', memAllocBytes, parseMemoryToBytes, formatMemoryString)
+
   const observedPods = relationships?.pods?.length
   const extendedRows = getExtendedCapacityRows(capacity, allocatable)
   const acceleratorRows = extendedRows.filter((r) => r.isAccelerator)
@@ -734,12 +920,20 @@ export function NodeRenderer({
               </div>
               {cpuPct !== null && cpuUsedFmt ? (
                 <div className="space-y-0.5">
-                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
-                  <ResourceBar used={cpuUsedFmt} total={cpuAllocFmt} percent={cpuPct} />
+                  <NodeInUseLabel hasAllocatable={true} />
+                  <ResourceBar
+                    used={cpuUsedFmt}
+                    total={cpuAllocFmt}
+                    percent={cpuPct}
+                    markerPercent={cpuReqMarker?.markerPercent}
+                    tooltip={cpuReqMarker
+                      ? `In Use: ${cpuUsedFmt} / ${cpuAllocFmt} (${Math.round(cpuPct)}%) · Requested: ${cpuReqMarker.formatted} (${cpuReqMarker.percentLabel} of allocatable)`
+                      : undefined}
+                  />
                 </div>
               ) : cpuUsedFmt ? (
                 <div className="space-y-0.5">
-                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <NodeInUseLabel hasAllocatable={false} />
                   <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{cpuUsedFmt}</div>
                   <div className="text-[11px] text-theme-text-tertiary">{cpuAllocFmt} alloc</div>
                 </div>
@@ -773,12 +967,20 @@ export function NodeRenderer({
               </div>
               {memPct !== null && memUsedFmt ? (
                 <div className="space-y-0.5">
-                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
-                  <ResourceBar used={memUsedFmt} total={memAllocFmt} percent={memPct} />
+                  <NodeInUseLabel hasAllocatable={true} />
+                  <ResourceBar
+                    used={memUsedFmt}
+                    total={memAllocFmt}
+                    percent={memPct}
+                    markerPercent={memReqMarker?.markerPercent}
+                    tooltip={memReqMarker
+                      ? `In Use: ${memUsedFmt} / ${memAllocFmt} (${Math.round(memPct)}%) · Requested: ${memReqMarker.formatted} (${memReqMarker.percentLabel} of allocatable)`
+                      : undefined}
+                  />
                 </div>
               ) : memUsedFmt ? (
                 <div className="space-y-0.5">
-                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <NodeInUseLabel hasAllocatable={false} />
                   <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{memUsedFmt}</div>
                   <div className="text-[11px] text-theme-text-tertiary">{memAllocFmt} alloc</div>
                 </div>
@@ -803,31 +1005,42 @@ export function NodeRenderer({
             />
           </div>
 
-          {/* Pods — honest observed count, never overstated as exact cluster-wide occupancy */}
-          <div className="card-inner flex flex-col justify-between gap-1 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Pods</span>
-              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {capacity.pods ?? '-'}</span>
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-theme-text-primary tabular-nums">
-                {observedPods !== undefined ? observedPods : '-'}
-                <span className="text-xs font-normal text-theme-text-tertiary"> / {allocatable.pods ?? '-'} alloc</span>
-              </div>
-              <div className="text-[11px] text-theme-text-tertiary">observed in scope</div>
-            </div>
-          </div>
+          {/* Pods — cluster-wide non-terminal Pod count from /allocated with honest certainty */}
+          <NodePodsCapacityCard
+            capacityPods={capacity.pods}
+            allocatablePods={allocatable.pods}
+            observedPods={observedPods}
+            allocated={currentAllocated}
+            allocatedLoading={allocatedRefreshing}
+            allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+            allocatedError={allocatedError}
+            allocatedUnsupported={allocatedUnsupported}
+          />
 
           {/* Ephemeral Storage — no live usage input here */}
-          <div className="card-inner flex flex-col justify-between gap-1 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Storage</span>
-              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {formatStorage(capacity['ephemeral-storage'])}</span>
+          <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Storage</span>
+                <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {formatStorage(capacity['ephemeral-storage'])}</span>
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{formatStorage(allocatable['ephemeral-storage'])}</div>
+                <div className="text-[11px] text-theme-text-tertiary">ephemeral allocatable</div>
+              </div>
             </div>
-            <div>
-              <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{formatStorage(allocatable['ephemeral-storage'])}</div>
-              <div className="text-[11px] text-theme-text-tertiary">ephemeral allocatable</div>
-            </div>
+            <NodeCapacityRequestedRow
+              allocated={currentAllocated}
+              allocatedLoading={allocatedRefreshing}
+              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+              allocatedError={allocatedError}
+              allocatedUnsupported={allocatedUnsupported}
+              resourceKey="ephemeral-storage"
+              allocValue={storageAllocBytes}
+              parseValue={parseMemoryToBytes}
+              formatValue={formatMemoryString}
+              formatLowerBound={formatLowerBoundMemory}
+            />
           </div>
         </div>
 
