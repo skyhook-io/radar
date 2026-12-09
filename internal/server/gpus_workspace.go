@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	appsv1listers "k8s.io/client-go/listers/apps/v1"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
@@ -85,22 +87,24 @@ type GPUHolderUnit struct {
 // exclusive physical cards. Product is set only when every bound exclusive GPU
 // holding in the row resolves to the same known product; otherwise omitted.
 type GPUHolderRow struct {
-	Ref        GPUWorkloadRef  `json:"ref"`
-	Pods       int             `json:"pods"`
-	GPUs       int64           `json:"gpus"`
-	Product    string          `json:"product,omitempty"`
-	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Ref          GPUWorkloadRef  `json:"ref"`
+	Pods         int             `json:"pods"`
+	GPUs         int64           `json:"gpus"`
+	Product      string          `json:"product,omitempty"`
+	OtherUnits   []GPUHolderUnit `json:"otherUnits,omitempty"`
+	RunningSince *time.Time      `json:"runningSince,omitempty"`
 }
 
 // GPUNamespaceHolderRow aggregates bound GPU consumers by namespace for the
 // /gpus Overview "Who holds GPUs" Namespace toggle.
 type GPUNamespaceHolderRow struct {
-	Namespace  string          `json:"namespace"`
-	Workloads  int             `json:"workloads"`
-	Pods       int             `json:"pods"`
-	GPUs       int64           `json:"gpus"`
-	Product    string          `json:"product,omitempty"`
-	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Namespace    string          `json:"namespace"`
+	Workloads    int             `json:"workloads"`
+	Pods         int             `json:"pods"`
+	GPUs         int64           `json:"gpus"`
+	Product      string          `json:"product,omitempty"`
+	OtherUnits   []GPUHolderUnit `json:"otherUnits,omitempty"`
+	RunningSince *time.Time      `json:"runningSince,omitempty"`
 }
 
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
@@ -138,6 +142,7 @@ type GPUWorkspaceResponse struct {
 	WorkloadAttentionCount   int                                 `json:"workloadAttentionCount"`
 	Waiting                  accelerators.WaitingSummary         `json:"waiting"`
 	Prometheus               *GPUPrometheusStatus                `json:"prometheus,omitempty"`
+	Stack                    *[]accelerators.StackComponent      `json:"stack,omitempty"`
 	WorkloadsInScope         *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
 	Holders                  *GPUOverviewHolders                 `json:"holders,omitempty"`
 	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
@@ -255,6 +260,7 @@ type gpuClusterSnapshot struct {
 	gpuClaimDrivers     map[string]string
 	issues              []accelerators.AttentionInput
 	prometheus          *GPUPrometheusStatus
+	stack               *[]accelerators.StackComponent
 	model               accelerators.WorkspaceModel
 	resolvedRoots       map[string]GPUWorkloadRef
 }
@@ -273,6 +279,7 @@ func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
 
 type gpuSnapshotOptions struct {
 	includeTelemetry    bool
+	includeStack        bool
 	resolveRoots        bool
 	nodesOnlyIssues     bool
 	workloadsOnlyIssues bool
@@ -481,6 +488,31 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		p := gpuPrometheusStatus(r.Context())
 		snap.prometheus = &p
 	}
+	if opts.includeStack {
+		daemonSets, dsState, dsCov := s.readGPUDaemonSets(r, snap.cache, snap.clusterScope)
+		snap.coverage["daemonSets"] = dsCov
+		if dsState == accelerators.SourceFull || dsState == accelerators.SourcePartial {
+			stack := accelerators.SummarizeGPUStack(daemonSets)
+			canGetAll := len(stack) > 0 && s.canRead(r, "apps", "daemonsets", "", "get")
+			canInspectByNS := make(map[string]bool)
+			for i := range stack {
+				for j := range stack[i].DaemonSets {
+					ns := stack[i].DaemonSets[j].Namespace
+					inspectable, checked := canInspectByNS[ns]
+					if !checked {
+						sel, code := s.requestNamespaceSelection(r, snap.cache, []string{ns})
+						nsVisible := code == "" && len(sel.Gaps) == 0
+						inspectable = nsVisible && (canGetAll || s.canRead(r, "apps", "daemonsets", ns, "get"))
+						canInspectByNS[ns] = inspectable
+					}
+					if !inspectable {
+						stack[i].DaemonSets[j].ReadOnly = true
+					}
+				}
+			}
+			snap.stack = &stack
+		}
+	}
 	baseInput.Issues = snap.issues
 	baseInput.WorkloadSubjects = workloadSubjects
 	snap.model = accelerators.BuildWorkspace(baseInput)
@@ -510,10 +542,11 @@ func (s *Server) readGPUNodes(r *http.Request, cache *k8s.ResourceCache) ([]*cor
 	return nodes, accelerators.SourceFull, integration.KindCoverage{State: integration.KindCoverageFull}
 }
 
-// gpuKnownNamespaces unions namespaces cached by the Namespace informer with
-// any namespaces watched by a namespace-scoped Pod informer, so installs where
-// Radar's identity cannot list Namespaces still evaluate per-namespace SAR.
-func gpuKnownNamespaces(cache *k8s.ResourceCache) func() []string {
+// gpuKnownNamespacesFor unions namespaces cached by the Namespace informer with
+// any namespaces watched by a namespace-scoped informer for resource, so
+// installs where Radar's identity cannot list Namespaces still evaluate
+// per-namespace SAR.
+func gpuKnownNamespacesFor(cache *k8s.ResourceCache, resource string) func() []string {
 	return func() []string {
 		if cache == nil {
 			return nil
@@ -524,11 +557,20 @@ func gpuKnownNamespaces(cache *k8s.ResourceCache) func() []string {
 				seen[ns] = struct{}{}
 			}
 		}
-		assessment := cache.AssessKindRead("pods", nil)
+		assessment := cache.AssessKindRead(resource, nil)
 		for _, list := range [][]string{assessment.Read, assessment.Loading, assessment.Failed} {
 			for _, ns := range list {
 				if ns != "" {
 					seen[ns] = struct{}{}
+				}
+			}
+		}
+		if len(seen) == 0 && resource == "daemonsets" && assessment.AllNamespaces && assessment.Readiness == k8s.KindReady && cache.DaemonSets() != nil {
+			if items, err := cache.DaemonSets().List(labels.Everything()); err == nil {
+				for _, ds := range items {
+					if ds != nil && ds.Namespace != "" {
+						seen[ds.Namespace] = struct{}{}
+					}
 				}
 			}
 		}
@@ -542,6 +584,69 @@ func gpuKnownNamespaces(cache *k8s.ResourceCache) func() []string {
 		sort.Strings(out)
 		return out
 	}
+}
+
+func gpuKnownNamespaces(cache *k8s.ResourceCache) func() []string {
+	return gpuKnownNamespacesFor(cache, "pods")
+}
+
+func listDaemonSetsScoped(lister appsv1listers.DaemonSetLister, namespaces []string) []*appsv1.DaemonSet {
+	if lister == nil {
+		return nil
+	}
+	// nil = all namespaces; non-nil empty = no namespace access (never cluster-wide).
+	if namespaces == nil {
+		items, _ := lister.List(labels.Everything())
+		return items
+	}
+	var out []*appsv1.DaemonSet
+	for _, ns := range namespaces {
+		items, _ := lister.DaemonSets(ns).List(labels.Everything())
+		out = append(out, items...)
+	}
+	return out
+}
+
+func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, scope []string) ([]*appsv1.DaemonSet, accelerators.SourceState, integration.KindCoverage) {
+	allowed, denied, partial, ok := s.listScopeWithCandidates(r, scope, "apps", "daemonsets", gpuKnownNamespacesFor(cache, "daemonsets"))
+	if !ok {
+		return nil, accelerators.SourceDenied, integration.KindCoverage{State: integration.KindCoverageDenied, DeniedNamespaces: denied}
+	}
+	if cache == nil || cache.DaemonSets() == nil {
+		return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
+	}
+	assessment := cache.AssessKindRead("daemonsets", allowed)
+	if len(assessment.Uncovered) > 0 && allowed != nil && len(assessment.Uncovered) == len(allowed) {
+		return nil, accelerators.SourceUncached, integration.KindCoverage{
+			State:              integration.KindCoverageUncached,
+			DeniedNamespaces:   denied,
+			UncachedNamespaces: sortedCopy(assessment.Uncovered),
+		}
+	}
+	hasUsable := (assessment.AllNamespaces && assessment.TargetReadiness() == k8s.KindReady) || len(assessment.Read) > 0
+	if !hasUsable {
+		switch assessment.TargetReadiness() {
+		case k8s.KindPending:
+			return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
+		case k8s.KindFailed:
+			return nil, accelerators.SourceError, integration.KindCoverage{State: integration.KindCoverageError}
+		case k8s.KindUnavailable:
+			return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
+		}
+	}
+	items := listDaemonSetsScoped(cache.DaemonSets(), assessment.Read)
+	if allowed == nil && !partial && assessment.Complete && assessment.AllNamespaces {
+		return items, accelerators.SourceFull, integration.KindCoverage{State: integration.KindCoverageFull}
+	}
+	cov := integration.KindCoverage{
+		State:             integration.KindCoveragePartial,
+		DeniedNamespaces:  denied,
+		AllowedNamespaces: sortedCopy(assessment.Read),
+	}
+	if scope != nil && len(assessment.Uncovered) > 0 {
+		cov.UncachedNamespaces = sortedCopy(assessment.Uncovered)
+	}
+	return items, accelerators.SourcePartial, cov
 }
 
 func (s *Server) readGPUPods(r *http.Request, cache *k8s.ResourceCache, scope []string) ([]*corev1.Pod, accelerators.SourceState, integration.KindCoverage) {
@@ -925,6 +1030,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	// cross-snapshot mismatch.
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
 		includeTelemetry: true,
+		includeStack:     true,
 		resolveRoots:     true,
 		attentionLimit:   50,
 	})
@@ -1024,6 +1130,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		WorkloadAttentionCount:   snap.model.WorkloadAttentionCount,
 		Waiting:                  snap.model.Waiting,
 		Prometheus:               snap.prometheus,
+		Stack:                    snap.stack,
 		WorkloadsInScope:         scopeSummary,
 		Holders:                  holders,
 		NodeReadOnly:             nodeReadOnly,
@@ -1852,6 +1959,7 @@ func computeGPUOverviewHolders(
 		productMixed   bool
 		otherByUnit    map[holderUnitKey]int64
 		draClaims      map[string]struct{}
+		runningSince   *time.Time
 		singleOtherKey *holderUnitKey
 		singleOtherQty int64
 	}
@@ -1880,7 +1988,7 @@ func computeGPUOverviewHolders(
 		}
 		return "", true
 	}
-	addToBucket := func(b *holderBucket, rootKey string, gpus int64, podProduct string, podProductMixed bool, other map[holderUnitKey]int64, claimKeys map[string]string) {
+	addToBucket := func(b *holderBucket, rootKey string, gpus int64, podProduct string, podProductMixed bool, other map[holderUnitKey]int64, claimKeys map[string]string, runningSince *time.Time) {
 		if rootKey != "" && b.workloads != nil {
 			b.workloads[rootKey] = struct{}{}
 		}
@@ -1892,6 +2000,10 @@ func computeGPUOverviewHolders(
 		}
 		for cn := range claimKeys {
 			b.draClaims[cn] = struct{}{}
+		}
+		if runningSince != nil && (b.runningSince == nil || runningSince.Before(*b.runningSince)) {
+			t := *runningSince
+			b.runningSince = &t
 		}
 	}
 
@@ -1950,6 +2062,12 @@ func computeGPUOverviewHolders(
 			continue
 		}
 
+		var podRunningSince *time.Time
+		if pod.Status.Phase == corev1.PodRunning && pod.Status.StartTime != nil && !pod.Status.StartTime.Time.IsZero() {
+			t := pod.Status.StartTime.Time.UTC()
+			podRunningSince = &t
+		}
+
 		root, ok := podRoots[pod.Namespace+"/"+pod.Name]
 		if !ok {
 			root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
@@ -1960,14 +2078,14 @@ func computeGPUOverviewHolders(
 			wb = newBucket(root, pod.Namespace, false)
 			byWorkload[rootKey] = wb
 		}
-		addToBucket(wb, "", gpus, podProduct, podProductMixed, podOther, draClaimKeys)
+		addToBucket(wb, "", gpus, podProduct, podProductMixed, podOther, draClaimKeys, podRunningSince)
 
 		nb, exists := byNamespace[pod.Namespace]
 		if !exists {
 			nb = newBucket(GPUWorkloadRef{}, pod.Namespace, true)
 			byNamespace[pod.Namespace] = nb
 		}
-		addToBucket(nb, rootKey, gpus, podProduct, podProductMixed, podOther, draClaimKeys)
+		addToBucket(nb, rootKey, gpus, podProduct, podProductMixed, podOther, draClaimKeys, podRunningSince)
 	}
 
 	draUnitKey := holderUnitKey{
@@ -2127,11 +2245,12 @@ func computeGPUOverviewHolders(
 	topWorkloads := make([]GPUHolderRow, 0, len(rankedWL))
 	for _, b := range rankedWL {
 		topWorkloads = append(topWorkloads, GPUHolderRow{
-			Ref:        b.ref,
-			Pods:       b.pods,
-			GPUs:       b.gpus,
-			Product:    b.product,
-			OtherUnits: buildOtherUnits(b),
+			Ref:          b.ref,
+			Pods:         b.pods,
+			GPUs:         b.gpus,
+			Product:      b.product,
+			OtherUnits:   buildOtherUnits(b),
+			RunningSince: b.runningSince,
 		})
 	}
 
@@ -2144,12 +2263,13 @@ func computeGPUOverviewHolders(
 	topNamespaces := make([]GPUNamespaceHolderRow, 0, len(rankedNS))
 	for _, b := range rankedNS {
 		topNamespaces = append(topNamespaces, GPUNamespaceHolderRow{
-			Namespace:  b.namespace,
-			Workloads:  len(b.workloads),
-			Pods:       b.pods,
-			GPUs:       b.gpus,
-			Product:    b.product,
-			OtherUnits: buildOtherUnits(b),
+			Namespace:    b.namespace,
+			Workloads:    len(b.workloads),
+			Pods:         b.pods,
+			GPUs:         b.gpus,
+			Product:      b.product,
+			OtherUnits:   buildOtherUnits(b),
+			RunningSince: b.runningSince,
 		})
 	}
 

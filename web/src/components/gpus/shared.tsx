@@ -283,6 +283,14 @@ export function DeviceHealthDot({
   )
 }
 
+const GPU_INVENTORY_COVERAGE_KEYS = [
+  'nodes',
+  'pods',
+  'resourceSlices',
+  'resourceClaims',
+  'kueueWorkloads',
+] as const
+
 export function GPUUndiscoveredState({
   coverage,
   unresolvedDemand = false,
@@ -290,7 +298,7 @@ export function GPUUndiscoveredState({
   coverage?: Record<string, WorkspaceKindCoverage>
   unresolvedDemand?: boolean
 }) {
-  const coverageStates = Object.values(coverage ?? {}).map((c) => c?.state)
+  const coverageStates = GPU_INVENTORY_COVERAGE_KEYS.map((k) => coverage?.[k]?.state)
   const syncing = coverageStates.some((s) => s === 'syncing')
   const coverageIncomplete = coverageStates.some((s) =>
     Boolean(s && INCOMPLETE_COVERAGE_STATES.has(s)),

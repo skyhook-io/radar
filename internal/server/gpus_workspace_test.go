@@ -2503,4 +2503,185 @@ func TestComputeGPUOverviewHoldersTracksOmittedNonExclusive(t *testing.T) {
 	}
 }
 
+func TestComputeGPUOverviewHoldersRunningSince(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gpu-1",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product": "NVIDIA-H100-80GB",
+				"nvidia.com/gpu.count":   "8",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+		},
+	}
+	tEarliest := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	tLater := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	tPendingEarlier := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+
+	makeTimedPod := func(ns, name string, phase corev1.PodPhase, start *time.Time) *corev1.Pod {
+		p := gpuTestPod(ns, name, "gpu-1", phase, map[string]string{"nvidia.com/gpu": "2"}, nil)
+		if start != nil {
+			mt := metav1.NewTime(*start)
+			p.Status.StartTime = &mt
+		}
+		return p
+	}
+	pods := []*corev1.Pod{
+		makeTimedPod("ml", "train-0", corev1.PodRunning, &tLater),
+		makeTimedPod("ml", "train-1", corev1.PodRunning, &tEarliest),
+		makeTimedPod("ml", "train-2", corev1.PodPending, &tPendingEarlier), // bound but not Running; must not contribute
+		makeTimedPod("eval", "eval-0", corev1.PodPending, &tPendingEarlier),
+	}
+	roots := map[string]GPUWorkloadRef{
+		"ml/train-0":  {Kind: "StatefulSet", Group: "apps", Namespace: "ml", Name: "train"},
+		"ml/train-1":  {Kind: "StatefulSet", Group: "apps", Namespace: "ml", Name: "train"},
+		"ml/train-2":  {Kind: "StatefulSet", Group: "apps", Namespace: "ml", Name: "train"},
+		"eval/eval-0": {Kind: "Job", Group: "batch", Namespace: "eval", Name: "eval"},
+	}
+
+	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      []*corev1.Node{node},
+		NodesState: accelerators.SourceFull,
+		Pods:       pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	snap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{node},
+		nodesState: accelerators.SourceFull,
+		pods:       pods,
+		podsState:  accelerators.SourceFull,
+		model:      model,
+	}
+
+	holders := computeGPUOverviewHolders(snap, roots, nil, false)
+	if len(holders.ByWorkload) != 2 || holders.ByWorkload[0].RunningSince == nil || !holders.ByWorkload[0].RunningSince.Equal(tEarliest) {
+		t.Fatalf("train RunningSince = %v, want %v", holders.ByWorkload[0].RunningSince, tEarliest)
+	}
+	if holders.ByWorkload[1].RunningSince != nil {
+		t.Errorf("pending-only bound workload must omit RunningSince, got %v", holders.ByWorkload[1].RunningSince)
+	}
+	if len(holders.ByNamespace) != 2 || holders.ByNamespace[0].RunningSince == nil || !holders.ByNamespace[0].RunningSince.Equal(tEarliest) {
+		t.Fatalf("ml namespace RunningSince = %v, want %v", holders.ByNamespace[0].RunningSince, tEarliest)
+	}
+	if holders.ByNamespace[1].RunningSince != nil {
+		t.Errorf("eval pending-only namespace must omit RunningSince, got %v", holders.ByNamespace[1].RunningSince)
+	}
+}
+
+func TestGPUsWorkspaceStackRBACAndEmptySlice(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{
+		"nvidia.com/gpu.product": "NVIDIA-H100-80GB",
+		"nvidia.com/gpu.count":   "8",
+	}, map[string]string{"nvidia.com/gpu": "8"}, true)
+	gpuOpNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gpu-operator"}}
+	kubeSysNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
+	driverDS := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "gpu-operator", Name: "nvidia-driver-daemonset"},
+		Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 4, NumberReady: 4},
+	}
+	pluginDS := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "nvidia-device-plugin-daemonset"},
+		Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 4, NumberReady: 3},
+	}
+
+	seedGPUsTestCluster(t, []runtime.Object{node, gpuOpNS, kubeSysNS, driverDS, pluginDS}, nil)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+
+	// 1. Full list+get access: returns both components with readOnly=false.
+	fullPerms := &auth.UserPermissions{AllowedNamespaces: []string{"gpu-operator", "kube-system"}}
+	fullPerms.SetCanI("list", "", "nodes", "", true)
+	fullPerms.SetCanI("get", "", "nodes", "", true)
+	fullPerms.SetCanI("list", "", "pods", "", true)
+	fullPerms.SetCanI("list", "apps", "daemonsets", "", true)
+	fullPerms.SetCanI("get", "apps", "daemonsets", "", true)
+	s.seedUserPerms("full-user", nil, fullPerms)
+
+	recFull := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recFull, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
+	if recFull.Code != http.StatusOK {
+		t.Fatalf("full status = %d: %s", recFull.Code, recFull.Body.String())
+	}
+	var respFull GPUWorkspaceResponse
+	if err := json.Unmarshal(recFull.Body.Bytes(), &respFull); err != nil {
+		t.Fatalf("decode full: %v", err)
+	}
+	if respFull.Coverage["daemonSets"].State != integration.KindCoverageFull {
+		t.Errorf("full coverage.daemonSets = %+v, want full", respFull.Coverage["daemonSets"])
+	}
+	if respFull.Stack == nil || len(*respFull.Stack) != 2 {
+		t.Fatalf("full stack = %+v, want 2 components", respFull.Stack)
+	}
+	if (*respFull.Stack)[0].Key != "driver" || (*respFull.Stack)[0].DaemonSets[0].ReadOnly {
+		t.Errorf("expected readable driver component, got %+v", (*respFull.Stack)[0])
+	}
+	if (*respFull.Stack)[1].Key != "devicePlugin" || (*respFull.Stack)[1].Ready != 3 || (*respFull.Stack)[1].Desired != 4 {
+		t.Errorf("expected degraded devicePlugin 3/4, got %+v", (*respFull.Stack)[1])
+	}
+
+	// 2. Partial namespace access + list-only (no get): returns only readable namespace with readOnly=true.
+	partialPerms := &auth.UserPermissions{AllowedNamespaces: []string{"gpu-operator"}}
+	partialPerms.SetCanI("list", "", "nodes", "", true)
+	partialPerms.SetCanI("list", "", "pods", "", true)
+	partialPerms.SetCanI("list", "apps", "daemonsets", "", false)
+	partialPerms.SetCanI("list", "apps", "daemonsets", "gpu-operator", true)
+	partialPerms.SetCanI("list", "apps", "daemonsets", "kube-system", false)
+	partialPerms.SetCanI("get", "apps", "daemonsets", "", false)
+	partialPerms.SetCanI("get", "apps", "daemonsets", "gpu-operator", false)
+	s.seedUserPerms("partial-user", nil, partialPerms)
+
+	recPartial := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recPartial, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "partial-user"}))
+	var respPartial GPUWorkspaceResponse
+	if err := json.Unmarshal(recPartial.Body.Bytes(), &respPartial); err != nil {
+		t.Fatalf("decode partial: %v", err)
+	}
+	if respPartial.Coverage["daemonSets"].State != integration.KindCoveragePartial {
+		t.Errorf("partial coverage.daemonSets = %+v, want partial", respPartial.Coverage["daemonSets"])
+	}
+	if respPartial.Stack == nil || len(*respPartial.Stack) != 1 || (*respPartial.Stack)[0].Key != "driver" {
+		t.Fatalf("partial stack = %+v, want only driver", respPartial.Stack)
+	}
+	if !(*respPartial.Stack)[0].DaemonSets[0].ReadOnly {
+		t.Errorf("expected list-only DaemonSet ref to set readOnly=true, got %+v", (*respPartial.Stack)[0].DaemonSets[0])
+	}
+
+	// 3. Denied DaemonSets: coverage=denied and stack omitted on wire (nil).
+	deniedPerms := &auth.UserPermissions{AllowedNamespaces: []string{"gpu-operator"}}
+	deniedPerms.SetCanI("list", "", "nodes", "", true)
+	deniedPerms.SetCanI("list", "", "pods", "", true)
+	deniedPerms.SetCanI("list", "apps", "daemonsets", "", false)
+	deniedPerms.SetCanI("list", "apps", "daemonsets", "gpu-operator", false)
+	deniedPerms.SetCanI("list", "apps", "daemonsets", "kube-system", false)
+	s.seedUserPerms("denied-ds-user", nil, deniedPerms)
+
+	recDenied := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recDenied, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "denied-ds-user"}))
+	var respDenied GPUWorkspaceResponse
+	if err := json.Unmarshal(recDenied.Body.Bytes(), &respDenied); err != nil {
+		t.Fatalf("decode denied: %v", err)
+	}
+	if respDenied.Coverage["daemonSets"].State != integration.KindCoverageDenied {
+		t.Errorf("denied coverage.daemonSets = %+v, want denied", respDenied.Coverage["daemonSets"])
+	}
+	if respDenied.Stack != nil || strings.Contains(recDenied.Body.String(), `"stack"`) {
+		t.Errorf("denied stack must be nil/omitted, got %+v", respDenied.Stack)
+	}
+
+	// 4. Readable cluster with zero recognized GPU DaemonSets: encodes explicit empty "stack":[].
+	seedGPUsTestCluster(t, []runtime.Object{node, kubeSysNS}, nil)
+	recEmpty := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recEmpty, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
+	var respEmpty GPUWorkspaceResponse
+	if err := json.Unmarshal(recEmpty.Body.Bytes(), &respEmpty); err != nil {
+		t.Fatalf("decode empty: %v", err)
+	}
+	if respEmpty.Stack == nil || len(*respEmpty.Stack) != 0 || !strings.Contains(recEmpty.Body.String(), `"stack":[]`) {
+		t.Errorf("readable cluster with no recognized GPU DaemonSets must return empty stack [], got %s", recEmpty.Body.String())
+	}
+}
+
 func ptrString(s string) *string { return &s }

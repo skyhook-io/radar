@@ -100,21 +100,22 @@ type PendingResourceRequest struct {
 }
 
 type AttentionItem struct {
-	ID             string                   `json:"id"`
-	Severity       issuesapi.Severity       `json:"severity"`
-	Reason         string                   `json:"reason"`
-	Title          string                   `json:"title"`
-	Message        string                   `json:"message,omitempty"`
-	Kind           string                   `json:"kind"`
-	Group          string                   `json:"group,omitempty"`
-	Namespace      string                   `json:"namespace,omitempty"`
-	Name           string                   `json:"name"`
-	Category       AttentionCategory        `json:"category"`
-	AffectedCount  int                      `json:"affectedCount,omitempty"`
-	RequestedGPUs  int64                    `json:"requestedGpus,omitempty"`
-	RequestedByKey []PendingResourceRequest `json:"requestedByKey,omitempty"`
-	WaitingSince   *time.Time               `json:"waitingSince,omitempty"`
-	IssueTarget    *AttentionTarget         `json:"issueTarget,omitempty"`
+	ID                  string                   `json:"id"`
+	Severity            issuesapi.Severity       `json:"severity"`
+	Reason              string                   `json:"reason"`
+	Title               string                   `json:"title"`
+	Message             string                   `json:"message,omitempty"`
+	Kind                string                   `json:"kind"`
+	Group               string                   `json:"group,omitempty"`
+	Namespace           string                   `json:"namespace,omitempty"`
+	Name                string                   `json:"name"`
+	Category            AttentionCategory        `json:"category"`
+	AffectedCount       int                      `json:"affectedCount,omitempty"`
+	RequestedGPUs       int64                    `json:"requestedGpus,omitempty"`
+	PerPodRequestedGPUs int64                    `json:"perPodRequestedGpus,omitempty"`
+	RequestedByKey      []PendingResourceRequest `json:"requestedByKey,omitempty"`
+	WaitingSince        *time.Time               `json:"waitingSince,omitempty"`
+	IssueTarget         *AttentionTarget         `json:"issueTarget,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -1137,6 +1138,9 @@ func (b *workspaceBuilder) foldAttention() {
 		titleAgreed      bool
 		msgAgreed        bool
 		reasonAgreed     bool
+		perPodGPUAgreed  bool
+		perPodGPUKey     string
+		perPodGPUQty     int64
 		sourceNamespaces map[string]struct{}
 	}
 	matchedByID := map[string]AttentionItem{}
@@ -1168,6 +1172,13 @@ func (b *workspaceBuilder) foldAttention() {
 					prev.AffectedCount = len(seenPods)
 					prev.RequestedByKey = mergePendingRequests(prev.RequestedByKey, iss.RequestedByKey)
 					prev.RequestedGPUs = singleUnitGPURequestTotal(prev.RequestedByKey)
+					if meta.perPodGPUAgreed {
+						if iss.WaitingSince == nil || len(iss.RequestedByKey) != 1 ||
+							iss.RequestedByKey[0].ResourceKey != meta.perPodGPUKey ||
+							iss.RequestedByKey[0].Quantity != meta.perPodGPUQty {
+							meta.perPodGPUAgreed = false
+						}
+					}
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
 					}
@@ -1233,12 +1244,22 @@ func (b *workspaceBuilder) foldAttention() {
 		if iss.Namespace != "" {
 			sourceNamespaces[iss.Namespace] = struct{}{}
 		}
+		perPodAgreed := isPod && iss.WaitingSince != nil && len(iss.RequestedByKey) == 1 && iss.RequestedByKey[0].Quantity > 0
+		perPodKey := ""
+		var perPodQty int64
+		if perPodAgreed {
+			perPodKey = iss.RequestedByKey[0].ResourceKey
+			perPodQty = iss.RequestedByKey[0].Quantity
+		}
 		matchedByID[key] = iss
 		matchedMetaByID[key] = &attentionGroupMeta{
 			repPod:           repPod,
 			titleAgreed:      true,
 			msgAgreed:        true,
 			reasonAgreed:     true,
+			perPodGPUAgreed:  perPodAgreed,
+			perPodGPUKey:     perPodKey,
+			perPodGPUQty:     perPodQty,
 			sourceNamespaces: sourceNamespaces,
 		}
 		matchedPodsByID[key] = seenPods
@@ -1286,6 +1307,9 @@ func (b *workspaceBuilder) foldAttention() {
 		iss := matchedByID[key]
 		meta := matchedMetaByID[key]
 		if meta != nil && iss.AffectedCount > 1 {
+			if meta.perPodGPUAgreed && meta.perPodGPUQty > 0 {
+				iss.PerPodRequestedGPUs = meta.perPodGPUQty
+			}
 			if !meta.titleAgreed {
 				if meta.reasonAgreed && iss.Reason != "" {
 					iss.Title = fmt.Sprintf("%s across %d pods — inspect individual pods for details", iss.Reason, iss.AffectedCount)

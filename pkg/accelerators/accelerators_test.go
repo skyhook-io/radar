@@ -2907,4 +2907,46 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 			t.Errorf("FormatShareUnitLabel(SharingTimeSliced, 4) = %q, want %q", got, "time-sliced 4× shares")
 		}
 	})
+
+	t.Run("folded multi-pod unscheduled attention sets PerPodRequestedGPUs only when all folded pods agree", func(t *testing.T) {
+		waitTime := metav1.NewTime(time.Now().Add(-15 * time.Minute))
+		unschedPod := func(name, gpus string) *corev1.Pod {
+			p := makePod("ml", name, "", corev1.PodPending, map[string]string{"nvidia.com/gpu": gpus})
+			p.Status.Conditions = []corev1.PodCondition{{
+				Type:               corev1.PodScheduled,
+				Status:             corev1.ConditionFalse,
+				Reason:             corev1.PodReasonUnschedulable,
+				LastTransitionTime: waitTime,
+			}}
+			return p
+		}
+		p1 := unschedPod("train-0", "4")
+		p2 := unschedPod("train-1", "4")
+		p3 := unschedPod("mix-0", "4")
+		p4 := unschedPod("mix-1", "2")
+		node := makeNode("h100-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.count": "8"}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+
+		model := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{node},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{p1, p2, p3, p4},
+			PodsState:  SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "iss-same", Severity: issuesapi.SeverityWarning, Reason: "PodUnschedulable", Title: "0/2 nodes available", Kind: "Pod", Namespace: "ml", Name: "train-0"}, OwnerKind: "Job", OwnerGroup: "batch", OwnerNamespace: "ml", OwnerName: "train"},
+				{Item: AttentionItem{ID: "iss-same", Severity: issuesapi.SeverityWarning, Reason: "PodUnschedulable", Title: "0/2 nodes available", Kind: "Pod", Namespace: "ml", Name: "train-1"}, OwnerKind: "Job", OwnerGroup: "batch", OwnerNamespace: "ml", OwnerName: "train"},
+				{Item: AttentionItem{ID: "iss-diff", Severity: issuesapi.SeverityWarning, Reason: "PodUnschedulable", Title: "0/2 nodes available", Kind: "Pod", Namespace: "ml", Name: "mix-0"}, OwnerKind: "Job", OwnerGroup: "batch", OwnerNamespace: "ml", OwnerName: "mix"},
+				{Item: AttentionItem{ID: "iss-diff", Severity: issuesapi.SeverityWarning, Reason: "PodUnschedulable", Title: "0/2 nodes available", Kind: "Pod", Namespace: "ml", Name: "mix-1"}, OwnerKind: "Job", OwnerGroup: "batch", OwnerNamespace: "ml", OwnerName: "mix"},
+			},
+		})
+		byID := map[string]AttentionItem{}
+		for _, a := range model.Attention {
+			byID[a.ID] = a
+		}
+		if got := byID["iss-same"]; got.AffectedCount != 2 || got.RequestedGPUs != 8 || got.PerPodRequestedGPUs != 4 {
+			t.Errorf("uniform folded attention = %+v, want AffectedCount=2 RequestedGPUs=8 PerPodRequestedGPUs=4", got)
+		}
+		if got := byID["iss-diff"]; got.AffectedCount != 2 || got.RequestedGPUs != 6 || got.PerPodRequestedGPUs != 0 {
+			t.Errorf("heterogeneous folded attention = %+v, want AffectedCount=2 RequestedGPUs=6 PerPodRequestedGPUs=0", got)
+		}
+	})
 }

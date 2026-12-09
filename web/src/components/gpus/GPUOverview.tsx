@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AlertTriangle, ArrowRight, ExternalLink, Info } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Clock, ExternalLink, Info } from 'lucide-react'
 import {
   Badge,
   CertaintyGlyph,
   Collapse,
   CollapseChevron,
+  StatusDot,
   Tooltip,
   formatAge,
   formatUpdatedAgo,
+  type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
@@ -19,6 +21,7 @@ import type {
   GPUHolderUnit,
   GPUNamespaceHolderRow,
   GPUOverviewHolders,
+  GPUStackComponent,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
@@ -29,7 +32,7 @@ import {
   RefreshFailedNotice,
   ScreenBody,
 } from '../workspace/layout'
-import { coverageLabel } from '../workspace/coverage'
+import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
@@ -659,6 +662,215 @@ function ClassAllocationRow({
   )
 }
 
+function waitingFragmentationNote(
+  row: GPUAttentionItem,
+  classes: AcceleratorClass[],
+): string | null {
+  if (
+    row.category !== 'workload' ||
+    !row.waitingSince ||
+    (row.reason !== 'Unschedulable' && row.reason !== 'PodUnschedulable')
+  ) {
+    return null
+  }
+
+  const affected = row.affectedCount ?? 1
+  let resourceKey: string | undefined
+  let requestedPerPod: number | undefined
+  let isMultiPod = false
+
+  if (affected > 1) {
+    if (
+      row.perPodRequestedGpus === undefined ||
+      row.perPodRequestedGpus <= 1 ||
+      !row.requestedByKey ||
+      row.requestedByKey.length !== 1
+    ) {
+      return null
+    }
+    resourceKey = row.requestedByKey[0].resourceKey
+    requestedPerPod = row.perPodRequestedGpus
+    isMultiPod = true
+  } else if (row.requestedByKey && row.requestedByKey.length > 0) {
+    if (row.requestedByKey.length !== 1) return null
+    resourceKey = row.requestedByKey[0].resourceKey
+    requestedPerPod = row.requestedByKey[0].quantity
+  } else if (row.requestedGpus !== undefined && row.requestedGpus > 1) {
+    requestedPerPod = row.requestedGpus
+  } else {
+    return null
+  }
+
+  if (requestedPerPod <= 1) return null
+
+  const matching = resourceKey
+    ? classes.filter((c) => c.resourceKey === resourceKey)
+    : classes.filter((c) => c.family === 'gpu' && c.unit === 'gpu')
+
+  if (matching.length === 0) return null
+  if (!resourceKey && new Set(matching.map((c) => c.resourceKey)).size !== 1) {
+    return null
+  }
+
+  let totalFree = 0
+  let maxOnOneNode = 0
+  for (const c of matching) {
+    if (c.family !== 'gpu' || c.unit !== 'gpu' || c.sharing !== 'exclusive') {
+      return null
+    }
+    if (c.unallocated.certainty !== 'exact' || c.unallocated.value === null) {
+      return null
+    }
+    const free = c.unallocated.value
+    totalFree += free
+    if (free === 0) continue
+    if (c.maxNodeUnallocated !== undefined && c.maxNodeUnallocated > 0) {
+      maxOnOneNode = Math.max(maxOnOneNode, c.maxNodeUnallocated)
+    } else if (c.nodes.certainty === 'exact' && c.nodes.value === 1) {
+      maxOnOneNode = Math.max(maxOnOneNode, free)
+    } else {
+      return null
+    }
+  }
+
+  if (totalFree < requestedPerPod || maxOnOneNode <= 0 || maxOnOneNode >= requestedPerPod) {
+    return null
+  }
+
+  const reqPhrase = isMultiPod
+    ? `each Pod requests ${requestedPerPod.toLocaleString()}`
+    : `Pod requests ${requestedPerPod.toLocaleString()}`
+  return `${totalFree.toLocaleString()} free across nodes, max ${maxOnOneNode.toLocaleString()} on one schedulable node (${reqPhrase})`
+}
+
+function stackComponentTone(s: GPUStackComponent): StatusTone {
+  if (s.desired === 0) return 'neutral'
+  return s.ready >= s.desired ? 'healthy' : 'degraded'
+}
+
+function GPUStackStrip({
+  stack,
+  coverage,
+  onInspect,
+  standalone = false,
+}: {
+  stack?: GPUStackComponent[]
+  coverage?: WorkspaceKindCoverage
+  onInspect: (resource: SelectedResource) => void
+  standalone?: boolean
+}) {
+  if (stack === undefined && !coverage) return null
+
+  const state = coverage?.state
+  const label = <span className="shrink-0 font-medium text-theme-text-tertiary">GPU software</span>
+  const containerClass = standalone
+    ? 'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-theme-border bg-theme-surface px-4 py-2 text-xs text-theme-text-tertiary shadow-theme-sm'
+    : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary'
+
+  if (state === 'denied') {
+    return (
+      <div className={containerClass}>
+        {label}
+        <span>unavailable (list DaemonSets denied)</span>
+      </div>
+    )
+  }
+
+  if (state && state !== 'full' && state !== 'partial') {
+    return (
+      <div className={containerClass}>
+        {label}
+        <span>{coverageLabel(coverage) || state}</span>
+      </div>
+    )
+  }
+
+  if (!Array.isArray(stack)) {
+    return null
+  }
+
+  if (stack.length === 0) {
+    return (
+      <div className={containerClass}>
+        {label}
+        {state === 'partial' ? (
+          <span>none recognized in readable namespaces</span>
+        ) : (
+          <Tooltip content="No recognized NVIDIA, AMD, AWS Neuron, or Intel Gaudi DaemonSets found. The node image or cloud provider may manage them.">
+            <span className="cursor-help">none recognized</span>
+          </Tooltip>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className={containerClass}>
+      {label}
+      {stack.map((s) => {
+        const ds = s.daemonSets.find((d) => !d.readOnly) ?? s.daemonSets[0]
+        const inspectable = Boolean(ds && !ds.readOnly)
+        const degraded = s.ready < s.desired
+        const dsList = s.daemonSets.map((d) => `${d.namespace}/${d.name}`).join(', ')
+        const tip = `${s.label}: ${s.ready.toLocaleString()} of ${s.desired.toLocaleString()} Pods ready${
+          dsList ? ` · ${dsList}` : ''
+        }${ds && ds.readOnly ? ' (get DaemonSet permission required to inspect)' : ''}`
+        const content = (
+          <>
+            <StatusDot tone={stackComponentTone(s)} size="sm" />
+            <span>{s.label}</span>
+            {degraded && (
+              <span className="tabular-nums">
+                {s.ready}/{s.desired}
+              </span>
+            )}
+          </>
+        )
+        return (
+          <Tooltip key={s.key} content={tip}>
+            {inspectable && ds ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onInspect({
+                    kind: 'DaemonSet',
+                    group: 'apps',
+                    namespace: ds.namespace,
+                    name: ds.name,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 transition-colors hover:underline ${
+                  degraded
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-theme-text-secondary hover:text-theme-text-primary'
+                }`}
+              >
+                {content}
+              </button>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1.5 ${
+                  degraded
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-theme-text-secondary'
+                }`}
+              >
+                {content}
+              </span>
+            )}
+          </Tooltip>
+        )
+      })}
+      {state === 'partial' && (
+        <CertaintyGlyph
+          certainty="lower_bound"
+          title={`DaemonSet visibility is limited (${coverageLabel(coverage)}); some GPU software components may be hidden.`}
+        />
+      )}
+    </div>
+  )
+}
+
 function HolderBarRow({
   title,
   subtitle,
@@ -666,6 +878,8 @@ function HolderBarRow({
   maxGpus,
   product,
   otherUnits,
+  runningSince,
+  runningSincePrefix = 'Holding',
   selected,
   tooltip,
   onClick,
@@ -676,6 +890,8 @@ function HolderBarRow({
   maxGpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
+  runningSincePrefix?: 'Holding' | 'Oldest hold'
   selected?: boolean
   tooltip?: string
   onClick: () => void
@@ -683,28 +899,44 @@ function HolderBarRow({
   const showBar = maxGpus > 0
   const pct = showBar && gpus > 0 ? Math.min(100, (gpus / maxGpus) * 100) : 0
   const countText = formatHolderCount(gpus, product, otherUnits)
+  const runningSinceDate = runningSince ? new Date(runningSince) : null
+  const validRunningSince =
+    runningSinceDate !== null && !Number.isNaN(runningSinceDate.getTime()) ? runningSinceDate : null
+  const rawHoldAge = validRunningSince && runningSince ? formatAge(runningSince) : ''
+  const holdAge = rawHoldAge && rawHoldAge !== '-' ? rawHoldAge : ''
+
   const countNode = (
     <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
       {countText}
     </span>
   )
 
-  const rowButton = (
+  const titleBlock = (
+    <div className="min-w-0">
+      <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
+        {title}
+      </div>
+      <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
+    </div>
+  )
+
+  return (
     <button
       type="button"
       onClick={onClick}
       className={`group grid w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
         showBar
-          ? 'grid-cols-1 @[380px]/holders:grid-cols-[minmax(120px,1fr)_minmax(80px,1fr)_136px] @[380px]/holders:gap-3'
-          : 'grid-cols-1 @[380px]/holders:grid-cols-[minmax(120px,1fr)_minmax(0,min(50%,220px))] @[380px]/holders:gap-3'
+          ? 'grid-cols-1 @[440px]/holders:grid-cols-[minmax(120px,1fr)_minmax(72px,1fr)_176px] @[440px]/holders:gap-3'
+          : 'grid-cols-1 @[440px]/holders:grid-cols-[minmax(120px,1fr)_minmax(0,min(55%,250px))] @[440px]/holders:gap-3'
       } ${selected ? 'bg-accent/10' : ''}`}
     >
-      <div className="min-w-0">
-        <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
-          {title}
-        </div>
-        <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
-      </div>
+      {tooltip ? (
+        <Tooltip content={tooltip} wrapperClassName="min-w-0">
+          {titleBlock}
+        </Tooltip>
+      ) : (
+        titleBlock
+      )}
 
       {showBar &&
         (gpus > 0 ? (
@@ -720,11 +952,19 @@ function HolderBarRow({
           </Tooltip>
         ))}
 
-      {countNode}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 @[440px]/holders:flex-nowrap @[440px]/holders:justify-end">
+        {countNode}
+        {holdAge && validRunningSince && (
+          <Tooltip content={`${runningSincePrefix} since ${validRunningSince.toLocaleString()}`}>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-theme-text-tertiary">
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              <span>{holdAge}</span>
+            </span>
+          </Tooltip>
+        )}
+      </div>
     </button>
   )
-
-  return tooltip ? <Tooltip content={tooltip}>{rowButton}</Tooltip> : rowButton
 }
 
 export function GPUOverview({
@@ -906,6 +1146,7 @@ export function GPUOverview({
     const secondaryMessage = row.message && row.message !== primaryText ? row.message : ''
     const tooltipText = secondaryMessage ? `${primaryText} — ${secondaryMessage}` : primaryText
     const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
+    const fragmentationNote = waitingFragmentationNote(row, data.classes)
     const hasMetaChips =
       (row.affectedCount !== undefined && row.affectedCount > 1) ||
       (row.requestedByKey !== undefined && row.requestedByKey.length > 0) ||
@@ -993,6 +1234,11 @@ export function GPUOverview({
               )}
             </div>
           </Tooltip>
+          {fragmentationNote && (
+            <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              {fragmentationNote}
+            </p>
+          )}
         </button>
 
         {nodeReadOnlyRow ? (
@@ -1225,6 +1471,15 @@ export function GPUOverview({
             {data.classes.length === 0 && prometheusStatusNode}
           </div>
         </Notice>
+      )}
+
+      {data.classes.length === 0 && (
+        <GPUStackStrip
+          stack={data.stack}
+          coverage={data.coverage.daemonSets}
+          onInspect={onInspect}
+          standalone
+        />
       )}
 
       {data.classes.length > 0 && (
@@ -1469,6 +1724,12 @@ export function GPUOverview({
               )
             })()}
           </div>
+
+          <GPUStackStrip
+            stack={data.stack}
+            coverage={data.coverage.daemonSets}
+            onInspect={onInspect}
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary">
             <PhysicalInventorySummary inventory={data.physicalInventory} />
@@ -1759,6 +2020,8 @@ export function GPUOverview({
                     maxGpus={maxWorkloadGPUs}
                     product={row.product}
                     otherUnits={row.otherUnits}
+                    runningSince={row.runningSince}
+                    runningSincePrefix={row.pods > 1 ? 'Oldest hold' : 'Holding'}
                     selected={isInspected(row.ref.kind, row.ref.group, row.ref.namespace, row.ref.name)}
                     onClick={() =>
                       onInspect({
@@ -1787,6 +2050,8 @@ export function GPUOverview({
                   maxGpus={maxNamespaceGPUs}
                   product={row.product}
                   otherUnits={row.otherUnits}
+                  runningSince={row.runningSince}
+                  runningSincePrefix="Oldest hold"
                   tooltip={`View GPU workloads in namespace ${row.namespace}`}
                   onClick={() => openNamespaceWorkloads(row.namespace)}
                 />

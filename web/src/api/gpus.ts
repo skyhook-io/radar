@@ -108,6 +108,7 @@ export interface GPUAttentionItem {
   category: AttentionCategory
   affectedCount?: number
   requestedGpus?: number
+  perPodRequestedGpus?: number
   requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
   issueTarget?: GPUAttentionTarget
@@ -147,6 +148,20 @@ export interface GPUPrometheusStatus {
   detail: string
 }
 
+export interface GPUStackComponentRef {
+  namespace: string
+  name: string
+  readOnly?: boolean
+}
+
+export interface GPUStackComponent {
+  key: string
+  label: string
+  desired: number
+  ready: number
+  daemonSets: GPUStackComponentRef[]
+}
+
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
   unscheduledGpuRequests: CountFact
@@ -166,6 +181,7 @@ export interface GPUHolderRow {
   gpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
 }
 
 export interface GPUNamespaceHolderRow {
@@ -175,6 +191,7 @@ export interface GPUNamespaceHolderRow {
   gpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
 }
 
 export interface GPUOverviewHolders {
@@ -217,6 +234,7 @@ export interface GPUWorkspaceResponse {
   workloadAttentionCount: number
   waiting: GPUWaitingSummary
   prometheus?: GPUPrometheusStatus
+  stack?: GPUStackComponent[]
   workloadsInScope?: GPUWorkloadsScopeSummary
   holders?: GPUOverviewHolders
   /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */
