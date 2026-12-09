@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -206,6 +207,30 @@ func TestGetResourceGPU_RouteGateDeniesWithoutQueries(t *testing.T) {
 	}
 	if n := queries.Load(); n != 0 {
 		t.Fatalf("denied callers sent %d Prometheus queries", n)
+	}
+}
+
+// The route's gate must see the MCP caller: denying only a signed-in user's
+// `list pods` refuses that user and no one else.
+func TestGetResourceGPU_RouteGateSeesCaller(t *testing.T) {
+	initGPUTestCache(t)
+	queries := gpuFakeProm(t, "available")
+	prometheus.SetAuthGate(func(r *http.Request, _, resource, _, verb string) bool {
+		return pkgauth.UserFromContext(r.Context()) == nil || resource != "pods" || verb != "list"
+	})
+	t.Cleanup(func() { prometheus.SetAuthGate(nil) })
+	denied := map[string]any{}
+	attachGPUTelemetry(withClusterAdmin(t, "alice"), denied, "ReplicaSet", "apps", "ml", "trainer-rs")
+	if gpu, _ := denied["gpu"].(json.RawMessage); !bytes.Contains(gpu, []byte(`"status":"access_denied"`)) {
+		t.Fatalf("signed-in caller without list pods: %+v", denied)
+	}
+	if n := queries.Load(); n != 0 {
+		t.Fatalf("denied caller sent %d Prometheus queries", n)
+	}
+	allowed := map[string]any{}
+	attachGPUTelemetry(t.Context(), allowed, "ReplicaSet", "apps", "ml", "trainer-rs")
+	if gpu, _ := allowed["gpu"].(json.RawMessage); !bytes.Contains(gpu, []byte(`"status":"available"`)) {
+		t.Fatalf("caller without a user: %+v", allowed)
 	}
 }
 
