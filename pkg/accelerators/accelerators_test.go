@@ -1764,7 +1764,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("allocated MIG device in mixed DRA slice must resolve to DRA MIG class %q, got %v (classes=%+v)", expectedMIGClassID, resolvedMIGClassIDs, mixedDynModel.Classes)
 		}
 
-		// CurrentDRAGPUNodeNames must include MIG-only DRA nodes and exclude stale generations.
+		// ParseDRASlices().NodeNames must include MIG-only DRA nodes and exclude stale generations.
 		staleSlice := &unstructured.Unstructured{Object: map[string]any{
 			"metadata": map[string]any{"name": "slice-stale"},
 			"spec": map[string]any{
@@ -1774,13 +1774,13 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				"devices":  []any{map[string]any{"name": "gpu-0"}},
 			},
 		}}
-		nodeNames := CurrentDRAGPUNodeNames([]*unstructured.Unstructured{staleSlice, migOnlyDRASlice})
+		nodeNames := ParseDRASlices([]*unstructured.Unstructured{staleSlice, migOnlyDRASlice}).NodeNames
 		if len(nodeNames) != 1 || nodeNames[0] != "gpu-mig-dra-1" {
-			t.Errorf("CurrentDRAGPUNodeNames must include MIG-only winning-gen node and drop stale generation, got %v", nodeNames)
+			t.Errorf("ParseDRASlices().NodeNames must include MIG-only winning-gen node and drop stale generation, got %v", nodeNames)
 		}
 
 		// Incomplete DRA generation with shared counters only (no devices yet) must
-		// report HasIncompleteDRAPools=true while keeping HasCurrentDRAGPUSlices=false.
+		// report Incomplete=true while keeping HasSlices()=false.
 		incompleteCounterSlice := &unstructured.Unstructured{Object: map[string]any{
 			"metadata": map[string]any{"name": "slice-counters-only"},
 			"spec": map[string]any{
@@ -1789,8 +1789,8 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				"pool":     map[string]any{"name": "gpu-rolling-1", "generation": int64(3), "resourceSliceCount": int64(2)},
 			},
 		}}
-		if !HasIncompleteDRAPools([]*unstructured.Unstructured{incompleteCounterSlice}) {
-			t.Errorf("incomplete DRA pool (1 of 2 slices) must report HasIncompleteDRAPools=true")
+		if !ParseDRASlices([]*unstructured.Unstructured{incompleteCounterSlice}).Incomplete {
+			t.Errorf("incomplete DRA pool (1 of 2 slices) must report Incomplete=true")
 		}
 		if HasCurrentDRAGPUSlices([]*unstructured.Unstructured{incompleteCounterSlice}) {
 			t.Errorf("counter-only incomplete slice must not falsely report populated GPU slices")

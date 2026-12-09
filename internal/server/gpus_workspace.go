@@ -548,13 +548,19 @@ func (s *Server) readGPUPods(r *http.Request, cache *k8s.ResourceCache, scope []
 			UncachedNamespaces: sortedCopy(assessment.Uncovered),
 		}
 	}
-	switch assessment.TargetReadiness() {
-	case k8s.KindPending:
-		return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
-	case k8s.KindFailed:
-		return nil, accelerators.SourceError, integration.KindCoverage{State: integration.KindCoverageError}
-	case k8s.KindUnavailable:
-		return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
+	// Preserve synced namespaces even if another allowed namespace's informer is
+	// still loading or failed; only return syncing/error/uncached when no usable
+	// Pod inventory is readable yet.
+	hasUsablePods := assessment.AllNamespaces || len(assessment.Read) > 0
+	if !hasUsablePods {
+		switch assessment.TargetReadiness() {
+		case k8s.KindPending:
+			return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
+		case k8s.KindFailed:
+			return nil, accelerators.SourceError, integration.KindCoverage{State: integration.KindCoverageError}
+		case k8s.KindUnavailable:
+			return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
+		}
 	}
 	pods := readscope.ListPodsScoped(cache.Pods(), assessment.Read)
 	if allowed == nil && !partial && assessment.Complete && assessment.AllNamespaces {
@@ -710,7 +716,6 @@ func (s *Server) loadGPUAttentionIssues(
 				ownerGroup = root.Group
 				ownerNamespace = root.Namespace
 				ownerName = root.Name
-				groupKey = accelerators.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
 				if iss.Owner.Kind != root.Kind || iss.Owner.Group != root.Group || iss.Owner.Namespace != root.Namespace || iss.Owner.Name != root.Name {
 					// When the authorized root diverges from the Issue's own owner
 					// (e.g. Deployment denied → ReplicaSet, or deeper CRD root),
@@ -733,8 +738,13 @@ func (s *Server) loadGPUAttentionIssues(
 						Name:      iss.Name,
 					}
 				}
+				// Only supply an explicit GroupKey when no canonical or rebound
+				// ID exists; otherwise let Radar's canonical ID (including
+				// JobSeries folding) or rebound ID govern grouping 1:1 with /issues.
+				if itemID == "" {
+					groupKey = accelerators.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
+				}
 			} else if snap.resolvedRoots != nil {
-				groupKey = accelerators.SubjectKey("", "Pod", iss.Namespace, iss.Name)
 				if iss.Owner.Kind != "" {
 					// Authorized chain stopped at Pod while the Issue carried an
 					// unwalked owner: rebind identity onto the Pod itself so rows
@@ -744,8 +754,11 @@ func (s *Server) loadGPUAttentionIssues(
 					issues.RebindIdentity(&rebound)
 					itemID = "redacted:" + rebound.ID
 				}
+				if itemID == "" {
+					groupKey = accelerators.SubjectKey("", "Pod", iss.Namespace, iss.Name)
+				}
 			}
-		} else {
+		} else if itemID == "" {
 			groupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		}
 		out = append(out, accelerators.AttentionInput{
@@ -778,7 +791,7 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 		if errors.Is(err, prometheuspkg.ErrPrometheusUnavailable) {
 			return GPUPrometheusStatus{
 				State:  string(prometheuspkg.AvailabilityAbsent),
-				Detail: "Prometheus is not connected. Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.",
+				Detail: "Prometheus is not connected. Live DCGM Exporter GPU utilization is not shown in this view yet.",
 			}
 		}
 		return GPUPrometheusStatus{
@@ -786,15 +799,25 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 			Detail: "Prometheus is configured but currently unreachable; live GPU activity is unavailable.",
 		}
 	}
-	status := client.GetStatus()
-	// Hub metrics relay: read the established relay health state directly
-	// (same signal Prometheus Settings uses) instead of EnsureConnected, which
-	// succeeds as soon as a relay endpoint is configured.
-	if status.Source != nil {
-		if !status.Connected || status.Source.Unavailable {
+
+	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	// Hub metrics relay: use the client's actual relay flag (never informational
+	// local source notes such as OpenObserve) and run the bounded, rate-limited
+	// CheckStatus health check so an idle relay doesn't stay green on stale state.
+	if client.HasRelay() {
+		status := client.CheckStatus(probeCtx)
+		if !status.Connected || (status.Source != nil && status.Source.Unavailable) {
 			return GPUPrometheusStatus{
 				State:  string(prometheuspkg.AvailabilityConfiguredFailed),
 				Detail: "Prometheus metrics relay is configured but currently unavailable; live GPU activity is unavailable.",
+			}
+		}
+		if probeCtx.Err() != nil {
+			return GPUPrometheusStatus{
+				State:  "unknown",
+				Detail: "Prometheus metrics relay health check did not finish within the overview budget; status is currently unverified.",
 			}
 		}
 		return GPUPrometheusStatus{
@@ -802,15 +825,14 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 			Detail: "Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.",
 		}
 	}
-	if status.Discovering {
+
+	if client.GetStatus().Discovering {
 		return GPUPrometheusStatus{
 			State:  "unknown",
 			Detail: "Prometheus discovery is still in progress; live GPU utilization status is not yet verified.",
 		}
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
 	state := client.Availability(probeCtx)
 	switch state.State {
 	case prometheuspkg.AvailabilityConnected:
@@ -819,6 +841,12 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 			Detail: "Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.",
 		}
 	case prometheuspkg.AvailabilityConfiguredFailed:
+		if errors.Is(state.Err, context.DeadlineExceeded) || errors.Is(state.Err, context.Canceled) {
+			return GPUPrometheusStatus{
+				State:  "unknown",
+				Detail: "Prometheus connectivity check did not finish within the overview budget; live GPU utilization status is currently unverified.",
+			}
+		}
 		return GPUPrometheusStatus{
 			State:  string(prometheuspkg.AvailabilityConfiguredFailed),
 			Detail: "Prometheus is configured but currently unreachable; live GPU activity is unavailable.",
@@ -832,7 +860,7 @@ func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
 		}
 		return GPUPrometheusStatus{
 			State:  string(prometheuspkg.AvailabilityAbsent),
-			Detail: "Prometheus is not connected. Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.",
+			Detail: "Prometheus is not connected. Live DCGM Exporter GPU utilization is not shown in this view yet.",
 		}
 	}
 }

@@ -169,7 +169,19 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     {
       header: 'Allocatable',
       width: '18%',
-      cell: (row) => <UnitQuantityCell fact={row.allocatable} unitLabel={row.unitLabel} />,
+      cell: (row) => (
+        <UnitQuantityCell
+          fact={row.allocatable}
+          unitLabel={row.unitLabel}
+          title={
+            row.poolIncomplete
+              ? 'DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.'
+              : row.unquantified
+                ? 'Dynamic DRA MIG placements can overlap on one physical GPU, so total allocatable MIG slices is not fixed.'
+                : undefined
+          }
+        />
+      ),
     },
     {
       header: 'Requested',
@@ -195,6 +207,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               hasIssues={row.issues.length > 0 || draTainted}
               nodeAccessible={row.nodeAccessible}
               isPool={!row.nodeName && Boolean(row.poolName)}
+              poolIncomplete={row.poolIncomplete}
             />
             {draTainted && (
               <Badge severity="warning" size="sm">

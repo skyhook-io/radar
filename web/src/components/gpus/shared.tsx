@@ -190,12 +190,14 @@ export function DeviceHealthDot({
   hasIssues,
   nodeAccessible,
   isPool,
+  poolIncomplete,
 }: {
   ready?: boolean
   unschedulable?: boolean
   hasIssues: boolean
   nodeAccessible: boolean
   isPool?: boolean
+  poolIncomplete?: boolean
 }) {
   if (isPool) {
     if (hasIssues) {
@@ -203,6 +205,14 @@ export function DeviceHealthDot({
         <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-primary">
           <StatusDot tone="degraded" size="sm" />
           <span>Attention</span>
+        </span>
+      )
+    }
+    if (poolIncomplete) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
+          <StatusDot tone="degraded" size="sm" />
+          <span>Publishing</span>
         </span>
       )
     }

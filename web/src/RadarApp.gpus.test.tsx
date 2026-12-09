@@ -244,11 +244,24 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
         window.history.back()
         await new Promise((r) => setTimeout(r, 40))
       })
-      expect(namespacePosts).toContainEqual([])
+      // URL navigates back immediately while the older POST is still in flight;
+      // the compensating [] write is coalesced until the older POST settles so
+      // the server never applies the stale ['ml'] write last.
+      expect(window.location.pathname).toBe('/gpus')
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
+      expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')
       await act(async () => {
         allowOlderResponse()
         await new Promise((r) => setTimeout(r, 40))
       })
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15))
+        })
+      }
+      expect(namespacePosts).toEqual([['ml'], []])
+      expect(actives).toEqual([])
+      expect(scopeResponse().actives).toEqual([])
       expect(window.location.pathname).toBe('/gpus')
       expect(new URLSearchParams(window.location.search).get('namespaces')).toBeNull()
       expect(new URLSearchParams(window.location.search).get('ai-run')).toBe('abc')

@@ -1040,6 +1040,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					}
 					if meta.repPod == "" || sub < meta.repPod {
 						meta.repPod = sub
+						if inp.OwnerKind != "" && inp.OwnerName != "" {
+							prev.Kind = inp.OwnerKind
+							prev.Group = inp.OwnerGroup
+							prev.Namespace = inp.OwnerNamespace
+							prev.Name = inp.OwnerName
+						}
 						if inp.IssueTarget != nil {
 							target := *inp.IssueTarget
 							prev.IssueTarget = &target

@@ -1956,6 +1956,52 @@ describe('GPUView coverage-aware empty states', () => {
     expect(reducedCapHtml).toContain('Ready')
     expect(reducedCapHtml).toContain('8 not allocatable')
 
+    // 5b. Publishing non-node-local DRA pool must render "Publishing" (not green "DRA pool")
+    // and must NOT use RBAC "Unavailable with current access" wording on Allocatable.
+    const publishingPoolClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    publishingPoolClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      discovered: true,
+      items: [
+        {
+          id: 'dra/pool-publishing-slice',
+          nodeName: '',
+          poolName: 'fabric-pool-a',
+          nodeAccessible: false,
+          classId: 'gpu/nvidia/nvidia-b200/dra/dra-gpu.nvidia.com/pub1',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA B200',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: null, certainty: 'unknown' },
+          poolIncomplete: true,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, resourceSlices: { state: 'syncing' } },
+    } satisfies GPUDevicesResponse)
+    const publishingPoolHtml = renderToStaticMarkup(
+      <QueryClientProvider client={publishingPoolClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(publishingPoolHtml).toContain('<span>Publishing</span>')
+    expect(publishingPoolHtml).not.toContain('<span>DRA pool</span>')
+    expect(publishingPoolHtml).toContain('DRA pool publication is incomplete')
+
     // 6. Incomplete static MIG pool must NOT be mislabeled as overlapping dynamic placements,
     // and unknown Prometheus discovery must render "unverified" rather than "not connected".
     const staticIncompleteAndUnknownPromHtml = renderToStaticMarkup(

@@ -756,6 +756,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // `namespaces` param lets URL->state sync adopt it before state->URL runs,
   // without dropping a user picker change when an unrelated query param changes.
   const lastSyncedUrlNamespacesRef = useRef(namespacesFromSearch(searchParams).join(','))
+  // Coalesces a newer URL-driven namespace write while an earlier POST is in
+  // flight so the server always receives the final preference in order (never
+  // letting an older in-flight POST overwrite a newer Back/navigation pick).
+  const pendingNamespaceWriteRef = useRef<{ context: string; namespaces: string[] } | null>(null)
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1724,12 +1728,26 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }
     }
 
-    if (!sameAsState && !setActiveNamespace.isPending) {
+    if (!sameAsState && !setActiveNamespace.isPending && pendingNamespaceWriteRef.current === null) {
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes or a settled switch.
   }, [namespaceScope, namespaceScopeKey, setActiveNamespace.isPending])
+
+  // Flush any coalesced URL-driven namespace preference write once the in-flight
+  // mutation settles, dropping it if the cluster context changed meanwhile.
+  useEffect(() => {
+    const queued = pendingNamespaceWriteRef.current
+    if (!queued) return
+    if (namespaceScope?.context && queued.context !== namespaceScope.context) {
+      pendingNamespaceWriteRef.current = null
+      return
+    }
+    if (setActiveNamespace.isPending) return
+    pendingNamespaceWriteRef.current = null
+    setActiveNamespace.mutate({ namespaces: queued.namespaces })
+  }, [setActiveNamespace.isPending, namespaceScope?.context, setActiveNamespace])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous
@@ -1816,7 +1834,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],
           })
-          setActiveNamespace.mutate({ namespaces: urlNamespaces })
+          if (setActiveNamespace.isPending) {
+            pendingNamespaceWriteRef.current = {
+              context: namespaceScope.context ?? '',
+              namespaces: urlNamespaces,
+            }
+          } else {
+            pendingNamespaceWriteRef.current = null
+            setActiveNamespace.mutate({ namespaces: urlNamespaces })
+          }
         }
       }
     }

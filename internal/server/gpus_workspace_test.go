@@ -10,6 +10,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1906,7 +1907,7 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 			"pool":     map[string]any{"name": "gpu-dra-rolling", "generation": int64(2), "resourceSliceCount": int64(2)},
 		},
 	}}
-	if !accelerators.HasIncompleteDRAPools([]*unstructured.Unstructured{counterSlice}) {
+	if !accelerators.ParseDRASlices([]*unstructured.Unstructured{counterSlice}).Incomplete {
 		t.Fatalf("expected incomplete DRA pool for 1-of-2 counter slice")
 	}
 	syncModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
@@ -1939,9 +1940,9 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 			},
 		},
 	}}
-	draNodes := accelerators.CurrentDRAGPUNodeNames([]*unstructured.Unstructured{migSlice})
+	draNodes := accelerators.ParseDRASlices([]*unstructured.Unstructured{migSlice}).NodeNames
 	if len(draNodes) != 1 || draNodes[0] != "gpu-mig-dra-faulted" {
-		t.Fatalf("expected MIG-only DRA node in CurrentDRAGPUNodeNames, got %v", draNodes)
+		t.Fatalf("expected MIG-only DRA node in ParseDRASlices().NodeNames, got %v", draNodes)
 	}
 	migFaultModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
 		Nodes:               []*corev1.Node{migNode},
@@ -2130,6 +2131,36 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	}
 	if wsResp.Holders == nil || wsResp.Holders.LowerBound {
 		t.Errorf("pending unresolved DRA pod must NOT make fully readable bound Holders lower-bound, got %+v", wsResp.Holders)
+	}
+
+	// 3. Two generated GPU Jobs in the same JobSeries (same canonical Radar Issue
+	// ID) must fold into ONE Overview attention row matching /issues 1:1.
+	ctrlTrue := true
+	jobA := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "train-job-bcdfg"}}
+	jobB := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "train-job-hjklm"}}
+	podA := gpuTestPod("ml", "train-job-bcdfg-p1", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"}, &metav1.OwnerReference{
+		APIVersion: "batch/v1", Kind: "Job", Name: "train-job-bcdfg", Controller: &ctrlTrue,
+	})
+	podA.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/1 nodes are available: 1 Insufficient nvidia.com/gpu."}}
+	podB := gpuTestPod("ml", "train-job-hjklm-p1", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"}, &metav1.OwnerReference{
+		APIVersion: "batch/v1", Kind: "Job", Name: "train-job-hjklm", Controller: &ctrlTrue,
+	})
+	podB.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/1 nodes are available: 1 Insufficient nvidia.com/gpu."}}
+	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, jobA, jobB, podA, podB}, nil)
+
+	s3 := newTestServer(t)
+	seriesRec := httptest.NewRecorder()
+	s3.handleGPUsWorkspace(seriesRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
+	if seriesRec.Code != http.StatusOK {
+		t.Fatalf("job-series workspace status = %d: %s", seriesRec.Code, seriesRec.Body.String())
+	}
+	var seriesResp GPUWorkspaceResponse
+	if err := json.Unmarshal(seriesRec.Body.Bytes(), &seriesResp); err != nil {
+		t.Fatalf("decode job-series workspace: %v", err)
+	}
+	if seriesResp.AttentionTotal != 1 || len(seriesResp.Attention) != 1 || seriesResp.Attention[0].AffectedCount != 2 {
+		t.Errorf("two generated GPU Jobs in the same JobSeries must fold into 1 Overview attention row with affectedCount=2, got total=%d attention=%+v",
+			seriesResp.AttentionTotal, seriesResp.Attention)
 	}
 }
 

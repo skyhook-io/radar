@@ -367,7 +367,7 @@ function ClassAllocationRow({
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-theme-text-tertiary">
             <span className="font-mono truncate">{row.resourceKey}</span>
-            {row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
+            {row.sharing !== 'dra' && row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
               <Tooltip content={`Single-node class on ${row.singleNodeName} — click to open Node`}>
                 <span className="truncate">· {row.singleNodeName}</span>
               </Tooltip>

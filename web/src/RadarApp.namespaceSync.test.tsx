@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { RadarApp } from './RadarApp'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {}
+}
 
 function makeNamespaceSyncHarness(contextName: string) {
   let actives: string[] = []
@@ -164,7 +167,7 @@ describe('RadarApp non-GPU namespace URL synchronization', () => {
       })
       await flush()
 
-      // First switch (`ml`) stalls in-flight while a second switch (`payments`) completes immediately.
+      // First switch (`ml`) stalls in-flight while a second switch (`payments`) is queued.
       harness.holdNextPost()
       await act(async () => {
         window.history.pushState({}, '', '/resources?namespaces=ml')
@@ -176,15 +179,16 @@ describe('RadarApp non-GPU namespace URL synchronization', () => {
         window.history.pushState({}, '', '/resources?namespaces=payments')
         window.dispatchEvent(new PopStateEvent('popstate'))
       })
-      await flush(4)
-      expect(harness.namespacePosts).toEqual([['ml'], ['payments']])
-      expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['payments'])
+      await flush(3)
+      expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('payments')
 
-      // Stale first POST resolves late; newer selection (`payments`) must survive untouched.
+      // Once the stalled first POST resolves, the coalesced `payments` POST flushes
+      // in order so both the client cache and server preference settle on `payments`.
       await act(async () => {
         harness.resolvePending(0)
       })
-      await flush(4)
+      await flush(6)
+      expect(harness.namespacePosts).toEqual([['ml'], ['payments']])
       expect(new URLSearchParams(window.location.search).get('namespaces')).toBe('payments')
       expect(client.getQueryData<{ actives: string[] }>(['namespace-scope'])?.actives).toEqual(['payments'])
     } finally {

@@ -508,20 +508,6 @@ func HasCurrentDRAGPUSlices(rawSlices []*unstructured.Unstructured) bool {
 	return ParseDRASlices(rawSlices).HasSlices()
 }
 
-// HasIncompleteDRAPools reports whether any known GPU DRA driver's winning
-// pool generation has fewer observed ResourceSlices than spec.pool.resourceSliceCount.
-func HasIncompleteDRAPools(rawSlices []*unstructured.Unstructured) bool {
-	return ParseDRASlices(rawSlices).Incomplete
-}
-
-// CurrentDRAGPUNodeNames returns the sorted unique Node names advertising any
-// winning-generation GPU or MIG DRA ResourceSlice — matching BuildWorkspace's
-// DRA inventory so Node issue prefiltering never drops MIG-only DRA nodes or
-// leaks stale generations.
-func CurrentDRAGPUNodeNames(rawSlices []*unstructured.Unstructured) []string {
-	return ParseDRASlices(rawSlices).NodeNames
-}
-
 // IsGPUResourceClaim reports whether claim has an allocated device from a known
 // GPU DRA driver in status.allocation.devices.results[].driver. Unallocated
 // claims are not classified from DeviceClass names because Kubernetes defines
