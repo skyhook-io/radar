@@ -238,8 +238,8 @@ function WALHolders({ wal, primary, slotStandby, walArchiving }: { walArchiving?
   }
   const slots = wal.slotInventory ?? []
   return (
-    <div>
-      <div className="grid gap-3 sm:grid-cols-3">
+    <div className="@container/wal-holders">
+      <div className="grid grid-cols-1 gap-3 @[520px]/wal-holders:grid-cols-3">
         <WALFact
           label="WAL on disk"
           value={wal.sizeBytes !== undefined ? formatBytes(wal.sizeBytes) : '—'}
@@ -336,14 +336,14 @@ function InstanceCard({
   const roleLabel = notRunning ? inst.role === 'replica' ? 'expected standby · not running' : inst.role === 'primary' ? 'expected primary · not running' : inst.role === 'noInstance' ? 'no instance' : inst.volumes.some((v) => v.clusterState === 'initializing') ? 'expected first instance · not running' : 'expected instance · not running' : inst.role === 'primary' ? 'primary' : inst.role === 'replica' ? 'replica' : inst.role === 'noInstance' ? 'no instance' : 'role unknown'
   const diskTone = cnpgInstanceDiskTone(inst.volumes, inst.wal)
   return (
-    <section className="grid gap-y-3 overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm xl:grid-rows-subgrid xl:[grid-row:span_var(--cnpg-instance-rows)]" style={{ '--cnpg-instance-rows': 2 + volumeRows * 3 } as CSSProperties}>
+    <section className="grid min-w-0 gap-y-3 overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm @[1100px]/cnpg-storage:grid-rows-subgrid @[1100px]/cnpg-storage:[grid-row:span_var(--cnpg-instance-rows)]" style={{ '--cnpg-instance-rows': 2 + volumeRows * 3 } as CSSProperties}>
       <div className="flex items-center gap-2 border-b border-theme-border px-4 py-2.5 text-sm font-semibold text-theme-text-primary">
         <StatusDot tone={diskTone} />
         <span className="font-mono">{inst.name}</span>
         <Badge severity="neutral" size="sm">{roleLabel}</Badge>
       </div>
-      {inst.volumes.map((v) => <div key={v.claim} className="mx-4 grid xl:row-span-3 xl:grid-rows-subgrid"><VolumeRow v={v} stated={stated} wal={inst.wal} /></div>)}
-      {Array.from({ length: Math.max(0, volumeRows - inst.volumes.length) }, (_, i) => <div key={`unread-${i}`} className={clsx('mx-4 xl:row-span-3', !(i === 0 && inst.volumes.length === 0) && 'hidden xl:block')}>{i === 0 && inst.volumes.length === 0 && <div className="text-sm text-theme-text-tertiary">No claims read for this instance.</div>}</div>)}
+      {inst.volumes.map((v) => <div key={v.claim} className="mx-4 grid @[1100px]/cnpg-storage:row-span-3 @[1100px]/cnpg-storage:grid-rows-subgrid"><VolumeRow v={v} stated={stated} wal={inst.wal} /></div>)}
+      {Array.from({ length: Math.max(0, volumeRows - inst.volumes.length) }, (_, i) => <div key={`unread-${i}`} className={clsx('mx-4 @[1100px]/cnpg-storage:row-span-3', !(i === 0 && inst.volumes.length === 0) && 'hidden @[1100px]/cnpg-storage:block')}>{i === 0 && inst.volumes.length === 0 && <div className="text-sm text-theme-text-tertiary">No claims read for this instance.</div>}</div>)}
       <div className="px-4 pb-4">
         <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">What is holding WAL</div>
         {inst.wal ? (
@@ -412,7 +412,7 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
   const stated: StatedOnce = { usage: data.usage.state !== 'ok' && data.usage.state !== 'notRead', expansion: !!expansionGap }
 
   return (
-    <div className="space-y-4">
+    <div className="@container/cnpg-storage space-y-4">
       <RefreshFailedNotice queries={runtime ? [q, runtime, caps] : [q, caps]} />
       {data.findings.map((f) => (
         <AlertBanner
@@ -441,7 +441,7 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
         </Notice>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[1100px]/cnpg-storage:grid-cols-2">
         {data.instances.map((inst) => (
           <InstanceCard volumeRows={volumeRows} key={inst.name} inst={inst} notRunning={!!runtime?.data && !runtime.data.instances.some((i) => i.pod === inst.name)} walCoverage={data.wal} stated={stated} slotStandby={slotStandby} walArchiving={walArchiving} />
         ))}
