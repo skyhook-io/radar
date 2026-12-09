@@ -79,14 +79,25 @@ Rules for shared devices (`time_sliced`, `mps`, `hami`, shared MIG, invalid/unre
 - **Lean range samples:** `GPUSamplePoint` intentionally carries only numeric values (`timestamp`, `computePercent`, `fbUsedBytes`, `fbFreeBytes`) to keep 7d/14d payloads compact. Pod attribution and `distinctPodUids` live on `GPUDeviceTelemetry`. The efficiency advisory reads per-sample attribution server-side (below) rather than inferring it from chart samples.
 - **Instant sample timestamps:** Instant queries use Prometheus's evaluation timestamp bounded by Prometheus's lookback delta (default 5m, matching `gpuMaxFreshSampleAge = 5m`). `lastSampleTimestamp` reflects the latest timestamp across merged compute and framebuffer samples on the device timeline, while `sampleAgeSeconds` and `fresh` track the latest compute sample when `computePercent` is present (falling back to `lastSampleTimestamp` when compute is absent).
 
-## Efficiency advisory (validation only)
+## Efficiency advisory
 
 Whether one Pod's GPU has been compute-quiet: graphics-engine activity (or GPU utilization where profiling metrics are absent) with a time-weighted p95 under 5% for 24 hours. It judges compute only; memory in use is reported as a fact and never decides it. The rules and every suppression reason live in `pkg/gpuadvisory`.
 
-**Off unless the operator sets `RADAR_GPU_ADVISORY=on`.** Capabilities report `gpuAdvisory: true` while it is on (and `features.gpuAdvisory` for the route); otherwise the route answers 404, MCP answers `gpuAdvisoryError`, and the UI shows nothing.
+**Off unless the operator sets `RADAR_GPU_ADVISORY`.** Two levels:
 
-- **REST:** `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory`. Same kinds, gate, Pod scope, status codes and cluster-scope checks as the workload route above.
-- **MCP:** `get_resource` with `include=gpu-advisory` on the same kinds. It adds the route's gate (namespace access, plus `list pods` for controller kinds) to `get_resource`'s own read check, and returns the same response, built by the same function.
+| Value | Capabilities | UI |
+|---|---|---|
+| unset, or anything else | neither flag | Nothing, and no request. The routes answer 404 and MCP answers `gpuAdvisoryError`. |
+| `on` (also `1`, `true`) | `gpuAdvisory: true` | Firing GPUs and the Pod UID setup hint only. |
+| `validation` | `gpuAdvisory: true`, `gpuAdvisoryValidation: true` | Also one "No advisory: …" line per GPU that did not fire. |
+
+REST and MCP answer the same in both levels, with a decision and reason for every GPU; only the UI hides the reasons under `on`. `features.gpuAdvisory` advertises both routes. A Radar that sends `gpuAdvisory` without `gpuAdvisoryValidation` gets the `on` view.
+
+- **Workload, REST:** `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory`. Same kinds, gate, Pod scope, status codes and cluster-scope checks as the workload route above.
+- **Node, REST:** `GET /api/prometheus/gpu/nodes/{name}/advisory`. The node route's gate (`get nodes`, refused with 403 before any query) and its Pod redaction: a GPU whose Pod is in a namespace the caller cannot `get pods` in (or outside the cache's namespaces) reads `access_denied` and names no Pod. A firing GPU carries `workload`: the Pod's controller, followed one hop from a ReplicaSet to its Deployment or from a Job to its CronJob when the caller can `get` that ReplicaSet or Job. The Node page badges that device "compute-quiet 24h" and links to the workload, or to the Pod when it has no controller.
+- **MCP:** `get_resource` with `include=gpu-advisory` on a Node or the workload kinds. It adds the matching route's gate to `get_resource`'s own read check, and returns the same response, built by the same function.
+
+**Scale pointer.** When every GPU of a Deployment or StatefulSet fires, the workload response carries `reviewed_actions` (the same shape Issues use): `action_id` (`apps/Deployment/scale` or `apps/StatefulSet/scale`), `target` (`{namespace, name}`, as that action's preview takes it) and `evidence` (`gpu_advisory:compute_quiet`, then `gpu_device:<node>/<uuid or index>` per GPU). One busy or unjudged GPU means no pointer: scaling down would take that GPU too. A pointer is not an approval; running it still takes the action's preview and execute. The UI's only control for it is "Scale on Overview".
 
 The read queries the 24h window at a 1-minute step. Each sample keeps its own `pod_uid`, provenance (classified per sample like the device summary: `uid_verified`, `name_matched`, or `device_only` on a mismatch or shared device), device and node. Sharing mode is the device's read-time classification for every sample: Node labels have no history in Prometheus, so a sharing change shows only through the same-timestamp multi-Pod signal. Workload filtering drops earlier Pod incarnations before evaluation, so a recreated Pod reads as `window_incomplete` until it has a full window of its own.
 

@@ -77,6 +77,8 @@ export interface GPUAdvisoryDevice {
   migProfile?: string
   sharing: GPUSharingMode | string
   pod?: GPUPodRef
+  /** Set on a firing GPU in a node read: the Pod's controller, as far as the caller can read it. */
+  workload?: { kind: string; group?: string; name: string }
   computeMetricFamily?: GPUMetricFamily | string
   fire: boolean
   reason?: string

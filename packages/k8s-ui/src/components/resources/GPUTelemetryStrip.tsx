@@ -220,8 +220,53 @@ function SourceLine() {
   )
 }
 
+/** What a firing GPU's link opens: the Pod's workload, or the Pod itself. */
+export interface GPUAdvisoryTarget {
+  kind: string
+  group?: string
+  namespace: string
+  name: string
+}
+
+export interface NodeGPUAdvisoryInput {
+  data?: GPUAdvisoryResponse
+  /** Also say why each GPU did not fire (the operator's validation mode). */
+  showReasons?: boolean
+  onOpenTarget?: (target: GPUAdvisoryTarget) => void
+}
+
+function advisoryFor(device: GPUDeviceTelemetry, advisory: NodeGPUAdvisoryInput | undefined): GPUAdvisoryDevice | undefined {
+  if (advisory?.data?.status !== 'available') return undefined
+  return advisory.data.devices.find((d) => d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu))
+}
+
+function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDevice; advisory: GPUAdvisoryResponse; input: NodeGPUAdvisoryInput }) {
+  const window = `${Math.round(advisory.windowSeconds / 3600)}h`
+  if (!device.fire) {
+    if (!input.showReasons || device.reason === 'no_pod_uid') return null
+    return <p className="mt-1 text-xs text-theme-text-secondary">No advisory: {advisoryReasonText(device.reason, device, window, advisory.thresholdPercent)}</p>
+  }
+  const pod = device.pod
+  const target: GPUAdvisoryTarget | undefined = pod && (device.workload
+    ? { kind: device.workload.kind, group: device.workload.group, namespace: pod.namespace, name: device.workload.name }
+    : { kind: 'Pod', namespace: pod.namespace, name: pod.name })
+  return (
+    <p className="mt-1 text-xs text-theme-text-secondary">
+      {pod ? <span className="font-mono text-theme-text-primary">{podLabel(pod)}</span> : 'This GPU'} has had GPU compute under {advisory.thresholdPercent}% for {window}.
+      {target && input.onOpenTarget && (
+        <>
+          {' '}
+          <button type="button" className="text-accent-text hover:underline" onClick={() => input.onOpenTarget?.(target)}>
+            Open {target.kind} {target.name}
+          </button>
+        </>
+      )}
+    </p>
+  )
+}
+
 /** Node detail: one row per observed GPU or MIG slice. */
-export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
+export function NodeGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetryInput; advisory?: NodeGPUAdvisoryInput }) {
   const data = input.data
   const devices = useAgedDevices(input)
   if (data?.status !== 'available') {
@@ -233,23 +278,34 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
       </div>
     )
   }
+  const advisoryData = advisory?.data?.status === 'available' ? advisory.data : undefined
   return (
     <div className="space-y-2">
       {input.refreshNotice}
       <PartialNote reason={data.reason} />
-      {devices.map((device) => (
-        <div key={deviceKey(device)} className="card-inner" data-gpu-device={device.gpu}>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-semibold text-theme-text-primary">{deviceName(device)}</span>
-            {device.modelName && <span className="text-theme-text-tertiary">{device.modelName}</span>}
-            <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
-            <Freshness device={device} />
+      {advisoryData?.devices.some((d) => d.reason === 'no_pod_uid') && <PodUIDSetupHint />}
+      {devices.map((device) => {
+        const decision = advisoryFor(device, advisory)
+        return (
+          <div key={deviceKey(device)} className="card-inner" data-gpu-device={device.gpu} data-advisory={decision ? (decision.fire ? 'fire' : decision.reason) : undefined}>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold text-theme-text-primary">{deviceName(device)}</span>
+              {device.modelName && <span className="text-theme-text-tertiary">{device.modelName}</span>}
+              <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
+              <Freshness device={device} />
+              {decision?.fire && advisoryData && (
+                <Tooltip content={`GPU compute under ${advisoryData.thresholdPercent}% for the last ${Math.round(advisoryData.windowSeconds / 3600)}h`}>
+                  <Badge severity="info" size="sm">compute-quiet {Math.round(advisoryData.windowSeconds / 3600)}h</Badge>
+                </Tooltip>
+              )}
+            </div>
+            <Attribution device={device} />
+            <UnconfirmedSharing device={device} />
+            {decision && advisoryData && advisory && <NodeDeviceAdvisory device={decision} advisory={advisoryData} input={advisory} />}
+            <Readings device={device} />
           </div>
-          <Attribution device={device} />
-          <UnconfirmedSharing device={device} />
-          <Readings device={device} />
-        </div>
-      ))}
+        )
+      })}
       <SourceLine />
     </div>
   )
@@ -261,6 +317,8 @@ export interface GPUAdvisoryInput {
   scaleKind?: string
   /** Opens the tab where the workload's scale action lives. */
   onOpenScale?: () => void
+  /** Also say why each GPU did not fire (the operator's validation mode). */
+  showReasons?: boolean
 }
 
 const SHARING_REASONS = new Set(['mig', 'time_sliced', 'mps', 'hami', 'dra'])
@@ -281,6 +339,7 @@ function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevic
     case 'device_only': return 'Readings are not attributed to this Pod.'
     case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
     case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
+    case 'access_denied': return 'Its Pod is outside your access.'
     default: return 'Radar could not judge this GPU.'
   }
 }
@@ -308,7 +367,7 @@ function PodUIDSetupHint() {
   )
 }
 
-/** The validation-only efficiency advisory: whether each GPU has been compute-quiet for the whole window. */
+/** The efficiency advisory: whether each GPU has been compute-quiet for the whole window. */
 function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
   const data = advisory.data
   if (data?.status !== 'available' || data.devices.length === 0) return null
@@ -317,11 +376,13 @@ function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
   const threshold = data.thresholdPercent
   const needsPodUID = data.devices.some((d) => d.reason === 'no_pod_uid')
   const allFire = data.devices.every((d) => d.fire)
+  const shown = data.devices.filter((d) => d.fire || (advisory.showReasons && d.reason !== 'no_pod_uid'))
+  if (!needsPodUID && shown.length === 0) return null
   return (
     <section aria-label="GPU efficiency advisory" className="space-y-2">
       <h4 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Efficiency advisory</h4>
       {needsPodUID && <PodUIDSetupHint />}
-      {data.devices.filter((d) => d.reason !== 'no_pod_uid').map((device) => (
+      {shown.map((device) => (
         <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.pod?.uid ?? ''}`} className="card-inner text-xs" data-advisory={device.fire ? 'fire' : device.reason}>
           <div className="font-mono font-semibold text-theme-text-primary break-all">{advisoryDeviceLabel(device)}</div>
           {device.fire ? (

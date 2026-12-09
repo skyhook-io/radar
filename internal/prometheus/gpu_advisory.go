@@ -13,18 +13,39 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// GPUAdvisoryEnabled reports RADAR_GPU_ADVISORY=on. The advisory is off unless
-// an operator turns it on: it stays a validation-only surface until it has
-// been proven against real GPUs.
-func GPUAdvisoryEnabled() bool {
+// GPUAdvisoryMode is how the operator turned on the efficiency advisory.
+type GPUAdvisoryMode string
+
+const (
+	GPUAdvisoryOff GPUAdvisoryMode = ""
+	// GPUAdvisoryOn shows only firing GPUs and the Pod UID setup hint in the UI.
+	GPUAdvisoryOn GPUAdvisoryMode = "on"
+	// GPUAdvisoryValidation also shows why every other GPU did not fire.
+	GPUAdvisoryValidation GPUAdvisoryMode = "validation"
+)
+
+// GPUAdvisoryModeFromEnv reads RADAR_GPU_ADVISORY. The advisory is off unless
+// an operator turns it on. REST and MCP answer the same in both modes; only
+// what the UI shows differs.
+func GPUAdvisoryModeFromEnv() GPUAdvisoryMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("RADAR_GPU_ADVISORY"))) {
 	case "on", "1", "true":
-		return true
+		return GPUAdvisoryOn
+	case "validation":
+		return GPUAdvisoryValidation
 	}
-	return false
+	return GPUAdvisoryOff
+}
+
+// GPUAdvisoryEnabled reports whether the advisory is on in either mode.
+func GPUAdvisoryEnabled() bool {
+	return GPUAdvisoryModeFromEnv() != GPUAdvisoryOff
 }
 
 // ErrGPUConnectionChanged means the metrics connection changed while the
@@ -49,6 +70,29 @@ type GPUAdvisoryResponse struct {
 	PodsTotal        int     `json:"podsTotal,omitempty"`
 	// Devices is always a non-null JSON array.
 	Devices []GPUAdvisoryDevice `json:"devices"`
+	// ReviewedActions is set only when every GPU of a Deployment or
+	// StatefulSet fires: its reviewed scale action and the evidence for it.
+	ReviewedActions []GPUAdvisoryReviewedAction `json:"reviewed_actions,omitempty"`
+}
+
+// GPUAdvisoryReviewedAction points at a reviewed resource action (GET
+// /api/resource-actions) the advisory's evidence supports. It has the same
+// JSON shape as an Issue's reviewed action. A pointer is not an approval:
+// running it still takes that action's preview and execute.
+type GPUAdvisoryReviewedAction struct {
+	ActionID resourceactions.ActionID  `json:"action_id"`
+	Target   resourceactions.TargetRef `json:"target"`
+	// Evidence codes are "<source>:<detail>": gpu_advisory:compute_quiet,
+	// then gpu_device:<node>/<uuid or index> for every GPU that fired.
+	Evidence []string `json:"evidence"`
+}
+
+// GPUAdvisoryWorkloadRef is the controller a firing Pod belongs to, as far as
+// the caller can read its owner chain; absent when the Pod has no controller.
+type GPUAdvisoryWorkloadRef struct {
+	Kind  string `json:"kind"`
+	Group string `json:"group,omitempty"`
+	Name  string `json:"name"`
 }
 
 // GPUAdvisoryDevice is the decision for one GPU the workload's Pods were seen
@@ -62,10 +106,12 @@ type GPUAdvisoryDevice struct {
 	MIGProfile string                   `json:"migProfile,omitempty"`
 	Sharing    accelerators.SharingMode `json:"sharing"`
 	// Pod is set when the reading is attributed to one Pod on an unshared GPU.
-	Pod                 *GPUPodRef         `json:"pod,omitempty"`
-	ComputeMetricFamily GPUMetricFamily    `json:"computeMetricFamily,omitempty"`
-	Fire                bool               `json:"fire"`
-	Reason              gpuadvisory.Reason `json:"reason,omitempty"`
+	Pod *GPUPodRef `json:"pod,omitempty"`
+	// Workload is set on a firing GPU in a node read: the Pod's controller.
+	Workload            *GPUAdvisoryWorkloadRef `json:"workload,omitempty"`
+	ComputeMetricFamily GPUMetricFamily         `json:"computeMetricFamily,omitempty"`
+	Fire                bool                    `json:"fire"`
+	Reason              gpuadvisory.Reason      `json:"reason,omitempty"`
 	// Set only when Fire, in Unix seconds and percent.
 	WindowStart   int64    `json:"windowStart,omitempty"`
 	WindowEnd     int64    `json:"windowEnd,omitempty"`
@@ -88,10 +134,35 @@ func (client *Client) GPUAdvisoryForWorkload(ctx context.Context, kind, namespac
 		}
 		return gpuAdvisoryStatus(target, failure.status, failure.reason), nil
 	}
+	return client.runGPUAdvisory(ctx, target, func(queryCtx context.Context, deps gpuDeps) (GPUAdvisoryResponse, error) {
+		return collectGPUAdvisory(queryCtx, deps, target, &podScope, time.Now())
+	})
+}
+
+// GPUAdvisoryNodeAccess is what a node advisory reads as the caller: Pods per
+// namespace, as the node GPU telemetry route redacts them, and `get` on the
+// controller hops that name a firing Pod's workload.
+type GPUAdvisoryNodeAccess struct {
+	CanReadPod func(namespace string) bool
+	CanGet     func(group, resource, namespace string) bool
+}
+
+// GPUAdvisoryForNode is the shared entry point behind the node advisory route
+// and MCP: one decision per GPU the node's readings name. Callers own the node
+// GPU telemetry route's gate (`get nodes`); a GPU whose Pod the caller cannot
+// read answers access_denied without naming it.
+func (client *Client) GPUAdvisoryForNode(ctx context.Context, name string, access GPUAdvisoryNodeAccess) (GPUAdvisoryResponse, error) {
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: name}
+	return client.runGPUAdvisory(ctx, target, func(queryCtx context.Context, deps gpuDeps) (GPUAdvisoryResponse, error) {
+		return collectNodeGPUAdvisory(queryCtx, deps, target, access, time.Now())
+	})
+}
+
+func (client *Client) runGPUAdvisory(ctx context.Context, target GPUTarget, collect func(context.Context, gpuDeps) (GPUAdvisoryResponse, error)) (GPUAdvisoryResponse, error) {
 	generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
 	queryCtx, cancel := context.WithTimeout(ctx, gpuQueryTimeout)
 	defer cancel()
-	resp, err := collectGPUAdvisory(queryCtx, productionGPUDeps(queryCtx, client), target, &podScope, time.Now())
+	resp, err := collect(queryCtx, productionGPUDeps(queryCtx, client))
 	if client.Closed() || portforward.IsMemberClosed(ctx, err) {
 		return GPUAdvisoryResponse{}, errors.New(ConnectionClosedMessage)
 	}
@@ -122,6 +193,34 @@ func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request
 		writeGPUTelemetry(w, refusalStatus, refusal)
 		return
 	}
+	h.serveGPUAdvisory(w, r, target, func(client *Client) (GPUAdvisoryResponse, error) {
+		return client.GPUAdvisoryForWorkload(r.Context(), target.Kind, target.Namespace, target.Name)
+	})
+}
+
+// handleNodeGPUAdvisory serves GET /api/prometheus/gpu/nodes/{name}/advisory.
+// 404 while RADAR_GPU_ADVISORY is off. Otherwise it has the node GPU route's
+// gate (`get nodes`) and Pod redaction, and the advisory route's status codes.
+func (h Routes) handleNodeGPUAdvisory(w http.ResponseWriter, r *http.Request) {
+	if !GPUAdvisoryEnabled() {
+		writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
+		return
+	}
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: chi.URLParam(r, "name")}
+	if !canRead(r, "", "nodes", "", "get") {
+		writeJSON(w, http.StatusForbidden, gpuAdvisoryStatus(target, GPUTelemetryAccessDenied, "GPU telemetry for a Node requires permission to get Nodes."))
+		return
+	}
+	access := GPUAdvisoryNodeAccess{
+		CanReadPod: func(namespace string) bool { return canRead(r, "", "pods", namespace, "get") },
+		CanGet:     func(group, resource, namespace string) bool { return canRead(r, group, resource, namespace, "get") },
+	}
+	h.serveGPUAdvisory(w, r, target, func(client *Client) (GPUAdvisoryResponse, error) {
+		return client.GPUAdvisoryForNode(r.Context(), target.Name, access)
+	})
+}
+
+func (h Routes) serveGPUAdvisory(w http.ResponseWriter, r *http.Request, target GPUTarget, read func(*Client) (GPUAdvisoryResponse, error)) {
 	client, connectionErr := h.Capture(r.Context())
 	if connectionErr != nil {
 		if errors.Is(connectionErr, ErrPrometheusUnavailable) {
@@ -131,7 +230,7 @@ func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, connectionErr.Error())
 		return
 	}
-	resp, err := client.GPUAdvisoryForWorkload(r.Context(), target.Kind, target.Namespace, target.Name)
+	resp, err := read(client)
 	switch {
 	case r.Context().Err() != nil:
 		return
@@ -176,45 +275,140 @@ func newGPUAdvisoryResponse(target GPUTarget, now time.Time) GPUAdvisoryResponse
 // per-sample attribution, through the same scope checks and workload filtering
 // as the telemetry route, and evaluates each GPU.
 func collectGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, podScope *PodScope, now time.Time) (GPUAdvisoryResponse, error) {
-	step := gpuadvisory.ExpectedSampleInterval
-	end := now.Truncate(step)
-	tel, err := collectGPUTelemetry(ctx, deps, target, gpuTelemetryOptions{
-		rangeName: "24h",
-		useRange:  true,
-		start:     end.Add(-gpuadvisory.Window),
-		end:       end,
-		step:      step,
-		now:       now,
-		podScope:  podScope,
-		perSample: true,
-	})
-	resp := newGPUAdvisoryResponse(target, now)
-	if err != nil {
+	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, gpuTelemetryOptions{podScope: podScope}, now)
+	if err != nil || resp.Status != GPUTelemetryAvailable {
 		return resp, err
-	}
-	resp.Status = tel.Status
-	resp.Reason = tel.Reason
-	resp.ClusterScope = tel.ClusterScope
-	resp.Pods = tel.Pods
-	resp.PodsTotal = tel.PodsTotal
-	if tel.Status != GPUTelemetryAvailable {
-		return resp, nil
 	}
 	uids := map[string]string{}
 	for _, id := range podScope.Identities {
 		uids[id.Name] = id.UID
 	}
 	for _, dev := range tel.Devices {
-		resp.Devices = append(resp.Devices, evaluateGPUDevice(dev, deps.cache, target.Namespace, uids, now))
+		resp.Devices = append(resp.Devices, evaluateGPUDevice(dev, deps.cache, uids, now))
+	}
+	resp.ReviewedActions = gpuAdvisoryScalePointer(target, resp.Devices)
+	return resp, nil
+}
+
+// gpuAdvisoryScalePointer points at the workload's reviewed scale action when
+// every GPU it holds fired. A workload with one busy or unjudged GPU gets
+// none: scaling it down would take that GPU too.
+func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []GPUAdvisoryReviewedAction {
+	var action resourceactions.ActionID
+	switch target.Kind {
+	case "Deployment":
+		action = resourceactions.ActionDeploymentScale
+	case "StatefulSet":
+		action = resourceactions.ActionStatefulSetScale
+	default:
+		return nil
+	}
+	if len(devices) == 0 {
+		return nil
+	}
+	evidence := []string{"gpu_advisory:compute_quiet"}
+	for _, d := range devices {
+		if !d.Fire {
+			return nil
+		}
+		id := d.UUID
+		if id == "" {
+			id = d.GPU
+		}
+		evidence = append(evidence, "gpu_device:"+d.Node+"/"+id)
+	}
+	return []GPUAdvisoryReviewedAction{{
+		ActionID: action,
+		Target:   resourceactions.TargetRef{Namespace: target.Namespace, Name: target.Name},
+		Evidence: evidence,
+	}}
+}
+
+// collectNodeGPUAdvisory reads every GPU on the node over the advisory window
+// with the node GPU route's Pod redaction, and evaluates each one.
+func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time) (GPUAdvisoryResponse, error) {
+	canReadPod := func(namespace string) bool {
+		if deps.cache != nil && !deps.cache.KindCoversNamespace("pods", namespace) {
+			return false
+		}
+		return access.CanReadPod(namespace)
+	}
+	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, gpuTelemetryOptions{canReadNode: true, canReadPod: canReadPod}, now)
+	if err != nil || resp.Status != GPUTelemetryAvailable {
+		return resp, err
+	}
+	for _, dev := range tel.Devices {
+		if dev.Pod == nil && dev.PodAccessWithheld {
+			resp.Devices = append(resp.Devices, GPUAdvisoryDevice{
+				Node: dev.Node, GPU: dev.GPU, UUID: dev.UUID, ModelName: dev.ModelName, MIGProfile: dev.MIGProfile,
+				Sharing: dev.Sharing, ComputeMetricFamily: dev.ComputeMetricFamily, Reason: gpuadvisory.ReasonAccessDenied,
+			})
+			continue
+		}
+		d := evaluateGPUDevice(dev, deps.cache, nil, now)
+		if d.Fire && d.Pod != nil {
+			d.Workload = gpuPodWorkload(deps.cache, d.Pod, access.CanGet)
+		}
+		resp.Devices = append(resp.Devices, d)
 	}
 	return resp, nil
 }
 
-func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, namespace string, uids map[string]string, now time.Time) GPUAdvisoryDevice {
+// readGPUAdvisoryWindow reads the advisory window with per-sample attribution
+// and copies the telemetry state; devices are returned only when available.
+func readGPUAdvisoryWindow(ctx context.Context, deps gpuDeps, target GPUTarget, opts gpuTelemetryOptions, now time.Time) (GPUAdvisoryResponse, GPUTelemetryResponse, error) {
+	step := gpuadvisory.ExpectedSampleInterval
+	end := now.Truncate(step)
+	opts.rangeName, opts.useRange, opts.perSample = "24h", true, true
+	opts.start, opts.end, opts.step, opts.now = end.Add(-gpuadvisory.Window), end, step, now
+	tel, err := collectGPUTelemetry(ctx, deps, target, opts)
+	resp := newGPUAdvisoryResponse(target, now)
+	if err != nil {
+		return resp, tel, err
+	}
+	resp.Status = tel.Status
+	resp.Reason = tel.Reason
+	resp.ClusterScope = tel.ClusterScope
+	resp.Pods = tel.Pods
+	resp.PodsTotal = tel.PodsTotal
+	return resp, tel, nil
+}
+
+// gpuPodWorkload names the controller a Pod belongs to: its own controller
+// reference, followed one hop from a ReplicaSet to its Deployment or from a
+// Job to its CronJob when the caller can get that ReplicaSet or Job.
+func gpuPodWorkload(cache *k8s.ResourceCache, ref *GPUPodRef, canGet func(group, resource, namespace string) bool) *GPUAdvisoryWorkloadRef {
+	pod := cachedPod(cache, ref.Namespace, ref.Name)
+	if pod == nil {
+		return nil
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil {
+		return nil
+	}
+	group := resourceid.GroupFromAPIVersion(owner.APIVersion)
+	var next *metav1.OwnerReference
+	switch {
+	case group == "apps" && owner.Kind == "ReplicaSet" && cache.ReplicaSets() != nil && canGet("apps", "replicasets", pod.Namespace):
+		if rs, err := cache.ReplicaSets().ReplicaSets(pod.Namespace).Get(owner.Name); err == nil {
+			next = metav1.GetControllerOf(rs)
+		}
+	case group == "batch" && owner.Kind == "Job" && cache.Jobs() != nil && canGet("batch", "jobs", pod.Namespace):
+		if job, err := cache.Jobs().Jobs(pod.Namespace).Get(owner.Name); err == nil {
+			next = metav1.GetControllerOf(job)
+		}
+	}
+	if next != nil {
+		owner, group = next, resourceid.GroupFromAPIVersion(next.APIVersion)
+	}
+	return &GPUAdvisoryWorkloadRef{Kind: owner.Kind, Group: group, Name: owner.Name}
+}
+
+func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, uids map[string]string, now time.Time) GPUAdvisoryDevice {
 	in := gpuadvisory.Input{Now: now, Telemetry: gpuadvisory.TelemetryAvailable}
 	if dev.Pod != nil {
 		in.LivePodUID = uids[dev.Pod.Name]
-		if pod := cachedPod(cache, namespace, dev.Pod.Name); pod != nil {
+		if pod := cachedPod(cache, dev.Pod.Namespace, dev.Pod.Name); pod != nil {
 			in.LivePodUID = string(pod.UID)
 			in.Serving = servingPod(pod)
 		}

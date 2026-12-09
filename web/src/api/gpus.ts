@@ -366,20 +366,30 @@ export function useWorkloadGPUTelemetry(kind: string, namespace: string, name: s
   return useGPUTelemetry(path, enabled && Boolean(kind && namespace && name))
 }
 
-/** The validation-only efficiency advisory: read only while this Radar's operator turned it on. */
-export function useWorkloadGPUAdvisory(kind: string, namespace: string, name: string, enabled: boolean) {
+// The efficiency advisory: read only while this Radar's operator turned it on.
+// validation (the operator's validation mode) also shows why GPUs did not
+// fire; a Radar that does not say so gets firing GPUs only.
+function useGPUAdvisory(path: string, enabled: boolean) {
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisory')
   const base = getApiBase()
   const on = capabilities?.gpuAdvisory === true && support === 'supported'
-  const path = `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/advisory`
   const query = useQuery<GPUAdvisoryResponse>({
     queryKey: ['gpu-advisory', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUBody<GPUAdvisoryResponse>(path, signal, base)),
-    enabled: enabled && on && Boolean(kind && namespace && name),
+    enabled: enabled && on,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, on }
+  return { ...query, on, validation: capabilities?.gpuAdvisoryValidation === true }
+}
+
+export function useWorkloadGPUAdvisory(kind: string, namespace: string, name: string, enabled: boolean) {
+  const path = `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/advisory`
+  return useGPUAdvisory(path, enabled && Boolean(kind && namespace && name))
+}
+
+export function useNodeGPUAdvisory(name: string | undefined, enabled: boolean) {
+  return useGPUAdvisory(`/prometheus/gpu/nodes/${encodeURIComponent(name ?? '')}/advisory`, enabled && Boolean(name))
 }

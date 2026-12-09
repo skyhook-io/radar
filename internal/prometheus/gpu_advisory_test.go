@@ -14,8 +14,11 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -333,5 +336,183 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 	}
 	if resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 1 || !resp.Devices[0].Fire || resp.WindowSeconds != 86400 || resp.ThresholdPercent != 5 {
 		t.Fatalf("allowed resp = %+v", resp)
+	}
+}
+
+func TestGPUAdvisoryModeFromEnv(t *testing.T) {
+	for env, want := range map[string]GPUAdvisoryMode{
+		"": GPUAdvisoryOff, "off": GPUAdvisoryOff, "yes": GPUAdvisoryOff,
+		"on": GPUAdvisoryOn, "1": GPUAdvisoryOn, "TRUE": GPUAdvisoryOn,
+		"validation": GPUAdvisoryValidation, " Validation ": GPUAdvisoryValidation,
+	} {
+		t.Setenv("RADAR_GPU_ADVISORY", env)
+		if got := GPUAdvisoryModeFromEnv(); got != want {
+			t.Errorf("RADAR_GPU_ADVISORY=%q: mode = %q, want %q", env, got, want)
+		}
+		if GPUAdvisoryEnabled() != (want != GPUAdvisoryOff) {
+			t.Errorf("RADAR_GPU_ADVISORY=%q: enabled = %v", env, GPUAdvisoryEnabled())
+		}
+	}
+}
+
+// podGPUSeries is one Pod's readings on GPU gpu of node n1 over the window.
+func podGPUSeries(ns, pod, uid, gpu string, ratio float64) prom.Series {
+	return prom.Series{
+		Labels:     map[string]string{"Hostname": "n1", "gpu": gpu, "UUID": "GPU-n1-" + gpu, "namespace": ns, "pod": pod, "pod_uid": uid},
+		DataPoints: advisoryPoints(gpuadvisory.Window, 0, ratio, nil),
+	}
+}
+
+func advisoryQuerier(series ...prom.Series) *fakeGPUQuerier {
+	return &fakeGPUQuerier{
+		onInstant: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, dcgmPresenceTagLabel) {
+				return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+			}
+			return &prom.QueryResult{ResultType: "vector"}, nil
+		},
+		onRange: func(string, time.Time, time.Time, time.Duration) (*prom.QueryResult, error) {
+			return &prom.QueryResult{ResultType: "matrix", Series: series}, nil
+		},
+	}
+}
+
+func TestGPUAdvisory_ScalePointerOnlyWhenEveryGPUFires(t *testing.T) {
+	node := gpuNode("n1", "2", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+	p0 := gpuPod("ml", "trainer-0", "uid-0", "n1", nil, nil)
+	p1 := gpuPod("ml", "trainer-1", "uid-1", "n1", nil, nil)
+	cache := initGPUCache(t, node, p0, p1)
+	quiet := []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01), podGPUSeries("ml", "trainer-1", "uid-1", "1", 0.01)}
+	oneBusy := []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01), podGPUSeries("ml", "trainer-1", "uid-1", "1", 0.6)}
+
+	tests := []struct {
+		name       string
+		kind       string
+		series     []prom.Series
+		wantAction resourceactions.ActionID
+	}{
+		{"Deployment, every GPU quiet", "Deployment", quiet, resourceactions.ActionDeploymentScale},
+		{"StatefulSet, every GPU quiet", "StatefulSet", quiet, resourceactions.ActionStatefulSetScale},
+		{"Deployment, one GPU busy", "Deployment", oneBusy, ""},
+		{"DaemonSet has no scale action", "DaemonSet", quiet, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: tt.kind, Namespace: "ml", Name: "trainer"}
+			scope := PodScopeFromPods(tt.kind, "ml", "trainer", []*corev1.Pod{p0, p1}, 10)
+			resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: advisoryQuerier(tt.series...), resolve: singleClusterScopeResolver(), cache: cache}, target, &scope, advisoryNow)
+			if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 2 {
+				t.Fatalf("resp = %+v err = %v", resp, err)
+			}
+			if tt.wantAction == "" {
+				if resp.ReviewedActions != nil {
+					t.Fatalf("reviewed_actions = %+v, want none", resp.ReviewedActions)
+				}
+				return
+			}
+			got, _ := json.Marshal(resp.ReviewedActions)
+			want := `[{"action_id":"` + string(tt.wantAction) + `","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-n1-0","gpu_device:n1/GPU-n1-1"]}]`
+			if string(got) != want {
+				t.Fatalf("reviewed_actions =\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+func TestGPUAdvisory_NodeRead(t *testing.T) {
+	ctrl := true
+	node := gpuNode("n1", "3", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+	trainer := gpuPod("ml", "trainer-abc-0", "uid-t", "n1", nil, nil)
+	trainer.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "trainer-abc", UID: "rs", Controller: &ctrl}}
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer-abc", UID: "rs",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "trainer", UID: "d", Controller: &ctrl}}}}
+	notebook := gpuPod("ml", "notebook", "uid-n", "n1", nil, nil)
+	busy := gpuPod("ml", "busy-0", "uid-b", "n1", nil, nil)
+	hidden := gpuPod("secret", "hidden-0", "uid-h", "n1", nil, nil)
+	cache := initGPUCache(t, node, trainer, rs, notebook, busy, hidden)
+	q := advisoryQuerier(
+		podGPUSeries("ml", "trainer-abc-0", "uid-t", "0", 0.01),
+		podGPUSeries("ml", "busy-0", "uid-b", "1", 0.7),
+		podGPUSeries("secret", "hidden-0", "uid-h", "2", 0.01),
+	)
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"}
+	canReadRS := true
+	access := GPUAdvisoryNodeAccess{
+		CanReadPod: func(ns string) bool { return ns == "ml" },
+		CanGet:     func(group, resource, ns string) bool { return canReadRS && resource == "replicasets" && ns == "ml" },
+	}
+	resp, err := collectNodeGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, target, access, advisoryNow)
+	if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 3 {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	byGPU := map[string]GPUAdvisoryDevice{}
+	for _, d := range resp.Devices {
+		byGPU[d.GPU] = d
+	}
+	if d := byGPU["0"]; !d.Fire || d.Pod == nil || d.Pod.Name != "trainer-abc-0" || d.Workload == nil || *d.Workload != (GPUAdvisoryWorkloadRef{Kind: "Deployment", Group: "apps", Name: "trainer"}) {
+		t.Fatalf("quiet GPU = %+v (workload %+v)", d, d.Workload)
+	}
+	if d := byGPU["1"]; d.Fire || d.Reason != gpuadvisory.ReasonActive || d.Workload != nil {
+		t.Fatalf("busy GPU = %+v", d)
+	}
+	if d := byGPU["2"]; d.Fire || d.Reason != gpuadvisory.ReasonAccessDenied || d.Pod != nil {
+		t.Fatalf("GPU of a Pod the caller cannot read = %+v", d)
+	}
+	if body, _ := json.Marshal(resp); strings.Contains(string(body), "hidden-0") || strings.Contains(string(body), "secret") || strings.Contains(string(body), "uid-h") {
+		t.Fatalf("hidden Pod leaked: %s", body)
+	}
+	if resp.ReviewedActions != nil {
+		t.Fatalf("a node read carries no reviewed actions: %+v", resp.ReviewedActions)
+	}
+
+	canReadRS = false
+	resp, _ = collectNodeGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, target, access, advisoryNow)
+	for _, d := range resp.Devices {
+		if d.GPU == "0" && (d.Workload == nil || *d.Workload != (GPUAdvisoryWorkloadRef{Kind: "ReplicaSet", Group: "apps", Name: "trainer-abc"})) {
+			t.Fatalf("without get replicasets the workload stops at the Pod's own controller: %+v", d.Workload)
+		}
+	}
+}
+
+func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
+	if err := k8s.InitTestResourceCache(fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	srv, seen := gpuAdvisoryFakeProm(t)
+	client := NewClient(nil, nil, "gpu-advisory-test", nil, false, k8s.GetResourceCache())
+	client.Configure(srv.URL, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	h := metricsRouter(client)
+	const path = "/prometheus/gpu/nodes/n1/advisory"
+
+	t.Setenv("RADAR_GPU_ADVISORY", "")
+	recordingGate(t, func(gateCall) bool { return true })
+	if rec := getMetrics(t, h, path); rec.Code != http.StatusNotFound {
+		t.Fatalf("toggle off: status = %d, want 404", rec.Code)
+	}
+
+	t.Setenv("RADAR_GPU_ADVISORY", "validation")
+	calls := recordingGate(t, func(c gateCall) bool { return c.resource != "nodes" })
+	rec := getMetrics(t, h, path)
+	var denied GPUAdvisoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &denied); err != nil || rec.Code != http.StatusForbidden || denied.Status != GPUTelemetryAccessDenied || len(denied.Devices) != 0 {
+		t.Fatalf("denied: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if len(*calls) != 1 || (*calls)[0] != (gateCall{"", "nodes", "", "get"}) {
+		t.Fatalf("gate calls = %+v, want only get nodes", *calls)
+	}
+	if q := seen(); len(q) != 0 {
+		t.Fatalf("toggle-off and denied requests sent %d Prometheus queries", len(q))
+	}
+
+	recordingGate(t, func(gateCall) bool { return true })
+	rec = getMetrics(t, h, path)
+	var resp GPUAdvisoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("allowed: status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if resp.Status != GPUTelemetryAvailable || resp.Target.Scope != GPUTargetScopeNode || len(resp.Devices) != 1 || !resp.Devices[0].Fire {
+		t.Fatalf("allowed resp = %s", rec.Body.String())
 	}
 }

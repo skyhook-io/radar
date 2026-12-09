@@ -29,7 +29,7 @@ import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/co
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
-import { NodeGPUTelemetryStrip, type GPUTelemetryInput } from '../GPUTelemetryStrip'
+import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 interface NodeRendererProps {
   data: any
@@ -51,6 +51,8 @@ interface NodeRendererProps {
   removalPlanError?: string
   /** Measured DCGM readings; omit to hide the section (no GPUs, or an older Radar). */
   gpuTelemetry?: GPUTelemetryInput
+  /** The GPU efficiency advisory per device; omit while the operator has it off. */
+  gpuAdvisory?: NodeGPUAdvisoryInput
 }
 
 const UNKNOWN_STRIPE_STYLE = {
@@ -787,6 +789,7 @@ export function NodeRenderer({
   removalPlanLoading,
   removalPlanError,
   gpuTelemetry,
+  gpuAdvisory,
 }: NodeRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
@@ -1099,7 +1102,7 @@ export function NodeRenderer({
 
       {gpuTelemetry && (
         <Section title="GPU activity" icon={Gauge} defaultExpanded>
-          <NodeGPUTelemetryStrip input={gpuTelemetry} />
+          <NodeGPUTelemetryStrip input={gpuTelemetry} advisory={gpuAdvisory} />
         </Section>
       )}
 

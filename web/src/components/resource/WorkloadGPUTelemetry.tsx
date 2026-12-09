@@ -23,7 +23,7 @@ export function WorkloadGPUTelemetry({ kind, namespace, name, resource, onOpenSc
       <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">GPU activity</h3>
       <WorkloadGPUTelemetryStrip
         input={{ data: query.data, loading: query.isLoading, error: query.error?.message, refreshNotice: <RefreshFailedNotice queries={[query]} />, updatedAt: query.dataUpdatedAt }}
-        advisory={advisory.on ? { data: advisory.data, scaleKind, onOpenScale } : undefined}
+        advisory={advisory.on ? { data: advisory.data, scaleKind, onOpenScale, showReasons: advisory.validation } : undefined}
       />
     </section>
   )

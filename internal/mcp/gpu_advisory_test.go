@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -128,5 +131,183 @@ func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
 	attachGPUAdvisory(withClusterAdmin(t, "admin"), wrongGroup, "ReplicaSet", "example.com", "ml", "trainer-rs")
 	if wrongGroup["gpuAdvisoryError"] == nil {
 		t.Fatalf("CRD kind collision accepted: %+v", wrongGroup)
+	}
+}
+
+// quietGPUProm serves, for each "namespace/pod/uid" on node n1, a quiet
+// uid-verified GPU (index = position) over the advisory window, and counts the
+// queries it answers.
+func quietGPUProm(t *testing.T, pods ...string) (string, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	queries := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		q := r.Form.Get("query")
+		if r.URL.Path == "/api/v1/query" && q == "up" {
+			_, _ = w.Write([]byte(probeOKBody))
+			return
+		}
+		mu.Lock()
+		queries++
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(q, "label_replace(") && strings.Contains(q, "radar_dcgm_metric"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"radar_dcgm_metric":"DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"},"value":[1700000090,"1"]}]}}`))
+		case r.URL.Path == "/api/v1/query_range" && strings.Contains(q, "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"):
+			end := time.Now().Truncate(time.Minute)
+			var vals []string
+			for ts := end.Add(-24 * time.Hour); !ts.After(end); ts = ts.Add(time.Minute) {
+				vals = append(vals, fmt.Sprintf(`[%d,"0.01"]`, ts.Unix()))
+			}
+			var series []string
+			for i, p := range pods {
+				parts := strings.Split(p, "/")
+				series = append(series, fmt.Sprintf(`{"metric":{"Hostname":"n1","gpu":"%d","UUID":"GPU-%d","namespace":%q,"pod":%q,"pod_uid":%q},"values":[%s]}`,
+					i, i, parts[0], parts[1], parts[2], strings.Join(vals, ",")))
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[` + strings.Join(series, ",") + `]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return queries
+	}
+}
+
+// restAdvisory serves path through the REST advisory routes with gate
+// standing in for the caller's RBAC.
+func restAdvisory(t *testing.T, client *prometheus.Client, gate prometheus.AuthGate, path string) (int, prometheus.GPUAdvisoryResponse) {
+	t.Helper()
+	prometheus.SetAuthGate(gate)
+	t.Cleanup(func() { prometheus.SetAuthGate(nil) })
+	r := chi.NewRouter()
+	prometheus.Routes{Capture: func(context.Context) (*prometheus.Client, error) { return client, nil }}.RegisterRoutes(r)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	var resp prometheus.GPUAdvisoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("REST %s: %d %s", path, rec.Code, rec.Body.String())
+	}
+	return rec.Code, resp
+}
+
+func sameAdvisory(t *testing.T, mcp any, rest prometheus.GPUAdvisoryResponse) string {
+	t.Helper()
+	m, ok := mcp.(prometheus.GPUAdvisoryResponse)
+	if !ok {
+		t.Fatalf("MCP gpuAdvisory = %#v, REST = %+v", mcp, rest)
+	}
+	m.EvaluatedAt, rest.EvaluatedAt = 0, 0
+	a, _ := json.Marshal(m)
+	b, _ := json.Marshal(rest)
+	if string(a) != string(b) {
+		t.Fatalf("MCP and REST disagree:\nmcp:  %s\nrest: %s", a, b)
+	}
+	return string(a)
+}
+
+func TestGetResourceGPUAdvisory_NodeParityAndGate(t *testing.T) {
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}
+	one := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	pod := func(ns, name, uid string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid)},
+			Spec:       corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: one, Limits: one}}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"nvidia.com/gpu.count": "2", "nvidia.com/gpu.sharing-strategy": "none"}},
+		Status:     corev1.NodeStatus{Capacity: gpu, Allocatable: gpu},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(node, pod("ml", "train-0", "uid-train"), pod("secret", "hidden-0", "uid-hidden"))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	url, queries := quietGPUProm(t, "ml/train-0/uid-train", "secret/hidden-0/uid-hidden")
+	client := installTestMetrics(t, url)
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+
+	ctx := withRestrictedUser(t, "nodeless", []string{"ml"})
+	getPermCache().Get("nodeless", nil).SetCanI("get", "", "nodes", "", false)
+	denied := map[string]any{}
+	attachGPUAdvisory(ctx, denied, "Node", "", "", "n1")
+	if denied["gpuAdvisoryError"] == nil || denied["gpuAdvisory"] != nil {
+		t.Fatalf("caller without get nodes: %+v", denied)
+	}
+	if code, _ := restAdvisory(t, client, func(_ *http.Request, _, resource, _, _ string) bool { return resource != "nodes" }, "/prometheus/gpu/nodes/n1/advisory"); code != http.StatusForbidden {
+		t.Fatalf("REST without get nodes: %d", code)
+	}
+	if n := queries(); n != 0 {
+		t.Fatalf("denied callers sent %d Prometheus queries", n)
+	}
+
+	ctx = withRestrictedUser(t, "ml-reader", []string{"ml"})
+	perms := getPermCache().Get("ml-reader", nil)
+	perms.SetCanI("get", "", "nodes", "", true)
+	perms.SetCanI("get", "", "pods", "ml", true)
+	perms.SetCanI("get", "", "pods", "secret", false)
+	got := map[string]any{}
+	attachGPUAdvisory(ctx, got, "Node", "", "", "n1")
+	code, rest := restAdvisory(t, client, func(_ *http.Request, _, resource, ns, _ string) bool {
+		return resource == "nodes" || (resource == "pods" && ns == "ml")
+	}, "/prometheus/gpu/nodes/n1/advisory")
+	if code != http.StatusOK {
+		t.Fatalf("REST: %d", code)
+	}
+	body := sameAdvisory(t, got["gpuAdvisory"], rest)
+	if len(rest.Devices) != 2 || !rest.Devices[0].Fire || rest.Devices[0].Pod == nil || rest.Devices[0].Pod.Name != "train-0" ||
+		rest.Devices[1].Fire || rest.Devices[1].Reason != "access_denied" || strings.Contains(body, "hidden") {
+		t.Fatalf("node advisory = %s", body)
+	}
+}
+
+func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	ctrl := true
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer-rs-0", UID: "uid-0",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "trainer-rs", UID: "rs-uid", Controller: &ctrl}}},
+		Spec:   corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: gpu, Limits: gpu}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	replicas := int32(1)
+	sel := &metav1.LabelSelector{MatchLabels: map[string]string{"app": "trainer"}}
+	pod.Labels = sel.MatchLabels
+	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer", UID: "d-uid"}, Spec: appsv1.DeploymentSpec{Replicas: &replicas, Selector: sel}}
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer-rs", UID: "rs-uid", Labels: sel.MatchLabels,
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "trainer", UID: "d-uid", Controller: &ctrl}}},
+		Spec: appsv1.ReplicaSetSpec{Replicas: &replicas, Selector: sel}}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.sharing-strategy": "none"}},
+		Status:     corev1.NodeStatus{Capacity: gpu, Allocatable: gpu},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(node, pod, rs, deploy)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	url, _ := quietGPUProm(t, "ml/trainer-rs-0/uid-0")
+	client := installTestMetrics(t, url)
+	t.Setenv("RADAR_GPU_ADVISORY", "validation")
+
+	got := map[string]any{}
+	admin := withClusterAdmin(t, "admin")
+	getPermCache().Get("admin", nil).SetCanI("list", "", "pods", "ml", true)
+	attachGPUAdvisory(admin, got, "Deployment", "apps", "ml", "trainer")
+	if got["gpuAdvisoryError"] != nil {
+		t.Fatalf("MCP: %v", got["gpuAdvisoryError"])
+	}
+	code, rest := restAdvisory(t, client, func(*http.Request, string, string, string, string) bool { return true }, "/prometheus/gpu/workloads/Deployment/ml/trainer/advisory")
+	if code != http.StatusOK {
+		t.Fatalf("REST: %d", code)
+	}
+	body := sameAdvisory(t, got["gpuAdvisory"], rest)
+	if !strings.Contains(body, `"reviewed_actions":[{"action_id":"apps/Deployment/scale","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-0"]}]`) {
+		t.Fatalf("advisory = %s", body)
 	}
 }
