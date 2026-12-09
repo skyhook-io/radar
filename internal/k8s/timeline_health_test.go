@@ -398,12 +398,20 @@ func TestClassifyTimelineHealthSveltos(t *testing.T) {
 			want: timeline.HealthNeutral,
 		},
 		{
-			name: "Profile matching clusters without failures is healthy",
+			name: "ClusterProfile matched but undelivered is unknown",
+			kind: "ClusterProfile",
+			obj: profile("ClusterProfile", "Continuous", map[string]any{
+				"matchingClusters": []any{map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"}},
+			}, nil),
+			want: timeline.HealthUnknown,
+		},
+		{
+			name: "Profile matching clusters without ClusterSummary evidence is unknown",
 			kind: "Profile",
 			obj: profile("Profile", "Continuous", map[string]any{
 				"matchingClusters": []any{map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"}},
 			}, nil),
-			want: timeline.HealthHealthy,
+			want: timeline.HealthUnknown,
 		},
 		{
 			name: "ClusterReport with conflict is degraded",

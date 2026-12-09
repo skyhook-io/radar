@@ -271,6 +271,78 @@ func TestF2_PausedTargetsPendingFeaturesAndSummaryAnnotation(t *testing.T) {
 		}
 	})
 
+	t.Run("paused cluster mid-provisioning with pending work classifies as StatePaused and keeps evidence", func(t *testing.T) {
+		summary := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "web-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{
+					map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "web", "uid": "cp-web"},
+				},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      "spoke-a",
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode": "Continuous",
+					"helmCharts": []any{
+						map[string]any{"chartName": "example/web", "chartVersion": "1.0.0", "releaseName": "web", "releaseNamespace": "app"},
+					},
+				},
+			},
+			"status": map[string]any{
+				"reconciliationSuspended": true,
+				"suspensionReason":        "Cluster is paused",
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Helm", "status": "Provisioning"},
+				},
+				"pendingFeatures": []any{
+					map[string]any{"featureID": "Helm", "reason": "ConfigurationChanged"},
+				},
+			},
+		}}
+
+		d := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{summary}, fleetRead, DeliveryOptions{})
+		if len(d.Targets) != 1 {
+			t.Fatalf("targets = %d, want 1", len(d.Targets))
+		}
+		got := d.Targets[0].Detail
+		if got.State != StatePaused {
+			t.Fatalf("mid-provisioning paused state = %q, want %q (detail=%+v)", got.State, StatePaused, got)
+		}
+		if got.RolloutPosition != RolloutPrevious {
+			t.Fatalf("mid-provisioning paused rolloutPosition = %q, want %q preserved as evidence", got.RolloutPosition, RolloutPrevious)
+		}
+		if len(got.Features) != 1 || got.Features[0].Status != "Provisioning" {
+			t.Fatalf("mid-provisioning paused features = %+v, want Provisioning preserved", got.Features)
+		}
+
+		facts := DescribeObject(summary)
+		if facts == nil || facts.Summary == nil || facts.Summary.State != StatePaused {
+			t.Fatalf("DescribeObject mid-provisioning paused = %+v, want StatePaused", facts)
+		}
+
+		// CAPI pause annotation mid-provisioning (even before status.pendingFeatures is written) also classifies as Paused.
+		annotated := summary.DeepCopy()
+		annotated.SetAnnotations(map[string]string{CAPIPauseAnnotation: "true"})
+		annotated.Object["status"] = map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Provisioning"},
+			},
+		}
+		dAnn := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{annotated}, fleetRead, DeliveryOptions{})
+		if dAnn.Targets[0].Detail.State != StatePaused {
+			t.Fatalf("CAPI-paused mid-provisioning state = %q, want %q", dAnn.Targets[0].Detail.State, StatePaused)
+		}
+		factsAnn := DescribeObject(annotated)
+		if factsAnn == nil || factsAnn.Summary == nil || factsAnn.Summary.State != StatePaused {
+			t.Fatalf("DescribeObject CAPI-paused mid-provisioning = %+v, want StatePaused", factsAnn)
+		}
+	})
+
 	t.Run("newly created paused summary with empty featureSummaries reports StatePaused instead of StateUnknown", func(t *testing.T) {
 		summary := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1",
@@ -500,6 +572,55 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 	})
 	if !hasDeleteGroup {
 		t.Fatalf("PlanOverview missing Delete group for spoke-b: %+v", detail.PlanOverview)
+	}
+
+	// Window between clearClusterSummaryRefs and the DryRun report rewrite:
+	// the existing ClusterReport still holds the prior Create plan. Target stays
+	// in Plan (StateDryRun), and the report must be marked Previous rather than current.
+	staleCreateRepB := repB.DeepCopy()
+	staleCreateRepB.Object["status"] = map[string]any{
+		"resourceReports": []any{
+			map[string]any{"action": "Create", "resource": map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg"}},
+		},
+	}
+	staleDetail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:             "mgmt",
+		Profile:             profile,
+		Summaries:           []*unstructured.Unstructured{sumA, sumB},
+		SummariesRead:       fleetRead,
+		Reports:             []*unstructured.Unstructured{repA, staleCreateRepB},
+		ReportsRead:         fleetRead,
+		ReportsFullRead:     fleetRead,
+		IncludeEvidence:     true,
+		IncludePlanOverview: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildProfileDetail(stale report): %v", err)
+	}
+	var staleSpokeB *TargetDetail
+	for i := range staleDetail.Targets {
+		if staleDetail.Targets[i].Ref.Name == "spoke-b" {
+			staleSpokeB = &staleDetail.Targets[i]
+		}
+	}
+	if staleSpokeB == nil || !staleSpokeB.Unmatched || staleSpokeB.State != StateDryRun || staleSpokeB.Plan == nil ||
+		!staleSpokeB.Plan.Previous || !strings.Contains(staleSpokeB.Plan.Summary, "Computed for the previous profile spec") {
+		t.Fatalf("stale Create report during removal window = %+v, want StateDryRun + Plan.Previous=true", staleSpokeB)
+	}
+	hasStaleGroup := slices.ContainsFunc(staleDetail.PlanOverview, func(g PlanGroup) bool {
+		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" && g.Previous
+	})
+	if !hasStaleGroup {
+		t.Fatalf("PlanOverview did not mark stale Create report as Previous: %+v", staleDetail.PlanOverview)
+	}
+
+	// Empty report after clearClusterSummaryRefs has no upstream freshness metadata,
+	// so it remains pending/unverified rather than reporting "No changes reported".
+	emptyRepB := repB.DeepCopy()
+	emptyRepB.Object["status"] = map[string]any{}
+	emptyPlan := ReadPlanWithOptions(profile, emptyRepB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumB, ReadPlanOptions{Detail: PlanDetailFull})
+	if emptyPlan.Summary != "Plan pending" {
+		t.Fatalf("empty removal report summary = %q, want %q", emptyPlan.Summary, "Plan pending")
 	}
 }
 

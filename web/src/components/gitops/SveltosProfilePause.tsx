@@ -16,6 +16,7 @@ import {
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { getApiBase, subscribeApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
+import { useGitOpsActionCapabilities } from '../../api/client'
 import {
   useSveltosProfilePause,
   type SveltosProfilePauseResult,
@@ -167,16 +168,57 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
   )
 }
 
-export function SveltosProfilePauseDialog({ reviewed, changed, onWritten, onOpenOwner, onClose }: {
+export interface SveltosProfilePauseDialogProps {
   reviewed: ReviewedSveltosProfile
   changed: boolean
   onWritten?: (result: SveltosProfilePauseResult) => void
   onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
   onClose: () => void
+}
+
+export function SveltosProfilePauseDialog(props: SveltosProfilePauseDialogProps) {
+  if (props.reviewed.hasExplicitApiBase) {
+    return <SveltosProfilePauseDialogInner {...props} />
+  }
+  return <SveltosProfilePauseDialogWithCapabilities {...props} />
+}
+
+function SveltosProfilePauseDialogWithCapabilities(props: SveltosProfilePauseDialogProps) {
+  const { profile, pause } = props.reviewed
+  const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const actionKey = pause ? 'pause' : 'resume'
+  const capabilities = useGitOpsActionCapabilities(
+    kindPlural,
+    SVELTOS_CONFIG_GROUP,
+    profile.namespace,
+    profile.name,
+    true,
+  )
+  return (
+    <SveltosProfilePauseDialogInner
+      {...props}
+      permissionDeniedReason={capabilities.disabledReasons[actionKey]}
+      checkingPermissions={capabilities.isLoading}
+    />
+  )
+}
+
+function SveltosProfilePauseDialogInner({
+  reviewed,
+  changed,
+  onWritten,
+  onOpenOwner,
+  onClose,
+  permissionDeniedReason,
+  checkingPermissions = false,
+}: SveltosProfilePauseDialogProps & {
+  permissionDeniedReason?: string
+  checkingPermissions?: boolean
 }) {
   const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase, connectionId: boundConnectionId } = reviewed
   const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, targetCount, hasClusterPausedTarget, hasNonRetriableFailure } = profile
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
+  const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten })
   const navigate = useWorkspaceNavigate()
   const [ackedKey, setAckedKey] = useState('')
@@ -241,22 +283,25 @@ export function SveltosProfilePauseDialog({ reviewed, changed, onWritten, onOpen
     <ActionConfirmDialog
       open
       onClose={onClose}
-      onConfirm={() => mutation.mutate(
-        {
-          kind: kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles',
-          namespace,
-          name,
-          uid: reviewed.uid,
-          resourceVersion,
-          apiBase: boundApiBase,
-          connectionId: boundConnectionId,
-        },
-        {
-          onSuccess: () => {
-            onClose()
+      onConfirm={() => {
+        if (changed || permissionDeniedReason || checkingPermissions) return
+        mutation.mutate(
+          {
+            kind: kindPlural,
+            namespace,
+            name,
+            uid: reviewed.uid,
+            resourceVersion,
+            apiBase: boundApiBase,
+            connectionId: boundConnectionId,
           },
-        },
-      )}
+          {
+            onSuccess: () => {
+              onClose()
+            },
+          },
+        )
+      }}
       title={pause ? `Pause ${name}?` : `Resume ${name}?`}
       subject={{ kind, namespace, name }}
       effect={effect}
@@ -279,7 +324,8 @@ export function SveltosProfilePauseDialog({ reviewed, changed, onWritten, onOpen
       confirmLabel={pause ? 'Pause profile' : 'Resume profile'}
       isLoading={mutation.isPending}
       result={mutation.error ? { state: 'error', message: mutation.error.message } : undefined}
-      incompleteReason={changed ? 'The profile changed' : undefined}
+      disabledReason={permissionDeniedReason}
+      incompleteReason={changed ? 'The profile changed' : checkingPermissions ? 'Checking permissions…' : undefined}
     />
   )
 }

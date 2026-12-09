@@ -631,22 +631,59 @@ func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionReso
 	return out
 }
 
+func isSveltosConnectivityMessage(msg string) bool {
+	if msg == "" {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "sveltos will not retry it") {
+		return false
+	}
+	for _, needle := range []string{
+		"cluster is not ready",
+		"agent in managed cluster is not healthy",
+		"kubernetes cluster unreachable",
+		"dial tcp",
+		"dial udp",
+		"connection refused",
+		"connection reset by peer",
+		"i/o timeout",
+		"context deadline exceeded",
+		"client.timeout exceeded",
+		"no route to host",
+		"network is unreachable",
+		"no such host",
+		"tls handshake timeout",
+		"unable to connect to the server",
+		"the server is currently unable to handle the request",
+		"apiserver not ready",
+		"the server has asked for the client to provide credentials",
+		"x509:",
+		"remote error: tls:",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func isSveltosDeliveryFailureFoldableUnderConnectionDown(iss Issue) bool {
 	if iss.Group != sveltos.ConfigGroup || iss.Kind != "ClusterSummary" {
 		return false
 	}
 	switch iss.Reason {
-	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosDriftDetected", "SveltosTargetBlocked":
-		return true
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed":
+		return isSveltosConnectivityMessage(iss.Message)
 	default:
 		return false
 	}
 }
 
-// foldSveltosConnectionDownFailures suppresses ClusterSummary delivery failures
-// targeting a SveltosCluster whose SveltosConnectionDown issue is active, and
-// records the affected profiles (or summaries when the caller cannot read the
-// owning profile) under that connection issue.
+// foldSveltosConnectionDownFailures suppresses connectivity-attributed
+// ClusterSummary delivery failures targeting a SveltosCluster whose
+// SveltosConnectionDown issue is active, keeping both the readable owning
+// profile and the ClusterSummary ref available for per-resource matching.
 func foldSveltosConnectionDownFailures(in []Issue) []Issue {
 	downIdx := make(map[string]int)
 	for i, iss := range in {
@@ -658,30 +695,43 @@ func foldSveltosConnectionDownFailures(in []Issue) []Issue {
 		return in
 	}
 
-	covered := make(map[int][]Ref)
-	seen := make(map[int]map[Ref]bool)
+	coveredFact := make(map[int][]Ref)
+	seenFact := make(map[int]map[Ref]bool)
+	coveredAffected := make(map[int][]Ref)
+	seenAffected := make(map[int]map[Ref]bool)
+	addRef := func(refs map[int][]Ref, seen map[int]map[Ref]bool, idx int, ref Ref) {
+		if ref.Kind == "" {
+			return
+		}
+		if seen[idx] == nil {
+			seen[idx] = make(map[Ref]bool)
+		}
+		if !seen[idx][ref] {
+			seen[idx][ref] = true
+			refs[idx] = append(refs[idx], ref)
+		}
+	}
 	out := make([]Issue, 0, len(in))
 	for _, iss := range in {
 		if isSveltosDeliveryFailureFoldableUnderConnectionDown(iss) && len(iss.AffectedRefs) == 1 {
 			target := iss.AffectedRefs[0]
 			if idx, ok := downIdx[resourceKey(target.Group, target.Kind, target.Namespace, target.Name)]; ok {
-				affected := iss.Owner
-				if affected.Kind == "" {
-					affected = Ref{Group: iss.Group, Kind: iss.Kind, Namespace: iss.Namespace, Name: iss.Name}
+				summaryRef := Ref{Group: iss.Group, Kind: iss.Kind, Namespace: iss.Namespace, Name: iss.Name}
+				factRef := iss.Owner
+				if factRef.Kind == "" {
+					factRef = summaryRef
 				}
-				if seen[idx] == nil {
-					seen[idx] = make(map[Ref]bool)
-				}
-				if !seen[idx][affected] {
-					seen[idx][affected] = true
-					covered[idx] = append(covered[idx], affected)
+				addRef(coveredFact, seenFact, idx, factRef)
+				addRef(coveredAffected, seenAffected, idx, summaryRef)
+				if iss.Owner.Kind != "" {
+					addRef(coveredAffected, seenAffected, idx, iss.Owner)
 				}
 				continue
 			}
 		}
 		out = append(out, iss)
 	}
-	if len(covered) == 0 {
+	if len(coveredAffected) == 0 {
 		return in
 	}
 
@@ -690,19 +740,21 @@ func foldSveltosConnectionDownFailures(in []Issue) []Issue {
 			continue
 		}
 		idx := downIdx[resourceKey(out[i].Group, out[i].Kind, out[i].Namespace, out[i].Name)]
-		refs := covered[idx]
-		if len(refs) == 0 {
+		affectedRefs := coveredAffected[idx]
+		factRefs := coveredFact[idx]
+		if len(affectedRefs) == 0 {
 			continue
 		}
-		sortRefs(refs)
-		out[i].AffectedRefs = append(slices.Clone(out[i].AffectedRefs), refs...)
+		sortRefs(affectedRefs)
+		sortRefs(factRefs)
+		out[i].AffectedRefs = append(slices.Clone(out[i].AffectedRefs), affectedRefs...)
 		if out[i].DiagnosticContext == nil {
 			out[i].DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleRollup}
 		}
 		out[i].DiagnosticContext = withFact(out[i].DiagnosticContext, affectedRefsFact(
 			factSveltosConnectionAffectedProfiles,
 			"Sveltos cannot deliver these profiles while this cluster is unreachable.",
-			refs,
+			factRefs,
 		))
 	}
 	return out

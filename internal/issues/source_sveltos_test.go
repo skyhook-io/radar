@@ -1179,12 +1179,29 @@ func TestSveltosConnectionDownFoldsDeliveryFailures(t *testing.T) {
 		byReason[iss.Reason] = iss
 	}
 	connDown := byReason["SveltosConnectionDown"]
-	if connDown.Severity != SeverityCritical || len(connDown.AffectedRefs) != 1 || connDown.AffectedRefs[0].Kind != "ClusterProfile" || connDown.AffectedRefs[0].Name != "baseline" {
-		t.Fatalf("SveltosConnectionDown = %+v, want Critical with ClusterProfile/baseline in AffectedRefs", connDown)
+	if connDown.Severity != SeverityCritical {
+		t.Fatalf("SveltosConnectionDown severity = %q, want Critical", connDown.Severity)
+	}
+	wantProfile := Ref{Group: sveltos.ConfigGroup, Kind: "ClusterProfile", Name: "baseline"}
+	wantSummary := Ref{Group: sveltos.ConfigGroup, Kind: "ClusterSummary", Namespace: "fleet", Name: "baseline-sveltos-spoke-down"}
+	if !slices.Contains(connDown.AffectedRefs, wantProfile) || !slices.Contains(connDown.AffectedRefs, wantSummary) {
+		t.Fatalf("SveltosConnectionDown AffectedRefs = %+v, want both %+v and %+v", connDown.AffectedRefs, wantProfile, wantSummary)
+	}
+	if connDown.DiagnosticContext == nil || len(connDown.DiagnosticContext.Facts) != 1 ||
+		len(connDown.DiagnosticContext.Facts[0].Refs) != 1 || connDown.DiagnosticContext.Facts[0].Refs[0] != wantProfile {
+		t.Fatalf("SveltosConnectionDown fact = %+v, want single profile link %+v", connDown.DiagnosticContext, wantProfile)
 	}
 	profFail := byReason["SveltosFeatureFailed"]
 	if profFail.Kind != "ClusterProfile" || profFail.Count != 1 || len(profFail.Members) != 1 || profFail.Members[0].Name != "baseline-sveltos-spoke-ok" {
 		t.Fatalf("remaining profile failure = %+v, want only spoke-ok", profFail)
+	}
+
+	// RelatedIssues on the folded ClusterSummary still surfaces SveltosConnectionDown.
+	summaryRelated := RelatedIssues(p, RelatedIssueOptions{
+		CanReadRelated: func(Ref) bool { return true },
+	}, sveltos.ConfigGroup, "ClusterSummary", "fleet", "baseline-sveltos-spoke-down")
+	if len(summaryRelated) != 1 || summaryRelated[0].Reason != "SveltosConnectionDown" {
+		t.Fatalf("RelatedIssues(folded ClusterSummary) = %+v, want SveltosConnectionDown", summaryRelated)
 	}
 
 	// If the caller cannot read SveltosCluster, SveltosConnectionDown is hidden and must NOT suppress spoke-down's delivery failure.
@@ -1196,6 +1213,92 @@ func TestSveltosConnectionDownFoldsDeliveryFailures(t *testing.T) {
 	})
 	if len(noClusterAccess) != 1 || noClusterAccess[0].Reason != "SveltosFeatureFailed" || noClusterAccess[0].Count != 2 {
 		t.Fatalf("caller without SveltosCluster read = %+v, want both delivery failures visible", noClusterAccess)
+	}
+}
+
+func TestSveltosConnectionDownPreservesIndependentFailures(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
+
+	scDown := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"name": "spoke-down", "namespace": "fleet"},
+		"status":   map[string]any{"connectionStatus": "Down", "failureMessage": "dial tcp 10.0.0.1:6443: i/o timeout"},
+	}}
+	mkSum := func(profName string, status map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"name": profName + "-sveltos-spoke-down", "namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": profName, "uid": "cp-" + profName,
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-down", "clusterType": "Sveltos"},
+			"status": status,
+		}}
+	}
+	mkCP := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{"name": name, "uid": "cp-" + name},
+		}}
+	}
+
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR: {mkCP("values-err"), mkCP("template-err"), mkCP("conflict-err"), mkCP("not-ready"), mkCP("agent-down"), mkCP("conn-refused")},
+			scGVR: {scDown},
+			sumGVR: {
+				mkSum("values-err", map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "values don't meet the specifications of the schema(s)"}},
+				}),
+				mkSum("template-err", map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "FailedNonRetriable", "failureMessage": "template: manifest:1: function \"bad\" not defined"}},
+				}),
+				mkSum("conflict-err", map[string]any{
+					"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "app", "releaseName": "nginx", "status": "Conflict", "conflictMessage": "managed by other-profile"}},
+				}),
+				mkSum("not-ready", map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "cluster is not ready"}},
+				}),
+				mkSum("agent-down", map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "agent in managed cluster is not healthy."}},
+				}),
+				mkSum("conn-refused", map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Kustomize", "status": "Failed", "failureMessage": "Kubernetes cluster unreachable: dial tcp 10.0.0.1:6443: connect: connection refused"}},
+				}),
+			},
+		},
+		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", scGVR: "SveltosCluster", sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, scGVR: true, sumGVR: true},
+	}
+
+	got := Compose(p, Filters{Grouped: true})
+	bySubject := map[string]Issue{}
+	for _, iss := range got {
+		bySubject[iss.Kind+"/"+iss.Name] = iss
+	}
+	if len(got) != 4 {
+		t.Fatalf("expected 4 issues (SveltosConnectionDown + 3 independent failures), got %d: %+v", len(got), got)
+	}
+	for _, wantKept := range []string{"ClusterProfile/values-err", "ClusterProfile/template-err", "ClusterProfile/conflict-err"} {
+		if _, ok := bySubject[wantKept]; !ok {
+			t.Errorf("independent failure %s was wrongly folded under SveltosConnectionDown; got %+v", wantKept, got)
+		}
+	}
+	for _, wantFolded := range []string{"ClusterProfile/not-ready", "ClusterProfile/agent-down", "ClusterProfile/conn-refused"} {
+		if _, ok := bySubject[wantFolded]; ok {
+			t.Errorf("connectivity failure %s was not folded under SveltosConnectionDown", wantFolded)
+		}
+	}
+	connDown := bySubject["SveltosCluster/spoke-down"]
+	for _, foldedName := range []string{"not-ready", "agent-down", "conn-refused"} {
+		sumRef := Ref{Group: sveltos.ConfigGroup, Kind: "ClusterSummary", Namespace: "fleet", Name: foldedName + "-sveltos-spoke-down"}
+		if !slices.Contains(connDown.AffectedRefs, sumRef) {
+			t.Errorf("SveltosConnectionDown missing folded ClusterSummary ref %+v in AffectedRefs %+v", sumRef, connDown.AffectedRefs)
+		}
 	}
 }
 

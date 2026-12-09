@@ -352,7 +352,35 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 			changed = true
 			continue
 		}
-		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents || fact.Type == factSveltosAffectedClusters || fact.Type == factSveltosConnectionAffectedProfiles {
+		if fact.Type == factSveltosConnectionAffectedProfiles {
+			var factReadable []Ref
+			if !strings.HasSuffix(fact.Message, truncatedLinksNote) {
+				for _, ref := range fact.Refs {
+					if canRead(ref) {
+						factReadable = append(factReadable, ref)
+					}
+				}
+			}
+			if len(factReadable) == 0 {
+				var profiles []Ref
+				for _, ref := range issue.AffectedRefs {
+					if ref.Kind == "ClusterProfile" || ref.Kind == "Profile" {
+						profiles = append(profiles, ref)
+					}
+				}
+				if len(profiles) > 0 {
+					factReadable = profiles
+				} else {
+					factReadable = issue.AffectedRefs
+				}
+			}
+			redacted, keep := redactAffectedRefsFact(fact, factReadable)
+			changed = true
+			if !keep {
+				continue
+			}
+			fact = redacted
+		} else if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents || fact.Type == factSveltosAffectedClusters {
 			// issue.AffectedRefs now holds only the readable ones.
 			redacted, keep := redactAffectedRefsFact(fact, issue.AffectedRefs)
 			changed = true

@@ -14,6 +14,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -375,5 +376,120 @@ func TestMCPIssueSubjectAccessFollowsTheDrawer(t *testing.T) {
 	perms.SetCanI("get", "metallb.io", "bgppeers", "db", true)
 	if !access(peer) {
 		t.Fatal("BGPPeer access did not open the peer's issue")
+	}
+}
+
+func TestMCPSveltosOwnerRebindFollowsProfileDetailGate(t *testing.T) {
+	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetResourceCache)
+	profGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile",
+		"metadata": map[string]any{"name": "app", "namespace": "team-a", "uid": "prof-1"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "baseline", "uid": "cp-1"},
+	}}
+	profSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "app-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile", "name": "app", "uid": "prof-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart failed"}},
+		},
+	}}
+	cpSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "baseline-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "baseline", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"}},
+		},
+	}}
+
+	scheme := runtime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		profGVR: "ProfileList",
+		cpGVR:   "ClusterProfileList",
+		sumGVR:  "ClusterSummaryList",
+	}, prof, cp, profSum, cpSum)
+	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	if _, err := k8s.GetDynamicResourceCache().List(sumGVR, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k8s.GetDynamicResourceCache().List(profGVR, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k8s.GetDynamicResourceCache().List(cpGVR, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	compose := func(ctx context.Context) map[string]issues.Issue {
+		provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
+		rows := issues.Compose(provider, issues.Filters{
+			Namespaces:           []string{"team-a"},
+			Grouped:              true,
+			CanReadClusterScoped: issueClusterScopedAccess(ctx),
+			CanReadRelated:       issueRelatedResourceAccess(ctx),
+			CanReadSubject:       issueSubjectAccess(ctx),
+			CanReadEvidence:      issueEvidenceAccess(ctx),
+		})
+		bySubject := map[string]issues.Issue{}
+		for _, r := range rows {
+			bySubject[r.Kind+"/"+r.Name] = r
+		}
+		return bySubject
+	}
+
+	ctx := withTestUserPerms(t, "sveltos-mcp-user", nil, []string{"team-a"})
+	perms := getPermCache().Get("sveltos-mcp-user", nil)
+	perms.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", false)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", false)
+	gotDenied := compose(ctx)
+	if _, ok := gotDenied["ClusterSummary/app-sveltos-spoke-1"]; !ok {
+		t.Fatalf("MCP without get profiles: expected ClusterSummary/app-sveltos-spoke-1, got %+v", gotDenied)
+	}
+	if _, ok := gotDenied["Profile/app"]; ok {
+		t.Fatalf("MCP without get profiles: must not rebind to Profile/app: %+v", gotDenied)
+	}
+	if _, ok := gotDenied["ClusterSummary/baseline-sveltos-spoke-1"]; !ok {
+		t.Fatalf("MCP without get clusterprofiles: expected ClusterSummary/baseline-sveltos-spoke-1, got %+v", gotDenied)
+	}
+	if _, ok := gotDenied["ClusterProfile/baseline"]; ok {
+		t.Fatalf("MCP without get clusterprofiles: must not rebind to ClusterProfile/baseline: %+v", gotDenied)
+	}
+
+	perms.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", true)
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	gotAllowed := compose(ctx)
+	if _, ok := gotAllowed["Profile/app"]; !ok {
+		t.Fatalf("MCP with get profiles: expected Profile/app, got %+v", gotAllowed)
+	}
+	if _, ok := gotAllowed["ClusterProfile/baseline"]; !ok {
+		t.Fatalf("MCP with get+list clusterprofiles: expected ClusterProfile/baseline, got %+v", gotAllowed)
 	}
 }

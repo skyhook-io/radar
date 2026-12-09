@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -1006,5 +1007,123 @@ func TestIssueSubjectAccessFollowsExactKindCRDs(t *testing.T) {
 				t.Errorf("%s %s needs only namespace access", ref.Group, ref.Kind)
 			}
 		}
+	}
+}
+
+func TestSveltosOwnerRebindFollowsProfileDetailGate(t *testing.T) {
+	profGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile",
+		"metadata": map[string]any{"name": "app", "namespace": "team-a", "uid": "prof-1"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "baseline", "uid": "cp-1"},
+	}}
+	profSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "app-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile", "name": "app", "uid": "prof-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart failed"}},
+		},
+	}}
+	cpSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "baseline-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "baseline", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"}},
+		},
+	}}
+
+	scheme := runtime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		profGVR: "ProfileList",
+		cpGVR:   "ClusterProfileList",
+		sumGVR:  "ClusterSummaryList",
+	}, prof, cp, profSum, cpSum)
+	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	if _, err := k8s.GetDynamicResourceCache().List(sumGVR, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k8s.GetDynamicResourceCache().List(profGVR, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k8s.GetDynamicResourceCache().List(cpGVR, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	composeFor := func(perms *auth.UserPermissions) map[string]issues.Issue {
+		s := newAuthServer(auth.Config{Mode: "proxy"})
+		s.seedUserPerms("sveltos-user", nil, perms)
+		req := requestWithUser(http.MethodGet, "/api/issues", &auth.User{Username: "sveltos-user"})
+		provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(req.Context()))
+		rows := issues.Compose(provider, issues.Filters{
+			Namespaces:           []string{"team-a"},
+			Grouped:              true,
+			CanReadClusterScoped: s.issueClusterScopedAccess(req),
+			CanReadRelated:       s.issueRelatedResourceAccess(req),
+			CanReadSubject:       s.issueSubjectAccess(req),
+			CanReadEvidence:      s.issueEvidenceAccess(req),
+		})
+		byReasonName := map[string]issues.Issue{}
+		for _, r := range rows {
+			byReasonName[r.Kind+"/"+r.Name] = r
+		}
+		return byReasonName
+	}
+
+	// Caller has namespace visibility for team-a (can read ClusterSummary) and list clusterprofiles,
+	// but lacks get profiles and get clusterprofiles: both summaries stay their own subjects.
+	denied := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
+	denied.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", false)
+	denied.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	denied.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", false)
+	gotDenied := composeFor(denied)
+	if _, ok := gotDenied["ClusterSummary/app-sveltos-spoke-1"]; !ok {
+		t.Fatalf("without get profiles, expected ClusterSummary/app-sveltos-spoke-1 as subject, got %+v", gotDenied)
+	}
+	if _, ok := gotDenied["Profile/app"]; ok {
+		t.Fatalf("without get profiles, must not rebind to Profile/app: %+v", gotDenied)
+	}
+	if _, ok := gotDenied["ClusterSummary/baseline-sveltos-spoke-1"]; !ok {
+		t.Fatalf("without get clusterprofiles, expected ClusterSummary/baseline-sveltos-spoke-1 as subject, got %+v", gotDenied)
+	}
+	if _, ok := gotDenied["ClusterProfile/baseline"]; ok {
+		t.Fatalf("without get clusterprofiles, must not rebind to ClusterProfile/baseline: %+v", gotDenied)
+	}
+
+	// With get profiles and get clusterprofiles granted, both rebind to their owning profiles.
+	allowed := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
+	allowed.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", true)
+	allowed.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	allowed.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	gotAllowed := composeFor(allowed)
+	if _, ok := gotAllowed["Profile/app"]; !ok {
+		t.Fatalf("with get profiles, expected Profile/app as subject, got %+v", gotAllowed)
+	}
+	if _, ok := gotAllowed["ClusterProfile/baseline"]; !ok {
+		t.Fatalf("with get+list clusterprofiles, expected ClusterProfile/baseline as subject, got %+v", gotAllowed)
 	}
 }

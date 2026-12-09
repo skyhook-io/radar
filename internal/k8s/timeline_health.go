@@ -79,9 +79,6 @@ func classifySveltosTimelineHealth(kind string, obj any, now time.Time) timeline
 		if facts.Profile.Paused || facts.Profile.SyncMode == "DryRun" {
 			return timeline.HealthNeutral
 		}
-		if facts.Profile.MatchingCount > 0 {
-			return timeline.HealthHealthy
-		}
 		return timeline.HealthUnknown
 
 	case group == sveltos.ConfigGroup && kind == "ClusterReport":

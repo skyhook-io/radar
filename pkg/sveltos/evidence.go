@@ -596,7 +596,11 @@ func ReadPlanWithOptions(
 	if len(entries) > 0 {
 		if dryRunRemoval {
 			specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-			previous = specCopy != nil && (nestedString(specCopy, "syncMode") != "DryRun" || len(configuredFeatureIDs(specCopy)) > 0)
+			if specCopy != nil && (nestedString(specCopy, "syncMode") != "DryRun" || len(configuredFeatureIDs(specCopy)) > 0) {
+				previous = true
+			} else {
+				previous = !isDryRunRemovalReport(entries)
+			}
 		} else {
 			previous = planSpecMismatch(profile, summary)
 		}
@@ -665,6 +669,20 @@ func isDryRunRemovalPreviewSummary(profile, summary *unstructured.Unstructured) 
 		}
 	}
 	return true
+}
+
+func isDryRunRemovalReport(entries []PlanEntry) bool {
+	hasDelete := false
+	for _, e := range entries {
+		switch e.Action {
+		case "Delete":
+			hasDelete = true
+		case "Error":
+		default:
+			return false
+		}
+	}
+	return hasDelete
 }
 
 func planSpecMismatch(profile, summary *unstructured.Unstructured) bool {

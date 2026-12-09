@@ -451,10 +451,6 @@ func diffSveltosFailedClusters(d *statusDiff, oldU, newU *unstructured.Unstructu
 	slices.SortFunc(sorted, func(a, b sveltos.TargetKey) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
 	})
-	var updatingSet map[sveltos.TargetKey]struct{}
-	if sveltos.HasActiveRolloutWave(newU) {
-		updatingSet = sveltosClusterRefSet(newU, "status", "updatingClusters", "clusters")
-	}
 	val := func(msg string, present bool) any {
 		if !present {
 			return nil
@@ -474,15 +470,11 @@ func diffSveltosFailedClusters(d *statusDiff, oldU, newU *unstructured.Unstructu
 		d.add("status.failedClusters["+label+"]", val(oldMsg, oldOK), val(newMsg, newOK))
 		switch {
 		case !oldOK:
-			if _, inWave := updatingSet[k]; inWave {
-				d.summary = append(d.summary, fmt.Sprintf("rollout halted: cluster %s failed", label))
-			} else {
-				d.summary = append(d.summary, fmt.Sprintf("cluster %s failed", label))
-			}
+			d.summary = append(d.summary, fmt.Sprintf("ClusterSummary update failed for cluster %s", label))
 		case !newOK:
-			d.summary = append(d.summary, fmt.Sprintf("cluster %s failure cleared", label))
+			d.summary = append(d.summary, fmt.Sprintf("ClusterSummary update failure cleared for cluster %s", label))
 		default:
-			d.summary = append(d.summary, fmt.Sprintf("cluster %s failure changed", label))
+			d.summary = append(d.summary, fmt.Sprintf("ClusterSummary update failure changed for cluster %s", label))
 		}
 	}
 }

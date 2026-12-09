@@ -3,9 +3,11 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GitOpsRow } from '@skyhook-io/k8s-ui'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
+import { SveltosProfilePauseDialog, type ReviewedSveltosProfile } from './SveltosProfilePause'
 
 vi.mock('../../context/RadarUpgradeHost', () => ({ useRadarUpgradeHost: () => ({}) }))
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -118,4 +120,126 @@ it('probes Sveltos ClusterProfile capabilities with _ namespace and disables den
   await openMenu()
   expect(requests.mock.calls.some(([url]) => String(url).includes('/gitops/capabilities/clusterprofiles/_/platform'))).toBe(true)
   expect(action().getAttribute('aria-disabled')).toBe('true')
+})
+
+it('disables Sveltos Pause with Checking permissions… while the first check is pending and blocks a deferred denial', async () => {
+  const sveltosRow = { kindName: 'clusterprofiles', group: 'config.projectsveltos.io', namespace: '', name: 'platform' } as GitOpsRow
+  const pause = vi.fn()
+  let resolveCheck!: (res: Response) => void
+  answer = () => new Promise<Response>(resolve => { resolveCheck = resolve })
+
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <GitOpsPermissionRowActions row={sveltosRow} items={[{ key: 'pause', label: 'Pause', icon: RefreshCw, onClick: pause }]} />
+    </QueryClientProvider>,
+  ))
+
+  await openMenu()
+  expect(action().getAttribute('aria-disabled')).toBe('true')
+  expect(host.textContent).toContain('Checking permissions…')
+
+  // Clicking Pause before the deferred denial resolves must not trigger the action.
+  await act(async () => action().click())
+  expect(pause).not.toHaveBeenCalled()
+
+  // Resolving with a denial keeps Pause disabled with the denial reason.
+  await act(async () => {
+    resolveCheck(Response.json({
+      actions: {
+        pause: {
+          allowed: false,
+          denied: [{ verb: 'patch', resource: 'clusterprofiles', group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+        },
+      },
+    }))
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  expect(action().getAttribute('aria-disabled')).toBe('true')
+  expect(host.textContent).not.toContain('Checking permissions…')
+  await act(async () => action().click())
+  expect(pause).not.toHaveBeenCalled()
+})
+
+it('re-checks capabilities inside SveltosProfilePauseDialog before posting and blocks a deferred denial', async () => {
+  vi.useRealTimers()
+  let resolveCaps!: (res: Response) => void
+  const pausePosts: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/gitops/capabilities/clusterprofiles/_/platform')) {
+      return new Promise<Response>(resolve => { resolveCaps = resolve })
+    }
+    if (url.includes('/gitops/write-evidence')) {
+      return Promise.resolve(Response.json({
+        uid: 'uid-1',
+        resourceVersion: '7',
+        paths: [],
+        manager: { state: 'none', direct: { object: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
+      }))
+    }
+    if (url.includes('/sveltos/clusterprofiles/_/platform/pause') && init?.method === 'POST') {
+      pausePosts.push(url)
+      return Promise.resolve(Response.json({ resourceVersion: '8', paused: true }))
+    }
+    return Promise.resolve(Response.json({ error: `Unexpected request: ${url}` }, { status: 404 }))
+  }))
+
+  const reviewed: ReviewedSveltosProfile = {
+    profile: {
+      kind: 'ClusterProfile',
+      namespace: '',
+      name: 'platform',
+      uid: 'uid-1',
+      resourceVersion: '7',
+      syncMode: 'Continuous',
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+      targetsNotEvaluated: false,
+      targetCount: 1,
+      relationships: {},
+    },
+    uid: 'uid-1',
+    resourceVersion: '7',
+    apiBase: '/api',
+    hasExplicitApiBase: false,
+    connectionId: undefined,
+    pause: true,
+  }
+
+  await act(async () => root.render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <SveltosProfilePauseDialog reviewed={reviewed} changed={false} onClose={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+
+  const dialog = () => document.querySelector('[role="dialog"]')!
+  const confirmBtn = () => [...dialog().querySelectorAll('button')].find(el => el.textContent === 'Pause profile')!
+
+  await vi.waitFor(() => {
+    expect(dialog().textContent).toContain('Checking permissions…')
+    expect(confirmBtn().disabled).toBe(true)
+  })
+  await act(async () => confirmBtn().click())
+  expect(pausePosts).toEqual([])
+
+  await act(async () => {
+    resolveCaps(Response.json({
+      actions: {
+        pause: {
+          allowed: false,
+          denied: [{ verb: 'patch', resource: 'clusterprofiles', group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+        },
+      },
+    }))
+  })
+
+  await vi.waitFor(() => {
+    expect(dialog().textContent).not.toContain('Checking permissions…')
+    expect(confirmBtn().disabled).toBe(true)
+  })
+  await act(async () => confirmBtn().click())
+  expect(pausePosts).toEqual([])
 })

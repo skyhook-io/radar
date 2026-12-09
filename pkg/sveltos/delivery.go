@@ -486,7 +486,7 @@ func evaluateTarget(
 	}
 
 	summaryPaused := summary != nil && IsPaused(summary)
-	pausedPending := summaryPaused && (len(pendingFeatures) > 0 || !hasReportedFeature(effective))
+	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	if failed || hasConflicts || cleaning {
@@ -600,7 +600,7 @@ func evaluateCleanupRecord(
 	summarySuspension := nestedString(summary.Object, "status", "suspensionReason")
 	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
 
-	pausedPending := IsPaused(summary) && (len(pendingFeatures) > 0 || !hasReportedFeature(effective))
+	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, pausedPending, "", "", cleaning, effective)
 	reason := buildTargetReason(state, "", true, false, false, "", profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
@@ -641,6 +641,18 @@ func isTargetFailed(profileFailure, summaryFailure string, features []EffectiveF
 	return false
 }
 
+func summaryPausedWithPendingWork(summary *unstructured.Unstructured, pendingFeatures []PendingFeature, effective []EffectiveFeature) bool {
+	if summary == nil || !IsPaused(summary) {
+		return false
+	}
+	if len(pendingFeatures) > 0 || !hasReportedFeature(effective) {
+		return true
+	}
+	return slices.ContainsFunc(effective, func(f EffectiveFeature) bool {
+		return f.DisplayStatus == "Provisioning"
+	})
+}
+
 func classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending bool, position RolloutPosition, absence TargetState, cleaning bool, features []EffectiveFeature) TargetState {
 	switch {
 	case failed:
@@ -656,14 +668,14 @@ func classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending bool,
 		return absence
 	case cleaning:
 		return StateCleanup
+	case pausedPending:
+		return StatePaused
 	case slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus == "Blocked" }):
 		return StateBlocked
 	case slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus == "Provisioning" }):
 		return StateProvisioning
 	case position == RolloutPrevious:
 		return StatePrevious
-	case pausedPending:
-		return StatePaused
 	case targetDryRun:
 		return StateDryRun
 	case len(features) > 0 && !slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus != "Provisioned" }):

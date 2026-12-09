@@ -80,7 +80,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	summaryFailure := nestedString(u.Object, "status", "failureMessage")
 	cleaning := isSummaryCleaning(u)
 	paused := IsPaused(u)
-	pausedPending := paused && (len(pendingFeatures) > 0 || !hasReportedFeature(effective))
+	pausedPending := summaryPausedWithPendingWork(u, pendingFeatures, effective)
 	failed := isTargetFailed("", summaryFailure, effective, helmReleases, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, pausedPending, "", "", cleaning, effective)
 

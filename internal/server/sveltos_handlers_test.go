@@ -3670,4 +3670,55 @@ func TestResolveSveltosDestinationWorkloadIdentityCASecretRef(t *testing.T) {
 			t.Fatalf("insecure workloadIdentity: reads=%d dest=%+v", secretReads, got)
 		}
 	})
+
+	t.Run("overview include=destinations reads caSecretRef through Radar secret access", func(t *testing.T) {
+		caSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "fleet", Name: "eks-a-sveltos-ca"},
+			Data:       map[string][]byte{"ca.crt": caPEM},
+		}
+		k8s.ResetResourceCache()
+		if err := k8s.InitTestResourceCache(fake.NewClientset(caSecret)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			k8s.ResetResourceCache()
+			_ = k8s.InitTestResourceCache(testFakeClient)
+		})
+
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "eks-a", map[string]any{
+				"workloadIdentity": map[string]any{
+					"endpoint":    endpoint,
+					"caSecretRef": map[string]any{"name": "eks-a-sveltos-ca"},
+				},
+			}, nil),
+			cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "eks-insecure", map[string]any{
+				"workloadIdentity": map[string]any{
+					"endpoint":              endpoint,
+					"caSecretRef":           map[string]any{"name": "eks-a-sveltos-ca"},
+					"insecureSkipTLSVerify": true,
+				},
+			}, nil),
+		)
+		srv := New(Config{ListenAddress: "127.0.0.1"})
+		t.Cleanup(srv.Stop)
+		w := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=destinations", "", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("overview status = %d %s", w.Code, w.Body.String())
+		}
+		var ov sveltos.Overview
+		if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]*sveltos.DestinationIdentity{}
+		for _, reg := range ov.Registrations {
+			byName[reg.Ref.Name] = reg.Destination
+		}
+		if dest := byName["eks-a"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || !slices.Equal(dest.CAFingerprints, []string{wantFP}) {
+			t.Fatalf("eks-a destination = %+v, want server=%q ca=%q", dest, endpoint, wantFP)
+		}
+		if dest := byName["eks-insecure"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || len(dest.CAFingerprints) != 0 {
+			t.Fatalf("eks-insecure destination = %+v, want server=%q with no CA fingerprints", dest, endpoint)
+		}
+	})
 }

@@ -636,6 +636,39 @@ func TestSveltosProfileDiff_PauseDeletionConditionsSuspensionFailedAndOther(t *t
 	}
 	_ = field(t, d, "status.failedClusters[fleet/spoke-a]")
 	_ = field(t, d, "status.failedClusters[fleet/spoke-b]")
+	if !strings.Contains(d.Summary, "ClusterSummary update failed for cluster fleet/spoke-a") {
+		t.Fatalf("failedClusters summary = %q, want ClusterSummary update failure wording", d.Summary)
+	}
+
+	// Mixed-progress wave with maxUpdate: 2: one wave cluster in failedClusters while the
+	// second wave cluster is still progressing must not claim "rollout halted".
+	waveBase := base.DeepCopy()
+	_ = unstructured.SetNestedField(waveBase.Object, int64(2), "spec", "maxUpdate")
+	_ = unstructured.SetNestedSlice(waveBase.Object, []any{
+		sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+		sveltosClusterRef("SveltosCluster", "fleet", "spoke-b"),
+		sveltosClusterRef("SveltosCluster", "fleet", "spoke-c"),
+	}, "status", "matchingClusters")
+	_ = unstructured.SetNestedMap(waveBase.Object, map[string]any{
+		"clusters": []any{
+			sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+			sveltosClusterRef("SveltosCluster", "fleet", "spoke-b"),
+		},
+	}, "status", "updatingClusters")
+	wavePartialFail := waveBase.DeepCopy()
+	_ = unstructured.SetNestedSlice(wavePartialFail.Object, []any{
+		map[string]any{"clusterRef": sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"), "failureMessage": "conflict updating ClusterSummary"},
+	}, "status", "failedClusters")
+	dWave := ComputeDiff("ClusterProfile", waveBase, wavePartialFail)
+	if dWave == nil {
+		t.Fatal("expected diff for mixed-progress wave failedClusters")
+	}
+	if strings.Contains(strings.ToLower(dWave.Summary), "rollout halted") {
+		t.Fatalf("mixed-progress wave summary = %q, must not claim rollout halted", dWave.Summary)
+	}
+	if !strings.Contains(dWave.Summary, "ClusterSummary update failed for cluster fleet/spoke-a") {
+		t.Fatalf("mixed-progress wave summary = %q, want ClusterSummary update failure wording", dWave.Summary)
+	}
 
 	failedReordered := failed.DeepCopy()
 	_ = unstructured.SetNestedSlice(failedReordered.Object, []any{
