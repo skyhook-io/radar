@@ -110,6 +110,8 @@ func TestEvaluate(t *testing.T) {
 		{name: "pod_uid missing earlier in the window", samples: editBefore(window(0), 2*time.Hour, func(s *Sample) { s.PodUID = "" }), want: ReasonNoPodUID},
 		{name: "latest pod_uid is not the live Pod", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = "uid-other" }), want: ReasonPodRecreated},
 
+		{name: "no GPU UUID on samples", samples: edit(window(0), Window, func(s *Sample) { s.DeviceUUID = "" }), want: ReasonDeviceUnknown},
+		{name: "GPU UUID missing earlier in the window", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.DeviceUUID = "" }), want: ReasonDeviceUnknown},
 		{name: "Pod recreated mid-window", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.PodUID = "uid-previous" }), want: ReasonPodRecreated},
 		{name: "migrated to another device", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.DeviceUUID = "GPU-bbbb" }), want: ReasonMigrated},
 		{name: "migrated to another node", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.Node = "gpu-node-2" }), want: ReasonMigrated},
@@ -222,5 +224,37 @@ func TestConstants(t *testing.T) {
 	}
 	if !(ExpectedSampleInterval <= MaxSampleAge && MaxSampleAge <= MaxSampleGap && MaxSampleGap < Window) {
 		t.Fatal("sampling constants must satisfy interval <= max age <= max gap < window")
+	}
+}
+
+func TestEvaluateVRAMFromNewestReading(t *testing.T) {
+	newer := append(window(0), Sample{
+		Timestamp: now, PodUID: liveUID, Provenance: ProvenanceUIDVerified,
+		SharingMode: accelerators.SharingExclusive, DeviceUUID: "GPU-aaaa", Node: "gpu-node-1",
+		VRAMUsedBytes: ptr(int64(41 << 30)),
+	})
+	newer = edit(newer, time.Minute, func(s *Sample) {
+		if s.GraphicsActivityPercent != nil {
+			s.VRAMUsedBytes = nil
+		}
+	})
+	stale := edit(window(0), MaxSampleAge, func(s *Sample) { s.VRAMUsedBytes = nil })
+	for _, tt := range []struct {
+		name    string
+		samples []Sample
+		want    *int64
+	}{
+		{name: "framebuffer-only reading newer than compute", samples: newer, want: ptr(int64(41 << 30))},
+		{name: "no fresh framebuffer reading", samples: stale, want: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Evaluate(Input{Now: now, Telemetry: TelemetryAvailable, LivePodUID: liveUID, Samples: tt.samples})
+			if !got.Fire {
+				t.Fatalf("want fire, got %q", got.Reason)
+			}
+			if (got.VRAMUsedBytes == nil) != (tt.want == nil) || (got.VRAMUsedBytes != nil && *got.VRAMUsedBytes != *tt.want) {
+				t.Errorf("vram = %v, want %v", got.VRAMUsedBytes, tt.want)
+			}
+		})
 	}
 }

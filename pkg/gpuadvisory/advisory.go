@@ -28,7 +28,12 @@ const (
 
 	// ExpectedSampleInterval is the step callers should query the window at.
 	// It sits well inside Prometheus's default 5m lookback, so a missing step
-	// means the exporter really reported nothing for minutes.
+	// means the exporter really reported nothing for minutes. Step timestamps
+	// are not scrape times: a failed scrape ends the series at once through
+	// Prometheus's staleness markers, but where none is written (Prometheus
+	// itself down, federated or remote-written data) lookback can repeat the
+	// last scrape for up to 5m, so a real outage of up to MaxSampleGap plus
+	// lookback, or a reading up to MaxSampleAge plus lookback old, can pass.
 	ExpectedSampleInterval = time.Minute
 
 	// MaxSampleGap is the largest tolerated gap between consecutive measured
@@ -84,8 +89,10 @@ type Sample struct {
 	Provenance  Provenance
 	SharingMode accelerators.SharingMode
 	MIG         bool
-	DeviceUUID  string
-	Node        string
+	// DeviceUUID is the physical GPU's UUID. Empty means the device is not
+	// identified, which suppresses the advisory.
+	DeviceUUID string
+	Node       string
 	// VRAMUsedBytes is framebuffer used, when collected.
 	VRAMUsedBytes *int64
 }
@@ -132,6 +139,9 @@ const (
 	ReasonNameMatched Reason = "name_matched"
 	ReasonDeviceOnly  Reason = "device_only"
 
+	// ReasonDeviceUnknown means a reading the window depends on carries no
+	// GPU UUID, so continuity on one physical device cannot be shown.
+	ReasonDeviceUnknown  Reason = "device_unknown"
 	ReasonPodRecreated   Reason = "pod_recreated"
 	ReasonMigrated       Reason = "migrated"
 	ReasonSharingChanged Reason = "sharing_changed"
@@ -151,7 +161,8 @@ type Decision struct {
 	WindowEnd   time.Time
 	P50Percent  float64
 	P95Percent  float64
-	// VRAMUsedBytes is the latest measured sample's framebuffer used, when collected.
+	// VRAMUsedBytes is the newest framebuffer used reading in the continuous
+	// segment, when one was collected within MaxSampleAge.
 	VRAMUsedBytes *int64
 }
 
@@ -200,6 +211,9 @@ func Evaluate(in Input) Decision {
 	if r := attributionReason(newest, in.LivePodUID); r != "" {
 		return suppress(r)
 	}
+	if newest.DeviceUUID == "" {
+		return suppress(ReasonDeviceUnknown)
+	}
 
 	start := len(samples) - 1
 	var breakReason Reason
@@ -232,13 +246,20 @@ func Evaluate(in Input) Decision {
 	if p95 >= ActivityThresholdPercent {
 		return suppress(ReasonActive)
 	}
+	var vram *int64
+	for i := len(samples) - 1; i >= start && in.Now.Sub(samples[i].Timestamp) <= MaxSampleAge; i-- {
+		if samples[i].VRAMUsedBytes != nil {
+			vram = samples[i].VRAMUsedBytes
+			break
+		}
+	}
 	return Decision{
 		Fire:          true,
 		WindowStart:   segment[0].Timestamp,
 		WindowEnd:     latest.Timestamp,
 		P50Percent:    percentile(segment, in.Now, 0.50),
 		P95Percent:    p95,
-		VRAMUsedBytes: latest.VRAMUsedBytes,
+		VRAMUsedBytes: vram,
 	}
 }
 
@@ -298,6 +319,9 @@ func attributionReason(s Sample, livePodUID string) Reason {
 func segmentBreak(prev, latest Sample, livePodUID string) Reason {
 	if r := attributionReason(prev, livePodUID); r != "" {
 		return r
+	}
+	if prev.DeviceUUID == "" {
+		return ReasonDeviceUnknown
 	}
 	if prev.DeviceUUID != latest.DeviceUUID || prev.Node != latest.Node {
 		return ReasonMigrated
