@@ -126,8 +126,8 @@ const (
 	ReasonDRA            Reason = "dra"
 	ReasonSharingUnknown Reason = "sharing_unknown"
 
-	// ReasonNoPodUID means samples carry no pod_uid label at all, which
-	// dcgm-exporter emits only with --kubernetes-enable-pod-uid.
+	// ReasonNoPodUID means a reading the window depends on carries no pod_uid
+	// label, which dcgm-exporter emits only with --kubernetes-enable-pod-uid.
 	ReasonNoPodUID    Reason = "no_pod_uid"
 	ReasonNameMatched Reason = "name_matched"
 	ReasonDeviceOnly  Reason = "device_only"
@@ -151,7 +151,7 @@ type Decision struct {
 	WindowEnd   time.Time
 	P50Percent  float64
 	P95Percent  float64
-	// VRAMUsedBytes is the latest sample's framebuffer used, when collected.
+	// VRAMUsedBytes is the latest measured sample's framebuffer used, when collected.
 	VRAMUsedBytes *int64
 }
 
