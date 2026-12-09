@@ -1,10 +1,12 @@
 package prometheus
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,7 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func writeGPUTelemetryStatus(w http.ResponseWriter, httpStatus int, status GPUTelemetryState, target GPUTarget, reason string) {
+func gpuTelemetryStatus(httpStatus int, status GPUTelemetryState, target GPUTarget, reason string) (int, any) {
 	resp := GPUTelemetryResponse{
 		Status:      status,
 		Reason:      reason,
@@ -27,7 +29,18 @@ func writeGPUTelemetryStatus(w http.ResponseWriter, httpStatus int, status GPUTe
 	if httpStatus >= 400 {
 		resp.Error = reason
 	}
-	writeJSON(w, httpStatus, resp)
+	return httpStatus, resp
+}
+
+func gpuTelemetryError(httpStatus int, msg string) (int, any) {
+	return httpStatus, map[string]string{"error": msg}
+}
+
+// writeGPUTelemetry writes nothing for a nil body: the request was canceled.
+func writeGPUTelemetry(w http.ResponseWriter, httpStatus int, body any) {
+	if body != nil {
+		writeJSON(w, httpStatus, body)
+	}
 }
 
 const gpuQueryTimeout = 25 * time.Second
@@ -66,18 +79,21 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 //   - 502/503: GPUTelemetryResponse (cache readiness/pod-scope failure) or
 //     {"error": ...} (connection closed/capture failure).
 func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
-	nodeName := chi.URLParam(r, "name")
+	status, body := h.nodeGPUTelemetry(r, chi.URLParam(r, "name"))
+	writeGPUTelemetry(w, status, body)
+}
+
+func (h Routes) nodeGPUTelemetry(r *http.Request, nodeName string) (int, any) {
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}
 	if !canRead(r, "", "nodes", "", "get") {
-		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Node requires permission to get Nodes.")
-		return
+		return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Node requires permission to get Nodes.")
 	}
 	opts := gpuRequestOptions(r)
 	opts.canReadNode = true
 	opts.canReadPod = func(namespace string) bool {
 		return canRead(r, "", "pods", namespace, "get")
 	}
-	h.serveGPUTelemetry(w, r, target, opts)
+	return h.serveGPUTelemetry(r, target, opts)
 }
 
 // handleWorkloadGPUTelemetry serves
@@ -88,10 +104,11 @@ func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 // owned Pods (capped at 500); Pod requests enforce cache namespace coverage
 // and fall back to name-only lookup on a cache miss inside a covered namespace.
 func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Request) {
-	rawKind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
+	status, body := h.workloadGPUTelemetry(r, chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	writeGPUTelemetry(w, status, body)
+}
 
+func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name string) (int, any) {
 	kind := ""
 	for _, k := range prom.SupportedKinds() {
 		if strings.EqualFold(k, rawKind) && !strings.EqualFold(k, "Node") {
@@ -100,44 +117,37 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if kind == "" {
-		writeError(w, http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
-		return
+		return gpuTelemetryError(http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
 	}
 	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
 
 	if strings.EqualFold(kind, "Pod") {
 		if !canReadMetricsResource(r, kind, namespace) {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
-			return
+			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
 		}
 	} else {
 		if !canReadMetricsResource(r, kind, namespace) || !canRead(r, "", "pods", namespace, "list") {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
-			return
+			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
 		}
 	}
 
 	client, connectionErr := h.Capture(r.Context())
 	if connectionErr != nil {
 		if errors.Is(connectionErr, ErrPrometheusUnavailable) {
-			writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryPrometheusUnavailable, target, connectionErr.Error())
-			return
+			return gpuTelemetryStatus(http.StatusOK, GPUTelemetryPrometheusUnavailable, target, connectionErr.Error())
 		}
-		writeError(w, http.StatusServiceUnavailable, connectionErr.Error())
-		return
+		return gpuTelemetryError(http.StatusServiceUnavailable, connectionErr.Error())
 	}
 
 	cache := client.cache
 	if cache == nil {
-		writeGPUTelemetryStatus(w, http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is not ready.")
-		return
+		return gpuTelemetryStatus(http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is not ready.")
 	}
 
 	var podScope PodScope
 	if strings.EqualFold(kind, "Pod") {
 		if !cache.KindCoversNamespace("pods", namespace) {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache is not scoped to namespace "+namespace+".")
-			return
+			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache is not scoped to namespace "+namespace+".")
 		}
 		if cache.Pods() != nil {
 			if p, err := cache.Pods().Pods(namespace).Get(name); err == nil && p != nil {
@@ -159,15 +169,14 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			switch {
 			case errors.Is(err, k8s.ErrWorkloadAccessDenied):
-				writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache cannot establish the workload's Pod membership: "+err.Error())
+				return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache cannot establish the workload's Pod membership: "+err.Error())
 			case errors.Is(err, k8s.ErrWorkloadCacheWarming):
-				writeGPUTelemetryStatus(w, http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is still loading the workload's Pods: "+err.Error())
+				return gpuTelemetryStatus(http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is still loading the workload's Pods: "+err.Error())
 			case errors.Is(err, context.Canceled):
-				return
+				return 0, nil
 			default:
-				writeGPUTelemetryStatus(w, http.StatusBadGateway, GPUTelemetryQueryFailed, target, "Could not resolve the workload's Pods: "+err.Error())
+				return gpuTelemetryStatus(http.StatusBadGateway, GPUTelemetryQueryFailed, target, "Could not resolve the workload's Pods: "+err.Error())
 			}
-			return
 		}
 		podScope = resolved
 	}
@@ -178,7 +187,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 	opts.canReadPod = func(ns string) bool {
 		return canRead(r, "", "pods", ns, "get")
 	}
-	h.serveGPUTelemetryWithClient(w, r, client, target, opts)
+	return h.serveGPUTelemetryWithClient(r, client, target, opts)
 }
 
 // handleClusterGPUTelemetry serves GET /api/prometheus/gpu/cluster (optional
@@ -188,7 +197,8 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	target := GPUTarget{Scope: GPUTargetScopeCluster}
 	if !canReadClusterWideMetrics(r) || !canRead(r, "", "nodes", "", "list") {
-		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
+		status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
+		writeJSON(w, status, body)
 		return
 	}
 	opts := gpuRequestOptions(r)
@@ -196,40 +206,44 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 	opts.canReadPod = func(namespace string) bool {
 		return canRead(r, "", "pods", namespace, "get")
 	}
-	h.serveGPUTelemetry(w, r, target, opts)
+	status, body := h.serveGPUTelemetry(r, target, opts)
+	writeGPUTelemetry(w, status, body)
 }
 
 // GPUTelemetryFor answers the Node route (namespace ignored) or the workload
 // route for one target as an instant read, through the same handler and gate,
 // for the caller on ctx, and returns the route's JSON body.
 func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name string) []byte {
-	rctx := chi.NewRouteContext()
-	handler := h.handleNodeGPUTelemetry
-	if kind != "Node" {
-		rctx.URLParams.Add("kind", kind)
-		rctx.URLParams.Add("namespace", namespace)
-		handler = h.handleWorkloadGPUTelemetry
+	// AuthGate reads the caller from a request; a bare GET carries no ?range.
+	r := (&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/"}}).WithContext(ctx)
+	var body any
+	if kind == "Node" {
+		_, body = h.nodeGPUTelemetry(r, name)
+	} else {
+		_, body = h.workloadGPUTelemetry(r, kind, namespace, name)
 	}
-	rctx.URLParams.Add("name", name)
-	rec := httptest.NewRecorder()
-	handler(rec, httptest.NewRequestWithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx), http.MethodGet, "/", nil))
-	return rec.Body.Bytes()
+	if body == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
-func (h Routes) serveGPUTelemetry(w http.ResponseWriter, r *http.Request, target GPUTarget, opts gpuTelemetryOptions) {
+func (h Routes) serveGPUTelemetry(r *http.Request, target GPUTarget, opts gpuTelemetryOptions) (int, any) {
 	client, connectionErr := h.Capture(r.Context())
 	if connectionErr != nil {
 		if errors.Is(connectionErr, ErrPrometheusUnavailable) {
-			writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryPrometheusUnavailable, target, connectionErr.Error())
-			return
+			return gpuTelemetryStatus(http.StatusOK, GPUTelemetryPrometheusUnavailable, target, connectionErr.Error())
 		}
-		writeError(w, http.StatusServiceUnavailable, connectionErr.Error())
-		return
+		return gpuTelemetryError(http.StatusServiceUnavailable, connectionErr.Error())
 	}
-	h.serveGPUTelemetryWithClient(w, r, client, target, opts)
+	return h.serveGPUTelemetryWithClient(r, client, target, opts)
 }
 
-func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Request, client *Client, target GPUTarget, opts gpuTelemetryOptions) {
+func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, target GPUTarget, opts gpuTelemetryOptions) (int, any) {
 	generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
 	if client.cache != nil {
 		baseCanReadPod := opts.canReadPod
@@ -249,19 +263,16 @@ func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Reque
 	deps := productionGPUDeps(queryCtx, client)
 	resp, err := collectGPUTelemetry(queryCtx, deps, target, opts)
 	if client.Closed() || portforward.IsMemberClosed(r.Context(), err) {
-		writeError(w, http.StatusServiceUnavailable, ConnectionClosedMessage)
-		return
+		return gpuTelemetryError(http.StatusServiceUnavailable, ConnectionClosedMessage)
 	}
 	if errors.Is(err, errDiscoverySuperseded) || generation != client.DiscoveryGeneration() || epoch != client.BackendEpoch() {
-		writeError(w, http.StatusConflict, "metrics connection changed; retry the request")
-		return
+		return gpuTelemetryError(http.StatusConflict, "metrics connection changed; retry the request")
 	}
 	if err != nil {
 		if r.Context().Err() != nil {
-			return
+			return 0, nil
 		}
-		writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
-		return
+		return gpuTelemetryStatus(http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return http.StatusOK, resp
 }
