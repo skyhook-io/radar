@@ -195,6 +195,7 @@ function ClassAllocationRow({
       : knownZeroAllocatable && req !== null && req > 0
         ? req
         : 0
+  const excessLowerBound = knownZeroAllocatable && row.requested.certainty !== 'exact'
 
   const reqDisplay =
     req === null
@@ -323,10 +324,11 @@ function ClassAllocationRow({
         </span>
 
         {excessAboveAllocatable > 0 && (
-          <Tooltip content={`${excessAboveAllocatable.toLocaleString()} bound ${row.unitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
+          <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${row.unitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
             <span>
               <Badge tone="note" size="sm">
-                +{excessAboveAllocatable.toLocaleString()} above node allocatable
+                +{excessLowerBound ? '≥' : ''}
+                {excessAboveAllocatable.toLocaleString()} above node allocatable
               </Badge>
             </span>
           </Tooltip>
@@ -458,6 +460,10 @@ export function GPUOverview({
         namespace: row.namespace ?? '',
         name: row.name,
       }
+      const viewNamespaces =
+        target.namespace && namespaces.length > 0 && !namespaces.includes(target.namespace)
+          ? [...namespaces, target.namespace].join(',')
+          : currentNsParam
       const base = issuesPathForSubject(
         {
           kind: target.kind,
@@ -465,9 +471,9 @@ export function GPUOverview({
           namespace: target.namespace ?? '',
           name: target.name,
         },
-        currentNsParam,
+        viewNamespaces,
       )
-      path = row.id ? `${base}&issue=${encodeURIComponent(row.id)}` : base
+      path = row.id && !row.id.startsWith('redacted:') ? `${base}&issue=${encodeURIComponent(row.id)}` : base
       const qIdx = path.indexOf('?')
       search = qIdx >= 0 ? path.slice(qIdx) : ''
     }
@@ -613,17 +619,6 @@ export function GPUOverview({
             {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'})
           </span>
         )}
-      </span>
-    </Tooltip>
-  ) : hasPendingReqs && pendingReqs ? (
-    <Tooltip content="Scheduling-effective neutral GPU requests (*/gpu, gpu.intel.com/i915, gpu.intel.com/xe) from unscheduled, ungated Pods.">
-      <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
-        <span className="h-2 w-2 rounded-full bg-accent" />
-        <span>
-          {pendingReqs.certainty !== 'exact' ? '≥' : ''}
-          {pendingReqs.value?.toLocaleString()}{' '}
-          {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'} pending
-        </span>
       </span>
     </Tooltip>
   ) : pendingPartialZero ? (
@@ -1166,8 +1161,12 @@ export function GPUOverview({
             <span className="text-theme-text-tertiary">
               {holders
                 ? holderView === 'workload'
-                  ? `Top ${activeWorkloadHolders.length} of ${holders.totalWorkloads} bound ${holders.totalWorkloads === 1 ? 'workload' : 'workloads'}`
-                  : `Top ${activeNamespaceHolders.length} of ${holders.totalNamespaces} ${holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'}`
+                  ? holders.totalWorkloads === 0
+                    ? 'No bound workloads'
+                    : `Top ${activeWorkloadHolders.length} of ${holders.totalWorkloads} bound ${holders.totalWorkloads === 1 ? 'workload' : 'workloads'}`
+                  : holders.totalNamespaces === 0
+                    ? 'No bound namespaces'
+                    : `Top ${activeNamespaceHolders.length} of ${holders.totalNamespaces} ${holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'}`
                 : 'Bound GPU consumers'}
             </span>
             <div className="flex items-center gap-3">

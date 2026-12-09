@@ -860,7 +860,7 @@ describe('GPUView coverage-aware empty states', () => {
       ...sampleWorkspace,
       attention: [
         {
-          id: '',
+          id: 'redacted:a1b2c3d4e5f60708',
           severity: 'warning',
           reason: 'Unschedulable',
           title: 'Insufficient nvidia.com/gpu',
@@ -923,13 +923,13 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('resource=gpu-1')
       expect(latestLocation).toContain('issue=iss-node-1')
 
-      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget, preserves filter, and omits empty ID.
+      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget, includes ml alongside payments so Issues doesn't hide it, and omits synthetic redacted ID.
       act(() => {
         issueButtons[0].click()
       })
       expect(latestLocation).toContain('kind=Pod')
       expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
-      expect(latestLocation).toContain('namespaces=payments')
+      expect(latestLocation).toContain('namespaces=payments%2Cml')
       expect(latestLocation).not.toContain('issue=')
 
       // 3. Switching to Namespace holders and clicking ml navigates via URL to /gpus/workloads?namespaces=ml.
@@ -970,8 +970,8 @@ describe('GPUView coverage-aware empty states', () => {
           id: 'zero-alloc-class',
           product: 'NVIDIA H100 80GB',
           allocatable: { value: 0, certainty: 'exact' },
-          requested: { value: 2, certainty: 'exact' },
-          unallocated: { value: 0, certainty: 'exact' },
+          requested: { value: 2, certainty: 'lower_bound' },
+          unallocated: { value: null, certainty: 'unknown' },
           notAllocatable: 4,
         },
       ],
@@ -1009,7 +1009,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(faultedHtml).toContain('+2 above node allocatable')
-    expect(faultedHtml).toContain('(4 above node allocatable)')
+    expect(faultedHtml).toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('NVIDIA H100 80GB: 0 allocatable')
     expect(faultedHtml).toContain('Mixed issues across 2 pods — see Issues for per-pod causes')
     expect(faultedHtml).toContain('≥0 GPU pods pending')

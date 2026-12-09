@@ -1226,20 +1226,26 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if len(respRS.Attention) != 2 {
 		t.Fatalf("rs-only reader must keep the two ReplicaSets separate instead of folding across unreadable Deployment, got %+v", respRS.Attention)
 	}
+	rsIDs := map[string]bool{}
 	for _, item := range respRS.Attention {
 		if item.Kind != "ReplicaSet" || strings.Contains(item.Name, "llm-deploy") {
 			t.Errorf("rs-only reader must see ReplicaSet without Deployment name, got %+v", item)
 		}
-		if item.ID != "" {
-			t.Errorf("rs-only reader must not receive hidden-owner-derived ID on split ReplicaSet row, got %+v", item)
+		if !strings.HasPrefix(item.ID, "redacted:") {
+			t.Errorf("rs-only reader must receive opaque redacted ID on split ReplicaSet row, got %+v", item)
 		}
+		if rsIDs[item.ID] {
+			t.Errorf("split ReplicaSet rows must not share an ID: %+v", respRS.Attention)
+		}
+		rsIDs[item.ID] = true
 		if item.IssueTarget == nil || item.IssueTarget.Kind != "Pod" {
 			t.Errorf("rs-only promoted ReplicaSet item must carry Pod IssueTarget for /issues navigation, got %+v", item)
 		}
 	}
 
 	// Reader 3: allowed get pods + get deployments, DENIED get replicasets → per-hop
-	// chain stops at Pod, rows stay separate, and hidden Deployment-derived ID is omitted.
+	// chain stops at Pod, rows stay separate, and each row gets a distinct opaque
+	// redacted ID (never sharing a hidden Deployment-derived correlation ID).
 	permsSkipRS := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
 	permsSkipRS.SetCanI("list", "", "nodes", "", true)
 	permsSkipRS.SetCanI("list", "", "pods", "ml", true)
@@ -1260,14 +1266,25 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	if len(respSkipRS.Attention) != 2 {
 		t.Fatalf("skip-rs reader must keep both Pods separate when ReplicaSet hop is denied, got %+v", respSkipRS.Attention)
 	}
+	skipRSIDs := map[string]bool{}
 	for _, item := range respSkipRS.Attention {
-		if item.Kind != "Pod" || item.ID != "" {
-			t.Errorf("skip-rs reader must receive Pod subject with empty ID (no hidden Deployment-derived correlation ID), got %+v", item)
+		if item.Kind != "Pod" || !strings.HasPrefix(item.ID, "redacted:") {
+			t.Errorf("skip-rs reader must receive Pod subject with opaque redacted ID, got %+v", item)
 		}
+		if skipRSIDs[item.ID] {
+			t.Errorf("skip-rs rows must not share an ID across hidden Deployment: %+v", respSkipRS.Attention)
+		}
+		skipRSIDs[item.ID] = true
 	}
 
-	// Regression: two distinct redacted issues (wire ID == "") on one readable
-	// ReplicaSet must NOT collapse into one entry in Workloads or class AttentionCount.
+	// Regression: two distinct redacted findings with identical subject, reason,
+	// and title (e.g. two missing ConfigMaps) get distinct opaque redacted IDs
+	// so Attention, class counts, Workloads, and React keys never collide.
+	redactedA := redactedAttentionID(accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"), "config", "MissingConfigMap", "fp-cm-1")
+	redactedB := redactedAttentionID(accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"), "config", "MissingConfigMap", "fp-cm-2")
+	if redactedA == redactedB {
+		t.Fatalf("distinct fingerprints must produce distinct redacted IDs: %q", redactedA)
+	}
 	snapDistinct := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
 		nodesState: accelerators.SourceFull,
@@ -1275,8 +1292,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		podsState:  accelerators.SourceFull,
 		issues: []accelerators.AttentionInput{
 			{
-				Item:           accelerators.AttentionItem{ID: "", Severity: "warning", Reason: "CrashLoopBackOff", Title: "CrashLoop", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				DedupKey:       "apps/ReplicaSet/ml/llm-rs-1\x00crash\x00CrashLoopBackOff\x00fp1",
+				Item:           accelerators.AttentionItem{ID: redactedA, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				DedupKey:       redactedA,
 				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",
@@ -1284,8 +1301,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 				OwnerName:      "llm-rs-1",
 			},
 			{
-				Item:           accelerators.AttentionItem{ID: "", Severity: "warning", Reason: "ImagePullBackOff", Title: "ImagePull", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				DedupKey:       "apps/ReplicaSet/ml/llm-rs-1\x00image\x00ImagePullBackOff\x00fp2",
+				Item:           accelerators.AttentionItem{ID: redactedB, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				DedupKey:       redactedB,
 				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",

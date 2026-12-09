@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"slices"
@@ -682,8 +684,8 @@ func (s *Server) loadGPUAttentionIssues(
 					// correlate across the hidden parent, retain an authorized
 					// internal dedup key so distinct failures do not collide, and
 					// route /issues through the readable Pod.
-					itemID = ""
-					dedupKey = groupKey + "\x00" + string(iss.Category) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
+					itemID = redactedAttentionID(groupKey, string(iss.Category), iss.Reason, iss.Fingerprint)
+					dedupKey = itemID
 					issueTarget = &accelerators.AttentionTarget{
 						Kind:      "Pod",
 						Namespace: iss.Namespace,
@@ -695,8 +697,8 @@ func (s *Server) loadGPUAttentionIssues(
 				if iss.Owner.Kind != "" {
 					// Authorized chain stopped at Pod while the Issue carried an
 					// unwalked owner: keep the owner-derived ID off the wire.
-					itemID = ""
-					dedupKey = groupKey + "\x00" + string(iss.Category) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
+					itemID = redactedAttentionID(groupKey, string(iss.Category), iss.Reason, iss.Fingerprint)
+					dedupKey = itemID
 				}
 			}
 		} else {
@@ -728,6 +730,11 @@ func (s *Server) loadGPUAttentionIssues(
 		})
 	}
 	return out, true
+}
+
+func redactedAttentionID(groupKey, category, reason, fingerprint string) string {
+	sum := sha256.Sum256([]byte(groupKey + "\x00" + category + "\x00" + reason + "\x00" + fingerprint))
+	return "redacted:" + hex.EncodeToString(sum[:8])
 }
 
 func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
