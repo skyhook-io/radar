@@ -697,9 +697,14 @@ func podHasUnresolvedDRAClaim(pod *corev1.Pod, allocatedNonGPU map[string]bool, 
 		return false
 	}
 	if len(pod.Spec.ResourceClaims) > 0 {
+		statusSeen := make(map[string]bool, len(pod.Status.ResourceClaimStatuses))
 		statusByRef := make(map[string]string, len(pod.Status.ResourceClaimStatuses))
 		for _, st := range pod.Status.ResourceClaimStatuses {
-			if st.Name != "" && st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
+			if st.Name == "" {
+				continue
+			}
+			statusSeen[st.Name] = true
+			if st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
 				statusByRef[st.Name] = *st.ResourceClaimName
 			}
 		}
@@ -709,6 +714,10 @@ func podHasUnresolvedDRAClaim(pod *corev1.Pod, allocatedNonGPU map[string]bool, 
 				claimName = *ref.ResourceClaimName
 			} else if gen := statusByRef[ref.Name]; gen != "" {
 				claimName = gen
+			} else if statusSeen[ref.Name] {
+				// Per Kubernetes PodResourceClaimStatus contract, a matching status
+				// entry with nil resourceClaimName means no claim was needed.
+				continue
 			}
 			if claimName == "" {
 				return true

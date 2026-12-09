@@ -201,23 +201,26 @@ export function GPUWorkloads({
         : `namespaces ${effectiveNamespaces.join(', ')}`
     const detail =
       data.visibleTotal > 0
-        ? `There ${data.visibleTotal === 1 ? 'is' : 'are'} ${data.visibleTotal} active GPU ${data.visibleTotal === 1 ? 'workload' : 'workloads'} in other namespaces you can read. Hardware supply on the Overview stays cluster-wide.`
-        : 'No active Pods are currently requesting GPUs in this namespace or other readable namespaces.'
+        ? `There ${data.visibleTotal === 1 ? 'is' : 'are'} ${data.visibleTotal} active GPU ${data.visibleTotal === 1 ? 'workload' : 'workloads'} observed in other readable namespaces. Hardware supply on the Overview stays cluster-wide.`
+        : 'No active Pods are currently requesting GPUs in this namespace, and none were observed in other readable namespaces.'
     return (
-      <ScreenEmptyState
-        icon={Cpu}
-        title={`No GPU workloads in ${nsText}`}
-        detail={detail}
-        action={
-          <button
-            type="button"
-            onClick={showAllNamespaces}
-            className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
-          >
-            Show all namespaces
-          </button>
-        }
-      />
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <ScreenEmptyState
+          icon={Cpu}
+          title={`No GPU workloads in ${nsText}`}
+          detail={detail}
+          action={
+            <button
+              type="button"
+              onClick={showAllNamespaces}
+              className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+            >
+              Show all namespaces
+            </button>
+          }
+        />
+      </ScreenBody>
     )
   }
 

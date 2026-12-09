@@ -1044,7 +1044,11 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
-	unresolvedDemand := len(snap.model.UnresolvedDRAPodNamespaces) > 0 || len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+	kueueUnresolved := snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+	unresolvedDemand := kueueUnresolved ||
+		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 	if !snap.model.Discovered {
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1146,7 +1150,10 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
-	unresolvedDemand := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces) ||
+	kueueUnresolved := snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+	unresolvedDemand := kueueUnresolved ||
+		hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces) ||
 		hasUnresolvedDRAInScope(snap.model.UnresolvedBoundDRAPodNamespaces, selectedNamespaces)
 	if !snap.model.Discovered {
 		if !snap.stillCurrent(r.Context()) {

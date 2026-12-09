@@ -282,8 +282,9 @@ export function GPUUndiscoveredState({
 }) {
   const coverageStates = Object.values(coverage ?? {}).map((c) => c?.state)
   const syncing = coverageStates.some((s) => s === 'syncing')
-  const incomplete =
-    unresolvedDemand || coverageStates.some((s) => Boolean(s && INCOMPLETE_COVERAGE_STATES.has(s)))
+  const coverageIncomplete = coverageStates.some((s) =>
+    Boolean(s && INCOMPLETE_COVERAGE_STATES.has(s)),
+  )
   if (syncing) {
     return (
       <ScreenEmptyState
@@ -293,12 +294,21 @@ export function GPUUndiscoveredState({
       />
     )
   }
-  if (incomplete) {
+  if (coverageIncomplete) {
     return (
       <ScreenEmptyState
         icon={Cpu}
         title="Could not verify GPU inventory"
         detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
+      />
+    )
+  }
+  if (unresolvedDemand) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not verify GPU inventory"
+        detail="No confirmed GPU nodes or allocations were found yet, but active Pods or waiting Kueue Workloads reference unresolved DRA claims or DeviceClasses whose device type is pending classification."
       />
     )
   }

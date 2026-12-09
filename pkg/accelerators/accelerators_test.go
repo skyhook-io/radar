@@ -2496,5 +2496,38 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if claimClasses := mixedProdModel.ClaimClassesByKey["ml/claim-unknown"]; unidClass == nil || len(claimClasses) != 1 || claimClasses[0] != unidClass.ID {
 			t.Errorf("claim on unlabeled DRA device must resolve solely to unidentified DRA class %q, got %v", unidClass.ID, claimClasses)
 		}
+		if len(mixedProdModel.Devices) != 2 || mixedProdModel.Devices[0].ID == mixedProdModel.Devices[1].ID || mixedProdModel.Devices[0].ID >= mixedProdModel.Devices[1].ID {
+			t.Errorf("mixed-product DRA slice must produce 2 distinct deterministically sorted DeviceRow IDs, got %+v", mixedProdModel.Devices)
+		}
+
+		// Per Kubernetes PodResourceClaimStatus contract, a missing status entry is
+		// unresolved, whereas a matching status entry with nil ResourceClaimName
+		// explicitly means no claim was needed and must NOT flag uncertainty.
+		tmplName := "opt-tmpl"
+		missingStatusPod := makePod("missing-st", "p1", "gpu-node-1", corev1.PodRunning, nil)
+		missingStatusPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+			{Name: "opt", ResourceClaimTemplateName: &tmplName},
+		}
+		unneededStatusPod := makePod("unneeded-st", "p2", "gpu-node-1", corev1.PodRunning, nil)
+		unneededStatusPod.Spec.ResourceClaims = []corev1.PodResourceClaim{
+			{Name: "opt", ResourceClaimTemplateName: &tmplName},
+		}
+		unneededStatusPod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{
+			{Name: "opt", ResourceClaimName: nil},
+		}
+		claimStatusModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{missingStatusPod, unneededStatusPod},
+			PodsState:           SourceFull,
+			ResourceClaimsState: SourceFull,
+			SkipAttention:       true,
+		})
+		if !claimStatusModel.UnresolvedBoundDRAPodNamespaces["missing-st"] {
+			t.Errorf("missing PodResourceClaimStatus must mark UnresolvedBoundDRAPodNamespaces[missing-st]=true, got %+v", claimStatusModel.UnresolvedBoundDRAPodNamespaces)
+		}
+		if claimStatusModel.UnresolvedBoundDRAPodNamespaces["unneeded-st"] {
+			t.Errorf("PodResourceClaimStatus with nil ResourceClaimName (no claim needed) must NOT mark UnresolvedBoundDRAPodNamespaces[unneeded-st], got %+v", claimStatusModel.UnresolvedBoundDRAPodNamespaces)
+		}
 	})
 }

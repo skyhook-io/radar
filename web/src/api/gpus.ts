@@ -309,12 +309,11 @@ function normalizeAcceleratorClass(c: AcceleratorClass): AcceleratorClass {
 }
 
 /**
- * Normalize `/api/gpus/workspace` payloads from Radar Hub clusters running
- * the baseline `gpuWorkspace` contract (PR #3133, which advertises
- * `features.gpuWorkspace: true` without `class.unallocated`,
- * `waiting.unscheduledGpuRequests`, or `workloadsInScope.attentionCount`).
- * Missing facts introduced in this PR become explicit `unknown` counts so
- * Overview degrades cleanly during rolling Hub upgrades instead of crashing.
+ * Normalize `/api/gpus/workspace` payloads from Hub-connected clusters running
+ * an earlier `gpuWorkspace`-enabled build whose response omits `class.unallocated`,
+ * `waiting.unscheduledGpuRequests`, or `workloadsInScope.attentionCount`.
+ * Missing fields become explicit `unknown` counts so Overview degrades cleanly
+ * instead of throwing during mixed-version Hub rollouts.
  */
 export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWorkspaceResponse {
   return {
@@ -333,17 +332,9 @@ export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWor
   }
 }
 
-export function normalizeGPUDevicesResponse(raw: GPUDevicesResponse): GPUDevicesResponse {
-  return {
-    ...raw,
-    classes: raw.classes.map(normalizeAcceleratorClass),
-  }
-}
-
 export function normalizeGPUWorkloadsResponse(raw: GPUWorkloadsResponse): GPUWorkloadsResponse {
   return {
     ...raw,
-    classes: raw.classes.map(normalizeAcceleratorClass),
     items: raw.items.map((item) => ({
       ...item,
       requests: item.requests.map((req, idx) => ({
@@ -398,9 +389,7 @@ export function useGPUDevices(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base).then(
-          normalizeGPUDevicesResponse,
-        )
+        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,

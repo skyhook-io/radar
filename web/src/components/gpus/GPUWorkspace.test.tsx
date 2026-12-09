@@ -185,7 +185,7 @@ describe('GPUOverview', () => {
     expect(html).not.toContain('partitioned/shared')
     expect(html).toContain('Needs attention')
     expect(html).toContain('Showing 1 of 6 GPU issues')
-    expect(html).toContain('Open Issues')
+    expect(html).toContain('Open all Issues')
     expect(html).toContain('3 GPU workloads awaiting Kueue')
     expect(html).toContain('Who holds GPUs')
     expect(html).toContain('Ranked by confirmed whole GPUs · bars scaled to largest')
@@ -411,7 +411,7 @@ describe('GPUWorkloads empty namespace state', () => {
       </QueryClientProvider>,
     )
     expect(html).toContain('No GPU workloads in namespace payments')
-    expect(html).toContain('4 active GPU workloads in other namespaces')
+    expect(html).toContain('4 active GPU workloads observed in other readable namespaces')
     expect(html).toContain('Show all namespaces')
   })
 
@@ -923,17 +923,17 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Cluster-wide overflow shows factual GPU count and "Open Issues" preserves active namespace filter.
+      // Cluster-wide overflow (>50 issues across namespaces) opens all readable namespaces (clearing narrower filter).
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
-      expect(container.textContent).toContain('Open Issues')
+      expect(container.textContent).toContain('Open all Issues (clears filter)')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Open Issues'),
+        b.textContent?.includes('Open all Issues'),
       )
       expect(overflowBtn).toBeTruthy()
       act(() => {
         overflowBtn!.click()
       })
-      expect(latestLocation).toBe('/issues?namespaces=payments')
+      expect(latestLocation).toBe('/issues')
 
       // Re-mount starting in payments for row + namespace holder tests.
       act(() => {
@@ -2476,6 +2476,7 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
       expect(host2.textContent).toContain('Could not verify GPU inventory')
+      expect(host2.textContent).toContain('pending classification')
       expect(host2.textContent).not.toContain('No GPUs detected')
     } finally {
       act(() => root2.unmount())
@@ -2553,8 +2554,8 @@ describe('GPUView coverage-aware empty states', () => {
     }
   })
 
-  it('normalizes baseline PR #3133 Hub GPU workspace responses without crashing Overview', () => {
-    // Baseline PR #3133 payload omits class.unallocated, waiting.unscheduledGpuRequests,
+  it('normalizes earlier Hub GPU workspace responses without crashing Overview', () => {
+    // Earlier gpuWorkspace payloads omit class.unallocated, waiting.unscheduledGpuRequests,
     // workloadsInScope.attentionCount, holders, and prometheus while advertising gpuWorkspace: true.
     const baselineRaw = {
       context: 'hub-rolling-cluster',

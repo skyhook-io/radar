@@ -655,7 +655,13 @@ export function GPUOverview({
 
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
-    let path = withCrossViewParams('/issues', location.search)
+    // Needs attention is cluster-wide across all readable namespaces, so the
+    // overflow link clears any narrower namespace filter to avoid hiding
+    // issues outside the active picker, while individual row links keep the
+    // active picker (and append the row's namespace if excluded).
+    const searchWithoutNamespaces = new URLSearchParams(location.search)
+    searchWithoutNamespaces.delete('namespaces')
+    let path = withCrossViewParams('/issues', searchWithoutNamespaces.toString())
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -1499,13 +1505,21 @@ export function GPUOverview({
                     </button>
                   </Tooltip>
                 )}
-                <Tooltip content="Opens the Issues queue (not GPU-filtered; preserves your active namespace filter).">
+                <Tooltip
+                  content={
+                    namespaces.length > 0
+                      ? 'Opens the Issues queue across all readable namespaces (clears your active namespace filter; not GPU-filtered).'
+                      : 'Opens the Issues queue across all readable namespaces (not GPU-filtered).'
+                  }
+                >
                   <button
                     type="button"
                     onClick={() => openIssues()}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
-                    <span>Open Issues</span>
+                    <span>
+                      {namespaces.length > 0 ? 'Open all Issues (clears filter)' : 'Open all Issues'}
+                    </span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 </Tooltip>

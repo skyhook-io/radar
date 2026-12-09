@@ -1755,9 +1755,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
-  // Update URL query params when state changes (path is handled by setMainView)
-  // Read from window.location.search (not React Router's searchParams) to preserve
-  // params set by child components via window.history.replaceState (e.g., kind from ResourcesView).
+  // Update URL query params when state changes (path is handled by setMainView).
+  // Under BrowserRouter, read window.location.search to preserve params set via
+  // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
+  // hosts, MemoryRouter, or /gpus (which uses router search exclusively), read
+  // React Router's location.search so host URLs never wipe local params.
   useEffect(() => {
     // Don't write (and revert) the URL while state is still catching up to a
     // Pop — the read effect below owns syncing state from the popped URL. The

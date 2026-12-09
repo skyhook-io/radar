@@ -1677,7 +1677,7 @@ func (b *workspaceBuilder) buildDevices() {
 			if suffix == "" {
 				suffix = "pool"
 			}
-			rowID = fmt.Sprintf("%s/%s", rowID, suffix)
+			rowID = fmt.Sprintf("%s/%s/%s", rowID, suffix, rec.entry.ClassID())
 		}
 		b.model.Devices = append(b.model.Devices, DeviceRow{
 			ID:             rowID,
