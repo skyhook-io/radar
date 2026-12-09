@@ -297,6 +297,21 @@ type GPUDeviceTelemetry struct {
 	DistinctPodUIDs []string `json:"distinctPodUids,omitempty"`
 	// Samples is populated only when ?range= is supplied.
 	Samples []GPUSamplePoint `json:"samples,omitempty"`
+
+	// attributed carries each merged timestamp's Pod attribution for the
+	// efficiency advisory; set only by per-sample reads, never serialized.
+	attributed []gpuAttributedSample
+}
+
+// gpuAttributedSample is one merged timestamp with the attribution behind it.
+// Provenance is classified per sample, the same way the device summary
+// classifies its latest one.
+type gpuAttributedSample struct {
+	timestamp      int64
+	computePercent *float64
+	fbUsedBytes    *int64
+	attr           sampleAttribution
+	provenance     GPUAttributionProvenance
 }
 
 // GPUTelemetryResponse is the curated response returned by GPU telemetry routes.
@@ -356,6 +371,8 @@ type gpuTelemetryOptions struct {
 	// skipWithoutGPU answers GPUTelemetryNoGPURequested without querying
 	// when the target cannot be using a GPU (see gpuNotInUse).
 	skipWithoutGPU bool
+	// perSample keeps each sample's attribution on the device (attributed).
+	perSample bool
 }
 
 type gpuQuerier interface {
@@ -1207,6 +1224,17 @@ func (c *gpuNormalizeCtx) buildDevice(
 			}
 		}
 
+		if c.opts.perSample {
+			prov := GPUProvenanceDeviceOnly
+			if hasAttr && !sharedPhysical {
+				if p, mismatch := classifyAttribution(attr, obs.node, c.liveNodes, c.cache); !mismatch {
+					prov = p
+				}
+			}
+			dev.attributed = append(dev.attributed, gpuAttributedSample{
+				timestamp: ts, computePercent: sp.ComputePercent, fbUsedBytes: sp.FBUsedBytes, attr: attr, provenance: prov,
+			})
+		}
 		if hasAttr {
 			latestAttr = attr
 			hasLatestAttr = true

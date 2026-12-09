@@ -1719,6 +1719,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		NodeAllocatedResources:       true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
+		GPUAdvisory:                  true,
 	}
 }
 
@@ -1756,6 +1757,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.OwnerAccessSetup = readOwnerAccessSetup()
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
+	caps.GPUAdvisory = prometheuspkg.GPUAdvisoryEnabled()
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,

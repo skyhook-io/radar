@@ -113,27 +113,11 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 }
 
 func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name string, skipWithoutGPU bool) (int, any) {
-	kind := ""
-	for _, k := range prom.SupportedKinds() {
-		if strings.EqualFold(k, rawKind) && !strings.EqualFold(k, "Node") {
-			kind = k
-			break
-		}
+	target, refusalStatus, refusal := gpuWorkloadTarget(r, rawKind, namespace, name)
+	if refusal != nil {
+		return refusalStatus, refusal
 	}
-	if kind == "" {
-		return gpuTelemetryError(http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
-	}
-	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
-
-	if strings.EqualFold(kind, "Pod") {
-		if !canReadMetricsResource(r, kind, namespace) {
-			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
-		}
-	} else {
-		if !canReadMetricsResource(r, kind, namespace) || !canRead(r, "", "pods", namespace, "list") {
-			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
-		}
-	}
+	kind := target.Kind
 
 	client, connectionErr := h.Capture(r.Context())
 	if connectionErr != nil {
@@ -143,46 +127,12 @@ func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name s
 		return gpuTelemetryError(http.StatusServiceUnavailable, connectionErr.Error())
 	}
 
-	cache := client.cache
-	if cache == nil {
-		return gpuTelemetryStatus(http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is not ready.")
-	}
-
-	var podScope PodScope
-	if strings.EqualFold(kind, "Pod") {
-		if !cache.KindCoversNamespace("pods", namespace) {
-			return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache is not scoped to namespace "+namespace+".")
+	podScope, failure := resolveGPUWorkloadPodScope(r.Context(), client.cache, kind, namespace, name)
+	if failure != nil {
+		if failure.status == "" {
+			return 0, nil
 		}
-		if cache.Pods() != nil {
-			if p, err := cache.Pods().Pods(namespace).Get(name); err == nil && p != nil {
-				podScope = PodScopeFromPods("Pod", namespace, name, []*corev1.Pod{p}, 1)
-			}
-		}
-		if len(podScope.CurrentPods) == 0 {
-			podScope = PodScope{
-				Kind:         "Pod",
-				Namespace:    namespace,
-				Name:         name,
-				CurrentPods:  []string{name},
-				CurrentTotal: 1,
-				Selection:    prom.SelectPods(namespace, []string{name}),
-			}
-		}
-	} else {
-		resolved, err := ResolvePodScope(r.Context(), cache, kind, namespace, name, restMaxScopePods)
-		if err != nil {
-			switch {
-			case errors.Is(err, k8s.ErrWorkloadAccessDenied):
-				return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache cannot establish the workload's Pod membership: "+err.Error())
-			case errors.Is(err, k8s.ErrWorkloadCacheWarming):
-				return gpuTelemetryStatus(http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is still loading the workload's Pods: "+err.Error())
-			case errors.Is(err, context.Canceled):
-				return 0, nil
-			default:
-				return gpuTelemetryStatus(http.StatusBadGateway, GPUTelemetryQueryFailed, target, "Could not resolve the workload's Pods: "+err.Error())
-			}
-		}
-		podScope = resolved
+		return gpuTelemetryStatus(failure.httpStatus, failure.status, target, failure.reason)
 	}
 
 	opts := gpuRequestOptions(r)
@@ -337,4 +287,91 @@ func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, tar
 		return gpuTelemetryStatus(http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
 	}
 	return http.StatusOK, resp
+}
+
+// gpuScopeFailure is why a workload's Pods could not be established. An empty
+// status means the request was cancelled and nothing should be written.
+type gpuScopeFailure struct {
+	httpStatus int
+	status     GPUTelemetryState
+	reason     string
+}
+
+// resolveGPUWorkloadPodScope establishes the Pods a workload GPU read names.
+// Pod requests enforce cache namespace coverage and fall back to name-only
+// lookup on a cache miss inside a covered namespace; controller kinds resolve
+// current owned Pods (capped at 500). Callers own the per-user gate.
+func resolveGPUWorkloadPodScope(ctx context.Context, cache *k8s.ResourceCache, kind, namespace, name string) (PodScope, *gpuScopeFailure) {
+	if cache == nil {
+		return PodScope{}, &gpuScopeFailure{http.StatusServiceUnavailable, GPUTelemetryQueryFailed, "Cluster cache is not ready."}
+	}
+	if strings.EqualFold(kind, "Pod") {
+		if !cache.KindCoversNamespace("pods", namespace) {
+			return PodScope{}, &gpuScopeFailure{http.StatusForbidden, GPUTelemetryAccessDenied, "Cluster cache is not scoped to namespace " + namespace + "."}
+		}
+		if cache.Pods() != nil {
+			if p, err := cache.Pods().Pods(namespace).Get(name); err == nil && p != nil {
+				return PodScopeFromPods("Pod", namespace, name, []*corev1.Pod{p}, 1), nil
+			}
+		}
+		return PodScope{
+			Kind:         "Pod",
+			Namespace:    namespace,
+			Name:         name,
+			CurrentPods:  []string{name},
+			CurrentTotal: 1,
+			Selection:    prom.SelectPods(namespace, []string{name}),
+		}, nil
+	}
+	resolved, err := ResolvePodScope(ctx, cache, kind, namespace, name, restMaxScopePods)
+	switch {
+	case err == nil:
+		return resolved, nil
+	case errors.Is(err, k8s.ErrWorkloadAccessDenied):
+		return PodScope{}, &gpuScopeFailure{http.StatusForbidden, GPUTelemetryAccessDenied, "Cluster cache cannot establish the workload's Pod membership: " + err.Error()}
+	case errors.Is(err, k8s.ErrWorkloadCacheWarming):
+		return PodScope{}, &gpuScopeFailure{http.StatusServiceUnavailable, GPUTelemetryQueryFailed, "Cluster cache is still loading the workload's Pods: " + err.Error()}
+	case errors.Is(err, context.Canceled):
+		return PodScope{}, &gpuScopeFailure{}
+	default:
+		return PodScope{}, &gpuScopeFailure{http.StatusBadGateway, GPUTelemetryQueryFailed, "Could not resolve the workload's Pods: " + err.Error()}
+	}
+}
+
+// gpuWorkloadTarget canonicalizes the workload GPU route's kind and applies
+// its per-user gate: `get` on the kind in its namespace, plus `list pods`
+// there for controller kinds. A non-nil body is the refusal to write.
+func gpuWorkloadTarget(r *http.Request, rawKind, namespace, name string) (GPUTarget, int, any) {
+	kind := canonicalGPUWorkloadKind(rawKind)
+	if kind == "" {
+		status, body := gpuTelemetryError(http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
+		return GPUTarget{}, status, body
+	}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
+	if strings.EqualFold(kind, "Pod") {
+		if !canReadMetricsResource(r, kind, namespace) {
+			status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
+			return target, status, body
+		}
+	} else if !canReadMetricsResource(r, kind, namespace) || !canRead(r, "", "pods", namespace, "list") {
+		status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
+		return target, status, body
+	}
+	return target, 0, nil
+}
+
+// IsGPUWorkloadKind reports whether the workload GPU routes accept kind.
+func IsGPUWorkloadKind(kind string) bool {
+	return canonicalGPUWorkloadKind(kind) != ""
+}
+
+// canonicalGPUWorkloadKind returns the canonical casing of a workload kind the
+// GPU routes accept, or "" when unsupported.
+func canonicalGPUWorkloadKind(raw string) string {
+	for _, k := range prom.SupportedKinds() {
+		if strings.EqualFold(k, raw) && !strings.EqualFold(k, "Node") {
+			return k
+		}
+	}
+	return ""
 }

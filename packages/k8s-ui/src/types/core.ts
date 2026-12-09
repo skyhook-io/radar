@@ -172,6 +172,8 @@ export interface Capabilities {
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
+  /** The operator turned on the validation-only GPU efficiency advisory (RADAR_GPU_ADVISORY=on). */
+  gpuAdvisory?: boolean
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
@@ -282,6 +284,7 @@ export interface FeatureCapabilities {
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
+  gpuAdvisory?: boolean // GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory, while the capability below is on
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

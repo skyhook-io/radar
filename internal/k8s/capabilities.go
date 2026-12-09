@@ -154,6 +154,9 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// GPUAdvisory: the operator turned on the validation-only GPU efficiency
+	// advisory (RADAR_GPU_ADVISORY=on). Off by default.
+	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -333,6 +336,9 @@ type FeatureCapabilities struct {
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
 	GPUWorkspace bool `json:"gpuWorkspace"`
+	// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory,
+	// served only while Capabilities.GPUAdvisory is on.
+	GPUAdvisory bool `json:"gpuAdvisory"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.
