@@ -21,8 +21,16 @@ func TestUnhealthyPodDevices(t *testing.T) {
 	draUnhealthy := dev("gpu.nvidia.com/node-1/gpu-0", corev1.ResourceHealthStatusUnhealthy)
 	draUnhealthy.Message = &msg
 
+	completed := func(name string, rs ...corev1.ResourceStatus) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: name, AllocatedResourcesStatus: rs,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}
+	}
+	always := corev1.ContainerRestartPolicyAlways
+	unhealthyGPU := res("nvidia.com/gpu", dev("GPU-0", corev1.ResourceHealthStatusUnhealthy))
+
 	tests := []struct {
 		name   string
+		spec   corev1.PodSpec
 		status corev1.PodStatus
 		want   []UnhealthyPodDevice
 	}{
@@ -75,13 +83,35 @@ func TestUnhealthyPodDevices(t *testing.T) {
 			},
 		},
 		{
+			name:   "completed init container",
+			spec:   corev1.PodSpec{InitContainers: []corev1.Container{{Name: "warmup"}}},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, InitContainerStatuses: []corev1.ContainerStatus{completed("warmup", unhealthyGPU)}},
+		},
+		{
+			name:   "sidecar between restarts",
+			spec:   corev1.PodSpec{InitContainers: []corev1.Container{{Name: "proxy", RestartPolicy: &always}}},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, InitContainerStatuses: []corev1.ContainerStatus{completed("proxy", unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "proxy", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
+			name:   "completed app container that will not restart",
+			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyOnFailure},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("prep", unhealthyGPU)}},
+		},
+		{
+			name:   "completed app container that restarts",
+			spec:   corev1.PodSpec{RestartPolicy: corev1.RestartPolicyAlways},
+			status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{completed("trainer", unhealthyGPU)}},
+			want:   []UnhealthyPodDevice{{Container: "trainer", Resource: "nvidia.com/gpu", ResourceID: "GPU-0"}},
+		},
+		{
 			name:   "terminal Pod",
 			status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: cs("trainer", res("nvidia.com/gpu", dev("GPU-0a1b", corev1.ResourceHealthStatusUnhealthy)))},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := UnhealthyPodDevices(&corev1.Pod{Status: tt.status})
+			got := UnhealthyPodDevices(&corev1.Pod{Spec: tt.spec, Status: tt.status})
 			if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", tt.want) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}

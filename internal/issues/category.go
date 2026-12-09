@@ -264,6 +264,8 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		return issuesapi.CategoryMissingConfigRef
 	case "Service port mismatch":
 		return issuesapi.CategoryMissingConfigRef
+	case k8s.PodDeviceUnhealthyReason:
+		return issuesapi.CategoryDeviceUnhealthy
 	}
 	if isForbiddenMessage(in.Message) && !isBatchFailureProblem(in.Kind, in.Reason) {
 		return issuesapi.CategoryRBACForbidden
@@ -275,9 +277,6 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		}
 		if in.Reason == health.PodEvictedReason {
 			return issuesapi.CategoryPodEvicted
-		}
-		if in.Reason == k8s.PodDeviceUnhealthyReason {
-			return issuesapi.CategoryDeviceUnhealthy
 		}
 		switch in.Reason {
 		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError":
