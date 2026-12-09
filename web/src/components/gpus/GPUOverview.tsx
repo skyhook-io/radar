@@ -1185,6 +1185,8 @@ export function GPUOverview({
                   (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
                   Boolean(waitingLabel)
                 const isRedacted = row.id.startsWith('redacted:')
+                const nodeReadOnlyRow =
+                  Boolean(data.nodeReadOnly) && row.kind === 'Node' && !row.group && !row.namespace
                 return (
                   <div
                     key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}`}
@@ -1194,14 +1196,18 @@ export function GPUOverview({
                   >
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (nodeReadOnlyRow) {
+                          navigate(gpusDevicesPath(undefined, row.name))
+                          return
+                        }
                         onInspect({
                           kind: row.kind,
                           group: row.group ?? '',
                           namespace: row.namespace ?? '',
                           name: row.name,
                         })
-                      }
+                      }}
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1251,16 +1257,29 @@ export function GPUOverview({
                       </Tooltip>
                     </button>
 
-                    <Tooltip content={isRedacted ? 'See issues for representative Pod' : 'See in Issues'}>
-                      <button
-                        type="button"
-                        onClick={() => openIssues(row)}
-                        className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
-                      >
-                        <span>{isRedacted ? 'Pod issues' : 'Issues'}</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </button>
-                    </Tooltip>
+                    {nodeReadOnlyRow ? (
+                      <Tooltip content="Node details require get Nodes permission; filter in Devices instead.">
+                        <button
+                          type="button"
+                          onClick={() => navigate(gpusDevicesPath(undefined, row.name))}
+                          className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+                        >
+                          <span>Devices</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      <Tooltip content={isRedacted ? 'See issues for representative Pod' : 'See in Issues'}>
+                        <button
+                          type="button"
+                          onClick={() => openIssues(row)}
+                          className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+                        >
+                          <span>{isRedacted ? 'Pod issues' : 'Issues'}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                    )}
                   </div>
                 )
               })
@@ -1317,17 +1336,24 @@ export function GPUOverview({
 
         <section className="flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
-              {holders?.lowerBound && (
-                <CertaintyGlyph
-                  certainty="lower_bound"
-                  title={
-                    holdersCoverageReason
-                      ? `${holdersCoverageReason}; rankings reflect only readable bound Pods.`
-                      : 'Visibility is partial; rankings reflect only readable bound Pods.'
-                  }
-                />
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
+                {holders?.lowerBound && (
+                  <CertaintyGlyph
+                    certainty="lower_bound"
+                    title={
+                      holdersCoverageReason
+                        ? `${holdersCoverageReason}; rankings reflect only readable bound Pods.`
+                        : 'Visibility is partial; rankings reflect only readable bound Pods.'
+                    }
+                  />
+                )}
+              </div>
+              {(holderView === 'workload' ? maxWorkloadGPUs : maxNamespaceGPUs) > 0 && (
+                <p className="text-[11px] text-theme-text-tertiary">
+                  Bars scaled to largest visible holder
+                </p>
               )}
             </div>
 

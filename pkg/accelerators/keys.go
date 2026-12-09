@@ -99,14 +99,30 @@ func UnknownCount() CountFact {
 	return CountFact{Value: nil, Certainty: CertaintyUnknown}
 }
 
+// DRADeviceClassResourcePrefix is Kubernetes's native extended-resource prefix
+// for DRA DeviceClasses (e.g. deviceclass.resource.kubernetes.io/gpu.nvidia.com).
+const DRADeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
+
+// IsDRADeviceClassGPUKey reports whether key is a Kubernetes DRA DeviceClass
+// extended resource targeting a known GPU DRA driver.
+func IsDRADeviceClassGPUKey(key string) bool {
+	if !strings.HasPrefix(key, DRADeviceClassResourcePrefix) {
+		return false
+	}
+	return isGPUDRADriver(strings.TrimPrefix(key, DRADeviceClassResourcePrefix))
+}
+
 // IsGPUCountKey reports whether an extended resource key represents a
 // count-like GPU resource (whole GPUs, MIG slices, time-sliced/MPS shared GPUs,
-// HAMi vGPUs, or discrete Intel GPU device keys). Fractional dimensions
-// (gpu.intel.com/millicores, memory.max, tiles; nvidia.com/gpumem, gpucores)
-// return false.
+// HAMi vGPUs, discrete Intel GPU device keys, or known DRA GPU DeviceClass keys).
+// Fractional dimensions (gpu.intel.com/millicores, memory.max, tiles;
+// nvidia.com/gpumem, gpucores) return false.
 func IsGPUCountKey(key string) bool {
 	if key == "" {
 		return false
+	}
+	if IsDRADeviceClassGPUKey(key) {
+		return true
 	}
 	if strings.HasSuffix(key, "/gpu") {
 		return true

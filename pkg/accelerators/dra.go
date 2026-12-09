@@ -300,6 +300,38 @@ func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
 	return gpuResourceClaimSpecDriver(claim)
 }
 
+// podHasUnresolvedDeviceClassKey reports whether pod requests an unrecognized
+// deviceclass.resource.kubernetes.io/* extended resource key whose backing
+// DeviceClass driver cannot be proven GPU vs non-GPU without DeviceClass reads.
+func podHasUnresolvedDeviceClassKey(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	checkList := func(rl corev1.ResourceList) bool {
+		for k, q := range rl {
+			if q.Value() <= 0 {
+				continue
+			}
+			ks := string(k)
+			if strings.HasPrefix(ks, DRADeviceClassResourcePrefix) && !IsDRADeviceClassGPUKey(ks) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range pod.Spec.Containers {
+		if checkList(c.Resources.Requests) || checkList(c.Resources.Limits) {
+			return true
+		}
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if checkList(c.Resources.Requests) || checkList(c.Resources.Limits) {
+			return true
+		}
+	}
+	return false
+}
+
 // podHasUnresolvedPendingDRAClaim reports whether an unbound Pod references at
 // least one ResourceClaim that is neither already classified as a GPU claim nor
 // proven allocated to a non-GPU driver. Without DeviceClass resolution, such

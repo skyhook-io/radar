@@ -27,7 +27,7 @@ export interface GPUDevicesProps {
 export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(() => params.get('q') ?? '')
   const [offset, setOffset] = useState(0)
 
   const query = useGPUDevices({

@@ -198,6 +198,8 @@ export interface GPUWorkspaceResponse {
   prometheus?: GPUPrometheusStatus
   workloadsInScope?: GPUWorkloadsScopeSummary
   holders?: GPUOverviewHolders
+  /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */
+  nodeReadOnly?: boolean
 }
 
 export interface GPUDevicesResponse {
@@ -275,23 +277,35 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
 
 export function useGPUWorkspace(
   namespaces: string[] = [],
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; view?: 'overview' | 'tabs' },
 ) {
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
-  const nsKey = [...namespaces].sort().join(',')
+  const view = options?.view ?? 'overview'
+  const nsKey = view === 'tabs' ? '' : [...namespaces].sort().join(',')
+  const queryKey =
+    view === 'tabs'
+      ? (['gpus', 'workspace', 'tabs', base, ...gatedKey] as const)
+      : (['gpus', 'workspace', base, nsKey, ...gatedKey] as const)
   return useQuery<GPUWorkspaceResponse>({
-    queryKey: ['gpus', 'workspace', base, nsKey, ...gatedKey],
+    queryKey,
     queryFn: ({ signal }) =>
       guard(() => {
+        if (view === 'tabs') {
+          return fetchJSON<GPUWorkspaceResponse>('/gpus/workspace?view=tabs', signal, base)
+        }
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
     refetchInterval: 30_000,
-    placeholderData: (prev, prevQuery) =>
-      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined,
+    placeholderData: (prev, prevQuery) => {
+      if (view === 'tabs') {
+        return prevQuery?.queryKey[2] === 'tabs' && prevQuery?.queryKey[3] === base ? prev : undefined
+      }
+      return prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined
+    },
     retry: shouldRetryRadarQuery,
   })
 }

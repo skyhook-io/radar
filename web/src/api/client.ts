@@ -8580,9 +8580,15 @@ export function isAppliedNamespaceSwitch(start: NamespaceSwitchStart | undefined
   return !start || appliedNamespaceSwitch.get(start.apiBase) === start.seq;
 }
 
-/** True while any namespace-switch POST for the active apiBase is still in flight. */
-export function hasPendingNamespaceSwitch(): boolean {
-  return (inFlightNamespaceSwitches.get(getApiBase()) ?? 0) > 0;
+/** True while a newer namespace-switch POST for the active apiBase has not yet applied. */
+export function hasNewerPendingNamespaceSwitch(): boolean {
+  const apiBase = getApiBase();
+  const started = startedNamespaceSwitch.get(apiBase) ?? 0;
+  if (started === 0) return false;
+  return (
+    (appliedNamespaceSwitch.get(apiBase) ?? 0) < started &&
+    (inFlightNamespaceSwitches.get(apiBase) ?? 0) > 0
+  );
 }
 
 function finishNamespaceSwitch(apiBase: string) {

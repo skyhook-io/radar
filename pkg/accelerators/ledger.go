@@ -500,7 +500,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	draSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
 	draRecords := make([]draSliceRecord, 0, len(draSlices))
-	ambiguousNodeDRA := map[string]bool{}
 	type draDeviceKey struct {
 		driver string
 		pool   string
@@ -534,15 +533,6 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 		}
 		if info.NodeName != "" {
-			draKey := info.NodeName + "\x00" + entry.ResourceKey
-			if !ambiguousNodeDRA[draKey] {
-				if prev, exists := model.NodeClassByKey[draKey]; exists && prev != cid {
-					ambiguousNodeDRA[draKey] = true
-					delete(model.NodeClassByKey, draKey)
-				} else {
-					model.NodeClassByKey[draKey] = cid
-				}
-			}
 			addNodeClass(info.NodeName, cid)
 			if !gpuNodeNames[info.NodeName] {
 				// DRA-only GPU node: physical card count is not proven from
@@ -748,8 +738,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		reqs := EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := PodGPUClaimKeys(pod, gpuClaimDrivers)
 		if len(reqs) == 0 && len(draClaimKeys) == 0 {
-			if pod.Spec.NodeName == "" && (len(draSlices) > 0 || len(gpuClaimDrivers) > 0) &&
-				podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) {
+			if pod.Spec.NodeName == "" &&
+				(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
 				hasUnresolvedPendingDRAClaims = true
 			}
 			continue
@@ -777,8 +767,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					addPodClass(podSubject, cid)
 				}
 			}
-		} else if pod.Spec.NodeName == "" && (len(draSlices) > 0 || len(gpuClaimDrivers) > 0) &&
-			podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) {
+		} else if pod.Spec.NodeName == "" &&
+			(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
 			hasUnresolvedPendingDRAClaims = true
 		}
 
@@ -802,8 +792,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if pod.Spec.NodeName == "" {
 			if !nodesReadable {
 				// Pending-only caller with denied nodes still gets a fallback
-				// resource-key class row so the Overview ledger reflects demand.
+				// resource-key class row for extended-resource demand (never
+				// synthesizing a Node class for DRA DeviceClass keys).
 				for k := range reqs {
+					if IsDRADeviceClassGPUKey(k) {
+						continue
+					}
 					_, cid := ensureDeniedClass(k)
 					addPodClass(podSubject, cid)
 				}
@@ -812,11 +806,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 
 		// Extended resource requests satisfied via DRA (status.extendedResourceClaimStatus)
+		// and native DRA DeviceClass extended keys (deviceclass.resource.kubernetes.io/*)
 		// do not consume Node extended-resource allocatable counters and must not
 		// trigger synthetic 0-allocatable classes or overflow warnings.
 		draBacked := DRABackedExtendedKeys(pod)
 		for k, qty := range reqs {
-			if draBacked[k] {
+			if draBacked[k] || IsDRADeviceClassGPUKey(k) {
 				if IsGPUCountKey(k) && nodesReadable && !gpuNodeNames[pod.Spec.NodeName] {
 					gpuNodeNames[pod.Spec.NodeName] = true
 					observedGPUNodes++

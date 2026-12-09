@@ -1149,36 +1149,6 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("Deployment + 1 Pod sharing ID must report AffectedCount=1 (Pod-only), got %+v", workloadAndPod.Attention)
 		}
 
-		// Two DRA slices with different products for the same driver on one node
-		// must leave NodeClassByKey unset so workloads do not pick an arbitrary slice order.
-		sliceH100 := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-h100"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-ok",
-				"pool":     map[string]any{"name": "pool-a", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices":  []any{map[string]any{"name": "g0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-H100-80GB"}}}}},
-			},
-		}}
-		sliceL4 := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-l4"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-ok",
-				"pool":     map[string]any{"name": "pool-b", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices":  []any{map[string]any{"name": "g1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-L4"}}}}},
-			},
-		}}
-		mixedDRA := BuildWorkspace(WorkspaceInput{
-			Nodes:               []*corev1.Node{healthy},
-			NodesState:          SourceFull,
-			ResourceSlices:      []*unstructured.Unstructured{sliceH100, sliceL4},
-			ResourceSlicesState: SourceFull,
-		})
-		if cid, exists := mixedDRA.NodeClassByKey["gpu-ok\x00dra:gpu.nvidia.com"]; exists {
-			t.Errorf("ambiguous mixed-product DRA node/driver must omit NodeClassByKey, got %q", cid)
-		}
-
 		// Sibling Pods sharing one canonical Radar Issue ID under the same authorized
 		// owner must fold into ONE row with a deterministic, input-order-independent
 		// neutral summary whenever member causes diverge (never pinning Pod 1's
@@ -1588,6 +1558,53 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 					t.Errorf("L4 class must match ClaimClassByKey and have AttentionCount=1, got %+v (claimCID=%q)", c, l4CID)
 				}
 			}
+		}
+
+		// Native DRA DeviceClass extended resource key (deviceclass.resource.kubernetes.io/gpu.nvidia.com)
+		// must be recognized as GPU DRA demand without entering node allocatable arithmetic.
+		dcPendingPod := makePod("ml", "dc-pending", "", corev1.PodPending, map[string]string{
+			"deviceclass.resource.kubernetes.io/gpu.nvidia.com": "1",
+		})
+		dcBoundPod := makePod("ml", "dc-bound", "gpu-node-1", corev1.PodRunning, map[string]string{
+			"deviceclass.resource.kubernetes.io/gpu.nvidia.com": "1",
+		})
+		if !HasGPUEvidence(WorkspaceInput{Pods: []*corev1.Pod{dcPendingPod}}) {
+			t.Errorf("deviceclass.resource.kubernetes.io/gpu.nvidia.com request must trigger HasGPUEvidence")
+		}
+		dcModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", nil, nil, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{dcPendingPod, dcBoundPod},
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceFull,
+			ResourceClaimsState: SourceFull,
+			Issues: []AttentionInput{
+				{Item: AttentionItem{ID: "dc-pending-iss", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Failed scheduling", Kind: "Pod", Namespace: "ml", Name: "dc-pending"}},
+			},
+		})
+		if dcModel.Waiting.UnscheduledGPUPods.Certainty != CertaintyExact || *dcModel.Waiting.UnscheduledGPUPods.Value != 1 {
+			t.Errorf("native DRA DeviceClass GPU key must count exact 1 pending pod, got %+v", dcModel.Waiting.UnscheduledGPUPods)
+		}
+		if len(dcModel.Attention) != 1 || dcModel.Attention[0].ID != "dc-pending-iss" {
+			t.Errorf("native DRA DeviceClass GPU pending pod issue must appear in Attention, got %+v", dcModel.Attention)
+		}
+		if len(dcModel.Classes) != 0 {
+			t.Errorf("bound deviceclass.resource.kubernetes.io/gpu.nvidia.com must stay out of node allocatable classes, got %+v", dcModel.Classes)
+		}
+
+		// Unresolved custom DRA claim / custom DeviceClass key must downgrade
+		// pending certainty and AttentionLowerBound even BEFORE any GPU ResourceSlice exists.
+		zeroSliceCustom := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-node-1", map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, nil, false)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{customPendingPod},
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceFull,
+			ResourceClaims:      []*unstructured.Unstructured{customClaim},
+			ResourceClaimsState: SourceFull,
+		})
+		if zeroSliceCustom.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || !zeroSliceCustom.AttentionLowerBound {
+			t.Errorf("unresolved pending DRA claim with zero slices must still downgrade waiting & AttentionLowerBound, got waiting=%+v lower=%v", zeroSliceCustom.Waiting.UnscheduledGPUPods, zeroSliceCustom.AttentionLowerBound)
 		}
 	})
 }

@@ -185,6 +185,7 @@ describe('GPUOverview', () => {
     expect(html).toContain('Open all Issues')
     expect(html).toContain('3 GPU workloads awaiting Kueue')
     expect(html).toContain('Who holds GPUs')
+    expect(html).toContain('Bars scaled to largest visible holder')
     expect(html).toContain('llama3-finetune')
     expect(html).toContain('Deployment · ml · 2 pods')
     expect(html).toContain('4 × A100 80GB')
@@ -1353,5 +1354,38 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(mixedHtml).toContain('nvidia.com/gpu (DRA)')
     expect(mixedHtml).toContain('>nvidia.com/gpu<')
+
+    // List-only Node caller (nodeReadOnly: true) must route Node attention actions
+    // to Devices rather than dead-end get-Node drawer or resource-scoped Issues links.
+    const nodeReadOnlyHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            nodeReadOnly: true,
+            attention: [
+              {
+                id: 'node-notready-1',
+                severity: 'critical',
+                category: 'device',
+                reason: 'NodeNotReady',
+                title: 'Node NotReady',
+                kind: 'Node',
+                name: 'gpu-1',
+              },
+            ],
+            attentionTotal: 1,
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(nodeReadOnlyHtml).toContain('Devices')
+    expect(nodeReadOnlyHtml).not.toContain('>Issues<')
   })
 })

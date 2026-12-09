@@ -135,6 +135,7 @@ type GPUWorkspaceResponse struct {
 	Prometheus             *GPUPrometheusStatus                `json:"prometheus,omitempty"`
 	WorkloadsInScope       *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
 	Holders                *GPUOverviewHolders                 `json:"holders,omitempty"`
+	NodeReadOnly           bool                                `json:"nodeReadOnly,omitempty"`
 }
 
 // GPUDevicesResponse is GET /api/gpus/devices.
@@ -160,6 +161,7 @@ type GPUWorkloadRequestEntry struct {
 	Unit        accelerators.Unit        `json:"unit"`
 	UnitLabel   string                   `json:"unitLabel"` // plural display noun for Unit
 	Quantity    int64                    `json:"quantity"`
+	pending     bool                     // unexported: true only when at least one unbound/unallocated Pod contributed
 }
 
 // GPUWorkloadRef identifies the highest readable controller root of a GPU workload.
@@ -253,9 +255,10 @@ func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
 }
 
 type gpuSnapshotOptions struct {
-	includeTelemetry bool
-	resolveRoots     bool
-	nodesOnlyIssues  bool
+	includeTelemetry      bool
+	resolveRoots          bool
+	resolveRootsIfNonNode bool
+	nodesOnlyIssues       bool
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -421,7 +424,15 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 	// Resolve GPU pod roots once when requested so root-workload issues and
 	// workload counts/rows share one consistent ownership walk.
 	var workloadSubjects map[string]bool
-	if opts.resolveRoots {
+	needRoots := opts.resolveRoots
+	if !needRoots && opts.resolveRootsIfNonNode {
+		hasNonNode, memoCoherent := s.hasMemoizedNonNodeIssues(r.Context(), snap)
+		if !memoCoherent {
+			return snap, false, true
+		}
+		needRoots = hasNonNode
+	}
+	if needRoots {
 		var resolvedOK bool
 		snap.resolvedRoots, resolvedOK = s.resolveGPUPodRoots(r, snap)
 		if !resolvedOK {
@@ -588,6 +599,43 @@ func sourceStateFromCoverage(state string) accelerators.SourceState {
 	default:
 		return accelerators.SourceNotInstalled
 	}
+}
+
+// hasMemoizedNonNodeIssues reports whether the memoized cluster issue set
+// contains any non-Node issue. Used by `?view=tabs` so Devices/Workloads skip
+// the fleet-wide Pod ownership walk on healthy clusters.
+func (s *Server) hasMemoizedNonNodeIssues(ctx context.Context, snap *gpuClusterSnapshot) (bool, bool) {
+	provider := issues.NewCacheProviderFor(snap.conn)
+	if provider == nil {
+		return false, true
+	}
+	resource, dynamic, discovery := provider.CacheIdentity()
+	if resource != snap.cache || dynamic != snap.dynamicCache || discovery != snap.discovery {
+		return false, false
+	}
+	flat, available := s.gpuIssueMemo.load(
+		snap.clusterContext,
+		resource,
+		dynamic,
+		discovery,
+		func() []issues.Issue {
+			return issues.Compose(provider, issues.Filters{
+				SkipPodTemplateContext:  true,
+				Limit:                   issues.NoLimit,
+				AllowUnfilteredEvidence: true,
+			})
+		},
+		func() bool { return snap.stillCurrent(ctx) },
+	)
+	if !available {
+		return false, false
+	}
+	for _, iss := range flat {
+		if !(iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "") {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func (s *Server) loadGPUAttentionIssues(
@@ -794,9 +842,11 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, resp)
 		return
 	}
+	isTabsView := r.URL.Query().Get("view") == "tabs"
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
-		includeTelemetry: true,
-		resolveRoots:     true,
+		includeTelemetry:      !isTabsView,
+		resolveRoots:          !isTabsView,
+		resolveRootsIfNonNode: isTabsView,
 	})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
@@ -815,7 +865,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	var scopeSummary *GPUWorkloadsScopeSummary
 	var holders *GPUOverviewHolders
-	if snap.model.Discovered {
+	if snap.model.Discovered && !isTabsView {
 		podsCompleteForScope := scopedSourceComplete(snap.podsState, snap.coverage["pods"], selectedNamespaces, false)
 		claimsCompleteForScope := scopedSourceComplete(snap.resourceClaimsState, snap.coverage["resourceClaims"], selectedNamespaces, true)
 		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope
@@ -827,6 +877,18 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		holders = computeGPUOverviewHolders(snap, snap.resolvedRoots, selectedNamespaces, scopeLowerBound)
 	}
 
+	nodesReadable := snap.nodesState == accelerators.SourceFull || snap.nodesState == accelerators.SourcePartial
+	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
+	classes := snap.model.Classes
+	if nodeReadOnly && len(classes) > 0 {
+		trimmed := make([]accelerators.AcceleratorClass, len(classes))
+		copy(trimmed, classes)
+		for i := range trimmed {
+			trimmed[i].SingleNodeName = ""
+		}
+		classes = trimmed
+	}
+
 	resp := GPUWorkspaceResponse{
 		Context:                snap.clusterContext,
 		GeneratedAt:            time.Now().UTC(),
@@ -835,7 +897,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		ForcedNamespace:        snap.forcedNamespace,
 		Coverage:               snap.coverage,
 		PhysicalInventory:      snap.model.PhysicalInventory,
-		Classes:                snap.model.Classes,
+		Classes:                classes,
 		Attention:              snap.model.Attention,
 		AttentionTotal:         snap.model.AttentionTotal,
 		AttentionLowerBound:    snap.model.AttentionLowerBound,
@@ -845,6 +907,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		Prometheus:             snap.prometheus,
 		WorkloadsInScope:       scopeSummary,
 		Holders:                holders,
+		NodeReadOnly:           nodeReadOnly,
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1073,6 +1136,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	type draClaimInfo struct {
 		driver  string
 		classID string
+		pending bool
 	}
 	type agg struct {
 		ref       GPUWorkloadRef
@@ -1152,7 +1216,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		draBacked := accelerators.DRABackedExtendedKeys(pod)
 		draExtVisible := draExtendedClaimVisible(pod, draClaimKeys)
 		for k, qty := range reqs {
-			if draBacked[k] {
+			if draBacked[k] || accelerators.IsDRADeviceClassGPUKey(k) {
 				if draExtVisible {
 					continue
 				}
@@ -1166,6 +1230,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 						UnitLabel:   k + " (DRA)",
 					}
 					a.reqs[rk] = entry
+				}
+				if pod.Spec.NodeName == "" {
+					entry.pending = true
 				}
 				entry.Quantity += qty
 				continue
@@ -1204,6 +1271,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				}
 				a.reqs[rk] = entry
 			}
+			if pod.Spec.NodeName == "" {
+				entry.pending = true
+			}
 			entry.Quantity += qty
 		}
 
@@ -1211,9 +1281,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		// classID strictly via the model's exact (driver, pool, device) join so
 		// pool-scoped claims never inherit a different node-local slice's product.
 		for claimKey, driver := range draClaimKeys {
+			prev := a.draClaims[claimKey]
 			a.draClaims[claimKey] = draClaimInfo{
 				driver:  driver,
 				classID: snap.model.ClaimClassByKey[claimKey],
+				pending: prev.pending || pod.Spec.NodeName == "",
 			}
 		}
 	}
@@ -1238,6 +1310,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 					UnitLabel:   accelerators.UnitPlural(accelerators.UnitDRAClaim),
 				}
 				a.reqs[rk] = entry
+			}
+			if info.pending {
+				entry.pending = true
 			}
 			entry.Quantity++
 		}
@@ -1351,10 +1426,10 @@ func workloadMatchesClass(row GPUWorkloadRow, classID, classResourceKey string) 
 		if req.ClassID == classID {
 			return true
 		}
-		// Unscheduled pending pods have no node-resolved classID; match them
-		// against classes sharing their requested resource key so pending
-		// demand is never hidden by a class filter.
-		if req.ClassID == "" && classResourceKey != "" && req.ResourceKey == classResourceKey {
+		// Unscheduled pending pods have no node/device-resolved classID; match
+		// only pending demand against classes sharing the requested resource key
+		// so bound-but-unresolved DRA claims never leak into unrelated classes.
+		if req.ClassID == "" && req.pending && classResourceKey != "" && req.ResourceKey == classResourceKey {
 			return true
 		}
 	}
@@ -1604,7 +1679,7 @@ func computeGPUOverviewHolders(
 				continue
 			}
 			hasGPUHolding = true
-			if draBacked[k] {
+			if draBacked[k] || accelerators.IsDRADeviceClassGPUKey(k) {
 				if draExtVisible {
 					continue
 				}

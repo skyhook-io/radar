@@ -80,7 +80,7 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, hasPendingNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, hasNewerPendingNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -1734,7 +1734,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }
     }
 
-    if (!sameAsState && !hasPendingNamespaceSwitch()) {
+    // Skip mirroring an older POST response while a newer namespace switch is still
+    // pending; once the newest started switch applies (even if an older POST is
+    // still in flight), hasNewerPendingNamespaceSwitch() is false and we mirror immediately.
+    if (!sameAsState && !hasNewerPendingNamespaceSwitch()) {
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
@@ -1814,7 +1817,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const sortedURL = [...urlNamespaces].sort()
         const sortedScope = [...(namespaceScope.actives ?? [])].sort()
         const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i])
-        if (!same || hasPendingNamespaceSwitch()) {
+        // Also supersede any still-pending switch (e.g. browser Back restoring the
+        // pre-switch URL before the forward POST returned).
+        if (!same || hasNewerPendingNamespaceSwitch()) {
           debugNamespaceLog('app:url-sync-mutate-server', {
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],

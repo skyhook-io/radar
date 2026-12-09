@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, NavigationType, useNavigationType, useNavigate, useSearchParams } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { hasPendingNamespaceSwitch, useNamespaceScope, useSetActiveNamespace } from "./client";
+import { hasNewerPendingNamespaceSwitch, useNamespaceScope, useSetActiveNamespace } from "./client";
 import { namespacesFromSearch, writeViewParams } from "../utils/navigation";
 import { readTabPick, writeTabPick } from "../utils/namespacePick";
 
@@ -247,9 +247,10 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
   }));
 
   let triggerNav!: (path: string, nextNs: string[]) => void;
+  let triggerPickerMutate!: (nextNs: string[]) => void;
 
   // Mirrors App.tsx's scope-mirror, URL-write, and URL-sync effects using the real
-  // useNamespaceScope / useSetActiveNamespace / hasPendingNamespaceSwitch hooks.
+  // useNamespaceScope / useSetActiveNamespace / hasNewerPendingNamespaceSwitch hooks.
   function ReconciliationProbe() {
     const [searchParams, setSearchParams] = useSearchParams();
     const navigate = useNavigate();
@@ -258,11 +259,15 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
     const namespacesKey = namespaces.join(",");
     const { data: namespaceScope } = useNamespaceScope();
     const setActiveNamespace = useSetActiveNamespace();
+    const pickerSetActive = useSetActiveNamespace();
 
     triggerNav = (path, nextNamespaces) => {
       setNamespaces(nextNamespaces);
       setActiveNamespace.mutate({ namespaces: nextNamespaces });
       navigate(path);
+    };
+    triggerPickerMutate = (nextNamespaces) => {
+      pickerSetActive.mutate({ namespaces: nextNamespaces });
     };
 
     const scopeKey = namespaceScope ? [...namespaceScope.actives].sort().join(",") : null;
@@ -271,7 +276,7 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
       const sortedScope = [...namespaceScope.actives].sort();
       const sortedState = [...namespaces].sort();
       const sameAsState = sortedScope.length === sortedState.length && sortedScope.every((ns, i) => ns === sortedState[i]);
-      if (!sameAsState && !hasPendingNamespaceSwitch()) {
+      if (!sameAsState && !hasNewerPendingNamespaceSwitch()) {
         setNamespaces(namespaceScope.actives);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -295,7 +300,7 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
           const sortedURL = [...urlNamespaces].sort();
           const sortedScope = [...namespaceScope.actives].sort();
           const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i]);
-          if (!same || hasPendingNamespaceSwitch()) {
+          if (!same || hasNewerPendingNamespaceSwitch()) {
             setActiveNamespace.mutate({ namespaces: urlNamespaces });
           }
         }
@@ -340,16 +345,44 @@ it("keeps restored URL after Back when an earlier namespace switch POST resolves
   act(() => {
     deferred[0].resolve();
   });
-  await vi.waitFor(() => expect(hasPendingNamespaceSwitch()).toBe(true));
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(true));
   expect(window.location.pathname + window.location.search).toBe("/gpus");
 
   // 4. Resolve POST #2 ([]) -> settles cleanly at /gpus with empty scope.
   act(() => {
     deferred[1].resolve();
   });
-  await vi.waitFor(() => expect(hasPendingNamespaceSwitch()).toBe(false));
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(false));
   expect(window.location.pathname + window.location.search).toBe("/gpus");
   expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual([]);
+
+  // 5. Reverse completion order: drill-down starts POST #3 (["ml"]), then a newer
+  //    picker selection starts POST #4 (["team-b"]) which succeeds FIRST while POST #3
+  //    is still in flight. hasNewerPendingNamespaceSwitch() must immediately clear so
+  //    App mirrors ["team-b"] right away, and late POST #3 must not overwrite it.
+  act(() => {
+    triggerNav("/gpus/workloads?namespaces=ml", ["ml"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(3));
+  act(() => {
+    // Simulate header picker mutation (POST #4) starting while POST #3 is still in flight;
+    // picker does NOT touch App's local state directly — App must mirror via scope-mirror.
+    triggerPickerMutate(["team-b"]);
+  });
+  await vi.waitFor(() => expect(deferred).toHaveLength(4));
+  act(() => {
+    deferred[3].resolve();
+  });
+  await vi.waitFor(() => expect(hasNewerPendingNamespaceSwitch()).toBe(false));
+  await vi.waitFor(() => expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-b"));
+  expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual(["team-b"]);
+
+  // Late POST #3 arrives after POST #4 already applied -> must be dropped.
+  act(() => {
+    deferred[2].resolve();
+  });
+  await vi.waitFor(() => expect(client.getQueryData<{ actives: string[] }>(["namespace-scope"])?.actives).toEqual(["team-b"]));
+  expect(window.location.pathname + window.location.search).toBe("/gpus/workloads?namespaces=team-b");
 
   act(() => root.unmount());
   client.clear();

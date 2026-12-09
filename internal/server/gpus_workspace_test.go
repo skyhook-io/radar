@@ -1751,6 +1751,69 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		t.Errorf("pool-scoped L4 claim on H100 node must attribute to NVIDIA L4 (never H100), got %+v", l4Rows)
 	}
 
+	// Regression: a bound DRA claim whose class attribution is unresolved
+	// (e.g. missing slice) must NOT match an unrelated class from the same driver
+	// in workloadMatchesClass, whereas a pending unallocated claim SHOULD match.
+	unresolvedBoundClaimName := "missing-slice-claim"
+	unresolvedBoundClaim := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "resource.k8s.io/v1",
+		"kind":       "ResourceClaim",
+		"metadata":   map[string]any{"name": unresolvedBoundClaimName, "namespace": "ml"},
+		"status": map[string]any{
+			"allocation": map[string]any{
+				"devices": map[string]any{
+					"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "missing-pool", "device": "gpu-9"}},
+				},
+			},
+		},
+	}}
+	unresolvedBoundPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "bound-unres-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName:       "gpu-h100-1",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &unresolvedBoundClaimName}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	pendingUnresPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pending-unres-pod", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &unresolvedBoundClaimName}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	unresModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:               []*corev1.Node{draExtNode},
+		NodesState:          accelerators.SourceFull,
+		Pods:                []*corev1.Pod{unresolvedBoundPod, pendingUnresPod},
+		PodsState:           accelerators.SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{h100NodeSlice},
+		ResourceSlicesState: accelerators.SourceFull,
+		ResourceClaims:      []*unstructured.Unstructured{unresolvedBoundClaim},
+		ResourceClaimsState: accelerators.SourceFull,
+	})
+	unresRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodes:           []*corev1.Node{draExtNode},
+		nodesState:      accelerators.SourceFull,
+		pods:            []*corev1.Pod{unresolvedBoundPod, pendingUnresPod},
+		podsState:       accelerators.SourceFull,
+		gpuClaimDrivers: accelerators.GPUClaimDrivers([]*unstructured.Unstructured{unresolvedBoundClaim}),
+		model:           unresModel,
+	}, map[string]GPUWorkloadRef{
+		"ml/bound-unres-pod":   {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "bound-only"},
+		"ml/pending-unres-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "pending-only"},
+	}, nil)
+	h100ClassID := unresModel.Classes[0].ID
+	for _, row := range unresRows {
+		matched := workloadMatchesClass(row, h100ClassID, "dra:gpu.nvidia.com")
+		if row.Ref.Name == "bound-only" && matched {
+			t.Errorf("bound unresolved DRA claim must NOT match unrelated class %q via resource-key fallback", h100ClassID)
+		}
+		if row.Ref.Name == "pending-only" && !matched {
+			t.Errorf("pending DRA claim SHOULD match class %q sharing driver key", h100ClassID)
+		}
+	}
+
 	// Regression: with Nodes and claims denied, Holders must keep unresolved
 	// DRA-backed extended requests separate from ordinary device-plugin requests
 	// instead of merging them into one summed quantity.

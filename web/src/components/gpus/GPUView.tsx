@@ -37,7 +37,10 @@ export function GPUView({
     onOpenResource,
     onCloseResource,
   })
-  const workspaceQuery = useGPUWorkspace(namespaces)
+  const isOverview = route.screen === 'overview'
+  const workspaceQuery = useGPUWorkspace(isOverview ? namespaces : [], {
+    view: isOverview ? 'overview' : 'tabs',
+  })
 
   const renderContent = () => {
     if (workspaceQuery.isError) {
