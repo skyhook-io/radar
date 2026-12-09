@@ -386,7 +386,9 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
 	if category := r.URL.Query().Get("recoveryFor"); category != "" && resp.Visibility == nil && coverage == resourceIssuesCoverageOK && withheld.Issues == 0 && len(read.unchecked) == 0 {
-		resp.Recovery = s.positiveIssueEvidence(r, read, issuesapi.Category(category))
+		if !slices.ContainsFunc(read.related, func(i issues.Issue) bool { return i.Category == issuesapi.Category(category) }) {
+			resp.Recovery = s.positiveIssueEvidence(r, read, issuesapi.Category(category))
+		}
 	}
 	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)

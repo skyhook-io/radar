@@ -69,7 +69,7 @@ func (s *Server) positiveIssueEvidence(r *http.Request, read resourceIssuesRead,
 				return nil
 			}
 			pods, truncated, err := k8s.WorkloadPodsWithOptions(cache, read.kind, target.namespace, target.name, k8s.WorkloadPodOptions{
-				OwnerGroup: target.group, OwnerUID: meta.GetUID(), Selector: labels, MaxCandidates: int(activity.Desired),
+				OwnerGroup: target.group, OwnerUID: meta.GetUID(), Selector: labels, MaxCandidates: int(activity.Desired), ExcludeTerminal: true,
 			})
 			if err != nil || truncated || int64(len(pods)) != int64(activity.Desired) {
 				return nil
@@ -80,7 +80,7 @@ func (s *Server) positiveIssueEvidence(r *http.Request, read resourceIssuesRead,
 				if client == nil {
 					return nil
 				}
-				live, err := client.CoreV1().Pods(target.namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.String(), Limit: int64(activity.Desired) + 1})
+				live, err := client.CoreV1().Pods(target.namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.String(), FieldSelector: "status.phase!=Failed,status.phase!=Succeeded", Limit: int64(activity.Desired) + 1})
 				if err != nil || !sameObservedPods(pods, live) {
 					return nil
 				}
