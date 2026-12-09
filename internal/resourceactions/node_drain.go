@@ -85,13 +85,14 @@ func registerNodeDrainAction(e *Engine) error {
 				Deltas:     []pkgactions.Delta{{Path: "/spec/unschedulable", Before: false, After: true}},
 			})
 		}
-		skipped := []string{}
-		var leftBehind, mayBlock int
+		// Only skipped Pods that block completion are bound: DaemonSet, mirror and
+		// terminal Pods may come and go between preview and execute.
+		blocking := []string{}
+		var mayBlock int
 		for _, pod := range plan.Pods {
 			if pod.Outcome == k8score.DrainOutcomeSkip {
-				skipped = append(skipped, pod.Namespace+"/"+pod.Name)
 				if pod.BlocksDrain() {
-					leftBehind++
+					blocking = append(blocking, pod.Namespace+"/"+pod.Name)
 				}
 				continue
 			}
@@ -105,10 +106,10 @@ func registerNodeDrainAction(e *Engine) error {
 			})
 		}
 		evictions := plan.Summary.Evict + plan.Summary.MayBlock
-		noop := node.Spec.Unschedulable && evictions == 0 && leftBehind == 0
+		noop := node.Spec.Unschedulable && evictions == 0 && len(blocking) == 0
 		inputs := map[string]any{
 			"unschedulable": node.Spec.Unschedulable,
-			"skippedPods":   skipped,
+			"blockingPods":  blocking,
 		}
 		digestParams := map[string]any{"force": p.Force, "deleteEmptyDirData": p.DeleteEmptyDirData}
 
@@ -116,7 +117,7 @@ func registerNodeDrainAction(e *Engine) error {
 			Target:        target,
 			Summary:       fmt.Sprintf("Drain Node %s: cordon it, evict %s and leave %d in place", node.Name, podCount(evictions), plan.Summary.Skip),
 			Changes:       changes,
-			Warnings:      nodeDrainWarnings(plan, mayBlock, leftBehind),
+			Warnings:      nodeDrainWarnings(plan, mayBlock, len(blocking)),
 			Detail:        plan,
 			Preconditions: []Precondition{{Object: nodeRef, Strategy: PreconditionUIDOnly, UID: uid}},
 			DigestInput:   buildDigestInput(def, target, digestParams, changes, inputs),

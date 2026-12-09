@@ -209,6 +209,12 @@ func TestNodeDrainRefusesAChangedPlan(t *testing.T) {
 		"pod left": func(c *fake.Clientset) {
 			_ = c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-1")
 		},
+		"blocking pod appeared": func(c *fake.Clientset) {
+			_ = c.Tracker().Add(drainTestPod("shop", "bare-2", "", nil))
+		},
+		"blocking pod left": func(c *fake.Clientset) {
+			_ = c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "bare")
+		},
 		"node cordoned": func(c *fake.Clientset) {
 			_, _ = c.CoreV1().Nodes().Patch(context.Background(), "worker-1", types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{})
 		},
@@ -242,6 +248,30 @@ func TestNodeDrainRefusesAChangedPlan(t *testing.T) {
 			t.Fatalf("execute err = %+v evicted=%v, want preview_mismatch", actErr, *evicted)
 		}
 	})
+}
+
+func TestNodeDrainToleratesChurnOfExpectedSkips(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{"force":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "kube-system", "agent-x")
+	_ = client.Tracker().Add(drainTestPod("kube-system", "agent-y", "DaemonSet", nil))
+	mirror := drainTestPod("kube-system", "static-1", "", nil)
+	mirror.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "hash"}
+	_ = client.Tracker().Add(mirror)
+	done := drainTestPod("shop", "job-done", "Job", nil)
+	done.Status.Phase = corev1.PodSucceeded
+	_ = client.Tracker().Add(done)
+
+	resp, status, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+	if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied {
+		t.Fatalf("execute = %d %+v %v, want applied", status, resp, actErr)
+	}
+	if len(*evicted) != 3 {
+		t.Fatalf("evicted = %v, want web-1, db-0 and bare", *evicted)
+	}
 }
 
 func TestNodeDrainTargetRefusals(t *testing.T) {

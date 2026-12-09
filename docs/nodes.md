@@ -73,8 +73,8 @@ are accepted. Review the per-Pod results before proceeding with node removal.
 
 The same drain is a reviewed action, `core/Node/drain`, so Radar Hub can propose
 it and a person approves it: its preview is the drain plan, its approval is
-bound to the pods the plan evicts and skips, and it waits for deletion within a
-45-second bound. See [resource-actions.md](resource-actions.md).
+bound to the pods the plan evicts and the skipped pods that would leave it
+incomplete, and it waits for deletion within a 45-second bound. See [resource-actions.md](resource-actions.md).
 
 ## Scheduled accelerator requests
 
