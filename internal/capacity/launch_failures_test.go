@@ -646,6 +646,13 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 				Labels: map[string]string{karpenter.NodePoolLabelKey: "gcp-gpu"},
 				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00ResourceNotReady"}}},
 			},
+			{
+				ID: "gcp-disk", Seq: 5, Timestamp: now.Add(-1 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gcp-claim-2", UID: "gcp-2", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gcp-gpu"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00BootDiskTooSmall"}}},
+			},
 		}
 		records := BuildActivityRecords(events)
 		got := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, nil)
@@ -672,8 +679,8 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			t.Fatalf("aws-gpu summary = %+v, want 1 launch failure (UserDataSizeLimitExceeded)", aws)
 		}
 		gcp, ok := got["gcp-gpu"]
-		if !ok || gcp.LaunchFailures != 1 || gcp.LatestReason != "ResourceNotReady" {
-			t.Fatalf("gcp-gpu summary = %+v, want 1 launch failure (ResourceNotReady)", gcp)
+		if !ok || gcp.LaunchFailures != 2 || !gcp.Repeated() || gcp.LatestReason != "BootDiskTooSmall" {
+			t.Fatalf("gcp-gpu summary = %+v, want 2 launch failures (ResourceNotReady + BootDiskTooSmall)", gcp)
 		}
 	})
 

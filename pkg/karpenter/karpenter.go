@@ -257,9 +257,11 @@ var nodeClaimFailureReasons = map[string]bool{
 	"OverconstrainedAllocationFailure":      true,
 	"OverconstrainedZonalAllocationFailure": true,
 	// GCP Karpenter provider CreateError reasons (CloudPilot karpenter-provider-gcp
-	// pkg/providers/instance/instance.go returns CreateError("ResourceNotReady")
-	// written verbatim onto Launched=Unknown, plus GCE API error codes).
+	// pkg/providers/instance/instance.go returns CreateError("ResourceNotReady") /
+	// CreateError("BootDiskTooSmall") written verbatim onto Launched=Unknown, plus
+	// GCE API error codes).
 	"ResourceNotReady":             true,
+	"BootDiskTooSmall":             true,
 	"ZONE_RESOURCE_POOL_EXHAUSTED": true,
 	"IP_SPACE_EXHAUSTED":           true,
 	"MACHINE_TYPE_UNSUPPORTED":     true,

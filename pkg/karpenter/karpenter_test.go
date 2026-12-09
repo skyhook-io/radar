@@ -491,7 +491,7 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		"AllocationFailure", "ZonalAllocationFailure",
 		"OverconstrainedAllocationFailure", "OverconstrainedZonalAllocationFailure",
 		// gcp provider (CloudPilot karpenter-provider-gcp CreateError + GCE codes)
-		"ResourceNotReady", "ZONE_RESOURCE_POOL_EXHAUSTED",
+		"ResourceNotReady", "BootDiskTooSmall", "ZONE_RESOURCE_POOL_EXHAUSTED",
 		"IP_SPACE_EXHAUSTED", "MACHINE_TYPE_UNSUPPORTED", "QUOTA_EXCEEDED",
 	}
 	reasons := append([]string{}, documented...)

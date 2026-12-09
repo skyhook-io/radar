@@ -6,6 +6,7 @@ import {
   getAcceleratorKindLabel,
   getAcceleratorSharingLabel,
   isWholeOrMigGpuKey,
+  isGpuCountKey,
   isGpuPresenceKey,
   isOtherAcceleratorKey,
   isAcceleratorCountKey,
@@ -54,6 +55,9 @@ describe('isWholeOrMigGpuKey', () => {
     expect(isWholeOrMigGpuKey('nvidia.com/gpu.shared')).toBe(false)
     expect(isWholeOrMigGpuKey('nvidia.com/mig-1g.5gb.shared')).toBe(false)
     expect(isWholeOrMigGpuKey('nvidia.com/vgpu')).toBe(false)
+    // Deprecated published k8s-ui-v1.23.1 alias preserves its prior predicate.
+    expect(isGpuCountKey('nvidia.com/mig-1g.5gb.shared')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(false)
     expect(isGpuPresenceKey('nvidia.com/gpu.shared')).toBe(true)
     expect(isGpuPresenceKey('nvidia.com/mig-1g.5gb.shared')).toBe(true)
     expect(isGpuPresenceKey('nvidia.com/vgpu')).toBe(true)

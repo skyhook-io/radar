@@ -106,8 +106,14 @@ export function isWholeOrMigGpuKey(key: string): boolean {
   )
 }
 
-/** @deprecated Use isWholeOrMigGpuKey instead. Retained for published @skyhook-io/k8s-ui compatibility. */
-export const isGpuCountKey = isWholeOrMigGpuKey
+/**
+ * @deprecated Use `isWholeOrMigGpuKey` for scalar device counts (which excludes
+ * `nvidia.com/mig-*.shared`) or `isGpuPresenceKey` for hardware presence.
+ * Preserves the exact `k8s-ui-v1.23.1` predicate for published npm consumers.
+ */
+export function isGpuCountKey(key: string): boolean {
+  return isWholeOrMigGpuKey(key) || key.startsWith('nvidia.com/mig-')
+}
 
 // GPU presence keys for cluster-level detection (e.g. CapacityCard) where
 // shared/vGPU keys (including nvidia.com/mig-*.shared) also indicate GPU

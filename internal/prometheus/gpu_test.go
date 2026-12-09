@@ -3352,6 +3352,103 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 	})
 
+	t.Run("mig_fb_only_slice_preserves_parent_compute_and_reconciles_unlabeled_ci_id", func(t *testing.T) {
+		node := gpuNode("gpu-mig-fb-only", "1", map[string]string{"nvidia.com/gpu.count": "1"}, nil, corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("1"),
+		})
+		cache := initGPUCache(t, node)
+		t0 := now.Unix() - 120
+		t1 := now.Unix() - 60
+
+		// FB-only MIG slice + parent GPU compute (81%) -> preserve parent compute
+		// while deduplicating ObservedPhysicalDeviceCount to 1.
+		qFBOnly := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes), nil
+				}
+				switch {
+				case strings.Contains(query, dcgmMetricFBUsedBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
+							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 4_000_000_000}},
+					}}}, nil
+				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 0.81}},
+					}}}, nil
+				default:
+					return &prom.QueryResult{ResultType: "vector"}, nil
+				}
+			},
+		}
+		fbOnlyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qFBOnly, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-fb-only"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry fb-only: %v", err)
+		}
+		if len(fbOnlyResp.Devices) != 2 || fbOnlyResp.ObservedPhysicalDeviceCount != 1 {
+			t.Fatalf("expected parent compute + MIG FB slice deduplicated to 1 physical GPU: len=%d phys=%d devices=%+v",
+				len(fbOnlyResp.Devices), fbOnlyResp.ObservedPhysicalDeviceCount, fbOnlyResp.Devices)
+		}
+		foundParentCompute := false
+		for _, d := range fbOnlyResp.Devices {
+			if d.MIGInstanceID == "" && d.ComputePercent != nil && *d.ComputePercent == 81 {
+				foundParentCompute = true
+			}
+		}
+		if !foundParentCompute {
+			t.Fatalf("expected parent 81%% compute to survive when MIG slice only reports FB: %+v", fbOnlyResp.Devices)
+		}
+
+		// Exporter upgrade adding GPU_CI_ID mid-range reconciles into 1 MIG slice
+		// row when (node, physicalKey, GPU_I_ID) uniquely identifies one CI.
+		qCIUpgrade := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector"}, nil
+			},
+			onRange: func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{
+					{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
+							"GPU_I_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: t0, Value: 0.40}},
+					},
+					{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
+							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 0.60}},
+					},
+				}}, nil
+			},
+		}
+		ciResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qCIUpgrade, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-fb-only"}, gpuTelemetryOptions{
+			rangeName: "10m", useRange: true, start: time.Unix(t0, 0), end: time.Unix(t1, 0), step: time.Minute, now: now,
+		})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry ci-upgrade: %v", err)
+		}
+		if len(ciResp.Devices) != 1 || ciResp.Devices[0].SampleCount != 2 || ciResp.Devices[0].MIGComputeInstanceID != "0" {
+			t.Fatalf("expected 1 reconciled MIG slice with 2 samples, got %+v", ciResp.Devices)
+		}
+	})
+
 	t.Run("pod_only_hami_does_not_override_mps_or_bleed_across_gpus_on_multi_gpu_node", func(t *testing.T) {
 		mpsNode := gpuNode("gpu-mps-stale-hami", "2", map[string]string{
 			"nvidia.com/gpu.count":            "1",

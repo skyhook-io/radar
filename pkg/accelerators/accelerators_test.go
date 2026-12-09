@@ -1393,4 +1393,17 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 			t.Fatalf("all-MIG node with stale hami.io/node-handshake = %+v, want SharingMIG/Shared=false/MIG=true", res)
 		}
 	})
+
+	t.Run("dcgm_mig_prefix_profile_matches_dedicated_slice_on_mixed_mig_node", func(t *testing.T) {
+		mixedMIG := makeNode("mig-prefix-node", map[string]string{
+			"nvidia.com/mig.strategy": "mixed",
+		}, nil, map[string]string{
+			"nvidia.com/mig-2g.20gb":        "1",
+			"nvidia.com/mig-1g.10gb.shared": "4",
+		}, true)
+		res := ClassifyNodeGPUSharing(mixedMIG, "MIG 2g.20gb", true)
+		if res.Mode != SharingMIG || res.Shared || !res.MIG || res.MIGProfile != "2g.20gb" {
+			t.Fatalf("DCGM 'MIG 2g.20gb' on mixed MIG node = %+v, want SharingMIG/Shared=false/2g.20gb", res)
+		}
+	})
 }

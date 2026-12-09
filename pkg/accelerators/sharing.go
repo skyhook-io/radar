@@ -201,6 +201,7 @@ func classifyNodeResourceSharing(node *corev1.Node, key string) NodeSharingResul
 // is present on the series.
 func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabel bool) NodeSharingResult {
 	profile := strings.ToLower(strings.TrimSpace(migProfile))
+	profile = strings.TrimSpace(strings.TrimPrefix(profile, "mig "))
 	isMIG := hasDCGMMIGLabel || profile != ""
 	if node == nil {
 		if isMIG {
