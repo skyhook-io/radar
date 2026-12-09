@@ -385,6 +385,9 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
+	if category := r.URL.Query().Get("recoveryFor"); category != "" && resp.Visibility == nil && coverage == resourceIssuesCoverageOK && withheld.Issues == 0 && len(read.unchecked) == 0 {
+		resp.Recovery = s.positiveIssueEvidence(r, read, issuesapi.Category(category))
+	}
 	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
@@ -531,6 +534,10 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 
 // ResourceIssuesResponse is /api/issues/resource with ?coverage=1.
 type ResourceIssuesResponse struct {
+	// Recovery is positive, category-specific target evidence when recoveryFor
+	// was requested. A missing observation does not mean the issue cleared.
+	Recovery *issueRecoveryEvidence `json:"recovery,omitempty"`
+
 	NodeCertificateReport *k8s.NodeCertificateReport     `json:"node_certificate_report,omitempty"`
 	SchedulingReport      *k8s.CronJobSchedulingEvidence `json:"scheduling_report,omitempty"`
 	Issues                []issues.Issue                 `json:"issues"`
