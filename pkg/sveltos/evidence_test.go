@@ -530,9 +530,10 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			t.Fatalf("spoke-a platform-guardrails row = %+v", pgRow)
 		}
 
-		// On spoke-b, canary-config should report waiting + rolloutPosition=waiting!
+		// On spoke-b, canary-config should report waiting + rolloutPosition=waiting
+		// when wave holder registrations are supplied, and unverified when omitted.
 		spokeBObj := findByName(t, clusters, "spoke-b")
-		detailB, err := BuildClusterDetail(ClusterDetailInput{
+		detailBUnverified, err := BuildClusterDetail(ClusterDetailInput{
 			Context:             "eks-mgmt",
 			Target:              spokeRef("spoke-b"),
 			Registration:        spokeBObj,
@@ -542,6 +543,32 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			ClusterProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
 			ProfilesRead:        fleetRead,
 			SummariesRead:       fleetRead,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unvRow *ClusterProfileTargeting
+		for i := range detailBUnverified.Profiles {
+			if detailBUnverified.Profiles[i].Name == "canary-config" {
+				unvRow = &detailBUnverified.Profiles[i]
+			}
+		}
+		if unvRow == nil || unvRow.RolloutPosition != RolloutUnknown || !unvRow.RolloutPositionUnverified {
+			t.Fatalf("spoke-b canary-config without holder registrations = %+v, want unknown+unverified", unvRow)
+		}
+
+		detailB, err := BuildClusterDetail(ClusterDetailInput{
+			Context:                    "eks-mgmt",
+			Target:                     spokeRef("spoke-b"),
+			Registration:               spokeBObj,
+			RolloutRegistrations:       clusters,
+			ClusterProfiles:            cps,
+			Profiles:                   ps,
+			Summaries:                  summaries,
+			ClusterProfilesRead:        ScopeRead{Complete: true, ClusterComplete: true},
+			ProfilesRead:               fleetRead,
+			SummariesRead:              fleetRead,
+			RolloutSveltosClustersRead: fleetRead,
 		})
 		if err != nil {
 			t.Fatal(err)

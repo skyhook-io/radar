@@ -67,6 +67,7 @@ type AppliedBatchItem struct {
 	EvidenceRevision  string                 `json:"evidenceRevision,omitempty"`
 	OwnerBinding      OwnerBinding           `json:"ownerBinding"`
 	HealthEligibility HealthEligibility      `json:"healthEligibility"`
+	Historical        bool                   `json:"historical,omitempty"`
 	CollectionState   AppliedState           `json:"collectionState"`
 	UnavailableCode   readreason.Code        `json:"unavailableCode,omitempty"`
 	Coverage          AppliedPairCoverage    `json:"coverage"`
@@ -125,6 +126,7 @@ type AppliedBatchInput struct {
 	Configurations          []*unstructured.Unstructured
 	ConfigurationsRead      ScopeRead
 	ConfigurationsCoverage  *resourceapi.Coverage
+	TargetNamespaceAllowed  func(ns string) bool
 	PairLimit               int
 	MaxResourcesPerPageItem int
 	MaxChartsPerPageItem    int
@@ -152,12 +154,13 @@ type indexedConfig struct {
 }
 
 type appliedIndex struct {
-	configs     map[TargetKey]indexedConfig
-	regs        map[TargetKey]*unstructured.Unstructured
-	profiles    map[appliedProfileKey]*unstructured.Unstructured
-	evIdx       *EvidenceIndex
-	summaries   map[string]map[TargetKey]*unstructured.Unstructured
-	memberships map[appliedProfileKey]ProfileMembership
+	configs       map[TargetKey]indexedConfig
+	regs          map[TargetKey]*unstructured.Unstructured
+	profiles      map[appliedProfileKey]*unstructured.Unstructured
+	evIdx         *EvidenceIndex
+	summaries     map[string]map[TargetKey]*unstructured.Unstructured
+	memberships   map[appliedProfileKey]ProfileMembership
+	targetAllowed func(ns string) bool
 }
 
 type pairEvidence struct {
@@ -166,7 +169,9 @@ type pairEvidence struct {
 	regCovered, regVerified, regMismatch          bool
 	profCovered, profUIDVerified, profUIDMismatch bool
 	sumCovered, cfgCovered, groupFound            bool
-	appliedPredatesReg                            bool
+	activeMember, removalPreview                  bool
+	unmatchedCleanup, cleaning                    bool
+	summaryPredatesReg, appliedPredatesReg        bool
 	cfgUID                                        string
 	pg                                            parsedAppliedGroup
 }
@@ -434,12 +439,13 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		}
 	}
 	return appliedIndex{
-		configs:     configs,
-		regs:        evIdx.Registrations,
-		profiles:    profiles,
-		evIdx:       evIdx,
-		summaries:   summaries,
-		memberships: make(map[appliedProfileKey]ProfileMembership),
+		configs:       configs,
+		regs:          evIdx.Registrations,
+		profiles:      profiles,
+		evIdx:         evIdx,
+		summaries:     summaries,
+		memberships:   make(map[appliedProfileKey]ProfileMembership),
+		targetAllowed: in.TargetNamespaceAllowed,
 	}
 }
 
@@ -447,63 +453,9 @@ func (idx *appliedIndex) membershipFor(pk appliedProfileKey, profile *unstructur
 	if m, ok := idx.memberships[pk]; ok {
 		return m
 	}
-	m := SelectProfileMembership(profile, idx.evIdx.OwnedSummaries(profile), idx.regs, nil)
+	m := SelectProfileMembership(profile, idx.evIdx.OwnedSummaries(profile), idx.regs, idx.targetAllowed)
 	idx.memberships[pk] = m
 	return m
-}
-
-func appliedGroupPredatesRegistration(
-	liveReg, cfg, summary *unstructured.Unstructured,
-	pg parsedAppliedGroup,
-) bool {
-	if liveReg == nil {
-		return false
-	}
-	regCreated, regOK := parseTimestamp(formatObjectTimestamp(liveReg, "creationTimestamp"))
-	if !regOK {
-		return false
-	}
-	allMembersPostRec := true
-	memberCount := len(pg.group.Resources) + len(pg.group.Charts)
-	for _, r := range pg.group.Resources {
-		if r.LastAppliedTime == "" {
-			allMembersPostRec = false
-			continue
-		}
-		if t, ok := parseTimestamp(r.LastAppliedTime); ok {
-			if t.Before(regCreated) {
-				return true
-			}
-		} else {
-			allMembersPostRec = false
-		}
-	}
-	for _, c := range pg.group.Charts {
-		if c.LastAppliedTime == "" {
-			allMembersPostRec = false
-			continue
-		}
-		if t, ok := parseTimestamp(c.LastAppliedTime); ok {
-			if t.Before(regCreated) {
-				return true
-			}
-		} else {
-			allMembersPostRec = false
-		}
-	}
-	if cfg != nil {
-		if cfgCreated, cfgOK := parseTimestamp(formatObjectTimestamp(cfg, "creationTimestamp")); cfgOK && cfgCreated.Before(regCreated) {
-			if memberCount > 0 {
-				return !allMembersPostRec
-			}
-			if summary == nil {
-				return true
-			}
-			sumCreated, sumOK := parseTimestamp(formatObjectTimestamp(summary, "creationTimestamp"))
-			return !sumOK || sumCreated.Before(regCreated)
-		}
-	}
-	return false
 }
 
 func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) pairEvidence {
@@ -535,6 +487,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 	}
 
 	ev.sumCovered = in.SummariesRead.coversNamespace(tk.Namespace)
+	targetVisible := idx.targetAllowed == nil || idx.targetAllowed(tk.Namespace)
 	if ev.profile != nil && !ev.profUIDMismatch {
 		mem := idx.membershipFor(pk, ev.profile)
 		checkMemberReg := func(resolved ResolvedRegistration) {
@@ -552,6 +505,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 			if normalizeTargetKey(m.Key) == tk {
 				checkMemberReg(m.Registration)
 				ev.summary = m.Summary
+				ev.activeMember = true
 				foundMember = true
 				break
 			}
@@ -561,6 +515,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 				if normalizeTargetKey(rp.Key) == tk {
 					checkMemberReg(rp.Registration)
 					ev.summary = rp.Summary
+					ev.removalPreview = true
 					foundMember = true
 					break
 				}
@@ -573,11 +528,24 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 					if ev.summary == nil || compareSummaryPreference(cm.Summary, ev.summary) < 0 {
 						ev.summary = cm.Summary
 					}
+					if cm.Unmatched {
+						ev.unmatchedCleanup = true
+					}
+					if cm.Cleaning {
+						ev.cleaning = true
+					}
+					foundMember = true
 					break
 				}
 			}
 		}
-	} else {
+		if !foundMember && targetVisible {
+			targetsNotEvaluated := IsPaused(ev.profile) && !hasNonNilField(ev.profile.Object, "status", "matchingClusters")
+			if !targetsNotEvaluated {
+				ev.unmatchedCleanup = true
+			}
+		}
+	} else if targetVisible {
 		sumUID := req.Profile.UID
 		if sumUID == "" && ev.profile != nil {
 			sumUID = string(ev.profile.GetUID())
@@ -589,13 +557,17 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 		}
 	}
 
+	if !ev.regMismatch && ev.liveReg != nil && ev.summary != nil {
+		ev.summaryPredatesReg = SummaryPredatesRegistration(ev.liveReg, ev.summary)
+	}
+
 	if ev.cfgCovered = in.ConfigurationsRead.coversNamespace(tk.Namespace); ev.cfgCovered {
 		cfg := idx.configs[tk]
 		ev.cfg = cfg.obj
 		ev.cfgUID = cfg.uid
 		ev.pg, ev.groupFound = cfg.groups[pk]
 		if ev.groupFound {
-			ev.appliedPredatesReg = appliedGroupPredatesRegistration(ev.liveReg, ev.cfg, ev.summary, ev.pg)
+			ev.appliedPredatesReg = AppliedGroupPredatesRegistration(ev.liveReg, ev.cfg, ev.summary, ev.pg.group)
 		}
 	}
 	return ev
@@ -608,15 +580,20 @@ func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatc
 		ev := lookupPairEvidence(req, in, idx)
 		rawKey, _ := json.Marshal(MakeAppliedPairCursorKey(req))
 		_, _ = h.Write(rawKey)
-		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v pr=%v cuid=%s ",
+		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v am=%v rp=%v uc=%v cl=%v sp=%v pr=%v cuid=%s ",
 			ev.regCovered, ev.regVerified, ev.regMismatch, ev.profCovered, ev.profUIDVerified, ev.profUIDMismatch,
-			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.appliedPredatesReg, ev.cfgUID)
+			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.activeMember, ev.removalPreview, ev.unmatchedCleanup,
+			ev.cleaning, ev.summaryPredatesReg, ev.appliedPredatesReg, ev.cfgUID)
 		if ev.liveReg != nil {
 			writeDigestField(h, string(ev.liveReg.GetUID()))
+			writeDigestField(h, formatObjectTimestamp(ev.liveReg, "creationTimestamp"))
 		}
 		if ev.profile != nil {
 			writeDigestField(h, string(ev.profile.GetUID()))
-			writeDigestField(h, ev.profile.GetResourceVersion())
+			writeDigestField(h, nestedString(ev.profile.Object, "spec", "syncMode"))
+			if ev.profile.GetDeletionTimestamp() != nil {
+				writeDigestField(h, "deleting")
+			}
 		}
 		if ev.summary != nil {
 			writeDigestField(h, string(ev.summary.GetUID()))
@@ -711,14 +688,22 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		}
 	}
 
+	historical := ev.appliedPredatesReg || ev.summaryPredatesReg
+	item.Historical = historical
 	item.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
 		Profile:            ev.profile,
 		Summary:            ev.summary,
 		SummariesCovered:   ev.sumCovered,
+		Cleaning:           ev.cleaning,
+		Unmatched:          ev.unmatchedCleanup,
+		Historical:         historical,
+		DryRunRemoval:      ev.removalPreview,
 		AppliedState:       item.CollectionState,
 		HasRecordedMembers: len(resources) > 0 || len(charts) > 0,
 	})
-	item.LastApplied = derivePairLastApplied(resources, charts)
+	if !historical {
+		item.LastApplied = derivePairLastApplied(resources, charts)
+	}
 	if len(reasons) > 0 {
 		slices.Sort(reasons)
 		item.Coverage = AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}

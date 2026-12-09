@@ -1,11 +1,16 @@
 package server
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -491,7 +496,7 @@ func TestSveltosProfileDetailAndOverviewExpectedVersionFallback(t *testing.T) {
 		}
 	}
 
-	t.Run("numeric RVs use opaque equality and overview direct GET honors get RBAC", func(t *testing.T) {
+	t.Run("numeric RVs use opaque equality and overview direct GET honors caller RBAC without privileged fallback", func(t *testing.T) {
 		numCached := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
 		numCached.SetUID("uid-num")
 		numCached.SetResourceVersion("10")
@@ -512,22 +517,119 @@ func TestSveltosProfileDetailAndOverviewExpectedVersionFallback(t *testing.T) {
 			t.Fatalf("warmup status=%d body=%s", w.Code, w.Body.String())
 		}
 
-		numGets := 0
+		privGets := 0
 		numDyn.PrependReactor("get", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
-			numGets++
+			privGets++
 			return true, numCached.DeepCopy(), nil
 		})
 
-		// Cached "10" vs expected "2": not equal, so opaque equality still triggers an authorized direct GET.
+		// When no caller dynamic client is configured, direct GET fails closed
+		// without falling back to Radar's privileged collector client.
+		wNoClient := serveSveltosGet(numSrv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-num&expectedResourceVersion=2", "full-reader", "", "same-origin")
+		if wNoClient.Code != http.StatusOK || privGets != 0 {
+			t.Fatalf("unavailable caller client detail status=%d privGets=%d body=%s", wNoClient.Code, privGets, wNoClient.Body.String())
+		}
+		var noClientDet sveltos.ProfileDetail
+		if err := json.Unmarshal(wNoClient.Body.Bytes(), &noClientDet); err != nil || noClientDet.ExpectedSatisfied || noClientDet.ResourceVersion != "10" {
+			t.Fatalf("unavailable caller client detail = %+v (%v)", noClientDet, err)
+		}
+
+		var mu sync.Mutex
+		var callerGets []string
+		denyLiveGet := false
+		liveObj := numCached.DeepCopy()
+		liveObj.SetResourceVersion("11")
+		cfg := &rest.Config{
+			Host:          "http://k8s.test",
+			ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+			Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+				clientConn, serverConn := net.Pipe()
+				go func() {
+					defer serverConn.Close()
+					req, err := http.ReadRequest(bufio.NewReader(serverConn))
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					callerGets = append(callerGets, req.Method+" as "+req.Header.Get("Impersonate-User"))
+					deny := denyLiveGet
+					objBytes, _ := json.Marshal(liveObj)
+					mu.Unlock()
+					var statusCode int
+					var body string
+					if deny {
+						statusCode = http.StatusForbidden
+						st := apierrors.NewForbidden(sveltosClusterProfileTestGVR.GroupResource(), "platform", errors.New("revoked live get")).ErrStatus
+						st.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+						b, _ := json.Marshal(st)
+						body = string(b)
+					} else {
+						statusCode = http.StatusOK
+						body = string(objBytes)
+					}
+					resp := &http.Response{
+						StatusCode: statusCode,
+						ProtoMajor: 1,
+						ProtoMinor: 1,
+						Close:      true,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+					}
+					_ = resp.Write(serverConn)
+					_ = resp.Body.Close()
+				}()
+				return clientConn, nil
+			},
+		}
+		previous := k8s.SetTestConfig(cfg)
+		t.Cleanup(func() { k8s.SetTestConfig(previous) })
+		// Re-seed permissions after changing the test REST config (which resets client state).
+		numSrv.seedUserPerms("full-reader", nil, readerPerms)
+		numSrv.seedUserPerms("list-only", nil, listOnlyPerms)
+
+		// Cached "10" vs expected "2": not equal, so opaque equality triggers a caller-impersonated direct GET.
 		w := serveSveltosGet(numSrv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-num&expectedResourceVersion=2", "full-reader", "", "same-origin")
-		if w.Code != http.StatusOK || numGets != 1 {
-			t.Fatalf("numeric unequal RV status=%d directGets=%d body=%s", w.Code, numGets, w.Body.String())
+		if w.Code != http.StatusOK || privGets != 0 {
+			t.Fatalf("numeric unequal RV status=%d privGets=%d body=%s", w.Code, privGets, w.Body.String())
+		}
+		var det sveltos.ProfileDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &det); err != nil || det.ExpectedSatisfied || det.ResourceVersion != "11" {
+			t.Fatalf("live unequal RV detail = %+v (%v), want expectedSatisfied=false rv=11", det, err)
+		}
+		mu.Lock()
+		gotCalls := slices.Clone(callerGets)
+		mu.Unlock()
+		if want := []string{"GET as full-reader"}; !reflect.DeepEqual(gotCalls, want) {
+			t.Fatalf("callerGets = %v, want %v", gotCalls, want)
 		}
 
 		// Caller with list but without get on clusterprofiles must not trigger a direct GET from overview.
 		wListOnly := serveSveltosGet(numSrv.Handler(), "/api/sveltos/overview?expectedProfile=clusterprofiles/_/platform&expectedUid=uid-num&expectedResourceVersion=2", "list-only", "", "same-origin")
-		if wListOnly.Code != http.StatusOK || numGets != 1 {
-			t.Fatalf("list-only overview status=%d directGets=%d body=%s", wListOnly.Code, numGets, wListOnly.Body.String())
+		if wListOnly.Code != http.StatusOK || privGets != 0 {
+			t.Fatalf("list-only overview status=%d privGets=%d body=%s", wListOnly.Code, privGets, wListOnly.Body.String())
+		}
+		mu.Lock()
+		if len(callerGets) != 1 {
+			t.Fatalf("list-only overview triggered unexpected caller GETs: %v", callerGets)
+		}
+		// Now revoke live GET while warm SAR cache still allows get.
+		denyLiveGet = true
+		mu.Unlock()
+
+		// Profile detail surfaces 403 and never retries via Radar's privileged client.
+		wDeniedDet := serveSveltosGet(numSrv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-num&expectedResourceVersion=11", "full-reader", "", "same-origin")
+		if wDeniedDet.Code != http.StatusForbidden || privGets != 0 {
+			t.Fatalf("revoked live GET detail status=%d privGets=%d body=%s, want 403 and 0 privGets", wDeniedDet.Code, privGets, wDeniedDet.Body.String())
+		}
+
+		// Overview keeps the cached row, marks expectedSatisfied=false, and never retries via Radar's privileged client.
+		wDeniedOv := serveSveltosGet(numSrv.Handler(), "/api/sveltos/overview?include=profiles&expectedProfile=clusterprofiles/_/platform&expectedUid=uid-num&expectedResourceVersion=11", "full-reader", "", "same-origin")
+		if wDeniedOv.Code != http.StatusOK || privGets != 0 {
+			t.Fatalf("revoked live GET overview status=%d privGets=%d body=%s", wDeniedOv.Code, privGets, wDeniedOv.Body.String())
+		}
+		var deniedOv sveltos.Overview
+		if err := json.Unmarshal(wDeniedOv.Body.Bytes(), &deniedOv); err != nil || deniedOv.ExpectedSatisfied || len(deniedOv.Profiles) != 1 || deniedOv.Profiles[0].ResourceVersion != "10" {
+			t.Fatalf("revoked live GET overview = %+v (%v), want cached rv=10 expectedSatisfied=false", deniedOv, err)
 		}
 	})
 }

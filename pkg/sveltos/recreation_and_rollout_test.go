@@ -1,0 +1,420 @@
+package sveltos
+
+import (
+	"slices"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	tk := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod"}
+
+	regB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "prod", "uid": "uid-B",
+			"creationTimestamp": "2026-12-08T12:00:00Z",
+		},
+		"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	// Profile status already caught up to B's UID, while Summary and
+	// ClusterConfiguration still carry A's earlier timestamps.
+	profB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1", "creationTimestamp": "2026-12-08T09:00:00Z"},
+		"spec": map[string]any{
+			"syncMode": "Continuous",
+			"helmCharts": []any{map[string]any{
+				"releaseName": "web", "releaseNamespace": "default", "chartName": "web",
+			}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "uid-B"},
+			},
+		},
+	}}
+	sumA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "app-sveltos-prod", "uid": "sum-1",
+			"creationTimestamp": "2026-12-08T10:00:00Z",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"},
+			},
+		},
+	}}
+	cfgA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "sveltos--prod", "uid": "cfg-1",
+			"creationTimestamp": "2026-12-08T10:00:00Z",
+			"labels":            map[string]any{"projectsveltos.io/cluster-name": "prod", "projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{map[string]any{
+				"clusterProfileName": "app",
+				"Features": []any{map[string]any{
+					"featureID": "Resources",
+					"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T10:05:00Z"}},
+				}},
+			}},
+		},
+	}}
+
+	// 1. Profile detail: no Delivered, not health-eligible, no live Helm links,
+	// recorded inventory stays inspectable with Historical=true.
+	pd, err := BuildProfileDetail(ProfileDetailInput{
+		Context:                    "mgmt",
+		Profile:                    profB,
+		Summaries:                  []*unstructured.Unstructured{sumA},
+		SummariesRead:              allRead,
+		SveltosClusters:            []*unstructured.Unstructured{regB},
+		RolloutSveltosClustersRead: allRead,
+		Configurations:             []*unstructured.Unstructured{cfgA},
+		ConfigurationsRead:         allRead,
+		IncludeEvidence:            true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pd.Targets.Items) != 1 {
+		t.Fatalf("profile detail targets = %+v, want 1", pd.Targets.Items)
+	}
+	tgt := pd.Targets.Items[0]
+	if tgt.State == StateDelivered || !tgt.Historical || tgt.HealthEligibility != HealthEligibilityNotDeployed ||
+		tgt.LastApplied != "" || len(tgt.HelmTargets) != 0 {
+		t.Fatalf("profile detail historical target = %+v, want non-Delivered + historical + notDeployed + empty lastApplied/helmTargets", tgt)
+	}
+	if tgt.Applied == nil || !tgt.Applied.Historical || len(tgt.Applied.Resources) != 1 {
+		t.Fatalf("profile detail historical applied = %+v, want historical=true with inspectable resources", tgt.Applied)
+	}
+	if pd.Delivery.Counts.Delivered != 0 || pd.Delivery.Counts.HealthEligible != 0 {
+		t.Fatalf("profile detail rollup = %+v, want delivered=0 healthEligible=0", pd.Delivery)
+	}
+
+	// 2. Cluster detail for B: no Delivered, zero healthEligibleProfiles,
+	// applied group kept inspectable as historical.
+	cd, err := BuildClusterDetail(ClusterDetailInput{
+		Context:                    "mgmt",
+		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "uid-B"},
+		Registration:               regB,
+		RolloutRegistrations:       []*unstructured.Unstructured{regB},
+		ClusterProfiles:            []*unstructured.Unstructured{profB},
+		Summaries:                  []*unstructured.Unstructured{sumA},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: allRead,
+		IncludeApplied:             true,
+		Configuration:              cfgA,
+		ConfigurationRead:          allRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cd.Profiles) != 1 || cd.Profiles[0].State == StateDelivered || !cd.Profiles[0].Historical || cd.Profiles[0].LastApplied != "" {
+		t.Fatalf("cluster detail profiles = %+v, want 1 non-Delivered historical profile", cd.Profiles)
+	}
+	if cd.Registration.HealthEligibleProfiles != 0 || (cd.Registration.Delivery != nil && cd.Registration.Delivery.Counts.Delivered != 0) {
+		t.Fatalf("cluster detail registration rollup = %+v, want 0 delivered and 0 healthEligible", cd.Registration)
+	}
+	if len(cd.Applied) != 1 || !cd.Applied[0].Historical || len(cd.Applied[0].Resources) != 1 {
+		t.Fatalf("cluster detail applied = %+v, want 1 historical applied group with inspectable resources", cd.Applied)
+	}
+
+	// 3. Overview / Clusters board: neither profile nor cluster row reports Delivered or HealthEligible.
+	ov, err := BuildOverview(OverviewInput{
+		Context:                    "mgmt",
+		Installed:                  true,
+		ClusterProfiles:            []*unstructured.Unstructured{profB},
+		Summaries:                  []*unstructured.Unstructured{sumA},
+		SveltosClusters:            []*unstructured.Unstructured{regB},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		SveltosClustersRead:        allRead,
+		RolloutSveltosClustersRead: allRead,
+		IncludeProfiles:            true,
+		IncludeRegistrations:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.Delivered != 0 || ov.Profiles[0].Delivery.Counts.HealthEligible != 0 || !ov.Profiles[0].Partial {
+		t.Fatalf("overview profile = %+v, want delivered=0 healthEligible=0 partial=true", ov.Profiles)
+	}
+	if len(ov.Registrations) != 1 || ov.Registrations[0].HealthEligibleProfiles != 0 || (ov.Registrations[0].Delivery != nil && ov.Registrations[0].Delivery.Counts.Delivered != 0) {
+		t.Fatalf("overview registration = %+v, want delivered=0 healthEligible=0", ov.Registrations)
+	}
+
+	// 4. Applied batch agrees: historical + notDeployed + empty LastApplied + inspectable resources.
+	appRes := ResolveAppliedBatch(AppliedBatchInput{
+		Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+		ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+		Summaries:           []*unstructured.Unstructured{sumA}, SummariesRead: allRead,
+		SveltosClusters:     []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
+		Configurations:      []*unstructured.Unstructured{cfgA}, ConfigurationsRead: allRead,
+	})
+	if len(appRes.Items) != 1 || !appRes.Items[0].Historical || appRes.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
+		appRes.Items[0].LastApplied != "" || len(appRes.Items[0].Resources) != 1 {
+		t.Fatalf("applied batch historical = %+v", appRes.Items)
+	}
+}
+
+func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+
+	canaryRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "canary", "uid": "u-canary"}
+	prodRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "u-prod"}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "rollout-app", "uid": "cp-roll"},
+		"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+		"status": map[string]any{
+			"matchingClusters": []any{canaryRef, prodRef},
+			"updatingClusters": map[string]any{"clusters": []any{canaryRef}},
+		},
+	}}
+	failedCanarySum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "rollout-app-sveltos-canary", "uid": "sum-canary",
+			"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "rollout-app", "uid": "cp-roll"}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "canary", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"}},
+		},
+	}}
+	mkReg := func(name, uid string, paused bool) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "fleet", "name": name, "uid": uid},
+			"spec":     map[string]any{"paused": paused},
+			"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}}
+	}
+	prodReg := mkReg("prod", "u-prod", false)
+
+	// 1. Unpaused failed canary halts the wave: prod waits behind halted wave.
+	dHalted := ReadDeliveryWithOptions(cp, []*unstructured.Unstructured{failedCanarySum}, allRead, DeliveryOptions{
+		Registrations:              []*unstructured.Unstructured{mkReg("canary", "u-canary", false), prodReg},
+		RolloutSveltosClustersRead: allRead,
+	})
+	if len(dHalted.RolloutHaltedBy) != 1 || dHalted.RolloutHaltedBy[0].Name != "canary" {
+		t.Fatalf("unpaused failed canary RolloutHaltedBy = %+v, want [canary]", dHalted.RolloutHaltedBy)
+	}
+
+	// 2. Paused failed canary releases its slot: never report a confirmed halt in ProfileDetail or ClusterDetail.
+	pausedCanaryReg := mkReg("canary", "u-canary", true)
+	pdPaused, err := BuildProfileDetail(ProfileDetailInput{
+		Context:                    "mgmt",
+		Profile:                    cp,
+		Summaries:                  []*unstructured.Unstructured{failedCanarySum},
+		SummariesRead:              allRead,
+		SveltosClusters:            []*unstructured.Unstructured{pausedCanaryReg, prodReg},
+		RolloutSveltosClustersRead: allRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pdPaused.Delivery.RolloutHalted || len(pdPaused.Delivery.RolloutHaltedBy) != 0 {
+		t.Fatalf("paused canary must not halt wave in profile detail: %+v", pdPaused.Delivery)
+	}
+	for _, tgt := range pdPaused.Targets.Items {
+		if tgt.Ref.Name == "prod" && tgt.State == StateWaiting {
+			t.Fatalf("prod must not report waiting behind paused canary: %+v", tgt)
+		}
+	}
+
+	cdPaused, err := BuildClusterDetail(ClusterDetailInput{
+		Context:                    "mgmt",
+		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
+		Registration:               prodReg,
+		RolloutRegistrations:       []*unstructured.Unstructured{pausedCanaryReg, prodReg},
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{failedCanarySum},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: allRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cdPaused.Profiles) != 1 || cdPaused.Profiles[0].State == StateWaiting {
+		t.Fatalf("cluster detail for prod behind paused canary = %+v, must not be waiting/halted", cdPaused.Profiles)
+	}
+
+	// 3. Unavailable holder registration: position is unverified, no confirmed halt.
+	cdUnv, err := BuildClusterDetail(ClusterDetailInput{
+		Context:                    "mgmt",
+		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
+		Registration:               prodReg,
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{failedCanarySum},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: ScopeRead{Covers: func(string) bool { return false }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cdUnv.Profiles) != 1 || cdUnv.Profiles[0].RolloutPosition != RolloutUnknown || !cdUnv.Profiles[0].RolloutPositionUnverified {
+		t.Fatalf("cluster detail with unavailable wave holder = %+v, want unknown+unverified", cdUnv.Profiles)
+	}
+}
+
+func TestFailedAttemptDoesNotAdvanceLastAppliedClock(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "u-1"},
+			},
+		},
+	}}
+	failedSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "app-sveltos-prod", "uid": "sum-1",
+			"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "boom", "lastAppliedTime": "2026-12-08T15:00:00Z"},
+			},
+		},
+	}}
+	// First failed apply (no inventory): LastApplied must be empty, LastAttemptTime carries the failure timestamp.
+	d := ReadDeliveryWithOptions(cp, []*unstructured.Unstructured{failedSum}, allRead, DeliveryOptions{})
+	if d.LastApplied != "" || d.Targets[0].Detail.LastApplied != "" || d.Targets[0].Detail.LastAttemptTime != "2026-12-08T15:00:00Z" {
+		t.Fatalf("first failed apply: delivery.LastApplied=%q target=%+v", d.LastApplied, d.Targets[0].Detail)
+	}
+	ov, err := BuildOverview(OverviewInput{
+		Context: "mgmt", Installed: true,
+		ClusterProfiles: []*unstructured.Unstructured{cp}, Summaries: []*unstructured.Unstructured{failedSum},
+		ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead, IncludeProfiles: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Profiles[0].Delivery.LastApplied != "" {
+		t.Fatalf("overview LastApplied on failed attempt = %q, want empty", ov.Profiles[0].Delivery.LastApplied)
+	}
+
+	// Repeated failure after earlier deployed inventory: ProfileDetail uses inventory timestamp, never failure timestamp.
+	cfg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "sveltos--prod", "uid": "cfg-1",
+			"labels":          map[string]any{"projectsveltos.io/cluster-name": "prod", "projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{map[string]any{
+				"clusterProfileName": "app",
+				"Features": []any{map[string]any{
+					"featureID": "Resources",
+					"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T11:00:00Z"}},
+				}},
+			}},
+		},
+	}}
+	pd, err := BuildProfileDetail(ProfileDetailInput{
+		Context: "mgmt", Profile: cp, Summaries: []*unstructured.Unstructured{failedSum}, SummariesRead: allRead,
+		Configurations: []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead, IncludeEvidence: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pd.Targets.Items[0].LastApplied != "2026-12-08T11:00:00Z" || pd.Targets.Items[0].LastAttemptTime != "2026-12-08T15:00:00Z" {
+		t.Fatalf("profile detail failed after earlier apply: lastApplied=%q lastAttempt=%q", pd.Targets.Items[0].LastApplied, pd.Targets.Items[0].LastAttemptTime)
+	}
+}
+
+func TestSelectedTargetNeverWidensProfileListScope(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "prod", "name": "p1", "uid": "u-p1"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "edge", "uid": "u-edge"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "broken", "uid": "u-broken"},
+			},
+		},
+	}}
+	mkSum := func(ns, name, status, fail string) *unstructured.Unstructured {
+		fs := map[string]any{"featureID": "Resources", "status": status}
+		if fail != "" {
+			fs["failureMessage"] = fail
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": ns, "name": "app-sveltos-" + name, "uid": "sum-" + ns + "-" + name,
+				"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+			},
+			"spec":   map[string]any{"clusterNamespace": ns, "clusterName": name, "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{fs}},
+		}}
+	}
+	sums := []*unstructured.Unstructured{
+		mkSum("prod", "p1", "Provisioned", ""),
+		mkSum("canary", "edge", "Provisioned", ""),
+		mkSum("canary", "broken", "Failed", "boom"),
+	}
+	baseIn := ProfileDetailInput{
+		Context:                 "mgmt",
+		Profile:                 cp,
+		Summaries:               sums,
+		SummariesRead:           allRead,
+		TargetNamespaceAllowed:  func(ns string) bool { return ns == "prod" || ns == "canary" },
+		DisplayNamespaceAllowed: func(ns string) bool { return ns == "prod" },
+		IncludeEvidence:         true,
+		ConfigurationsRead:      allRead,
+	}
+	withoutSel, err := BuildProfileDetail(baseIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "canary", Name: "edge"}
+	withSelIn := baseIn
+	withSelIn.SelectedTarget = &selKey
+	withSel, err := BuildProfileDetail(withSelIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if withSel.Targets.Total != 1 || len(withSel.Targets.Items) != 1 || withSel.Targets.Items[0].Ref.Name != "p1" {
+		t.Fatalf("selectedTarget widened ordinary list: %+v", withSel.Targets)
+	}
+	if withSel.StateCounts != withoutSel.StateCounts || withSel.Delivery.Counts != withoutSel.Delivery.Counts {
+		t.Fatalf("selectedTarget altered counts: with=%+v without=%+v", withSel.StateCounts, withoutSel.StateCounts)
+	}
+	if withSel.SelectedTarget == nil || withSel.SelectedTarget.Membership != MembershipActive ||
+		withSel.SelectedTarget.Target == nil || withSel.SelectedTarget.Target.Ref.Name != "edge" {
+		t.Fatalf("selectedTarget envelope = %+v, want active canary/edge", withSel.SelectedTarget)
+	}
+	if slices.ContainsFunc(withSel.Targets.Items, func(td TargetDetail) bool { return td.Ref.Namespace == "canary" }) {
+		t.Fatalf("canary targets leaked into prod-filtered list")
+	}
+}

@@ -528,7 +528,8 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 			t.Fatalf("expected selectedTarget.membership=not_targeted, got %+v", miss.SelectedTarget)
 		}
 
-		// View filter merges selected target's namespace into clustersummaries read.
+		// View filter keeps ordinary targets strictly in requested namespaces while
+		// resolving the authorized selectedTarget independently.
 		wMerged := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/canary-config?namespaces=default&target=sveltos/fleet/spoke-a", "", "", "same-origin")
 		if wMerged.Code != http.StatusOK {
 			t.Fatalf("merged pin ns = %d %s", wMerged.Code, wMerged.Body.String())
@@ -537,8 +538,12 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if err := json.Unmarshal(wMerged.Body.Bytes(), &merged); err != nil {
 			t.Fatal(err)
 		}
-		if merged.Targets.Items[0].Ref.Name != "spoke-a" || merged.Targets.Items[0].State != sveltos.StateFailed {
-			t.Fatalf("expected fleet summary read via merged target ns, got %+v", merged.Targets.Items[0])
+		if len(merged.Targets.Items) != 0 || merged.Targets.Total != 0 {
+			t.Fatalf("selectedTarget must not widen ordinary list under namespaces=default, got %+v", merged.Targets)
+		}
+		if merged.SelectedTarget == nil || merged.SelectedTarget.Target == nil ||
+			merged.SelectedTarget.Target.Ref.Name != "spoke-a" || merged.SelectedTarget.Target.State != sveltos.StateFailed {
+			t.Fatalf("expected fleet summary read via independent selectedTarget, got %+v", merged.SelectedTarget)
 		}
 
 		// Namespaced Profile detail works with singular and plural kind.

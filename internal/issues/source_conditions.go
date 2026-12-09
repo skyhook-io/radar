@@ -175,7 +175,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
 		}
 		if gvr.Group == sveltos.ConfigGroup && (kind == "ClusterProfile" || kind == "Profile") {
-			out = append(out, detectSveltosRolloutHaltedIssues(p, gvr, kind, items)...)
+			out = append(out, detectSveltosRolloutHaltedIssues(p, gvr, kind, items, f)...)
 		}
 		if gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" {
 			out = append(out, detectSveltosTargetBlockedIssues(p, gvr, items, time.Now(), len(f.Namespaces) == 0)...)

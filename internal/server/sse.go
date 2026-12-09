@@ -23,8 +23,10 @@ import (
 const MaxSSEClients = 100
 
 const (
-	maxColdReportAuthWorkers = 32
-	maxColdReportPending     = 64
+	maxColdReportAuthWorkers      = 32
+	maxColdReportPending          = 64
+	maxColdReportQueuedPerViewer  = 8
+	maxColdReportQueuedIdentities = MaxSSEClients
 )
 
 type coldReportKey struct {
@@ -41,6 +43,17 @@ type coldReportDelivery struct {
 
 type coldReportFlight struct {
 	pending []coldReportDelivery
+}
+
+type coldReportTask struct {
+	key               coldReportKey
+	info              ClientInfo
+	namespace         string
+	group             string
+	resource          string
+	kind              string
+	sourceAdmissionID string
+	reportMessageOnly bool
 }
 
 type sseClientAuthorizer struct {
@@ -90,9 +103,12 @@ type SSEBroadcaster struct {
 
 	// coldReportSem bounds off-loop authorization goroutines for Sveltos
 	// ClusterReport frames so a slow SAR never blocks the shared broadcast loop.
-	coldReportSem      chan struct{}
-	coldReportMu       sync.Mutex
-	coldReportInflight map[coldReportKey]*coldReportFlight
+	coldReportSem           chan struct{}
+	coldReportMu            sync.Mutex
+	coldReportInflight      map[coldReportKey]*coldReportFlight
+	coldReportQueued        map[coldReportKey]*coldReportFlight
+	coldReportQueueByViewer map[string][]*coldReportTask
+	coldReportViewerOrder   []string
 }
 
 // ClientInfo stores information about a connected client
@@ -1062,6 +1078,17 @@ func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo,
 		exactOnly:   reportMessageOnly,
 	}
 
+	task := &coldReportTask{
+		key:               key,
+		info:              info,
+		namespace:         namespace,
+		group:             group,
+		resource:          resource,
+		kind:              kind,
+		sourceAdmissionID: sourceAdmissionID,
+		reportMessageOnly: reportMessageOnly,
+	}
+
 	b.coldReportMu.Lock()
 	if b.coldReportInflight == nil {
 		b.coldReportInflight = make(map[coldReportKey]*coldReportFlight)
@@ -1075,13 +1102,40 @@ func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo,
 		b.coldReportMu.Unlock()
 		return
 	}
+	if flight, exists := b.coldReportQueued[key]; exists {
+		if len(flight.pending) < maxColdReportPending {
+			flight.pending = append(flight.pending, coldReportDelivery{ch: ch, event: event})
+		} else {
+			perfstats.IncSSEDrop()
+		}
+		b.coldReportMu.Unlock()
+		return
+	}
 	sem := b.coldReportSem
 	if sem != nil {
 		select {
 		case sem <- struct{}{}:
 		default:
+			if b.coldReportQueued == nil {
+				b.coldReportQueued = make(map[coldReportKey]*coldReportFlight)
+			}
+			if b.coldReportQueueByViewer == nil {
+				b.coldReportQueueByViewer = make(map[string][]*coldReportTask)
+			}
+			q, viewerQueued := b.coldReportQueueByViewer[idKey]
+			if (!viewerQueued && len(b.coldReportQueueByViewer) >= maxColdReportQueuedIdentities) || len(q) >= maxColdReportQueuedPerViewer {
+				b.coldReportMu.Unlock()
+				perfstats.IncSSEDrop()
+				return
+			}
+			b.coldReportQueued[key] = &coldReportFlight{
+				pending: []coldReportDelivery{{ch: ch, event: event}},
+			}
+			b.coldReportQueueByViewer[idKey] = append(q, task)
+			if !viewerQueued {
+				b.coldReportViewerOrder = append(b.coldReportViewerOrder, idKey)
+			}
 			b.coldReportMu.Unlock()
-			perfstats.IncSSEDrop()
 			return
 		}
 	}
@@ -1091,47 +1145,125 @@ func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo,
 	b.coldReportInflight[key] = flight
 	b.coldReportMu.Unlock()
 
-	go func() {
-		if sem != nil {
-			defer func() { <-sem }()
-		}
-		var allowed bool
-		switch {
-		case info.AuthorizeReport != nil:
-			allowed = info.AuthorizeReport(namespace, reportMessageOnly)
-		case reportMessageOnly:
-			allowed = false
+	go b.runColdReportWorker(sem, task, flight)
+}
+
+func (b *SSEBroadcaster) runColdReportWorker(sem chan struct{}, task *coldReportTask, flight *coldReportFlight) {
+	if sem != nil {
+		defer func() { <-sem }()
+	}
+	for task != nil && flight != nil {
+		b.executeColdReportTask(task, flight)
+		task, flight = b.dequeueNextColdReportTask()
+	}
+}
+
+func (b *SSEBroadcaster) executeColdReportTask(task *coldReportTask, flight *coldReportFlight) {
+	if b.stopCh != nil {
+		select {
+		case <-b.stopCh:
+			b.coldReportMu.Lock()
+			delete(b.coldReportInflight, task.key)
+			b.coldReportMu.Unlock()
+			return
 		default:
-			allowed = clientCanSeeChange(info, namespace, group, resource, kind)
 		}
-
+	}
+	if task.sourceAdmissionID != "" && k8s.ServingConnectionID() != task.sourceAdmissionID {
 		b.coldReportMu.Lock()
-		pending := flight.pending
-		delete(b.coldReportInflight, key)
+		delete(b.coldReportInflight, task.key)
 		b.coldReportMu.Unlock()
+		return
+	}
+	b.coldReportMu.Lock()
+	hasActive := false
+	b.mu.RLock()
+	for _, item := range flight.pending {
+		if _, ok := b.clients[item.ch]; ok {
+			hasActive = true
+			break
+		}
+	}
+	b.mu.RUnlock()
+	if !hasActive {
+		delete(b.coldReportInflight, task.key)
+		b.coldReportMu.Unlock()
+		return
+	}
+	b.coldReportMu.Unlock()
+	var allowed bool
+	switch {
+	case task.info.AuthorizeReport != nil:
+		allowed = task.info.AuthorizeReport(task.namespace, task.reportMessageOnly)
+	case task.reportMessageOnly:
+		allowed = false
+	default:
+		allowed = clientCanSeeChange(task.info, task.namespace, task.group, task.resource, task.kind)
+	}
 
-		if !allowed {
+	b.coldReportMu.Lock()
+	pending := flight.pending
+	delete(b.coldReportInflight, task.key)
+	b.coldReportMu.Unlock()
+
+	if !allowed {
+		return
+	}
+	if b.stopCh != nil {
+		select {
+		case <-b.stopCh:
 			return
+		default:
 		}
-		if b.stopCh != nil {
-			select {
-			case <-b.stopCh:
-				return
-			default:
-			}
+	}
+	if task.sourceAdmissionID != "" && k8s.ServingConnectionID() != task.sourceAdmissionID {
+		return
+	}
+	for _, item := range pending {
+		b.mu.RLock()
+		_, active := b.clients[item.ch]
+		b.mu.RUnlock()
+		if active {
+			safeSend(item.ch, item.event)
 		}
-		if sourceAdmissionID != "" && k8s.ServingConnectionID() != sourceAdmissionID {
-			return
+	}
+}
+
+func (b *SSEBroadcaster) dequeueNextColdReportTask() (*coldReportTask, *coldReportFlight) {
+	if b.stopCh != nil {
+		select {
+		case <-b.stopCh:
+			return nil, nil
+		default:
 		}
-		for _, item := range pending {
-			b.mu.RLock()
-			_, active := b.clients[item.ch]
-			b.mu.RUnlock()
-			if active {
-				safeSend(item.ch, item.event)
-			}
+	}
+	b.coldReportMu.Lock()
+	defer b.coldReportMu.Unlock()
+	for len(b.coldReportViewerOrder) > 0 {
+		idKey := b.coldReportViewerOrder[0]
+		b.coldReportViewerOrder = b.coldReportViewerOrder[1:]
+		q := b.coldReportQueueByViewer[idKey]
+		if len(q) == 0 {
+			delete(b.coldReportQueueByViewer, idKey)
+			continue
 		}
-	}()
+		task := q[0]
+		q = q[1:]
+		if len(q) > 0 {
+			b.coldReportQueueByViewer[idKey] = q
+			b.coldReportViewerOrder = append(b.coldReportViewerOrder, idKey)
+		} else {
+			delete(b.coldReportQueueByViewer, idKey)
+		}
+		flight := b.coldReportQueued[task.key]
+		delete(b.coldReportQueued, task.key)
+		if flight == nil {
+			continue
+		}
+		b.coldReportInflight[task.key] = flight
+		return task, flight
+	}
+	return nil, nil
 }
 
 // clientCanSeeChange reports whether a client's RBAC allows a change frame for

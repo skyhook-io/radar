@@ -628,6 +628,137 @@ func TestSveltosRolloutHaltedIssueAndRequiredReads(t *testing.T) {
 	}
 }
 
+func TestSveltosRolloutHaltedCallerProjectionNoHiddenWaiterWithheld(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	scGVR := schema.GroupVersionResource{Group: "lib.projectsveltos.io", Version: "v1beta1", Resource: "sveltosclusters"}
+
+	mkSC := func(ns, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "lib.projectsveltos.io/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"name": name, "namespace": ns},
+			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}}
+	}
+	mkFailSummary := func(ns, name, clusterName string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": ns,
+				"ownerReferences": []any{
+					map[string]any{"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "canary-rollout", "uid": "cp-uid"},
+				},
+			},
+			"spec": map[string]any{"clusterNamespace": ns, "clusterName": clusterName, "clusterType": "Sveltos"},
+			"status": map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"},
+				},
+			},
+		}}
+	}
+	mkCP := func(matching []any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "canary-rollout", "uid": "cp-uid"},
+			"spec": map[string]any{
+				"syncMode":   "Continuous",
+				"maxUpdate":  int64(1),
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "default", "name": "v2"}},
+			},
+			"status": map[string]any{
+				"matchingClusters": matching,
+				"updatingClusters": map[string]any{
+					"clusters": []any{
+						map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a"},
+					},
+				},
+			},
+		}}
+	}
+	canReadVisibleOnly := func(r EvidenceRead) bool {
+		return r.Namespace == "" || r.Namespace == "canary" || r.Namespace == "prod"
+	}
+
+	// Case A: visible failing wave-holder (canary) + visible waiter (prod) + hidden waiter (private).
+	// Must emit visible SveltosRolloutHalted for count=1 (prod only) and withhold 0 issues.
+	cpBoth := mkCP([]any{
+		map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a"},
+		map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "prod", "name": "prod-a"},
+		map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "private", "name": "priv-a"},
+	})
+	pBoth := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {cpBoth},
+				sumGVR: {mkFailSummary("canary", "canary-rollout-sveltos-canary-a", "canary-a")},
+				scGVR:  {mkSC("canary", "canary-a"), mkSC("prod", "prod-a"), mkSC("private", "priv-a")},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary", scGVR: "SveltosCluster"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true, scGVR: true},
+		},
+	}
+	withheldBoth := 0
+	gotBoth := Compose(pBoth, Filters{
+		CanReadEvidence: canReadVisibleOnly,
+		OnEvidenceWithheld: func(Issue) {
+			withheldBoth++
+		},
+	})
+	if withheldBoth != 0 {
+		t.Fatalf("case A withheld=%d, want 0 (hidden private waiter must not withhold visible halt issue)", withheldBoth)
+	}
+	var haltA *Issue
+	for i := range gotBoth {
+		if gotBoth[i].Reason == "SveltosRolloutHalted" {
+			haltA = &gotBoth[i]
+		}
+	}
+	if haltA == nil {
+		t.Fatalf("case A missing visible SveltosRolloutHalted, got %+v", gotBoth)
+	}
+	if !strings.Contains(haltA.Message, "1 cluster is waiting") || strings.Contains(haltA.Message, "priv-a") {
+		t.Fatalf("case A message = %q, want 1 visible waiting cluster without hidden waiter", haltA.Message)
+	}
+
+	// Case B: visible failing wave-holder (canary) + ONLY hidden waiter (private).
+	// Must emit NO SveltosRolloutHalted and withhold 0 issues (no existence oracle).
+	cpHiddenOnly := mkCP([]any{
+		map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a"},
+		map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "private", "name": "priv-a"},
+	})
+	pHiddenOnly := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {cpHiddenOnly},
+				sumGVR: {mkFailSummary("canary", "canary-rollout-sveltos-canary-a", "canary-a")},
+				scGVR:  {mkSC("canary", "canary-a"), mkSC("private", "priv-a")},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary", scGVR: "SveltosCluster"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true, scGVR: true},
+		},
+	}
+	withheldHidden := 0
+	gotHidden := Compose(pHiddenOnly, Filters{
+		CanReadEvidence: canReadVisibleOnly,
+		OnEvidenceWithheld: func(Issue) {
+			withheldHidden++
+		},
+	})
+	if withheldHidden != 0 {
+		t.Fatalf("case B withheld=%d, want 0 (hidden-only waiter must not signal withheld.issues)", withheldHidden)
+	}
+	for _, iss := range gotHidden {
+		if iss.Reason == "SveltosRolloutHalted" {
+			t.Fatalf("case B emitted SveltosRolloutHalted for hidden-only waiter: %+v", iss)
+		}
+	}
+}
+
 func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 	cpGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
 	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}

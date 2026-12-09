@@ -281,12 +281,11 @@ func TestEffectiveFeatureState(t *testing.T) {
 			wantFailMsg:  "health check failed",
 		},
 		{
-			name:            "dry run benign failure message normalized to Dry run",
-			feature:         map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
-			dryRun:          true,
-			wantDisplay:     "Dry run",
-			wantFailMsg:     "",
-			wantLastApplied: "2026-12-05T21:04:29Z",
+			name:        "dry run benign failure message normalized to Dry run",
+			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
+			dryRun:      true,
+			wantDisplay: "Dry run",
+			wantFailMsg: "",
 		},
 		{
 			name:        "dry run message on non-dry-run profile is still a failure",
@@ -297,11 +296,10 @@ func TestEffectiveFeatureState(t *testing.T) {
 			wantFailMsg: DryRunMessage,
 		},
 		{
-			name:            "dry run raw-object Provisioning without retry failure normalizes to Dry run",
-			feature:         map[string]any{"featureID": "Resources", "status": "Provisioning", "lastAppliedTime": "2026-12-05T21:04:21Z"},
-			dryRun:          true,
-			wantDisplay:     "Dry run",
-			wantLastApplied: "2026-12-05T21:04:21Z",
+			name:        "dry run raw-object Provisioning without retry failure normalizes to Dry run",
+			feature:     map[string]any{"featureID": "Resources", "status": "Provisioning", "lastAppliedTime": "2026-12-05T21:04:21Z"},
+			dryRun:      true,
+			wantDisplay: "Dry run",
 		},
 		{
 			name:         "dry run never erases a real retrying failure",
@@ -816,11 +814,14 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		}
 	})
 
-	t.Run("team-quotas preserves lastAppliedTime on DryRun", func(t *testing.T) {
+	t.Run("team-quotas keeps DryRun timestamp as attempt evidence, not lastApplied", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
 		d := ReadDeliveryWithOptions(tq, summaries, fleetRead, DeliveryOptions{})
-		if d.LastApplied != "2026-12-05T21:04:21Z" {
-			t.Fatalf("team-quotas lastApplied = %q, want 2026-12-05T21:04:21Z", d.LastApplied)
+		if d.LastApplied != "" {
+			t.Fatalf("team-quotas lastApplied = %q, want empty on DryRun", d.LastApplied)
+		}
+		if len(d.Targets) == 0 || d.Targets[0].Detail.LastAttemptTime != "2026-12-05T21:04:21Z" {
+			t.Fatalf("team-quotas target lastAttemptTime = %+v, want 2026-12-05T21:04:21Z", d.Targets)
 		}
 	})
 }

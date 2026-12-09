@@ -121,7 +121,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionGen, authDigest := connectionSessionGen(conn), callerAuthDigest(r)
+	sessionGen := connectionSessionGen(conn)
 	inputDigest := appliedRequestInputDigest(parsed.pairs, req.IncludeDisplayMeta)
 
 	tracker := &authExpiryTracker{}
@@ -175,6 +175,12 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	baseVis := SveltosTargetNamespaceVisibility(r.Context(), readAuth, conn, nil)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+
 	coverage := map[string]*resourceapi.Coverage{}
 	if cfgRead.Coverage != nil {
 		coverage[sveltosKindClusterConfigurations.Key] = CapCoverage(cfgRead.Coverage, resourceapi.RESTSetLimit)
@@ -193,6 +199,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 			coverage[e.k] = CapCoverage(e.c, resourceapi.RESTSetLimit)
 		}
 	}
+	authDigest := sveltosAuthDigest(callerAuthDigest(r), conn, coverage)
 
 	var streamReset bool
 	var resetReason, expectedOrderRev string
@@ -240,6 +247,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		SveltosClusters: scRead.Items, SveltosClustersRead: scRead.ScopeRead,
 		CAPIClusters: capiRead.Items, CAPIClustersRead: capiRead.ScopeRead,
 		Configurations: cfgRead.Items, ConfigurationsRead: cfgRead.ScopeRead, ConfigurationsCoverage: cfgRead.Coverage,
+		TargetNamespaceAllowed: baseVis.CallerAllowed(),
 		PairLimit: req.Limit, ByteBudget: itemsBudget, ExpectedOrderRevision: expectedOrderRev,
 		StartPairKey: startPairKey, StartItemOffset: startItemOffset,
 	})

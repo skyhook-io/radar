@@ -491,13 +491,17 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	if in.HasRolloutRegistration {
 		rolloutReg = in.RolloutRegistration
 	}
-	var singleReg map[TargetKey]*unstructured.Unstructured
-	if rolloutReg != nil {
-		singleReg = indexRegistrations([]*unstructured.Unstructured{rolloutReg})
+	var regLists [][]*unstructured.Unstructured
+	if len(in.RolloutRegistrations) > 0 {
+		regLists = append(regLists, in.RolloutRegistrations)
 	}
+	if rolloutReg != nil {
+		regLists = append(regLists, []*unstructured.Unstructured{rolloutReg})
+	}
+	rolloutRegs := indexRegistrations(regLists...)
 	evaluated := evaluateProfiles(
 		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
-		in.SummariesRead, singleReg, in.TargetNamespaceAllowed, nil,
+		in.SummariesRead, rolloutRegs, in.TargetNamespaceAllowed, nil,
 		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead, in.Redact,
 	)
 	var liveRegMap map[TargetKey]*unstructured.Unstructured
@@ -552,14 +556,15 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			Paused:                    e.delivery.Paused,
 			State:                     d.State,
 			Cleaning:                  d.Cleaning,
+			Historical:                d.Historical,
 			RolloutPosition:           d.RolloutPosition,
 			RolloutPositionUnverified: d.RolloutPositionUnverified,
 			HasDrift:                  d.HasDrift,
 			DriftReconciled:           d.DriftReconciled,
 			Reason:                    d.Reason,
 			LastApplied:               d.LastApplied,
+			LastAttemptTime:           d.LastAttemptTime,
 			SummaryRef:                d.SummaryRef,
-			ProfileTargetsDigest:      e.delivery.TargetsDigest,
 		})
 	}
 
@@ -747,8 +752,20 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		switch {
 		case in.Configuration != nil:
 			appliedState = AppliedStateRecorded
+			rawGroups := ReadAppliedGroups(in.Configuration)
+			summaryByProfile := make(map[appliedProfileKey]*unstructured.Unstructured, len(entries))
+			for _, e := range entries {
+				summaryByProfile[appliedProfileKey{e.profile.GetKind(), e.profile.GetNamespace(), e.profile.GetName()}] = e.target.Summary
+			}
+			for i := range rawGroups {
+				pk := appliedProfileKey{rawGroups[i].Kind, rawGroups[i].Namespace, rawGroups[i].Name}
+				if AppliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
+					rawGroups[i].Historical = true
+					partial = true
+				}
+			}
 			allApplied, appliedTruncated = boundClusterAppliedGroups(
-				ReadAppliedGroups(in.Configuration),
+				rawGroups,
 				MaxClusterAppliedResources,
 				MaxClusterAppliedCharts,
 				in.Redact,

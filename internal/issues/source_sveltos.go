@@ -326,7 +326,7 @@ func listSyncedDynamicNS(p Provider, gvr schema.GroupVersionResource, ns string)
 // rollout slot and every cluster in the active updatingClusters wave is failing.
 // RequiredReads names ClusterSummaries in every updatingClusters namespace and
 // every waiting target namespace consulted to establish waiting > 0.
-func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersionResource, kind string, profiles []*unstructured.Unstructured) []Issue {
+func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersionResource, kind string, profiles []*unstructured.Unstructured, f Filters) []Issue {
 	if len(profiles) == 0 || (kind != "ClusterProfile" && kind != "Profile") {
 		return nil
 	}
@@ -336,6 +336,76 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 	}
 	scGVR, hasSC := findWatchedGVR(p, sveltos.ClusterGroup, "SveltosCluster")
 	capiGVR, hasCAPI := findWatchedGVR(p, sveltos.CAPIGroup, "Cluster")
+	scRes := scGVR.Resource
+	if scRes == "" {
+		scRes = "sveltosclusters"
+	}
+	capiRes := capiGVR.Resource
+	if capiRes == "" {
+		capiRes = "clusters"
+	}
+
+	var nsFilter map[string]bool
+	if len(f.Namespaces) > 0 {
+		nsFilter = make(map[string]bool, len(f.Namespaces))
+		for _, ns := range f.Namespaces {
+			nsFilter[ns] = true
+		}
+	}
+	var targetAllowed func(string) bool
+	var scAllowed, capiAllowed func(string) bool
+	if f.CanReadEvidence != nil {
+		sumAllowedCache := make(map[string]bool)
+		scAllowedCache := make(map[string]bool)
+		capiAllowedCache := make(map[string]bool)
+		targetAllowed = func(ns string) bool {
+			if nsFilter != nil && !nsFilter[ns] {
+				return false
+			}
+			if v, ok := sumAllowedCache[ns]; ok {
+				return v
+			}
+			v := f.CanReadEvidence(EvidenceRead{
+				Group:     sveltos.ConfigGroup,
+				Resource:  sumGVR.Resource,
+				Namespace: ns,
+				Verb:      "list",
+				Exact:     true,
+			})
+			sumAllowedCache[ns] = v
+			return v
+		}
+		scAllowed = func(ns string) bool {
+			if v, ok := scAllowedCache[ns]; ok {
+				return v
+			}
+			v := f.CanReadEvidence(EvidenceRead{
+				Group:     sveltos.ClusterGroup,
+				Resource:  scRes,
+				Namespace: ns,
+				Verb:      "list",
+				Exact:     true,
+			})
+			scAllowedCache[ns] = v
+			return v
+		}
+		capiAllowed = func(ns string) bool {
+			if v, ok := capiAllowedCache[ns]; ok {
+				return v
+			}
+			v := f.CanReadEvidence(EvidenceRead{
+				Group:     sveltos.CAPIGroup,
+				Resource:  capiRes,
+				Namespace: ns,
+				Verb:      "list",
+				Exact:     true,
+			})
+			capiAllowedCache[ns] = v
+			return v
+		}
+	} else if nsFilter != nil {
+		targetAllowed = func(ns string) bool { return nsFilter[ns] }
+	}
 
 	type nsRead struct {
 		items []*unstructured.Unstructured
@@ -371,12 +441,12 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		if prof == nil || prof.GetDeletionTimestamp() != nil || !sveltos.HasActiveRolloutWave(prof) {
 			continue
 		}
-		basePlan := sveltos.PlanDeliveryEvidence([]*unstructured.Unstructured{prof}, nil)
+		basePlan := sveltos.PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{prof}, f.Namespaces, targetAllowed)
 		matchingNS := append(slices.Clone(basePlan.SveltosClusterNamespaces), basePlan.CAPIClusterNamespaces...)
 		if len(matchingNS) == 0 {
 			continue
 		}
-		plan := sveltos.PlanDeliveryEvidence([]*unstructured.Unstructured{prof}, matchingNS)
+		plan := sveltos.PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{prof}, matchingNS, targetAllowed)
 
 		var summaries []*unstructured.Unstructured
 		var regs []*unstructured.Unstructured
@@ -385,19 +455,32 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		summaryNS = append(summaryNS, plan.ImplicitSummaryNamespaces...)
 		coveredNS := make(map[string]bool, len(summaryNS))
 		for _, ns := range summaryNS {
+			if targetAllowed != nil && !targetAllowed(ns) {
+				continue
+			}
 			r := summariesIn(ns)
 			if r.ok {
 				coveredNS[ns] = true
 				summaries = append(summaries, r.items...)
 			}
 		}
+		coveredSCNS := make(map[string]bool, len(plan.SveltosClusterNamespaces))
 		for _, ns := range plan.SveltosClusterNamespaces {
+			if scAllowed != nil && !scAllowed(ns) {
+				continue
+			}
 			if scR := regsIn(scGVR, hasSC, ns); scR.ok {
+				coveredSCNS[ns] = true
 				regs = append(regs, scR.items...)
 			}
 		}
+		coveredCAPINS := make(map[string]bool, len(plan.CAPIClusterNamespaces))
 		for _, ns := range plan.CAPIClusterNamespaces {
+			if capiAllowed != nil && !capiAllowed(ns) {
+				continue
+			}
 			if capiR := regsIn(capiGVR, hasCAPI, ns); capiR.ok {
+				coveredCAPINS[ns] = true
 				regs = append(regs, capiR.items...)
 			}
 		}
@@ -406,7 +489,14 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		}
 
 		d := sveltos.ReadDeliveryWithOptions(prof, summaries, scopeRead, sveltos.DeliveryOptions{
-			Registrations: regs,
+			Registrations:          regs,
+			TargetNamespaceAllowed: targetAllowed,
+			RolloutSveltosClustersRead: sveltos.ScopeRead{
+				Covers: func(ns string) bool { return coveredSCNS[ns] },
+			},
+			RolloutCAPIClustersRead: sveltos.ScopeRead{
+				Covers: func(ns string) bool { return coveredCAPINS[ns] },
+			},
 		})
 		if len(d.RolloutHaltedBy) == 0 || d.Counts.Waiting == 0 {
 			continue

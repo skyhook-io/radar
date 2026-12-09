@@ -463,3 +463,44 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy with podName", gotCJFail)
 	}
 }
+
+func TestRollupFleetHealth_StampedMultiManagerAndUnknownBoundPreservesUnverified(t *testing.T) {
+	// Two distinct managers whose direct claims both match the same cluster stamp
+	// cannot distinguish ownership because Sveltos stamps carry no management ID.
+	stampedCompeting := RollupFleetHealth([]RollupMember{
+		{
+			Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload,
+			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			Claims: []RollupMemberClaim{
+				{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-us"},
+				{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-eu"},
+			},
+		},
+	}, "")
+	if stampedCompeting.Level != FleetUnknown || stampedCompeting.Checked != 0 ||
+		stampedCompeting.UnknownReason != "unverified_attribution" ||
+		stampedCompeting.UnverifiedHealth == nil || stampedCompeting.UnverifiedHealth.Checked != 1 || stampedCompeting.UnverifiedHealth.Level != FleetHealthy {
+		t.Fatalf("stamped multi-manager competition = %+v, want unknown confirmed + healthy unverified", stampedCompeting)
+	}
+
+	// A bound observation with no grade (Unknown) must not suppress an authorized
+	// unverified observation for the same UID.
+	boundUnknownPlusUnverified := RollupFleetHealth([]RollupMember{
+		{
+			Ref: memberRef("c1", "flagger.app", "Canary", "ns", "web", "u-canary"), KindClass: KindClassWorkload,
+			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnknown,
+			Claims: []RollupMemberClaim{{ClaimID: "c-bound", Source: "direct", Attribution: ClaimBound}},
+		},
+		{
+			Ref: memberRef("c1", "flagger.app", "Canary", "ns", "web", "u-canary"), KindClass: KindClassWorkload,
+			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			Claims: []RollupMemberClaim{{ClaimID: "c-unv", Source: "helm", Attribution: ClaimUnverified}},
+		},
+	}, "")
+	if boundUnknownPlusUnverified.Level != FleetUnknown || boundUnknownPlusUnverified.Checked != 0 ||
+		boundUnknownPlusUnverified.UnknownReason != "unverified_attribution" ||
+		boundUnknownPlusUnverified.UnverifiedHealth == nil || boundUnknownPlusUnverified.UnverifiedHealth.Checked != 1 ||
+		boundUnknownPlusUnverified.UnverifiedHealth.Level != FleetHealthy {
+		t.Fatalf("bound unknown + unverified healthy = %+v, want unknown confirmed (checked=0) + unverified healthy (checked=1)", boundUnknownPlusUnverified)
+	}
+}

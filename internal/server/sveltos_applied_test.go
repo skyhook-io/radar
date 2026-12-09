@@ -133,6 +133,11 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
 		"metadata": map[string]any{"name": "podinfo", "uid": "cp-pod-1"},
 		"spec":     map[string]any{"syncMode": "ContinuousWithDriftDetection"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+			},
+		},
 	}}
 	cpDry := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",

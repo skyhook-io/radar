@@ -615,8 +615,8 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 			byClaim[c.ClaimID] = c
 		}
 	}
-	if byClaim["c1"].Attribution != health.ClaimBound || !byClaim["c1"].ClusterStamped {
-		t.Fatalf("c1 = %+v, want bound+ClusterStamped", byClaim["c1"])
+	if byClaim["c1"].Attribution != health.ClaimBound || !byClaim["c1"].ClusterStamped || byClaim["c1"].StampKey != "ClusterProfile/prof-a@sveltos/fleet/prod" {
+		t.Fatalf("c1 = %+v, want bound+ClusterStamped+StampKey", byClaim["c1"])
 	}
 	if byClaim["c2"].Attribution != health.ClaimUnverified {
 		t.Fatalf("c2 (missing expectedOwner) = %+v, want unverified", byClaim["c2"])
@@ -829,5 +829,74 @@ func TestWorkloadsHealth_ProvenMissDedupFailedUpgradeAndRetriedJob(t *testing.T)
 	rollup := health.RollupFleetHealth(got.Members, "")
 	if rollup.Checked != 2 || rollup.NotHealthy != 1 || rollup.Neutral != 1 {
 		t.Fatalf("rollup = %+v, want checked=2 notHealthy=1 neutral=1", rollup)
+	}
+}
+
+func TestWorkloadsHealth_SingleObservationAcrossDirectAndHelmUpdate(t *testing.T) {
+	unhealthyDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "edge", Name: "app", UID: "u-app", Generation: 1},
+		Spec:       appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 0, AvailableReplicas: 0},
+	}
+	clientset := fake.NewClientset(append(testNamespaces("edge"), unhealthyDep)...)
+	useTestResourceCache(t, clientset)
+	setupWorkloadHealthDynamicCRDs(t, true)
+
+	manifest := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n  namespace: edge\n"
+	secretJSON := makeHelmReleaseSecretJSON(t, "edge", "app", 3, manifest)
+	useInstrumentedHelmAndSARTransport(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/secrets") {
+			// Simulate the Deployment recovering to 1/1 in the informer while the
+			// handler performs the live Helm Secret LIST.
+			recovered := unhealthyDep.DeepCopy()
+			recovered.Status.ReadyReplicas = 1
+			recovered.Status.AvailableReplicas = 1
+			if _, err := clientset.AppsV1().Deployments("edge").UpdateStatus(context.Background(), recovered, metav1.UpdateOptions{}); err != nil {
+				t.Errorf("update deployment status: %v", err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if obj, found, ok := k8s.GetResourceCache().ReadableObject("deployments", "edge", "app"); ok && found {
+					if d, isDep := obj.(*appsv1.Deployment); isDep && d.Status.AvailableReplicas == 1 {
+						break
+					}
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return jsonHTTPResponse(http.StatusOK, secretJSON), nil
+		}
+		return jsonHTTPResponse(http.StatusNotFound, `{}`), nil
+	})
+
+	srv := newProxyAuthServer(t)
+	alice := &auth.UserPermissions{AllowedNamespaces: nil}
+	alice.SetCanI("list", "", "secrets", "", true)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
+
+	reqBody := workloadHealthRequest{
+		Items: []workloadHealthItemReq{
+			// Unverified direct claim (object has no Sveltos stamp).
+			{ClaimID: "c-direct", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "app")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+		},
+		HelmReleases: []workloadHealthHelmReq{
+			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
+		},
+	}
+	w := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "alice", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	var got workloadHealthResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if len(got.Members) != 1 {
+		t.Fatalf("members = %+v, want 1", got.Members)
+	}
+	m := got.Members[0]
+	if m.Level != health.FleetHealthy || len(m.Claims) != 2 {
+		t.Fatalf("member after informer recovery during Helm read = %+v, want healthy with 2 claims", m)
+	}
+	rollup := health.RollupFleetHealth(got.Members, "")
+	if rollup.Level != health.FleetHealthy || rollup.Checked != 1 {
+		t.Fatalf("rollup = %+v, want confirmed healthy checked=1", rollup)
 	}
 }

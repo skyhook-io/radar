@@ -119,6 +119,112 @@ func ResolveRegistration(ref ClusterRef, regs map[TargetKey]*unstructured.Unstru
 	return res
 }
 
+// SummaryPredatesRegistration reports whether summary was created before
+// liveReg and has no positive post-recreation reconciliation evidence.
+// Upstream Sveltos reuses an existing ClusterSummary by profile and cluster
+// name/type across registration recreation and leaves feature status intact
+// when the spec is unchanged.
+func SummaryPredatesRegistration(liveReg, summary *unstructured.Unstructured) bool {
+	if liveReg == nil || summary == nil {
+		return false
+	}
+	regCreated, regOK := parseTimestamp(formatObjectTimestamp(liveReg, "creationTimestamp"))
+	if !regOK {
+		return false
+	}
+	sumCreated, sumOK := parseTimestamp(formatObjectTimestamp(summary, "creationTimestamp"))
+	if !sumOK || !sumCreated.Before(regCreated) {
+		return false
+	}
+	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+	if len(rawFeatures) == 0 {
+		return true
+	}
+	hasFeature := false
+	for _, item := range rawFeatures {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		hasFeature = true
+		rawTS := nestedString(fm, "lastAppliedTime")
+		if rawTS == "" {
+			return true
+		}
+		ts, ok := parseTimestamp(rawTS)
+		if !ok || ts.Before(regCreated) {
+			return true
+		}
+	}
+	return !hasFeature
+}
+
+// AppliedGroupPredatesRegistration reports whether a ClusterConfiguration group
+// predates the current registration with no positive post-recreation evidence.
+func AppliedGroupPredatesRegistration(
+	liveReg, cfg, summary *unstructured.Unstructured,
+	grp AppliedGroup,
+) bool {
+	if liveReg == nil {
+		return false
+	}
+	regCreated, regOK := parseTimestamp(formatObjectTimestamp(liveReg, "creationTimestamp"))
+	if !regOK {
+		return false
+	}
+	allMembersPostRec := true
+	memberCount := len(grp.Resources) + len(grp.Charts)
+	for _, r := range grp.Resources {
+		if r.LastAppliedTime == "" {
+			allMembersPostRec = false
+			continue
+		}
+		if t, ok := parseTimestamp(r.LastAppliedTime); ok {
+			if t.Before(regCreated) {
+				return true
+			}
+		} else {
+			allMembersPostRec = false
+		}
+	}
+	for _, c := range grp.Charts {
+		if c.LastAppliedTime == "" {
+			allMembersPostRec = false
+			continue
+		}
+		if t, ok := parseTimestamp(c.LastAppliedTime); ok {
+			if t.Before(regCreated) {
+				return true
+			}
+		} else {
+			allMembersPostRec = false
+		}
+	}
+	if cfg != nil {
+		if cfgCreated, cfgOK := parseTimestamp(formatObjectTimestamp(cfg, "creationTimestamp")); cfgOK && cfgCreated.Before(regCreated) {
+			if memberCount > 0 {
+				return !allMembersPostRec
+			}
+			if summary == nil {
+				return true
+			}
+			return SummaryPredatesRegistration(liveReg, summary)
+		}
+	}
+	return false
+}
+
+func latestAppliedGroupTimestamp(grp AppliedGroup) string {
+	best := ""
+	for _, r := range grp.Resources {
+		best = latestTimestamp(best, r.LastAppliedTime)
+	}
+	for _, c := range grp.Charts {
+		best = latestTimestamp(best, c.LastAppliedTime)
+	}
+	return best
+}
+
 // ActiveTargetMember is one authorized active target in a profile's membership.
 type ActiveTargetMember struct {
 	Key            TargetKey

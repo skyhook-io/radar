@@ -43,6 +43,7 @@ func ReviewUserToken(ctx context.Context, token string) (*pkgauth.User, error) {
 	if e, ok := tokenReviewCache[key]; ok && now.Before(e.expires) {
 		tokenReviewMu.Unlock()
 		u := e.user
+		u.TokenReviewExpiresAt = e.expires
 		return &u, nil
 	}
 	tokenReviewMu.Unlock()
@@ -98,6 +99,7 @@ func reviewUserToken(ctx context.Context, token string, key [sha256.Size]byte) (
 	if exp, ok := jwtExpiry(token); ok && exp.Before(expires) {
 		expires = exp
 	}
+	user.TokenReviewExpiresAt = expires
 	tokenReviewMu.Lock()
 	if len(tokenReviewCache) > 4096 {
 		tokenReviewCache = map[[sha256.Size]byte]tokenReviewEntry{}

@@ -4542,29 +4542,62 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rawEvents, err := store.Query(r.Context(), opts)
-	if err != nil {
-		s.writeTimelineQueryError(w, err)
-		return
+	effectiveLimit := opts.Limit
+	if effectiveLimit <= 0 {
+		effectiveLimit = 200
 	}
 	retainedFloor := store.Stats().OldestSeq
 
-	events, droppedReportSeqs := s.filterEventsByRBACWithDroppedReports(r, rawEvents)
-
-	// Cursor progress is derived from the pre-RBAC page excluding message-only
-	// ClusterReport updates dropped for below-Tier-1 callers, so withheld
-	// message-only report activity never advances viewer-visible sequence.
+	const maxDeltaSkipBatches = 64
+	var events []timeline.TimelineEvent
 	var maxSeq, pageMinSeq int64
-	for _, e := range rawEvents {
-		if droppedReportSeqs[e.Seq] {
-			continue
+	nonDroppedCount := 0
+	pageOpts := opts
+	for batch := 0; batch < maxDeltaSkipBatches; batch++ {
+		batchLimit := effectiveLimit
+		if opts.SeqPaging {
+			remaining := effectiveLimit - nonDroppedCount
+			if remaining <= 0 {
+				break
+			}
+			batchLimit = remaining
+			pageOpts.Limit = batchLimit
 		}
-		if e.Seq > maxSeq {
-			maxSeq = e.Seq
+		rawBatch, err := store.Query(r.Context(), pageOpts)
+		if err != nil {
+			s.writeTimelineQueryError(w, err)
+			return
 		}
-		if pageMinSeq == 0 || e.Seq < pageMinSeq {
-			pageMinSeq = e.Seq
+		batchEvents, droppedReportSeqs := s.filterEventsByRBACWithDroppedReports(r, rawBatch)
+		events = append(events, batchEvents...)
+
+		var lastRawSeq int64
+		for _, e := range rawBatch {
+			if e.Seq > lastRawSeq {
+				lastRawSeq = e.Seq
+			}
+			if droppedReportSeqs[e.Seq] {
+				continue
+			}
+			nonDroppedCount++
+			if e.Seq > maxSeq {
+				maxSeq = e.Seq
+			}
+			if pageMinSeq == 0 || e.Seq < pageMinSeq {
+				pageMinSeq = e.Seq
+			}
 		}
+
+		// When a seq-paged delta batch dropped withheld message-only ClusterReport
+		// rows and the store may still have newer rows, scan forward past them so
+		// withheld report churn cannot stall visible events or freeze the cursor.
+		if !opts.SeqPaging || len(droppedReportSeqs) == 0 || len(rawBatch) < batchLimit || lastRawSeq <= pageOpts.SinceSeq {
+			break
+		}
+		pageOpts.SinceSeq = lastRawSeq
+	}
+	if events == nil {
+		events = []timeline.TimelineEvent{}
 	}
 
 	// The store epoch validates delta cursors: seq restarts from 1 when the

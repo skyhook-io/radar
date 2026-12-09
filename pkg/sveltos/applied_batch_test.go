@@ -154,6 +154,11 @@ func TestResolveAppliedBatch_EligibilityAmbiguityAndBindingRules(t *testing.T) {
 			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
 			"metadata": meta,
 			"spec":     map[string]any{"syncMode": syncMode},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod-eks", "uid": "sc-eks-1"},
+				},
+			},
 		}}
 	}
 	mkSum := func(name, ownerName, ownerUID, featureStatus, lastApplied string) *unstructured.Unstructured {
@@ -650,8 +655,11 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
 				Configurations:      []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
 			})
-			if len(appPredate.Items) != 1 || appPredate.Items[0].OwnerBinding != OwnerBindingUnverified || !slices.Contains(appPredate.Items[0].Coverage.IncompleteReasons, "applied_predates_registration") {
-				t.Fatalf("applied predating B = %+v, want unverified + applied_predates_registration", appPredate.Items)
+			if len(appPredate.Items) != 1 || appPredate.Items[0].OwnerBinding != OwnerBindingUnverified ||
+				!appPredate.Items[0].Historical || appPredate.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
+				appPredate.Items[0].LastApplied != "" || len(appPredate.Items[0].Resources) == 0 ||
+				!slices.Contains(appPredate.Items[0].Coverage.IncompleteReasons, "applied_predates_registration") {
+				t.Fatalf("applied predating B = %+v, want unverified + historical + notDeployed + empty LastApplied + inspectable resources", appPredate.Items)
 			}
 
 			// Once applied timestamp is at/after B's creation, binding succeeds.
@@ -677,5 +685,116 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				t.Fatalf("applied post-recreation = %+v, want bound", appPost.Items)
 			}
 		})
+	}
+}
+
+func TestResolveAppliedBatch_UnmatchedCleanupIneligibleAndHiddenMembershipStableCursor(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	tkVis := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod"}
+	tkHidden := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "private", Name: "secret"}
+	regVis := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "fleet", "name": "prod", "uid": "uid-prod", "creationTimestamp": "2026-12-08T10:00:00Z"},
+	}}
+	regHidden := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "private", "name": "secret", "uid": "uid-secret", "creationTimestamp": "2026-12-08T10:00:00Z"},
+	}}
+	sumVis := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "cp-sveltos-prod", "uid": "sum-1", "resourceVersion": "10",
+			"creationTimestamp": "2026-12-08T10:05:00Z",
+			"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:06:00Z"}},
+		},
+	}}
+	cfgVis := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "sveltos--prod", "uid": "cfg-1", "creationTimestamp": "2026-12-08T10:05:00Z",
+			"labels":          map[string]any{"projectsveltos.io/cluster-name": "prod", "projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{map[string]any{
+				"clusterProfileName": "app",
+				"Features": []any{map[string]any{
+					"featureID": "Resources",
+					"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T10:06:00Z"}},
+				}},
+			}},
+		},
+	}}
+
+	// Contract 4: narrowed selector drops prod from matchingClusters while its
+	// Provisioned Summary and ClusterConfiguration remain without deletionTimestamp.
+	cpUnmatched := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1", "resourceVersion": "20"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status":   map[string]any{"matchingClusters": []any{}},
+	}}
+	unmatchedRes := ResolveAppliedBatch(AppliedBatchInput{
+		Pairs:               []AppliedBatchPairRequest{{Target: tkVis, TargetUID: "uid-prod", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+		ClusterProfiles:     []*unstructured.Unstructured{cpUnmatched}, ClusterProfilesRead: allRead,
+		Summaries:           []*unstructured.Unstructured{sumVis}, SummariesRead: allRead,
+		SveltosClusters:     []*unstructured.Unstructured{regVis}, SveltosClustersRead: allRead,
+		Configurations:      []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: allRead,
+	})
+	if len(unmatchedRes.Items) != 1 || unmatchedRes.Items[0].HealthEligibility != HealthEligibilityCleaning || len(unmatchedRes.Items[0].Resources) != 1 {
+		t.Fatalf("unmatched cleanup pair = %+v, want healthEligibility=cleaning with preserved recorded resources", unmatchedRes.Items)
+	}
+
+	// Sec 3: adding a hidden match (changing whole-parent RV) must NOT change
+	// OrderRevision or leak hidden target UID mismatch when TargetNamespaceAllowed excludes private.
+	fleetOnly := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
+	allowFleet := func(ns string) bool { return ns == "fleet" }
+	cpBefore := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1", "resourceVersion": "100"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "uid-prod"},
+			},
+		},
+	}}
+	cpAfter := cpBefore.DeepCopy()
+	cpAfter.SetResourceVersion("101")
+	_ = unstructured.SetNestedSlice(cpAfter.Object, []any{
+		map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "uid-prod"},
+		map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "private", "name": "secret", "uid": "uid-secret-real"},
+	}, "status", "matchingClusters")
+
+	run := func(cp *unstructured.Unstructured, pairs []AppliedBatchPairRequest, expectedRev string) AppliedBatchResult {
+		return ResolveAppliedBatch(AppliedBatchInput{
+			Pairs:                  pairs,
+			ClusterProfiles:        []*unstructured.Unstructured{cp}, ClusterProfilesRead: allRead,
+			Summaries:              []*unstructured.Unstructured{sumVis}, SummariesRead: fleetOnly,
+			SveltosClusters:        []*unstructured.Unstructured{regVis, regHidden}, SveltosClustersRead: fleetOnly,
+			Configurations:         []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: fleetOnly,
+			TargetNamespaceAllowed: allowFleet,
+			ExpectedOrderRevision:  expectedRev,
+		})
+	}
+	visPairs := []AppliedBatchPairRequest{{Target: tkVis, TargetUID: "uid-prod", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}}
+	r1 := run(cpBefore, visPairs, "")
+	r2 := run(cpAfter, visPairs, r1.OrderRevision)
+	if r2.RevisionChanged || r2.OrderRevision != r1.OrderRevision {
+		t.Fatalf("hidden match changed applied cursor revision: before=%s after=%s changed=%v", r1.OrderRevision, r2.OrderRevision, r2.RevisionChanged)
+	}
+	// Requesting a hidden target explicitly with a wrong UID must NOT derive mismatch from hidden membership.
+	hiddenPairs := []AppliedBatchPairRequest{{Target: tkHidden, TargetUID: "uid-guessed", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}}
+	rhBefore := run(cpBefore, hiddenPairs, "")
+	rhAfter := run(cpAfter, hiddenPairs, rhBefore.OrderRevision)
+	if rhAfter.RevisionChanged || rhAfter.OrderRevision != rhBefore.OrderRevision {
+		t.Fatalf("hidden target existence altered cursor revision: before=%s after=%s", rhBefore.OrderRevision, rhAfter.OrderRevision)
+	}
+	if len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].CollectionState != AppliedStateUnavailable {
+		t.Fatalf("hidden target leaked mismatch from parent matchingClusters: %+v", rhAfter.Items)
 	}
 }

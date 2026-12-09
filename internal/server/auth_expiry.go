@@ -59,6 +59,13 @@ type requestAuthState struct {
 }
 
 func withRequestAuthState(r *http.Request, tracker *authExpiryTracker, budget *readscope.StagedBudget) *http.Request {
+	if tracker != nil {
+		if user := auth.UserFromContext(r.Context()); user != nil && user.Token != "" {
+			// A bearer-token admission cannot remain reusable past the token review
+			// that authenticated it; a zero deadline marks the response non-reusable.
+			tracker.record(user.TokenReviewExpiresAt)
+		}
+	}
 	return r.WithContext(context.WithValue(r.Context(), requestAuthStateKey{}, &requestAuthState{
 		tracker: tracker,
 		budget:  budget,

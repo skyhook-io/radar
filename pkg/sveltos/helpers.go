@@ -1,14 +1,10 @@
 package sveltos
 
 import (
-	"cmp"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"hash"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -153,59 +149,6 @@ func clusterRefFromMap(m map[string]any) (ClusterRef, bool) {
 		Namespace: ns,
 		Name:      name,
 		UID:       uid,
-	}, true
-}
-
-// TargetsDigest returns a deterministic, order-independent SHA-256 hex digest
-// of a profile's target membership normalized to (group, kind, namespace,
-// name), deduplicated and sorted before hashing. Empty membership returns a
-// defined non-empty digest.
-func TargetsDigest(refs []ClusterRef) string {
-	seen := make(map[TargetKey]struct{}, len(refs))
-	keys := make([]TargetKey, 0, len(refs))
-	for _, r := range refs {
-		k, ok := normalizeDigestTarget(r)
-		if !ok {
-			continue
-		}
-		if _, exists := seen[k]; exists {
-			continue
-		}
-		seen[k] = struct{}{}
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b TargetKey) int {
-		return cmp.Or(
-			cmp.Compare(a.Group, b.Group),
-			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(a.Namespace, b.Namespace),
-			cmp.Compare(a.Name, b.Name),
-		)
-	})
-	h := sha256.New()
-	for _, k := range keys {
-		writeDigestField(h, k.Group)
-		writeDigestField(h, k.Kind)
-		writeDigestField(h, k.Namespace)
-		writeDigestField(h, k.Name)
-		h.Write([]byte{'\n'})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func normalizeDigestTarget(ref ClusterRef) (TargetKey, bool) {
-	if ref.Kind == "" && ref.Name == "" {
-		return TargetKey{}, false
-	}
-	group := ref.Group
-	if strings.Contains(group, "/") {
-		group = resourceid.GroupFromAPIVersion(group)
-	}
-	return TargetKey{
-		Group:     group,
-		Kind:      ref.Kind,
-		Namespace: ref.Namespace,
-		Name:      ref.Name,
 	}, true
 }
 

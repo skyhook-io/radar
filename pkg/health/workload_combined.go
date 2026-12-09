@@ -381,6 +381,7 @@ type RollupMemberClaim struct {
 	Source         string           `json:"source"`
 	Attribution    ClaimAttribution `json:"attribution"`
 	ClusterStamped bool             `json:"clusterStamped,omitempty"`
+	StampKey       string           `json:"stampKey,omitempty"`
 	RequestedUID   string           `json:"requestedUid,omitempty"`
 	ManagerID      string           `json:"-"`
 }
@@ -554,7 +555,9 @@ func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) Fle
 		var hasBound, hasUnverified, hasConflict bool
 		for ck, c := range entry.claims {
 			attr := c.Attribution
-			if attr == ClaimBound && multiManager && (c.Source == "helm" || !c.ClusterStamped) {
+			// Sveltos stamps and Helm releases carry no management-cluster identity,
+			// so distinct bound managers for the same spoke workload are always unverified.
+			if attr == ClaimBound && multiManager {
 				attr = ClaimUnverified
 			}
 			effectiveAttr[ck] = attr
@@ -603,8 +606,8 @@ func RollupFleetHealth(members []RollupMember, fallbackUnknownReason string) Fle
 		if bestBound != nil {
 			if lvl, reason, ok := confirmedMemberLevel(*bestBound); ok {
 				confirmed.add(*bestBound, lvl, reason)
+				continue
 			}
-			continue
 		}
 		if bestUnverified != nil && bestUnverified.Exists != nil && *bestUnverified.Exists {
 			unverified.add(*bestUnverified, bestUnverified.Level, bestUnverified.Reason)

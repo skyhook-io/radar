@@ -222,6 +222,43 @@ func isClusterPaused(reg *unstructured.Unstructured) bool {
 	return false
 }
 
+// isRegistrationPaused reports whether Sveltos treats a cluster registration as
+// paused (releasing an unprovisioned maxUpdate slot during rollout).
+func isRegistrationPaused(reg *unstructured.Unstructured) bool {
+	if reg == nil {
+		return false
+	}
+	if isClusterPaused(reg) || PauseAnnotationPresent(reg) {
+		return true
+	}
+	_, hasCAPI := reg.GetAnnotations()[CAPIPauseAnnotation]
+	return hasCAPI
+}
+
+// isSummaryProvisioned reports whether all feature summaries on summary are
+// marked Provisioned (matching upstream reviseUpdatingClusterList).
+func isSummaryProvisioned(summary *unstructured.Unstructured) bool {
+	if summary == nil {
+		return false
+	}
+	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+	if len(rawFeatures) == 0 {
+		return false
+	}
+	seen := false
+	for _, item := range rawFeatures {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		seen = true
+		if nestedString(fm, "status") != "Provisioned" {
+			return false
+		}
+	}
+	return seen
+}
+
 // registrationSelectorEligibility evaluates Sveltos' cluster readiness and
 // deletion rules for selector matching. CAPI selector readiness requires
 // v1beta2 status semantics, so older served versions stay unknown here while

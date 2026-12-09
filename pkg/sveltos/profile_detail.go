@@ -118,12 +118,45 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		overview.Partial = true
 	}
 
+	// When SelectedTarget is in a caller-visible namespace outside the requested
+	// display filter, resolve it independently so it never widens ordinary rows,
+	// counts, planOverview, or cursor order.
+	var selExtraDelivery *Delivery
+	var selKey *TargetKey
+	if in.SelectedTarget != nil {
+		k := normalizeTargetKey(*in.SelectedTarget)
+		selKey = &k
+		if in.DisplayNamespaceAllowed != nil && !in.DisplayNamespaceAllowed(k.Namespace) &&
+			(in.TargetNamespaceAllowed == nil || in.TargetNamespaceAllowed(k.Namespace)) {
+			sd := readDeliveryIndexed(
+				in.Profile,
+				owned,
+				ownedReports,
+				in.SummariesRead,
+				idx.Registrations,
+				in.TargetNamespaceAllowed,
+				func(ns string) bool { return ns == k.Namespace },
+				in.RolloutSveltosClustersRead,
+				in.RolloutCAPIClustersRead,
+				in.Redact,
+			)
+			selExtraDelivery = &sd
+		}
+	}
+
 	var targeting []TargetExplanation
 	targetingByKey := make(map[TargetKey]TargetExplanation)
 	if len(in.ExplainTargets) > 0 {
 		targetByKey := make(map[TargetKey]TargetDelivery, len(d.Targets))
 		for _, td := range d.Targets {
 			targetByKey[normalizeTargetKey(td.Detail.Ref.Key())] = td
+		}
+		if selExtraDelivery != nil {
+			for _, td := range selExtraDelivery.Targets {
+				if normalizeTargetKey(td.Detail.Ref.Key()) == *selKey {
+					targetByKey[*selKey] = td
+				}
+			}
 		}
 		// Reuse membership's preferred summary selection for non-active targets
 		// (cleanup / removal previews) so explanations follow the same selection rule.
@@ -134,6 +167,21 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		for _, cm := range membership.Cleanup {
 			if existing, exists := summaryByKey[cm.Key]; !exists || compareSummaryPreference(cm.Summary, existing) < 0 {
 				summaryByKey[cm.Key] = cm.Summary
+			}
+		}
+		if selExtraDelivery != nil {
+			selMem := SelectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, func(ns string) bool { return ns == selKey.Namespace }))
+			for _, rp := range selMem.RemovalPreviews {
+				if rp.Key == *selKey {
+					summaryByKey[rp.Key] = rp.Summary
+				}
+			}
+			for _, cm := range selMem.Cleanup {
+				if cm.Key == *selKey {
+					if existing, exists := summaryByKey[cm.Key]; !exists || compareSummaryPreference(cm.Summary, existing) < 0 {
+						summaryByKey[cm.Key] = cm.Summary
+					}
+				}
 			}
 		}
 		seen := make(map[TargetKey]bool, len(in.ExplainTargets))
@@ -257,12 +305,84 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		return reportForTarget(in.Profile, ownedReports, key, ref, summary)
 	}
 
-	if in.IncludeEvidence {
-		var selKey *TargetKey
-		if in.SelectedTarget != nil {
-			k := normalizeTargetKey(*in.SelectedTarget)
-			selKey = &k
+	attachEvidence := func(td *TargetDelivery) {
+		ref := td.Detail.Ref
+		key := normalizeTargetKey(ref.Key())
+		if dryRun {
+			if rep := targetReport(key, ref, td.Summary); rep != nil {
+				plan := ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary))
+				var trunc bool
+				plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
+				if trunc {
+					evidenceTruncated = true
+				}
+				td.Detail.Plan = &PlanEvidence{Plan: plan}
+			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
+				plan := ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary))
+				td.Detail.Plan = &PlanEvidence{Plan: plan}
+			} else {
+				td.Detail.Plan = &PlanEvidence{
+					Plan: Plan{
+						State:           PlanStateUnavailable,
+						UnavailableCode: in.ReportsRead.gapCodeFor(ref.Namespace, coverage["clusterreports"]),
+					},
+					Unavailable: fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
+				}
+			}
+			return
 		}
+		if cfg := idx.ConfigForTarget(key); cfg != nil {
+			grp, appliedState := ResolveAppliedForProfile(cfg, in.Profile)
+			var liveReg *unstructured.Unstructured
+			if !td.Detail.StaleRegistration {
+				liveReg = ResolveRegistration(ref, idx.Registrations).Object
+			}
+			appliedHistorical := grp != nil && AppliedGroupPredatesRegistration(liveReg, cfg, td.Summary, *grp)
+			ev, trunc := boundAppliedEvidence(grp, appliedState, MaxAppliedResourcesPerTarget, MaxAppliedChartsPerTarget, in.Redact)
+			if trunc {
+				evidenceTruncated = true
+			}
+			if ev != nil && appliedHistorical {
+				ev.Historical = true
+			}
+			td.Detail.Applied = ev
+			historical := td.Detail.Historical || appliedHistorical || td.Detail.StaleRegistration
+			if appliedHistorical {
+				td.Detail.Historical = true
+				td.Detail.HelmTargets = nil
+				td.Detail.LastApplied = ""
+				if td.Detail.State == StateDelivered {
+					td.Detail.State = StateUnknown
+					td.Detail.Reason = "Recorded inventory predates the current cluster registration; awaiting reconciliation"
+				}
+			} else if !historical && grp != nil && td.Detail.LastApplied == "" {
+				td.Detail.LastApplied = latestAppliedGroupTimestamp(*grp)
+			}
+			td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+				Profile:            in.Profile,
+				ProfileDryRun:      dryRun,
+				Summary:            td.Summary,
+				SummariesCovered:   in.SummariesRead.coversNamespace(ref.Namespace),
+				Cleaning:           td.Detail.Cleaning,
+				Historical:         historical,
+				DryRunRemoval:      td.Detail.Unmatched,
+				AppliedState:       appliedState,
+				HasRecordedMembers: grp != nil && (len(grp.Resources) > 0 || len(grp.Charts) > 0),
+			})
+		} else if in.ConfigurationsRead.coversNamespace(ref.Namespace) {
+			td.Detail.Applied = &AppliedEvidence{
+				State: AppliedStateNoConfiguration,
+			}
+		} else {
+			td.Detail.Applied = &AppliedEvidence{
+				State:           AppliedStateUnavailable,
+				Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
+				UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
+			}
+		}
+	}
+
+	if in.IncludeEvidence {
 		autoAll := selKey == nil && len(d.Targets) <= MaxAutoEvidenceTargets
 		for i := range d.Targets {
 			key := normalizeTargetKey(d.Targets[i].Detail.Ref.Key())
@@ -273,56 +393,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			} else if !autoAll {
 				continue
 			}
-			ref := d.Targets[i].Detail.Ref
-			if dryRun {
-				if rep := targetReport(key, ref, d.Targets[i].Summary); rep != nil {
-					plan := ReadPlanWithOptions(in.Profile, rep, &ref, d.Targets[i].Summary, planOptionsFor(rep.GetNamespace(), rep, d.Targets[i].Summary))
-					var trunc bool
-					plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
-					if trunc {
-						evidenceTruncated = true
-					}
-					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
-				} else if in.ReportsRead.coversNamespace(ref.Namespace) {
-					plan := ReadPlanWithOptions(in.Profile, nil, &ref, d.Targets[i].Summary, planOptionsFor(ref.Namespace, nil, d.Targets[i].Summary))
-					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
-				} else {
-					d.Targets[i].Detail.Plan = &PlanEvidence{
-						Plan: Plan{
-							State:           PlanStateUnavailable,
-							UnavailableCode: in.ReportsRead.gapCodeFor(ref.Namespace, coverage["clusterreports"]),
-						},
-						Unavailable: fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
-					}
-				}
-			} else {
-				if cfg := idx.ConfigForTarget(key); cfg != nil {
-					grp, appliedState := ResolveAppliedForProfile(cfg, in.Profile)
-					ev, trunc := boundAppliedEvidence(grp, appliedState, MaxAppliedResourcesPerTarget, MaxAppliedChartsPerTarget, in.Redact)
-					if trunc {
-						evidenceTruncated = true
-					}
-					d.Targets[i].Detail.Applied = ev
-					d.Targets[i].Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
-						Profile:            in.Profile,
-						ProfileDryRun:      dryRun,
-						Summary:            d.Targets[i].Summary,
-						SummariesCovered:   in.SummariesRead.coversNamespace(ref.Namespace),
-						Cleaning:           d.Targets[i].Detail.Cleaning,
-						DryRunRemoval:      d.Targets[i].Detail.Unmatched,
-						AppliedState:       appliedState,
-						HasRecordedMembers: grp != nil && (len(grp.Resources) > 0 || len(grp.Charts) > 0),
-					})
-				} else if in.ConfigurationsRead.coversNamespace(ref.Namespace) {
-					d.Targets[i].Detail.Applied = &AppliedEvidence{
-						State: AppliedStateNoConfiguration,
-					}
-				} else {
-					d.Targets[i].Detail.Applied = &AppliedEvidence{
-						State:           AppliedStateUnavailable,
-						Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
-						UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
-					}
+			attachEvidence(&d.Targets[i])
+		}
+		if selExtraDelivery != nil && selKey != nil {
+			for i := range selExtraDelivery.Targets {
+				if normalizeTargetKey(selExtraDelivery.Targets[i].Detail.Ref.Key()) == *selKey {
+					attachEvidence(&selExtraDelivery.Targets[i])
 				}
 			}
 		}
@@ -515,13 +591,28 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				e := expl
 				explPtr = &e
 			}
+			selActiveTargets := activeTargets
+			selRemovalPreviews := removalPreviews
+			selCleanup := d.Cleanup
+			if selExtraDelivery != nil {
+				selActiveTargets = nil
+				selRemovalPreviews = nil
+				for _, t := range selExtraDelivery.Targets {
+					if t.Detail.Unmatched {
+						selRemovalPreviews = append(selRemovalPreviews, t.Detail)
+					} else {
+						selActiveTargets = append(selActiveTargets, t.Detail)
+					}
+				}
+				selCleanup = selExtraDelivery.Cleanup
+			}
 			var concurrentCleanup *CleanupRecord
-			if cIdx := slices.IndexFunc(d.Cleanup, func(c CleanupRecord) bool { return normalizeTargetKey(c.Ref.Key()) == pk }); cIdx >= 0 {
-				cCopy := d.Cleanup[cIdx]
+			if cIdx := slices.IndexFunc(selCleanup, func(c CleanupRecord) bool { return normalizeTargetKey(c.Ref.Key()) == pk }); cIdx >= 0 {
+				cCopy := selCleanup[cIdx]
 				concurrentCleanup = &cCopy
 			}
-			if tIdx := slices.IndexFunc(activeTargets, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); tIdx >= 0 {
-				tCopy := activeTargets[tIdx]
+			if tIdx := slices.IndexFunc(selActiveTargets, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); tIdx >= 0 {
+				tCopy := selActiveTargets[tIdx]
 				resolved := ResolveRegistration(tCopy.Ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{
@@ -532,8 +623,8 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					Cleanup:           concurrentCleanup,
 					Targeting:         explPtr,
 				}
-			} else if rpIdx := slices.IndexFunc(removalPreviews, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); rpIdx >= 0 {
-				rpCopy := removalPreviews[rpIdx]
+			} else if rpIdx := slices.IndexFunc(selRemovalPreviews, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); rpIdx >= 0 {
+				rpCopy := selRemovalPreviews[rpIdx]
 				resolved := ResolveRegistration(rpCopy.Ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{

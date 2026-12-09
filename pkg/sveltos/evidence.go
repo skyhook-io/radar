@@ -1187,6 +1187,7 @@ func boundClusterAppliedGroups(groups []AppliedGroup, maxResources, maxCharts in
 		}
 		g := AppliedGroup{
 			State:           state,
+			Historical:      grp.Historical,
 			Kind:            grp.Kind,
 			Namespace:       grp.Namespace,
 			Name:            grp.Name,

@@ -426,6 +426,7 @@ type EffectiveFeature struct {
 	FailureReason       string `json:"failureReason,omitempty"`
 	ConsecutiveFailures int64  `json:"consecutiveFailures,omitempty"`
 	LastAppliedTime     string `json:"lastAppliedTime,omitempty"`
+	LastAttemptTime     string `json:"lastAttemptTime,omitempty"`
 }
 
 // DestinationIdentity carries sanitized cluster endpoint and CA fingerprints.
@@ -472,6 +473,7 @@ type TargetSummary struct {
 	HealthEligibility         HealthEligibility `json:"healthEligibility,omitempty"`
 	Cleaning                  bool              `json:"cleaning,omitempty"`
 	Unmatched                 bool              `json:"unmatched,omitempty"`
+	Historical                bool              `json:"historical,omitempty"`
 	Reason                    string            `json:"reason,omitempty"`
 	RolloutPosition           RolloutPosition   `json:"rolloutPosition,omitempty"`
 	RolloutPositionUnverified bool              `json:"rolloutPositionUnverified,omitempty"`
@@ -479,6 +481,7 @@ type TargetSummary struct {
 	HasDrift                  bool              `json:"hasDrift,omitempty"`
 	DriftReconciled           bool              `json:"driftReconciled,omitempty"`
 	LastApplied               string            `json:"lastApplied,omitempty"`
+	LastAttemptTime           string            `json:"lastAttemptTime,omitempty"`
 	SummaryRef                *ObjectRef        `json:"summaryRef,omitempty"`
 	StaleRegistration         bool              `json:"staleRegistration,omitempty"`
 	HelmTargets               []HelmTarget      `json:"helmTargets,omitempty"`
@@ -606,6 +609,7 @@ type ClusterDetailInput struct {
 	// Registration still populates the registration header.
 	RolloutRegistration           *unstructured.Unstructured
 	HasRolloutRegistration        bool
+	RolloutRegistrations          []*unstructured.Unstructured
 	ClusterProfiles               []*unstructured.Unstructured
 	Profiles                      []*unstructured.Unstructured
 	Summaries                     []*unstructured.Unstructured
@@ -650,14 +654,15 @@ type ClusterProfileTargeting struct {
 	Paused                    bool               `json:"paused,omitempty"`
 	State                     TargetState        `json:"state"`
 	Cleaning                  bool               `json:"cleaning,omitempty"`
+	Historical                bool               `json:"historical,omitempty"`
 	RolloutPosition           RolloutPosition    `json:"rolloutPosition,omitempty"`
 	RolloutPositionUnverified bool               `json:"rolloutPositionUnverified,omitempty"`
 	HasDrift                  bool               `json:"hasDrift,omitempty"`
 	DriftReconciled           bool               `json:"driftReconciled,omitempty"`
 	Reason                    string             `json:"reason,omitempty"`
 	LastApplied               string             `json:"lastApplied,omitempty"`
+	LastAttemptTime           string             `json:"lastAttemptTime,omitempty"`
 	SummaryRef                *ObjectRef         `json:"summaryRef,omitempty"`
-	ProfileTargetsDigest      string             `json:"profileTargetsDigest,omitempty"`
 	Explanation               *TargetExplanation `json:"explanation,omitempty"`
 }
 
@@ -698,6 +703,10 @@ type OverviewInput struct {
 	ProfilesAuthDigest      string
 	RegistrationsAuthDigest string
 	FilterHash              string
+	ProfilesFilterHash      string
+	RegistrationsFilterHash string
+	ProfilesCoverage        map[string]*resourceapi.Coverage
+	RegistrationsCoverage   map[string]*resourceapi.Coverage
 	Installed                  bool
 	ExpectedSatisfied          bool
 	ClusterProfiles            []*unstructured.Unstructured
@@ -756,6 +765,8 @@ type OverviewPage struct {
 	HasMore    bool   `json:"hasMore"`
 	NextCursor string `json:"nextCursor,omitempty"`
 	PageReset  bool   `json:"pageReset"`
+	Revision   string `json:"revision,omitempty"`
+	Partial    bool   `json:"partial,omitempty"`
 }
 
 // Overview is the wire response for GET/POST /api/sveltos/overview.
@@ -910,6 +921,7 @@ type FeatureDetail struct {
 	FailureReason       string        `json:"failureReason,omitempty"`
 	ConsecutiveFailures int64         `json:"consecutiveFailures,omitempty"`
 	LastAppliedTime     string        `json:"lastAppliedTime,omitempty"`
+	LastAttemptTime     string        `json:"lastAttemptTime,omitempty"`
 	Drift               *FeatureDrift `json:"drift,omitempty"`
 }
 
@@ -1103,6 +1115,7 @@ type AppliedChart struct {
 // AppliedGroup holds the objects and Helm charts one profile applied to a cluster.
 type AppliedGroup struct {
 	State           AppliedState      `json:"state,omitempty"`
+	Historical      bool              `json:"historical,omitempty"`
 	Kind            string            `json:"kind"`
 	Namespace       string            `json:"namespace,omitempty"`
 	Name            string            `json:"name"`
@@ -1119,6 +1132,7 @@ type AppliedGroup struct {
 // AppliedEvidence holds bounded applied-object evidence for one target on ProfileDetail.
 type AppliedEvidence struct {
 	State           AppliedState      `json:"state"`
+	Historical      bool              `json:"historical,omitempty"`
 	UID             string            `json:"uid,omitempty"`
 	Resources       []AppliedResource `json:"resources,omitempty"`
 	Charts          []AppliedChart    `json:"charts,omitempty"`

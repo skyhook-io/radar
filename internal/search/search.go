@@ -462,15 +462,17 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		if gated {
 			clusterAllowed, clusterAuthoritative = opts.DynamicKindAccess.ClusterWide(gvr.Group, gvr.Resource)
 		}
+		isSveltosReport := gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports"
 		checkItems := gated && !clusterAllowed
 		unknownAccessScope := checkItems && namespaces == nil
 		if checkItems {
 			if namespaces == nil {
 				// Namespace membership cannot enumerate a cluster-wide reader's
 				// exact-kind scope. Only individually authorized items can be kept;
-				// callers requiring hidden-object SAR invariance skip the kind here.
+				// callers requiring hidden-object SAR invariance and ClusterReport
+				// skip object-derived exact SAR probes here.
 				cov.kindGap(kind, gvr.Group, deniedReason(clusterAuthoritative), true)
-				if opts.noObjectDerivedExactSAR {
+				if opts.noObjectDerivedExactSAR || isSveltosReport {
 					continue
 				}
 				accessNarrowed = true
@@ -652,7 +654,6 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, accessNarrowed || len(allowed) > 0)
 			}
 		}
-		isSveltosReport := gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports"
 		if !isSveltosReport {
 			res.Searched += len(items)
 		}

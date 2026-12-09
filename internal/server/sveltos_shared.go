@@ -677,18 +677,12 @@ func ReadSveltosProfileDetailWithOptions(
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
-	// Allow targets in requested namespaces plus an explicitly selected visible
-	// target namespace (selectedTarget is independent of list namespace filters
-	// as long as the caller can see its namespace).
+	// Keep displayTargetAllowed strictly bound to the requested list scope;
+	// BuildProfileDetail resolves SelectedTarget independently so opening one
+	// target never widens ordinary rows, counts, planOverview, or cursor order.
 	var displayTargetAllowed func(string) bool
 	if opts.RequestedNamespaces != nil {
 		displayTargetAllowed = targetVis.Allowed
-		if selectedTarget != nil && baseVis.Allowed(selectedTarget.Namespace) {
-			selNS := selectedTarget.Namespace
-			displayTargetAllowed = func(ns string) bool {
-				return ns == selNS || targetVis.Allowed(ns)
-			}
-		}
 	}
 
 	d, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
@@ -1092,6 +1086,13 @@ func ReadSveltosClusterDetailWithOptions(
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
+	var rolloutRegs []*unstructured.Unstructured
+	if ev.ReadSveltos || ev.ReadCAPI {
+		rolloutRegs = make([]*unstructured.Unstructured, 0, len(ev.SveltosClusters.Items)+len(ev.CAPIClusters.Items))
+		rolloutRegs = append(rolloutRegs, ev.SveltosClusters.Items...)
+		rolloutRegs = append(rolloutRegs, ev.CAPIClusters.Items...)
+	}
+
 	d, err := buildSveltosClusterDetail(sveltos.ClusterDetailInput{
 		Context:                       conn.ContextName(),
 		Target:                        target,
@@ -1099,6 +1100,7 @@ func ReadSveltosClusterDetailWithOptions(
 		RegistrationState:             registration.State,
 		RolloutRegistration:           rolloutReg,
 		HasRolloutRegistration:        hasRolloutReg,
+		RolloutRegistrations:          rolloutRegs,
 		ClusterProfiles:               cpRead.Items,
 		Profiles:                      pRead.Items,
 		Summaries:                     sumRead.Items,

@@ -44,7 +44,6 @@ type Delivery struct {
 	DriftTargets           int
 	HasDrift               bool
 	LastApplied            string
-	TargetsDigest          string
 	Targets                []TargetDelivery
 	Cleanup                []CleanupRecord
 	HasClusterPausedTarget bool
@@ -199,12 +198,6 @@ func readDeliveryIndexed(
 
 	membership := SelectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
 
-	targetRefs := make([]ClusterRef, 0, len(membership.Active))
-	for _, m := range membership.Active {
-		targetRefs = append(targetRefs, m.Ref)
-	}
-	targetsDigest := TargetsDigest(targetRefs)
-
 	cleanup := make([]CleanupRecord, 0, len(membership.Cleanup))
 	for _, cm := range membership.Cleanup {
 		cleanup = append(cleanup, evaluateCleanupRecord(profile, profileSpec, dryRun, cm.Ref, cm.Summary, cm.ProfileFailure, cm.Unmatched, cm.Cleaning, redact))
@@ -232,9 +225,73 @@ func readDeliveryIndexed(
 		}
 		visibleUpdating = append(visibleUpdating, c)
 	}
-	var waitingReason string
+
+	var callerSummaryByKey map[TargetKey]*unstructured.Unstructured
+	if wave.waveFull && len(wave.updating) > 0 {
+		callerSummaryByKey = make(map[TargetKey]*unstructured.Unstructured, len(wave.updating))
+		for _, m := range membership.Active {
+			if m.Summary != nil {
+				callerSummaryByKey[normalizeTargetKey(m.Key)] = m.Summary
+			}
+		}
+		if displayAllowed != nil {
+			for _, m := range SelectProfileMembership(profile, owned, regs, callerAllowed).Active {
+				nk := normalizeTargetKey(m.Key)
+				if _, exists := callerSummaryByKey[nk]; !exists && m.Summary != nil {
+					callerSummaryByKey[nk] = m.Summary
+				}
+			}
+		}
+	}
+
+	// Upstream reviseUpdatingClusterList removes paused, unprovisioned holders
+	// from updatingClusters when maxUpdate > 0 so they release their slot.
+	releasingHolders := map[TargetKey]bool{}
+	waveHoldersUnverified := false
 	if wave.waveFull {
-		waitingReason = buildWaitingReason(visibleUpdating, false, false, redact)
+		for _, uRef := range wave.updating {
+			nk := normalizeTargetKey(uRef.Key())
+			uSum := callerSummaryByKey[nk]
+			resolved := ResolveRegistration(uRef, regs)
+			if uSum != nil && isSummaryProvisioned(uSum) && !SummaryPredatesRegistration(resolved.Object, uSum) {
+				continue
+			}
+			if !registrationScopeCovers(uRef, rolloutSCRead, rolloutCAPIRead) || resolved.Object == nil {
+				waveHoldersUnverified = true
+				continue
+			}
+			if isRegistrationPaused(resolved.Object) {
+				releasingHolders[nk] = true
+			}
+		}
+	}
+	activeWaveHolders := len(wave.updating) - len(releasingHolders)
+	effectiveWave := wave
+	if wave.waveFull && !waveHoldersUnverified && activeWaveHolders < wave.limit {
+		effectiveWave.waveFull = false
+	}
+	waveHoldersUnverifiedReason := "active rollout wave registrations unreadable"
+	if waveHoldersUnverified && len(visibleUpdating) > 0 {
+		names := make([]string, 0, len(visibleUpdating))
+		for _, c := range visibleUpdating {
+			if c.Name != "" {
+				names = append(names, c.Name)
+			}
+		}
+		if len(names) > 0 {
+			waveHoldersUnverifiedReason = clipDiagnostic(redact, "recorded rollout wave on "+strings.Join(names, ", ")+"; wave holder registration unreadable", MaxDiagnosticBytes)
+		}
+	}
+
+	var waitingReason string
+	if effectiveWave.waveFull && !waveHoldersUnverified {
+		waitingWave := make([]ClusterRef, 0, len(visibleUpdating))
+		for _, c := range visibleUpdating {
+			if !releasingHolders[normalizeTargetKey(c.Key())] {
+				waitingWave = append(waitingWave, c)
+			}
+		}
+		waitingReason = buildWaitingReason(waitingWave, false, false, redact)
 	}
 	rows := make([]TargetDelivery, 0, len(membership.Active)+len(membership.RemovalPreviews))
 	var lastApplied string
@@ -255,12 +312,16 @@ func readDeliveryIndexed(
 		if m.Registration.UIDMismatch {
 			partial = true
 		}
-		slotEligible := waveSummariesCovered && nsCovered && targetRegistrationEligible(reg, summary)
-		rolloutUnverified, rolloutUnverifiedReason := checkRolloutUnverified(&wave, key, summary, reg, nsCovered, waveSummariesCovered)
+		summaryHistorical := !m.Registration.UIDMismatch && SummaryPredatesRegistration(reg, summary)
+		if summaryHistorical {
+			partial = true
+		}
+		slotEligible := waveSummariesCovered && !waveHoldersUnverified && nsCovered && targetRegistrationEligible(reg, summary)
+		rolloutUnverified, rolloutUnverifiedReason := checkRolloutUnverified(&effectiveWave, key, summary, reg, nsCovered, waveSummariesCovered, waveHoldersUnverified, waveHoldersUnverifiedReason)
 		if rolloutUnverified {
 			partial = true
 		}
-		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, rolloutUnverified, rolloutUnverifiedReason, dryRun, paused, false, ref, summary, report, pf, read, redact)
+		td := evaluateTarget(profile, profileSpec, dependsOn, &effectiveWave, waitingReason, slotEligible, rolloutUnverified, rolloutUnverifiedReason, dryRun, paused, false, summaryHistorical, ref, summary, report, pf, read, redact)
 		if m.Registration.UIDMismatch {
 			td.Detail.StaleRegistration = true
 		}
@@ -282,7 +343,7 @@ func readDeliveryIndexed(
 		summary := rp.Summary
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, false, "", dryRun, paused, true, ref, summary, report, "", read, redact)
+		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, false, "", dryRun, paused, true, false, ref, summary, report, "", read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -301,26 +362,27 @@ func readDeliveryIndexed(
 	})
 
 	var rolloutHaltedBy []ClusterRef
-	if counts.Waiting > 0 && len(wave.updatingSet) > 0 && waveSummariesCovered {
-		waveStates := make(map[TargetKey]TargetState, len(wave.updatingSet))
+	if counts.Waiting > 0 && len(effectiveWave.updatingSet) > 0 && waveSummariesCovered && !waveHoldersUnverified && activeWaveHolders > 0 {
+		waveStates := make(map[TargetKey]TargetState, len(effectiveWave.updatingSet))
 		for _, r := range rows {
 			nk := normalizeTargetKey(r.Detail.Ref.Key())
-			if wave.updatingSet[nk] {
+			if effectiveWave.updatingSet[nk] {
 				waveStates[nk] = r.Detail.State
 			}
 		}
-		if len(waveStates) < len(wave.updatingSet) && displayAllowed != nil {
+		if len(waveStates) < len(effectiveWave.updatingSet) && displayAllowed != nil {
 			callerMembership := SelectProfileMembership(profile, owned, regs, callerAllowed)
 			for _, m := range callerMembership.Active {
 				nk := normalizeTargetKey(m.Key)
-				if !wave.updatingSet[nk] {
+				if !effectiveWave.updatingSet[nk] {
 					continue
 				}
 				if _, already := waveStates[nk]; already {
 					continue
 				}
 				report := reportForTarget(profile, ownedReports, m.Key, m.Ref, m.Summary)
-				td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, false, false, "", dryRun, paused, false, m.Ref, m.Summary, report, m.ProfileFailure, read, redact)
+				sumHist := !m.Registration.UIDMismatch && SummaryPredatesRegistration(m.Registration.Object, m.Summary)
+				td := evaluateTarget(profile, profileSpec, dependsOn, &effectiveWave, waitingReason, false, false, "", dryRun, paused, false, sumHist, m.Ref, m.Summary, report, m.ProfileFailure, read, redact)
 				waveStates[nk] = td.Detail.State
 			}
 		}
@@ -328,8 +390,12 @@ func readDeliveryIndexed(
 		var failingCount int
 		var hasFailed, hasConflict bool
 		allHaltedVisibleRegs := true
-		for _, uRef := range wave.updating {
-			st := waveStates[normalizeTargetKey(uRef.Key())]
+		for _, uRef := range effectiveWave.updating {
+			nk := normalizeTargetKey(uRef.Key())
+			if releasingHolders[nk] {
+				continue
+			}
+			st := waveStates[nk]
 			if st != StateFailed && st != StateConflict {
 				continue
 			}
@@ -346,7 +412,7 @@ func readDeliveryIndexed(
 				hasConflict = true
 			}
 		}
-		if failingCount == len(wave.updatingSet) {
+		if failingCount == activeWaveHolders {
 			if allHaltedVisibleRegs {
 				slices.SortFunc(haltedWave, func(a, b ClusterRef) int {
 					return cmp.Or(
@@ -407,7 +473,6 @@ func readDeliveryIndexed(
 		DriftTargets:           driftTargets,
 		HasDrift:               hasDrift,
 		LastApplied:            lastApplied,
-		TargetsDigest:          targetsDigest,
 		Targets:                rows,
 		Cleanup:                cleanup,
 		HasClusterPausedTarget: membership.HasClusterPausedTarget,
@@ -422,7 +487,8 @@ func checkRolloutUnverified(
 	wave *rolloutWave,
 	key TargetKey,
 	summary, reg *unstructured.Unstructured,
-	nsCovered, waveSummariesCovered bool,
+	nsCovered, waveSummariesCovered, waveHoldersUnverified bool,
+	waveHoldersUnverifiedReason string,
 ) (bool, string) {
 	if wave == nil || (!wave.waveFull && !wave.grantUncertain) || wave.profilePaused || !nsCovered {
 		return false, ""
@@ -454,6 +520,9 @@ func checkRolloutUnverified(
 	if reg == nil {
 		return true, "cluster registration unreadable"
 	}
+	if waveHoldersUnverified {
+		return true, waveHoldersUnverifiedReason
+	}
 	return false, ""
 }
 
@@ -466,7 +535,7 @@ func evaluateTarget(
 	slotEligible bool,
 	rolloutUnverified bool,
 	rolloutUnverifiedReason string,
-	profileDryRun, profilePaused, dryRunRemoval bool,
+	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical bool,
 	ref ClusterRef,
 	summary *unstructured.Unstructured,
 	report *unstructured.Unstructured,
@@ -474,6 +543,41 @@ func evaluateTarget(
 	read ScopeRead,
 	redact func(string) string,
 ) TargetDelivery {
+	if summaryHistorical {
+		var summaryRef *ObjectRef
+		if summary != nil {
+			summaryRef = &ObjectRef{
+				Namespace: summary.GetNamespace(),
+				Name:      summary.GetName(),
+				UID:       string(summary.GetUID()),
+			}
+		}
+		reason := "ClusterSummary predates the current cluster registration; awaiting reconciliation"
+		if profileFailure != "" {
+			reason = clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes)
+		}
+		state := StateUnknown
+		if profileFailure != "" {
+			state = StateFailed
+		}
+		return TargetDelivery{
+			Detail: TargetDetail{
+				TargetSummary: TargetSummary{
+					Ref:               ref,
+					State:             state,
+					HealthEligibility: HealthEligibilityNotDeployed,
+					Historical:        true,
+					Reason:            reason,
+					SummaryRef:        summaryRef,
+				},
+				ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
+				ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
+				Features:                               []FeatureDetail{},
+			},
+			Summary:        summary,
+			NeedsAttention: profileFailure != "",
+		}
+	}
 	summaryDryRun := summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
@@ -551,10 +655,11 @@ func evaluateTarget(
 
 	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, rolloutUnverified, rolloutUnverifiedReason, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
 
-	var targetLastApplied string
+	var targetLastApplied, targetLastAttempt string
 	var targetNonRetriable bool
 	for _, ef := range effective {
 		targetLastApplied = latestTimestamp(targetLastApplied, ef.LastAppliedTime)
+		targetLastAttempt = latestTimestamp(targetLastAttempt, ef.LastAttemptTime)
 		if ef.NonRetriable {
 			targetNonRetriable = true
 		}
@@ -585,6 +690,7 @@ func evaluateTarget(
 			HasDrift:                  hasDrift,
 			DriftReconciled:           driftReconciled,
 			LastApplied:               targetLastApplied,
+			LastAttemptTime:           targetLastAttempt,
 			SummaryRef:                summaryRef,
 			HelmTargets:               HelmTargets(profile, summary),
 		},

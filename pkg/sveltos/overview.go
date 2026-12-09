@@ -17,7 +17,6 @@ import (
 // the selected target keys (matched targets plus any unmatched cleanup records
 // for those keys). Returns ok=false when the profile neither targets nor cleans
 // up any key in allowed.
-// Kept exported until Radar Hub migrates to POST /api/sveltos/overview DeliveryRollup.
 func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedProfileView, []TargetSummary, bool) {
 	if len(allowed) == 0 {
 		return ScopedProfileView{}, nil, false
@@ -215,6 +214,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	}
 
 	var allProfiles []ProfileOverview
+	var profilesPartial bool
 	if in.IncludeProfiles {
 		allProfiles = []ProfileOverview{}
 		scopedTargets := in.FilterTargets
@@ -257,6 +257,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 				out.Counts.AttentionProfiles++
 			}
 			if po.Partial {
+				profilesPartial = true
 				out.Partial = true
 			}
 		}
@@ -265,6 +266,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	}
 
 	var allRegs []RegistrationOverview
+	var regsPartial bool
 	includeRegs := in.IncludeRegistrations || in.IncludeDestinations
 	if includeRegs {
 		allRegs = buildRegistrationRows(ClusterRowsInput{
@@ -302,17 +304,37 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		out.Counts.Registrations = len(allRegs)
 		for _, r := range allRegs {
 			if r.Partial {
+				regsPartial = true
 				out.Partial = true
 				break
 			}
 		}
 	}
 
-	for _, cov := range coverage {
-		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.NarrowedBy) > 0) {
-			out.Partial = true
-			break
+	covPartial := func(m map[string]*resourceapi.Coverage) bool {
+		for _, cov := range m {
+			if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.NarrowedBy) > 0) {
+				return true
+			}
 		}
+		return false
+	}
+	if covPartial(coverage) {
+		out.Partial = true
+	}
+	if in.ProfilesCoverage != nil {
+		if covPartial(in.ProfilesCoverage) {
+			profilesPartial = true
+		}
+	} else if out.Partial {
+		profilesPartial = true
+	}
+	if in.RegistrationsCoverage != nil {
+		if covPartial(in.RegistrationsCoverage) {
+			regsPartial = true
+		}
+	} else if out.Partial {
+		regsPartial = true
 	}
 
 	profAuthDigest := in.ProfilesAuthDigest
@@ -323,6 +345,14 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	if regAuthDigest == "" {
 		regAuthDigest = in.AuthDigest
 	}
+	profFilterHash := in.ProfilesFilterHash
+	if profFilterHash == "" {
+		profFilterHash = in.FilterHash
+	}
+	regFilterHash := in.RegistrationsFilterHash
+	if regFilterHash == "" {
+		regFilterHash = in.FilterHash
+	}
 
 	// Resolve display-page start/limit/reset for profiles and registrations.
 	profStart, profLimit, profOrderHash, profReset, err := resolveOverviewPage(
@@ -332,7 +362,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.ByteBudget > 0,
 		in.SessionGen,
 		profAuthDigest,
-		in.FilterHash,
+		profFilterHash,
 		profileOrderKeys(allProfiles),
 	)
 	if err != nil {
@@ -345,7 +375,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.ByteBudget > 0,
 		in.SessionGen,
 		regAuthDigest,
-		in.FilterHash,
+		regFilterHash,
 		registrationOrderKeys(allRegs),
 	)
 	if err != nil {
@@ -364,7 +394,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	if in.ByteBudget <= 0 {
 		out.Profiles = profSlice
 		out.Registrations = regSlice
-		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
+		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, profilesPartial, len(allRegs), regStart, regLimit, regOrderHash, regReset, regsPartial, includeRegs)
 		return out, nil
 	}
 
@@ -376,6 +406,8 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			Total:     len(allProfiles),
 			Limit:     profLimit,
 			PageReset: profReset,
+			Revision:  profOrderHash,
+			Partial:   profilesPartial,
 		}
 		if profStart+1 < len(allProfiles) {
 			page.HasMore = true
@@ -383,7 +415,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 				Route:      CursorRouteOverviewProfiles,
 				SessionGen: in.SessionGen,
 				AuthDigest: profAuthDigest,
-				FilterHash: in.FilterHash,
+				FilterHash: profFilterHash,
 				Revision:   profOrderHash,
 				NextIndex:  len(allProfiles),
 			})
@@ -395,6 +427,8 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			Total:     len(allRegs),
 			Limit:     regLimit,
 			PageReset: regReset,
+			Revision:  regOrderHash,
+			Partial:   regsPartial,
 		}
 		if regStart+1 < len(allRegs) {
 			page.HasMore = true
@@ -402,7 +436,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 				Route:      CursorRouteOverviewRegistrations,
 				SessionGen: in.SessionGen,
 				AuthDigest: regAuthDigest,
-				FilterHash: in.FilterHash,
+				FilterHash: regFilterHash,
 				Revision:   regOrderHash,
 				NextIndex:  len(allRegs),
 			})
@@ -413,7 +447,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	if err := packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget); err != nil {
 		return Overview{}, err
 	}
-	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
+	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, profilesPartial, len(allRegs), regStart, regLimit, regOrderHash, regReset, regsPartial, includeRegs)
 
 	wire, err := json.Marshal(out)
 	if err != nil {
@@ -463,10 +497,10 @@ func finalizeOverviewPages(
 	in OverviewInput,
 	totalProfiles, profStart, profLimit int,
 	profOrderHash string,
-	profReset bool,
+	profReset, profilesPartial bool,
 	totalRegs, regStart, regLimit int,
 	regOrderHash string,
-	regReset bool,
+	regReset, regsPartial bool,
 	includeRegs bool,
 ) {
 	profAuthDigest := in.ProfilesAuthDigest
@@ -477,6 +511,14 @@ func finalizeOverviewPages(
 	if regAuthDigest == "" {
 		regAuthDigest = in.AuthDigest
 	}
+	profFilterHash := in.ProfilesFilterHash
+	if profFilterHash == "" {
+		profFilterHash = in.FilterHash
+	}
+	regFilterHash := in.RegistrationsFilterHash
+	if regFilterHash == "" {
+		regFilterHash = in.FilterHash
+	}
 	if in.IncludeProfiles {
 		nextIdx := profStart + len(out.Profiles)
 		hasMore := nextIdx < totalProfiles
@@ -486,7 +528,7 @@ func finalizeOverviewPages(
 				Route:      CursorRouteOverviewProfiles,
 				SessionGen: in.SessionGen,
 				AuthDigest: profAuthDigest,
-				FilterHash: in.FilterHash,
+				FilterHash: profFilterHash,
 				Revision:   profOrderHash,
 				NextIndex:  nextIdx,
 			})
@@ -498,6 +540,8 @@ func finalizeOverviewPages(
 			HasMore:    hasMore,
 			NextCursor: nextCur,
 			PageReset:  profReset,
+			Revision:   profOrderHash,
+			Partial:    profilesPartial,
 		}
 	}
 	if includeRegs {
@@ -509,7 +553,7 @@ func finalizeOverviewPages(
 				Route:      CursorRouteOverviewRegistrations,
 				SessionGen: in.SessionGen,
 				AuthDigest: regAuthDigest,
-				FilterHash: in.FilterHash,
+				FilterHash: regFilterHash,
 				Revision:   regOrderHash,
 				NextIndex:  nextIdx,
 			})
@@ -522,6 +566,8 @@ func finalizeOverviewPages(
 			HasMore:    hasMore,
 			NextCursor: nextCur,
 			PageReset:  regReset,
+			Revision:   regOrderHash,
+			Partial:    regsPartial,
 		}
 	}
 }

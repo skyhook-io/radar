@@ -2868,8 +2868,8 @@ func TestSveltosRolloutParityDestinationOnlyGrantAndNamespaceFilter(t *testing.T
 				profProd = &restProf.Targets.Items[i]
 			}
 		}
-		if profProd == nil || profProd.State != sveltos.StateWaiting {
-			t.Fatalf("REST profile detail prod-a = %+v, want waiting", profProd)
+		if profProd == nil || profProd.State != sveltos.StateUnknown || profProd.RolloutPosition != sveltos.RolloutUnknown || !profProd.RolloutPositionUnverified {
+			t.Fatalf("REST profile detail prod-a = %+v, want unknown/unverified rollout position when wave holder registration is unreadable", profProd)
 		}
 		if strings.Contains(profProd.Reason, "canary-a") || len(restProf.Delivery.RolloutHaltedBy) != 0 {
 			t.Fatalf("REST profile detail leaked canary wave-holder: reason=%q halted=%+v", profProd.Reason, restProf.Delivery.RolloutHaltedBy)
@@ -2877,8 +2877,8 @@ func TestSveltosRolloutParityDestinationOnlyGrantAndNamespaceFilter(t *testing.T
 
 		var restCluster sveltos.ClusterDetail
 		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/production/prod-a", headers, &restCluster)
-		if len(restCluster.Profiles) != 1 || restCluster.Profiles[0].State != sveltos.StateWaiting {
-			t.Fatalf("REST cluster detail profiles = %+v, want waiting", restCluster.Profiles)
+		if len(restCluster.Profiles) != 1 || restCluster.Profiles[0].State != sveltos.StateUnknown || restCluster.Profiles[0].RolloutPosition != sveltos.RolloutUnknown || !restCluster.Profiles[0].RolloutPositionUnverified {
+			t.Fatalf("REST cluster detail profiles = %+v, want unknown/unverified rollout position", restCluster.Profiles)
 		}
 		if strings.Contains(restCluster.Profiles[0].Reason, "canary-a") {
 			t.Fatalf("REST cluster detail leaked canary wave-holder name: %q", restCluster.Profiles[0].Reason)

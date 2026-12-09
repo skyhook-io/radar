@@ -213,14 +213,17 @@ type HealthEligibilityInput struct {
 	Summary            *unstructured.Unstructured
 	SummariesCovered   bool
 	Cleaning           bool
+	Unmatched          bool
+	Historical         bool
 	DryRunRemoval      bool
 	AppliedState       AppliedState
 	HasRecordedMembers bool
 }
 
 // TargetHealthEligibility classifies whether a target delivery is eligible for
-// spoke workload health grading. DryRun and cleaning take precedence;
-// eligibility requires either recorded applied members or positive Summary
+// spoke workload health grading. DryRun, cleaning/unmatched, and historical
+// pre-recreation evidence take precedence; eligibility requires active
+// membership plus either recorded applied members or positive Summary
 // deployment status (Provisioned feature) when summaries are covered.
 func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
 	if in.ProfileDryRun || in.DryRunRemoval ||
@@ -228,10 +231,13 @@ func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
 		SummarySyncMode(in.Summary) == "DryRun" {
 		return HealthEligibilityDryRun
 	}
-	if in.Cleaning ||
+	if in.Cleaning || in.Unmatched ||
 		(in.Summary != nil && isSummaryCleaning(in.Summary)) ||
 		(in.Profile != nil && in.Profile.GetDeletionTimestamp() != nil) {
 		return HealthEligibilityCleaning
+	}
+	if in.Historical {
+		return HealthEligibilityNotDeployed
 	}
 	if in.AppliedState == AppliedStateUnavailable || in.AppliedState == AppliedStateOwnerMismatch || !in.SummariesCovered {
 		return HealthEligibilityNotDeployed
@@ -562,7 +568,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if (p.profilePaused || td.Detail.SummaryPaused) && len(td.Detail.PendingFeatures) > 0 {
 			pausedWithPending = true
 		}
-		if td.Detail.RolloutPositionUnverified {
+		if td.Detail.RolloutPositionUnverified || td.Detail.Historical || td.Detail.StaleRegistration {
 			p.partial = true
 		}
 		if !p.isRegistration && p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {
@@ -575,6 +581,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 				Summary:          td.Summary,
 				SummariesCovered: p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) || (p.summariesRead.Covers == nil && td.Summary != nil),
 				Cleaning:         td.Detail.Cleaning || td.Detail.State == StateCleanup,
+				Historical:       td.Detail.Historical || td.Detail.StaleRegistration,
 				DryRunRemoval:    td.Detail.Unmatched,
 			})
 		}

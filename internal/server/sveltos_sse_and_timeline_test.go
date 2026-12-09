@@ -3,15 +3,20 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -301,7 +306,10 @@ func TestSveltosSSESaturationWarmFastPathReconnectAndMixedGitOpsBroadcast(t *tes
 		AuthorizeReportCached: func(string, bool) (bool, bool) {
 			return false, false // cold miss
 		},
-		AuthorizeReport: func(string, bool) bool {
+		AuthorizeReport: func(ns string, _ bool) bool {
+			if !strings.HasPrefix(ns, "cold-ns-") {
+				return false
+			}
 			enteredCold.Add(1)
 			defer coldDone.Done()
 			<-blockCold
@@ -342,6 +350,20 @@ func TestSveltosSSESaturationWarmFastPathReconnectAndMixedGitOpsBroadcast(t *tes
 	waitForSSEClient(warmCh)
 	t.Cleanup(func() {
 		b.Unsubscribe(warmCh)
+	})
+
+	// Readable cold viewer whose ClusterReport authorization misses cache while
+	// all 32 slots are wedged by unrelated denied checks.
+	readableColdAuthz := sseClientAuthorizer{
+		IdentityKey:           "readable-cold-viewer",
+		Authorize:             func(_, _, _, _ string) bool { return true },
+		AuthorizeReportCached: func(string, bool) (bool, bool) { return false, false },
+		AuthorizeReport:       func(ns string, exactOnly bool) bool { return ns == "fleet" && !exactOnly },
+	}
+	readableColdCh := b.subscribeWithAuthorizer([]string{"fleet"}, "full", nil, readableColdAuthz, false, false)
+	waitForSSEClient(readableColdCh)
+	t.Cleanup(func() {
+		b.Unsubscribe(readableColdCh)
 	})
 
 	for i := range maxColdReportAuthWorkers {
@@ -405,6 +427,18 @@ func TestSveltosSSESaturationWarmFastPathReconnectAndMixedGitOpsBroadcast(t *tes
 	b.Unsubscribe(coldCh)
 	close(blockCold)
 	coldDone.Wait()
+
+	// The cold readable viewer's structural ClusterReport frame queued under
+	// saturation must be delivered once a worker slot frees (not permanently dropped).
+	select {
+	case ev := <-readableColdCh:
+		if ev.Event != "k8s_event" {
+			t.Fatalf("readable cold viewer got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("readable cold viewer lost ClusterReport update queued during saturation")
+	}
+
 	drainDeadline := time.Now().Add(2 * time.Second)
 	for len(b.coldReportSem) > 0 && time.Now().Before(drainDeadline) {
 		time.Sleep(time.Millisecond)
@@ -441,5 +475,98 @@ func TestSveltosSSESaturationWarmFastPathReconnectAndMixedGitOpsBroadcast(t *tes
 	case ev := <-reconnectCh:
 		t.Fatalf("stale admission A report frame delivered after switch to admission B: %+v", ev)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestSveltosDeltaTimelineSkipsWithheldReportBurstToDeliverArgoAndFlux(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
+	seedSyncedCNPGWorkspace(t, append(sveltosEvidenceAPIResources(),
+		k8s.APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		k8s.APIResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Kind: "Kustomization", Name: "kustomizations", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	))
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 200}); err != nil {
+		t.Fatalf("init timeline store: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	store := timeline.GetStore()
+	now := time.Now().UTC()
+	clusterCtx := k8s.TimelineClusterContext(k8s.Current().ContextName())
+
+	// Baseline visible event.
+	if err := store.Append(context.Background(), timeline.TimelineEvent{
+		ID: "base-pod", ClusterContext: clusterCtx, Timestamp: now.Add(-10 * time.Second), Source: timeline.SourceInformer,
+		Kind: "Pod", APIVersion: "v1", Namespace: "fleet", Name: "web-0", EventType: timeline.EventTypeAdd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A full page (4 > limit=2) of withheld message-only ClusterReport updates.
+	for i := 0; i < 4; i++ {
+		if err := store.Append(context.Background(), timeline.TimelineEvent{
+			ID: fmt.Sprintf("rep-msg-%d", i), ClusterContext: clusterCtx, Timestamp: now.Add(-time.Duration(8-i) * time.Second),
+			Source: timeline.SourceInformer, Kind: "ClusterReport", APIVersion: sveltos.ConfigGroup + "/v1beta1",
+			Namespace: "fleet", Name: "app--sveltos--spoke-a", EventType: timeline.EventTypeUpdate,
+			Diff: &timeline.DiffInfo{
+				Summary: "ConfigMap apps/cfg details changed",
+				Fields:  []timeline.FieldChange{{Path: "status.resourceReports[ConfigMap apps/cfg].message", OldValue: "(hidden)", NewValue: "(hidden)"}},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Visible Argo CD Application and Flux Kustomization updates after the withheld burst.
+	if err := store.Append(context.Background(), timeline.TimelineEvent{
+		ID: "argo-app-1", ClusterContext: clusterCtx, Timestamp: now.Add(-2 * time.Second), Source: timeline.SourceInformer,
+		Kind: "Application", APIVersion: "argoproj.io/v1alpha1", Namespace: "fleet", Name: "demo-argo", EventType: timeline.EventTypeUpdate,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(context.Background(), timeline.TimelineEvent{
+		ID: "flux-kust-1", ClusterContext: clusterCtx, Timestamp: now.Add(-1 * time.Second), Source: timeline.SourceInformer,
+		Kind: "Kustomization", APIVersion: "kustomize.toolkit.fluxcd.io/v1", Namespace: "fleet", Name: "demo-flux", EventType: timeline.EventTypeUpdate,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	allRows, err := store.Query(context.Background(), timeline.QueryOptions{Namespaces: []string{"fleet"}, Limit: 20, IncludeManaged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseSeq, fluxSeq int64
+	for _, ev := range allRows {
+		if ev.ID == "base-pod" {
+			baseSeq = ev.Seq
+		}
+		if ev.ID == "flux-kust-1" {
+			fluxSeq = ev.Seq
+		}
+	}
+	if baseSeq == 0 || fluxSeq <= baseSeq {
+		t.Fatalf("unexpected seqs base=%d flux=%d", baseSeq, fluxSeq)
+	}
+
+	srv := newProxyAuthServer(t)
+	tier2 := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	tier2.SetCanI("list", "", "pods", "fleet", true)
+	tier2.SetCanI("list", "argoproj.io", "applications", "fleet", true)
+	tier2.SetCanI("list", "kustomize.toolkit.fluxcd.io", "kustomizations", "fleet", true)
+	tier2.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "", false)
+	tier2.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
+	tier2.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "", false)
+	tier2.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", false)
+	srv.seedUserPerms("tier2-delta", nil, tier2)
+
+	w := serveSveltosGet(srv.Handler(), fmt.Sprintf("/api/changes?namespaces=fleet&limit=2&since_seq=%d", baseSeq), "tier2-delta", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("delta status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotMax := w.Header().Get("X-Radar-Timeline-Max-Seq"); gotMax != strconv.FormatInt(fluxSeq, 10) {
+		t.Fatalf("X-Radar-Timeline-Max-Seq = %q, want %d", gotMax, fluxSeq)
+	}
+	var got []timeline.TimelineEvent
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "argo-app-1" || got[1].ID != "flux-kust-1" {
+		t.Fatalf("delta events = %+v, want [argo-app-1, flux-kust-1]", got)
 	}
 }

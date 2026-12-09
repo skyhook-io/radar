@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/filter"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -319,5 +321,99 @@ func TestSearchSveltosReportOrderingExistenceBeforeCountAndIdentityBeforeProject
 	}
 	if projected["rep-excluded"] != 0 || projected["rep-match"] != 1 {
 		t.Fatalf("projected counts = %+v, want rep-excluded=0 rep-match=1", projected)
+	}
+}
+
+func TestSearchUnscopedClusterReportNoObjectDerivedSARLeak(t *testing.T) {
+	crGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+	mkReport := func(ns, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"name": name, "namespace": ns},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+				},
+			},
+		}}
+	}
+
+	runUnscoped := func(hiddenCount int) (Result, []string) {
+		objs := []*unstructured.Unstructured{mkReport("z-fleet", "rep-z")}
+		for i := 0; i < hiddenCount; i++ {
+			objs = append(objs, mkReport(fmt.Sprintf("a-%02d", i), fmt.Sprintf("rep-%02d", i)))
+		}
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{crGVR: objs},
+			kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+			namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+		}
+		var probedNS []string
+		res, err := Search(context.Background(), p, Parse("rep"), Options{
+			DynamicKindAccess: &DynamicKindAccess{
+				ClusterWide: func(group, resource string) (bool, bool) {
+					return false, true
+				},
+				InNamespaces: func(group, resource string, namespaces []string) ([]string, []string) {
+					probedNS = append(probedNS, namespaces...)
+					var allowed []string
+					for _, ns := range namespaces {
+						if ns == "z-fleet" {
+							allowed = append(allowed, ns)
+						}
+					}
+					return allowed, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, probedNS
+	}
+
+	res0, probed0 := runUnscoped(0)
+	res40, probed40 := runUnscoped(40)
+	if len(probed0) != 0 || len(probed40) != 0 {
+		t.Fatalf("unscoped search issued object-derived ClusterReport SARs: 0-hidden=%v 40-hidden=%v", probed0, probed40)
+	}
+	b0, _ := json.Marshal(res0)
+	b40, _ := json.Marshal(res40)
+	if string(b0) != string(b40) {
+		t.Fatalf("unscoped search response differed with hidden ClusterReports:\n0-hidden:  %s\n40-hidden: %s", b0, b40)
+	}
+
+	// Explicit namespace narrowing to z-fleet still finds the readable report.
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{crGVR: {mkReport("a-00", "rep-00"), mkReport("z-fleet", "rep-z")}},
+		kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+		namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+	}
+	var explicitProbed []string
+	scopedRes, err := Search(context.Background(), p, Parse("rep"), Options{
+		Selection: readscope.Selection{Namespaces: []string{"z-fleet"}},
+		DynamicKindAccess: &DynamicKindAccess{
+			ClusterWide: func(string, string) (bool, bool) { return false, true },
+			InNamespaces: func(_ string, _ string, namespaces []string) ([]string, []string) {
+				explicitProbed = append(explicitProbed, namespaces...)
+				var allowed []string
+				for _, ns := range namespaces {
+					if ns == "z-fleet" {
+						allowed = append(allowed, ns)
+					}
+				}
+				return allowed, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopedRes.Hits) != 1 || scopedRes.Hits[0].Name != "rep-z" {
+		t.Fatalf("explicit z-fleet hits = %+v, want [rep-z]", scopedRes.Hits)
+	}
+	if len(explicitProbed) != 1 || explicitProbed[0] != "z-fleet" {
+		t.Fatalf("explicit z-fleet probed namespaces = %v, want [z-fleet]", explicitProbed)
 	}
 }

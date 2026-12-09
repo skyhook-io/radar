@@ -346,31 +346,129 @@ func FilterSveltosReportEventForViewer(e timeline.TimelineEvent, canReadMessages
 	}
 	diffCopy := *e.Diff
 	diffCopy.Fields = kept
-	diffCopy.Summary = stripSveltosReportMessageSummary(diffCopy.Summary)
+	diffCopy.Summary = rebuildSveltosReportSummary(kept)
 	e.Diff = &diffCopy
 	return e, true
 }
 
-func stripSveltosReportMessageSummary(summary string) string {
-	if summary == "" {
-		return ""
+const maxSveltosProjectedSummaryItems = 6
+
+func rebuildSveltosReportSummary(kept []timeline.FieldChange) string {
+	type reportEntryChange struct {
+		label      string
+		hasAction  bool
+		oldAction  any
+		newAction  any
+		hasVersion bool
+		oldVersion any
+		newVersion any
 	}
-	clauses := strings.Split(summary, "; ")
-	keptClauses := make([]string, 0, len(clauses))
-	for _, clause := range clauses {
-		parts := strings.Split(clause, ", ")
-		keptParts := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if strings.HasSuffix(strings.TrimSpace(part), " details changed") {
-				continue
+	var deletionStarted bool
+	var otherStatus bool
+	var entryOrder []string
+	entries := make(map[string]*reportEntryChange)
+
+	for _, f := range kept {
+		if strings.EqualFold(f.Path, "metadata.deletionTimestamp") {
+			deletionStarted = true
+			continue
+		}
+		base, label, suffix, ok := parseSveltosReportFieldPath(f.Path)
+		if !ok {
+			if strings.HasPrefix(f.Path, "status.") {
+				otherStatus = true
 			}
-			keptParts = append(keptParts, part)
+			continue
 		}
-		if len(keptParts) > 0 {
-			keptClauses = append(keptClauses, strings.Join(keptParts, ", "))
+		rec := entries[base]
+		if rec == nil {
+			rec = &reportEntryChange{label: label}
+			entries[base] = rec
+			entryOrder = append(entryOrder, base)
+		}
+		switch suffix {
+		case "":
+			rec.hasAction = true
+			rec.oldAction = f.OldValue
+			rec.newAction = f.NewValue
+		case ".chartVersion":
+			rec.hasVersion = true
+			rec.oldVersion = f.OldValue
+			rec.newVersion = f.NewValue
 		}
 	}
-	return strings.Join(keptClauses, "; ")
+
+	var clauses []string
+	if deletionStarted {
+		clauses = append(clauses, "deletion started")
+	}
+	if len(entryOrder) > 0 {
+		entrySummaries := make([]string, 0, len(entryOrder))
+		for _, base := range entryOrder {
+			rec := entries[base]
+			switch {
+			case rec.hasAction && rec.oldAction == nil:
+				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %v", rec.label, rec.newAction))
+			case rec.hasAction && rec.newAction == nil:
+				entrySummaries = append(entrySummaries, rec.label+" removed")
+			case rec.hasAction:
+				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %v → %v", rec.label, rec.oldAction, rec.newAction))
+			case rec.hasVersion:
+				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: version %s → %s", rec.label, formatOptionalSummaryValue(rec.oldVersion), formatOptionalSummaryValue(rec.newVersion)))
+			}
+		}
+		if len(entrySummaries) > 0 {
+			if len(entrySummaries) <= maxSveltosProjectedSummaryItems {
+				clauses = append(clauses, strings.Join(entrySummaries, ", "))
+			} else {
+				clauses = append(clauses, fmt.Sprintf("%s, +%d more", strings.Join(entrySummaries[:maxSveltosProjectedSummaryItems], ", "), len(entrySummaries)-maxSveltosProjectedSummaryItems))
+			}
+		}
+	}
+	if otherStatus {
+		clauses = append(clauses, "status updated")
+	}
+	return strings.Join(clauses, "; ")
+}
+
+func parseSveltosReportFieldPath(path string) (base, label, suffix string, ok bool) {
+	const prefix = "status."
+	if !strings.HasPrefix(path, prefix) {
+		return "", "", "", false
+	}
+	rest := path[len(prefix):]
+	openIdx := strings.IndexByte(rest, '[')
+	closeIdx := strings.LastIndexByte(rest, ']')
+	if openIdx <= 0 || closeIdx <= openIdx+1 {
+		return "", "", "", false
+	}
+	list := rest[:openIdx]
+	switch list {
+	case "resourceReports", "helmResourceReports", "kustomizeResourceReports", "releaseReports":
+	default:
+		return "", "", "", false
+	}
+	targetID := rest[openIdx+1 : closeIdx]
+	suffix = rest[closeIdx+1:]
+	if suffix != "" && suffix != ".chartVersion" {
+		return "", "", "", false
+	}
+	label = targetID
+	if list == "releaseReports" {
+		label = "Helm release " + targetID
+	}
+	return prefix + list + "[" + targetID + "]", label, suffix, true
+}
+
+func formatOptionalSummaryValue(v any) string {
+	if v == nil {
+		return "none"
+	}
+	s := fmt.Sprint(v)
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -845,14 +943,9 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	saturated := false
 	if !skipTracked {
 		var err error
-		if events, err = store.Query(ctx, opts); err != nil {
+		if events, saturated, err = queryVisibleCandidates(ctx, store, opts, bound, q.Viewer, true); err != nil {
 			return nil, false, err
 		}
-		saturated = len(events) > bound
-		if saturated {
-			events = events[:bound]
-		}
-		events = filterTrackedGroupEvents(events)
 	}
 	if !includeCustom {
 		return events, saturated, nil
@@ -863,14 +956,12 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	scanBound := 4 * bound
 	opts.APIGroups = q.Groups
 	opts.IncludeManaged = true
-	opts.Limit = scanBound + 1
-	custom, err := store.Query(ctx, opts)
+	custom, customSat, err := queryVisibleCandidates(ctx, store, opts, scanBound, q.Viewer, false)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(custom) > scanBound {
+	if customSat {
 		saturated = true
-		custom = custom[:scanBound]
 	}
 	trackedIDs := make(map[string]bool, len(events))
 	for _, e := range events {
@@ -891,6 +982,112 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 		events = events[:bound]
 	}
 	return events, saturated, nil
+}
+
+func filterSveltosCandidateForViewer(e timeline.TimelineEvent, v Viewer) (timeline.TimelineEvent, bool) {
+	if e.Kind != "ClusterReport" || resourceid.GroupFromAPIVersion(e.APIVersion) != sveltos.ConfigGroup {
+		return e, true
+	}
+	if v.CanReadConsumer != nil && !v.CanReadConsumer(issuesapi.RecentChange{
+		Kind:       e.Kind,
+		APIVersion: e.APIVersion,
+		Namespace:  e.Namespace,
+	}) {
+		return timeline.TimelineEvent{}, false
+	}
+	return FilterSveltosReportEventForViewer(e, v.CanReadSveltosReportMessages)
+}
+
+func queryVisibleCandidates(
+	ctx context.Context,
+	store timeline.EventStore,
+	opts timeline.QueryOptions,
+	bound int,
+	viewer Viewer,
+	trackedOnly bool,
+) ([]timeline.TimelineEvent, bool, error) {
+	opts.Limit = bound + 1
+	raw, err := store.Query(ctx, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	filterBatch := func(batch []timeline.TimelineEvent) ([]timeline.TimelineEvent, bool) {
+		out := make([]timeline.TimelineEvent, 0, len(batch))
+		droppedReport := false
+		for _, e := range batch {
+			if trackedOnly && !eventGroupMatchesTracked(e.Kind, e.APIVersion) {
+				continue
+			}
+			filtered, keep := filterSveltosCandidateForViewer(e, viewer)
+			if !keep {
+				droppedReport = true
+				continue
+			}
+			out = append(out, filtered)
+		}
+		return out, droppedReport
+	}
+
+	if viewer.CanReadConsumer == nil && viewer.CanReadSveltosReportMessages == nil {
+		sat := len(raw) > bound
+		if sat {
+			raw = raw[:bound]
+		}
+		if trackedOnly {
+			raw = filterTrackedGroupEvents(raw)
+		}
+		return raw, sat, nil
+	}
+
+	kept, droppedReport := filterBatch(raw)
+	if !droppedReport || len(raw) <= bound || len(kept) > bound {
+		sat := len(kept) > bound || (!droppedReport && len(raw) > bound)
+		if len(kept) > bound {
+			kept = kept[:bound]
+		}
+		return kept, sat, nil
+	}
+
+	// Hidden ClusterReport rows consumed part of the initial fetch window. Scan
+	// backward by sequence so withheld report churn cannot crowd out visible
+	// events or falsely trigger FetchSaturated.
+	const maxScanBatches = 16
+	seqOpts := opts
+	seqOpts.SequenceOrder = timeline.SequenceOrderDescending
+	seqOpts.Limit = bound + 1
+	collected := make([]timeline.TimelineEvent, 0, bound+1)
+	saturated := false
+	for batch := 0; batch < maxScanBatches; batch++ {
+		page, err := store.Query(ctx, seqOpts)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		var minSeq int64
+		for _, e := range page {
+			if e.Seq > 0 && (minSeq == 0 || e.Seq < minSeq) {
+				minSeq = e.Seq
+			}
+		}
+		vis, _ := filterBatch(page)
+		collected = append(collected, vis...)
+		if len(collected) > bound {
+			saturated = true
+			collected = collected[:bound]
+			break
+		}
+		if len(page) <= bound || minSeq <= 1 || (seqOpts.UntilSeq > 0 && minSeq >= seqOpts.UntilSeq) {
+			break
+		}
+		if batch == maxScanBatches-1 {
+			saturated = true
+			break
+		}
+		seqOpts.UntilSeq = minSeq
+	}
+	return collected, saturated, nil
 }
 
 // commonTrackedAPIGroups returns a store-level filter only when every queried
@@ -1503,6 +1700,9 @@ func hasSpecConfigField(e timeline.TimelineEvent) bool {
 }
 
 func hasDeletionStartedField(e timeline.TimelineEvent) bool {
+	if !eventGroupMatchesTracked(e.Kind, e.APIVersion) || (!isSveltosConfigKind(e.Kind) && e.Kind != "SveltosCluster") {
+		return false
+	}
 	for _, f := range e.Diff.Fields {
 		if strings.EqualFold(f.Path, "metadata.deletionTimestamp") {
 			return true

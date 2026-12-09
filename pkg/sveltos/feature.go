@@ -26,7 +26,7 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	failureMsg := nestedString(f, "failureMessage")
 	failureReason := nestedString(f, "failureReason")
 	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
-	lastApplied := nestedString(f, "lastAppliedTime")
+	rawTime := nestedString(f, "lastAppliedTime")
 
 	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
 	// A retry sets the feature back to Provisioning while retaining the last
@@ -35,6 +35,18 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	nonRetriable := rawStatus == "FailedNonRetriable" && !benignDryRun
 	failing := ((rawStatus == "Failed" || rawStatus == "FailedNonRetriable") && !benignDryRun) || retrying
 	cleaning := isCleanupStatus(rawStatus)
+
+	// Sveltos writes lastAppliedTime in the failure branch too; only promote it
+	// as a successful apply time when the feature actually reports Provisioned.
+	var lastApplied, lastAttempt string
+	if rawTime != "" {
+		switch {
+		case rawStatus == "Provisioned" && !dryRun && !failing && !cleaning:
+			lastApplied = rawTime
+		case failing || retrying || dryRun:
+			lastAttempt = rawTime
+		}
+	}
 
 	ef := EffectiveFeature{
 		FeatureID:           featureID,
@@ -47,6 +59,7 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 		FailureReason:       failureReason,
 		ConsecutiveFailures: consecutiveFailures,
 		LastAppliedTime:     lastApplied,
+		LastAttemptTime:     lastAttempt,
 	}
 
 	switch {
@@ -133,6 +146,7 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
+			LastAttemptTime:     ef.LastAttemptTime,
 			Drift:               driftByID[id],
 		})
 	}

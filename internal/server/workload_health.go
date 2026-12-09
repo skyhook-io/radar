@@ -77,14 +77,14 @@ type workloadHealthHelmReq struct {
 type normalizedWorkloadHealthItem struct {
 	ClaimID string
 	Ref     health.RollupMemberRef
-	Matcher workloadHealthDirectClaimMatcher
+	Claim   sveltosDirectClaim
 }
 
 type normalizedWorkloadHealthHelm struct {
 	ClaimID          string
 	StorageNamespace string
 	ReleaseName      string
-	Matcher          workloadHealthHelmClaimMatcher
+	Claim            sveltosHelmClaim
 }
 
 type workloadHealthDeniedClaim struct {
@@ -166,15 +166,22 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 		s: s, r: r, conn: conn, cache: started, dynamic: startedDynamic, now: now,
 		user: user, authenticated: user != nil && s.permCache != nil, tracker: tracker,
 		warmedDynamic: map[string]bool{}, coverageGaps: map[readreason.Code]bool{},
-		completedReadNS: map[string]bool{}, members: map[health.RollupMemberRef]*health.RollupMember{},
+		completedReadNS: map[string]bool{}, observations: map[resourceid.Ref]capturedObservation{},
+		members: map[health.RollupMemberRef]*health.RollupMember{},
 	}
 
-	eval.evaluateDirectItems(items)
+	authorizedDirect := eval.authorizeDirectItems(items)
 	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
 		return
 	}
-	eval.evaluateHelmReleases(helmReqs)
+	helmPlans := eval.prepareHelmReleases(helmReqs)
+	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
+		return
+	}
+	eval.applyDirectClaims(authorizedDirect)
+	eval.applyHelmPlans(helmPlans)
 	if eval.connChanged || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "workloads", errReadHandlesChanged)
 		return
@@ -241,15 +248,15 @@ func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]no
 		if ref.Namespace != "" && len(validation.IsDNS1123Label(ref.Namespace)) > 0 {
 			return nil, nil, fmt.Errorf("items[%d].ref.namespace %q is invalid", i, ref.Namespace)
 		}
-		adapter, err := newSveltosDirectClaimAdapter(it.OwnerBinding, it.ExpectedOwner)
+		claim, err := newSveltosDirectClaim(it.OwnerBinding, it.ExpectedOwner)
 		if err != nil {
 			return nil, nil, fmt.Errorf("items[%d].%v", i, err)
 		}
-		okind, oname, ocluster, binding := adapter.dedupKey()
+		okind, oname, ocluster, binding := claim.dedupKey()
 		dk := directKey{claimID, okind, oname, ocluster, binding, ref}
 		if !seenItems[dk] {
 			seenItems[dk] = true
-			items = append(items, normalizedWorkloadHealthItem{ClaimID: claimID, Ref: ref, Matcher: adapter})
+			items = append(items, normalizedWorkloadHealthItem{ClaimID: claimID, Ref: ref, Claim: claim})
 		}
 	}
 
@@ -267,17 +274,23 @@ func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]no
 		if relName == "" || len(relName) > maxWorkloadHealthNameLength {
 			return nil, nil, fmt.Errorf("helmReleases[%d].releaseName is required", i)
 		}
-		adapter, err := newSveltosHelmClaimAdapter(hr.OwnerBinding)
+		claim, err := newSveltosHelmClaim(hr.OwnerBinding)
 		if err != nil {
 			return nil, nil, fmt.Errorf("helmReleases[%d].%v", i, err)
 		}
 		hk := helmKey{claimID, storageNS, relName, hr.OwnerBinding}
 		if !seenHelm[hk] {
 			seenHelm[hk] = true
-			helmReqs = append(helmReqs, normalizedWorkloadHealthHelm{ClaimID: claimID, StorageNamespace: storageNS, ReleaseName: relName, Matcher: adapter})
+			helmReqs = append(helmReqs, normalizedWorkloadHealthHelm{ClaimID: claimID, StorageNamespace: storageNS, ReleaseName: relName, Claim: claim})
 		}
 	}
 	return items, helmReqs, nil
+}
+
+type capturedObservation struct {
+	lookup liveObjectLookup
+	grade  health.WorkloadGrade
+	graded bool
 }
 
 type workloadHealthEvaluator struct {
@@ -302,6 +315,7 @@ type workloadHealthEvaluator struct {
 	completedClusterRead bool
 	completedReadNS      map[string]bool
 	coverageGaps         map[readreason.Code]bool
+	observations         map[resourceid.Ref]capturedObservation
 	members              map[health.RollupMemberRef]*health.RollupMember
 	deniedClaims         []workloadHealthDeniedClaim
 	helmResults          []workloadHealthHelmResult
@@ -574,15 +588,56 @@ func (e *workloadHealthEvaluator) activePodsForWorkload(obj apiruntime.Object) [
 	return nil
 }
 
-func (e *workloadHealthEvaluator) evaluateDirectItems(items []normalizedWorkloadHealthItem) {
+type authorizedDirectItem struct {
+	item            normalizedWorkloadHealthItem
+	kindClass       health.KindClass
+	isClusterScoped bool
+}
+
+type pendingHelmMember struct {
+	ref             resourceid.Ref
+	kindClass       health.KindClass
+	isClusterScoped bool
+}
+
+type preparedHelmRelease struct {
+	req             normalizedWorkloadHealthHelm
+	inventorySource string
+	releaseRevision int
+	attr            health.ClaimAttribution
+	reasons         []string
+	members         []pendingHelmMember
+}
+
+func (e *workloadHealthEvaluator) observeLiveObject(ref resourceid.Ref, isClusterScoped bool, kindClass health.KindClass) capturedObservation {
+	if obs, ok := e.observations[ref]; ok {
+		return obs
+	}
+	lookup := e.lookupLiveObject(ref, isClusterScoped, kindClass)
+	obs := capturedObservation{lookup: lookup}
+	if kindClass == health.KindClassWorkload && lookup.exists != nil {
+		if *lookup.exists && lookup.obj != nil {
+			obs.grade = e.gradeLiveWorkload(lookup.obj)
+			obs.graded = true
+		} else if !*lookup.exists && lookup.collectionState == "synced" {
+			obs.grade = health.WorkloadGrade{Level: health.FleetUnhealthy, Reason: "Missing"}
+			obs.graded = true
+		}
+	}
+	e.observations[ref] = obs
+	return obs
+}
+
+func (e *workloadHealthEvaluator) authorizeDirectItems(items []normalizedWorkloadHealthItem) []authorizedDirectItem {
+	authorized := make([]authorizedDirectItem, 0, len(items))
 	for _, it := range items {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
-			return
+			return authorized
 		}
 		allowed, denyCode, isClusterScoped := e.authorizeDirectGet(it.Ref)
 		if e.connChanged {
-			return
+			return nil
 		}
 		if !allowed {
 			e.coverageGaps[denyCode] = true
@@ -593,18 +648,27 @@ func (e *workloadHealthEvaluator) evaluateDirectItems(items []normalizedWorkload
 		if kindClass == health.KindClassNonWorkload {
 			continue
 		}
-		lookup := e.lookupLiveObject(it.Ref.Ref, isClusterScoped, kindClass)
-		attr, clusterStamped := health.ClaimUnverified, false
-		if it.Matcher != nil {
-			attr, clusterStamped = it.Matcher.MatchDirect(it.Ref.UID, lookup.obj)
+		authorized = append(authorized, authorizedDirectItem{item: it, kindClass: kindClass, isClusterScoped: isClusterScoped})
+	}
+	return authorized
+}
+
+func (e *workloadHealthEvaluator) applyDirectClaims(items []authorizedDirectItem) {
+	for _, it := range items {
+		if e.r.Context().Err() != nil {
+			e.batchBudgetHit = true
+			return
 		}
+		obs := e.observeLiveObject(it.item.Ref.Ref, it.isClusterScoped, it.kindClass)
+		attr, clusterStamped, stampKey := it.item.Claim.MatchDirect(it.item.Ref.UID, obs.lookup.obj)
 		claim := health.RollupMemberClaim{
-			ClaimID: it.ClaimID, Source: "direct", Attribution: attr, ClusterStamped: clusterStamped,
+			ClaimID: it.item.ClaimID, Source: "direct", Attribution: attr,
+			ClusterStamped: clusterStamped, StampKey: stampKey,
 		}
-		if lookup.exists != nil && !*lookup.exists && it.Ref.UID != "" {
-			claim.RequestedUID = it.Ref.UID
+		if obs.lookup.exists != nil && !*obs.lookup.exists && it.item.Ref.UID != "" {
+			claim.RequestedUID = it.item.Ref.UID
 		}
-		if !e.recordMemberClaim(it.Ref, kindClass, lookup, claim) {
+		if !e.recordMemberClaim(it.item.Ref, it.kindClass, obs, claim) {
 			e.batchBudgetHit = true
 			return
 		}
@@ -616,9 +680,9 @@ type pendingManifestRelease struct {
 	manifest helm.StoredReleaseManifest
 }
 
-func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []normalizedWorkloadHealthHelm) {
+func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadHealthHelm) []preparedHelmRelease {
 	if len(reqs) == 0 {
-		return
+		return nil
 	}
 	byNS := map[string][]normalizedWorkloadHealthHelm{}
 	var namespaces []string
@@ -643,7 +707,7 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []normalizedWorkload
 	for _, storageNS := range namespaces {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
-			return
+			break
 		}
 		nsReqs := byNS[storageNS]
 		if k8s.ForceNamespaceScope {
@@ -705,12 +769,14 @@ func (e *workloadHealthEvaluator) evaluateHelmReleases(reqs []normalizedWorkload
 		}
 	}
 
+	var plans []preparedHelmRelease
 	if len(storageReleases) > 0 {
-		e.expandStoredReleases(storageReleases)
+		plans = append(plans, e.prepareStoredReleases(storageReleases)...)
 	}
 	if len(fallbackReqs) > 0 {
-		e.evaluateFallbackHelmReleases(fallbackReqs)
+		plans = append(plans, e.prepareFallbackHelmReleases(fallbackReqs)...)
 	}
+	return plans
 }
 
 func appendUniqueReason(reasons []string, r string) []string {
@@ -720,8 +786,9 @@ func appendUniqueReason(reasons []string, r string) []string {
 	return reasons
 }
 
-func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifestRelease) {
+func (e *workloadHealthEvaluator) prepareStoredReleases(releases []pendingManifestRelease) []preparedHelmRelease {
 	scope, disc := e.objectScope(), e.conn.Discovery()
+	plans := make([]preparedHelmRelease, 0, len(releases))
 
 	// Pre-filter to caller-visible namespaces and non-excluded kinds before any
 	// exact-kind or cluster-scoped SAR, and evaluate ordinary visible members
@@ -744,10 +811,7 @@ func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifes
 			reasons = appendUniqueReason(reasons, "manifest_parse_error")
 		}
 		verified := m.Revision > 0 && m.Status == helm.StoredReleaseComplete
-		attr := health.ClaimUnverified
-		if hr.Matcher != nil {
-			attr = hr.Matcher.MatchHelm(verified)
-		}
+		attr := hr.Claim.MatchHelm(verified)
 
 		type candidate struct {
 			ref                       resourceid.Ref
@@ -785,51 +849,35 @@ func (e *workloadHealthEvaluator) expandStoredReleases(releases []pendingManifes
 			resolvedAccess = scope.Access.Resolve(toResolve)
 		}
 
-		visibleCount := 0
-		process := func(c candidate) bool {
-			if c.exactSAR && scope != nil {
-				if ok, _ := resolvedAccess.PermitsObject(c.ref.Kind, c.ref.Group, c.ref.Namespace); !ok {
-					return true
-				}
-			}
-			return e.recordHelmMember(hr, c.ref, c.kindClass, c.isClusterScoped, attr, &visibleCount, &reasons)
-		}
-
-		stopped := false
+		members := make([]pendingHelmMember, 0, len(ordinary)+len(exact))
 		for _, c := range ordinary {
-			if !process(c) {
-				stopped = true
-				break
-			}
+			members = append(members, pendingHelmMember{ref: c.ref, kindClass: c.kindClass, isClusterScoped: c.isClusterScoped})
 		}
-		if !stopped {
-			for _, c := range exact {
-				if !process(c) {
-					break
+		for _, c := range exact {
+			if scope != nil {
+				if ok, _ := resolvedAccess.PermitsObject(c.ref.Kind, c.ref.Group, c.ref.Namespace); !ok {
+					continue
 				}
 			}
+			members = append(members, pendingHelmMember{ref: c.ref, kindClass: c.kindClass, isClusterScoped: c.isClusterScoped})
 		}
 
-		cov := workloadHealthHelmCoverage{Status: "complete"}
-		if len(reasons) > 0 {
-			slices.Sort(reasons)
-			cov = workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons}
-		}
-		e.helmResults = append(e.helmResults, workloadHealthHelmResult{
-			ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
-			InventorySource: "helm_storage", ReleaseRevision: m.Revision, Coverage: cov,
+		plans = append(plans, preparedHelmRelease{
+			req: hr, inventorySource: "helm_storage", releaseRevision: m.Revision,
+			attr: attr, reasons: reasons, members: members,
 		})
 	}
+	return plans
 }
 
-func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []normalizedWorkloadHealthHelm) {
+func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []normalizedWorkloadHealthHelm) []preparedHelmRelease {
 	obsScan, err := helm.ScanObservedBatch(e.r.Context(), e.objectScope(), maxWorkloadHealthVisitedObjects, func(kind, group string) bool {
 		return health.ClassifyKind(group, kind) == health.KindClassNonWorkload
 	})
 	if err != nil {
 		if errors.Is(err, helm.ErrConnectionChanged) {
 			e.connChanged = true
-			return
+			return nil
 		}
 		e.tracker.markNonReusable()
 		reason := string(readreason.ReadError)
@@ -839,7 +887,7 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []no
 		for _, hr := range fallbackReqs {
 			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", "helm_storage_denied", reason))
 		}
-		return
+		return nil
 	}
 	if obsScan.ScanBudgetExceeded() {
 		e.scanBudgetHit = true
@@ -847,6 +895,7 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []no
 	e.scannedVisibleScope = true
 	disc := e.conn.Discovery()
 
+	plans := make([]preparedHelmRelease, 0, len(fallbackReqs))
 	for _, hr := range fallbackReqs {
 		reasons := []string{"helm_storage_denied"}
 		if obsScan.ScanBudgetExceeded() {
@@ -864,11 +913,8 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []no
 			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", appendUniqueReason(reasons, "observed_scan_partial")...))
 			continue
 		}
-		attr := health.ClaimUnverified
-		if hr.Matcher != nil {
-			attr = hr.Matcher.MatchHelm(false)
-		}
-		visibleCount := 0
+		attr := hr.Claim.MatchHelm(false)
+		members := make([]pendingHelmMember, 0, len(refs))
 		for _, rawRef := range refs {
 			ref := canonicalizeMemberRef(health.RollupMemberRef{Ref: rawRef}).Ref
 			kindClass := health.ClassifyKind(ref.Group, ref.Kind)
@@ -876,11 +922,34 @@ func (e *workloadHealthEvaluator) evaluateFallbackHelmReleases(fallbackReqs []no
 				continue
 			}
 			isClusterScoped, _, _ := disc.ClassifyKindScope(ref.Kind, ref.Group)
-			if !e.recordHelmMember(hr, ref, kindClass, isClusterScoped, attr, &visibleCount, &reasons) {
+			members = append(members, pendingHelmMember{ref: ref, kindClass: kindClass, isClusterScoped: isClusterScoped})
+		}
+		plans = append(plans, preparedHelmRelease{
+			req: hr, inventorySource: "stamped_objects",
+			attr: attr, reasons: reasons, members: members,
+		})
+	}
+	return plans
+}
+
+func (e *workloadHealthEvaluator) applyHelmPlans(plans []preparedHelmRelease) {
+	for _, plan := range plans {
+		reasons := plan.reasons
+		visibleCount := 0
+		for _, m := range plan.members {
+			if !e.recordHelmMember(plan.req, m.ref, m.kindClass, m.isClusterScoped, plan.attr, &visibleCount, &reasons) {
 				break
 			}
 		}
-		e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", reasons...))
+		cov := workloadHealthHelmCoverage{Status: "complete"}
+		if len(reasons) > 0 {
+			slices.Sort(reasons)
+			cov = workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons}
+		}
+		e.helmResults = append(e.helmResults, workloadHealthHelmResult{
+			ClaimID: plan.req.ClaimID, StorageNamespace: plan.req.StorageNamespace, ReleaseName: plan.req.ReleaseName,
+			InventorySource: plan.inventorySource, ReleaseRevision: plan.releaseRevision, Coverage: cov,
+		})
 	}
 }
 
@@ -897,8 +966,8 @@ func (e *workloadHealthEvaluator) recordHelmMember(
 		*reasons = appendUniqueReason(*reasons, "manifest_truncated")
 		return false
 	}
-	lookup := e.lookupLiveObject(ref, isClusterScoped, kindClass)
-	if !e.recordMemberClaim(health.RollupMemberRef{Ref: ref}, kindClass, lookup, health.RollupMemberClaim{
+	obs := e.observeLiveObject(ref, isClusterScoped, kindClass)
+	if !e.recordMemberClaim(health.RollupMemberRef{Ref: ref}, kindClass, obs, health.RollupMemberClaim{
 		ClaimID: hr.ClaimID, Source: "helm", Attribution: attr,
 	}) {
 		e.batchBudgetHit = true
@@ -919,10 +988,10 @@ func partialHelmResult(hr normalizedWorkloadHealthHelm, source string, reasons .
 }
 
 func (e *workloadHealthEvaluator) recordMemberClaim(
-	ref health.RollupMemberRef, kindClass health.KindClass, lookup liveObjectLookup, claim health.RollupMemberClaim,
+	ref health.RollupMemberRef, kindClass health.KindClass, obs capturedObservation, claim health.RollupMemberClaim,
 ) bool {
-	uid := lookup.uid
-	if lookup.exists != nil && !*lookup.exists {
+	uid := obs.lookup.uid
+	if obs.lookup.exists != nil && !*obs.lookup.exists {
 		uid = ""
 	}
 	key := health.RollupMemberRef{Ref: ref.Ref, UID: uid}
@@ -941,16 +1010,11 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 	e.expandedMembers++
 
 	m := &health.RollupMember{
-		Ref: key, KindClass: kindClass, CollectionState: lookup.collectionState,
-		Exists: lookup.exists, Claims: []health.RollupMemberClaim{claim},
+		Ref: key, KindClass: kindClass, CollectionState: obs.lookup.collectionState,
+		Exists: obs.lookup.exists, Claims: []health.RollupMemberClaim{claim},
 	}
-	if kindClass == health.KindClassWorkload && lookup.exists != nil {
-		if *lookup.exists && lookup.obj != nil {
-			g := e.gradeLiveWorkload(lookup.obj)
-			m.Level, m.Reason, m.PodName, m.RolloutPhase = g.Level, g.Reason, g.PodName, g.RolloutPhase
-		} else if !*lookup.exists && lookup.collectionState == "synced" {
-			m.Level, m.Reason = health.FleetUnhealthy, "Missing"
-		}
+	if obs.graded {
+		m.Level, m.Reason, m.PodName, m.RolloutPhase = obs.grade.Level, obs.grade.Reason, obs.grade.PodName, obs.grade.RolloutPhase
 	}
 	e.members[key] = m
 	return true
