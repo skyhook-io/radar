@@ -788,8 +788,11 @@ and measures a fresh window.
 An available response includes the Deployment UID, both observation intervals,
 and estimated requests and 5xx responses from Prometheus counter increases.
 Both intervals require verified cluster scope, historical controller ownership,
-a single consistent scrape job and replica, and a sample in each minute for
-each counted series while its owning pod was observed. A new pod can omit a
+a single consistent scrape source, and controller ownership and counter samples in each
+minute for each pod throughout that window. The two windows may contain different stable
+pod sets after a rollout. If a window includes active pod churn, evidence is withheld.
+A later recheck can move past a changing post window. Churn inside the original baseline
+continues to limit every comparison for that fix time. A new pod can omit a
 5xx counter until its first error. If a previously failing status disappears,
 the response includes the observed request totals and leaves the post-fix
 error count unknown. Missing series, gaps, or a different observer return

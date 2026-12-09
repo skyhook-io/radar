@@ -2,6 +2,7 @@ package prometheus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -67,8 +68,8 @@ type httpRecoverySource struct {
 	Estimated bool   `json:"estimated"`
 }
 
-// httpRecoveryCounts are one window's bounds and, only when the whole answer
-// is available, its counter changes. Absent counts are not zero.
+// httpRecoveryCounts are one window's bounds and its measured counter changes. A partial
+// response can contain the known request denominator. Absent counts are not zero.
 type httpRecoveryCounts struct {
 	Start     time.Time `json:"start"`
 	End       time.Time `json:"end"`
@@ -113,7 +114,11 @@ func (r *httpRecoveryResponse) unavailable(reason, message string) {
 // parseHTTPRecoveryRequest reads the one parameter the route takes. Anything
 // else is refused rather than ignored, so a caller cannot believe it chose the
 // query, the windows, the cluster or the observer.
-func parseHTTPRecoveryRequest(query url.Values, now time.Time) (time.Time, string) {
+func parseHTTPRecoveryRequest(raw string, now time.Time) (time.Time, string) {
+	query, err := url.ParseQuery(raw)
+	if err != nil {
+		return time.Time{}, "Malformed recovery query parameters."
+	}
 	for key, values := range query {
 		if key != "fixedAt" || len(values) != 1 {
 			return time.Time{}, "http-recovery accepts exactly one query parameter, fixedAt (RFC 3339)."
@@ -195,11 +200,30 @@ func (r *httpRecoveryResponse) measure(ctx context.Context, q instantQuerier, sc
 	r.Source.Job = after.population[0]
 	r.Before.Requests, r.Before.Errors5xx, r.Before.Pods = &before.requests, &before.errors5xx, &before.pods
 	r.After.Requests, r.After.Pods = &after.requests, &after.pods
-	for status, count := range before.errorStatuses {
-		if _, present := after.errorStatuses[status]; count > 0 && !present {
-			r.unavailable(httpRecoveryErrorCounterAbsent, "The pods reported requests, but a previously failing HTTP status is absent from the latest scrape. Its error count is unknown.")
-			return
+	for key, series := range before.errors {
+		if series.increase == 0 {
+			continue
 		}
+		if _, continuing := after.podStatuses[series.pod]; continuing {
+			if _, present := after.errors[key]; present {
+				continue
+			}
+		} else {
+			// For replaced pods there is no identical series to compare. The
+			// new and remaining population must still expose that error status.
+			covered := true
+			for _, statuses := range after.podStatuses {
+				if !statuses[series.status] {
+					covered = false
+					break
+				}
+			}
+			if covered {
+				continue
+			}
+		}
+		r.unavailable(httpRecoveryErrorCounterAbsent, "The pods reported requests, but a previously failing HTTP counter is absent from the latest scrape. Its error count is unknown.")
+		return
 	}
 	r.State, r.Reason, r.Message = httpRecoveryAvailable, "", ""
 	r.After.Errors5xx = &after.errors5xx
@@ -210,12 +234,18 @@ func (r *httpRecoveryResponse) measure(ctx context.Context, q instantQuerier, sc
 type httpRecoveryMeasurement struct {
 	requests, errors5xx float64
 	pods                int
-	population          [4]string
-	errorStatuses       map[string]float64
+	population          [8]string
+	errors              map[string]recoveryErrorSeries
+	podStatuses         map[string]map[string]bool
+}
+
+type recoveryErrorSeries struct {
+	pod, status string
+	increase    float64
 }
 
 func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries prom.HTTPRecoveryQueries, end time.Time) (httpRecoveryMeasurement, string, string) {
-	m := httpRecoveryMeasurement{errorStatuses: make(map[string]float64)}
+	m := httpRecoveryMeasurement{errors: make(map[string]recoveryErrorSeries), podStatuses: make(map[string]map[string]bool)}
 	failed := func() (httpRecoveryMeasurement, string, string) {
 		return m, httpRecoveryQueryFailed, "the metrics query failed or returned an incomplete answer. No counts are reported."
 	}
@@ -245,7 +275,7 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 	case observed < 1:
 		return m, httpRecoveryNoTelemetry, "none of the Deployment's Pods reported " + prom.ApplicationHTTPMetric + " with namespace and pod labels. This is missing telemetry, not zero requests."
 	case checks["partial"] > 0:
-		return m, httpRecoveryIncompleteCoverage, "A counter was missing for at least one minute in the observation window."
+		return m, httpRecoveryIncompleteCoverage, "The pod population, owner history or counter samples did not cover this full observation window."
 	case observed != owned:
 		return m, httpRecoveryIncompleteCoverage, fmt.Sprintf("%.0f of the %.0f Pods the Deployment controlled reported %s. Counts from part of the Pods are not reported.", observed, owned, prom.ApplicationHTTPMetric)
 	case checks["targets"] != 1:
@@ -255,14 +285,17 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 	if err != nil || counters == nil || counters.ResultType != "vector" {
 		return failed()
 	}
-	populations := map[[4]string]bool{}
+	if len(counters.Series) > prom.MaxHTTPRecoverySeries {
+		return failed()
+	}
+	populations := map[[8]string]bool{}
 	invalidStatus := false
 	for _, series := range counters.Series {
 		value, ok := sample(series)
 		if !ok {
 			return failed()
 		}
-		population := [4]string{series.Labels["job"], series.Labels["replica"], series.Labels["prometheus_replica"], series.Labels["__replica__"]}
+		population := [8]string{series.Labels["job"], series.Labels["replica"], series.Labels["prometheus_replica"], series.Labels["__replica__"], series.Labels["prometheus"], series.Labels["service"], series.Labels["endpoint"], series.Labels["container"]}
 		if population[0] == "" {
 			return m, httpRecoveryAmbiguousPopulation, "The scrape job is missing from this counter."
 		}
@@ -275,10 +308,20 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 			invalidStatus = invalidStatus || value > 0
 			continue
 		}
+		pod := series.Labels["pod"]
+		if pod == "" {
+			return failed()
+		}
+		if m.podStatuses[pod] == nil {
+			m.podStatuses[pod] = make(map[string]bool)
+		}
+		m.podStatuses[pod][status] = true
 		m.requests += value
 		if status[0] == '5' {
 			m.errors5xx += value
-			m.errorStatuses[status] += value
+			labels, _ := json.Marshal(series.Labels) // Sorted map keys form the exact Prometheus series identity.
+			key := string(labels)
+			m.errors[key] = recoveryErrorSeries{pod: pod, status: status, increase: value}
 		}
 	}
 	switch {
@@ -288,6 +331,9 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 		return m, httpRecoveryAmbiguousPopulation, prom.ApplicationHTTPMetric + " was collected by more than one scrape job or replica, so responses would be counted more than once."
 	case invalidStatus:
 		return m, httpRecoveryInvalidStatus, "some counted responses carry no valid HTTP status label, so 5xx responses cannot be separated from them."
+	}
+	if len(m.podStatuses) != int(observed) {
+		return failed()
 	}
 	m.pods = int(owned)
 	return m, "", ""
@@ -324,7 +370,7 @@ func (h Routes) handleWorkloadHTTPRecovery(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	now := time.Now()
-	fixedAt, problem := parseHTTPRecoveryRequest(r.URL.Query(), now)
+	fixedAt, problem := parseHTTPRecoveryRequest(r.URL.RawQuery, now)
 	if problem != "" {
 		writeError(w, http.StatusBadRequest, problem)
 		return
@@ -382,7 +428,7 @@ func (h Routes) handleWorkloadHTTPRecovery(w http.ResponseWriter, r *http.Reques
 	for i, end := range []time.Time{resp.Before.End, resp.After.End} {
 		req.At = end
 		decision, err := resolveOnConnection(func() bool { return client.ConnectionCurrent(store.conn) }, func() (ViewScope, error) {
-			return client.ResolveViewScope(ctx, req, cache)
+			return client.resolveViewScope(ctx, req, cache, true)
 		})
 		filter, ok := recoveryClusterFilter(decision)
 		if err != nil || !ok {

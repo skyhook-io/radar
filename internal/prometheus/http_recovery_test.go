@@ -29,6 +29,9 @@ func recoveryRow(value float64, labels ...string) prom.Series {
 	for i := 0; i+1 < len(labels); i += 2 {
 		row.Labels[labels[i]] = labels[i+1]
 	}
+	if row.Labels["job"] != "" && row.Labels["pod"] == "" {
+		row.Labels["pod"] = "api-1"
+	}
 	return row
 }
 
@@ -78,7 +81,7 @@ var (
 	recoveryScope = ViewScope{State: ViewScopeVerified, Filters: map[string]string{"http_requests_total": `cluster="west"`, "kube_pod_owner": `cluster="west"`, "kube_replicaset_owner": `cluster="west"`}}
 	// Before the fix a since-replaced Pod answered 30 5xx; the Pod running now
 	// has a recorded 5xx counter with no further increments.
-	recoveryBefore = recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(recoveryRow(420, "job", "app", "status", "200"), recoveryRow(30, "job", "app", "status", "500"))}
+	recoveryBefore = recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(recoveryRow(300, "pod", "old", "job", "app", "status", "200"), recoveryRow(120, "job", "app", "status", "200"), recoveryRow(30, "pod", "old", "job", "app", "status", "500"))}
 	recoveryAfter  = recoveryWindowAnswer{coverage: recoveryCoverage(1, 1, 1), counters: recoveryVector(recoveryRow(300, "job", "app", "status", "200"), recoveryRow(0, "job", "app", "status", "500"))}
 )
 
@@ -272,16 +275,14 @@ func TestHTTPRecoveryRequestTakesOnlyFixedAt(t *testing.T) {
 		"fixedAt=" + stamp + "&cluster=east",
 		"fixedAt=" + stamp + "&source=istio",
 		"fixedAt=" + stamp + "&window=1h",
+		"fixedAt=" + stamp + "&extra=%zz",
+		"fixedAt=" + stamp + "&fixedAt=%zz",
 	} {
-		query, err := url.ParseQuery(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, problem := parseHTTPRecoveryRequest(query, now); problem == "" {
+		if _, problem := parseHTTPRecoveryRequest(raw, now); problem == "" {
 			t.Errorf("%q was accepted", raw)
 		}
 	}
-	got, problem := parseHTTPRecoveryRequest(url.Values{"fixedAt": {"2023-11-14T23:13:20.75+01:00"}}, now)
+	got, problem := parseHTTPRecoveryRequest(url.Values{"fixedAt": {"2023-11-14T23:13:20.75+01:00"}}.Encode(), now)
 	if problem != "" || !got.Equal(recoveryFixedAt) {
 		t.Fatalf("fixedAt = %s (%s), want %s", got, problem, recoveryFixedAt)
 	}
@@ -330,5 +331,29 @@ func TestHTTPRecoveryRequiresCoherentMetricScope(t *testing.T) {
 	scope.Filters["kube_pod_owner"] = `cluster="west"`
 	if _, ok := recoveryClusterFilter(scope); ok {
 		t.Fatal("different population admitted")
+	}
+}
+
+func TestRecoveryRequiresContinuityOnEachContinuingPod(t *testing.T) {
+	ok := func(pod string) prom.Series { return recoveryRow(500, "job", "app", "pod", pod, "status", "200") }
+	fail := func(pod string, v float64) prom.Series {
+		return recoveryRow(v, "job", "app", "pod", pod, "status", "500")
+	}
+	before := recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(ok("a"), ok("b"), fail("a", 20), fail("b", 0))}
+	for _, tc := range []struct {
+		name  string
+		after []prom.Series
+		want  string
+	}{
+		{"other Pod cannot hide missing counter", []prom.Series{ok("a"), ok("b"), fail("b", 0)}, httpRecoveryUnavailable},
+		{"stable replacement with initialized counters", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0), fail("new-b", 0)}, httpRecoveryAvailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := newHTTPRecovery("shop", "api", recoveryFixedAt)
+			result.measure(context.Background(), recoveryStore(t, before, recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(tc.after...)}), recoveryScope)
+			if result.State != tc.want {
+				t.Fatalf("%+v", result)
+			}
+		})
 	}
 }

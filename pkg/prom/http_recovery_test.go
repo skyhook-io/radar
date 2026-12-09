@@ -83,6 +83,28 @@ func TestHTTPRecoveryPromQL(t *testing.T) {
 	counter("west", "dup-1-a", "app", "200", "0+60x15")
 	counter("west", "dup-1-a", "mesh", "200", "0+60x15")
 
+	// Healthy replacement across two fully covered, stable windows.
+	owned("west", "replaced", "r-old", "r-old-a", "1+0x10 stale", "1+0x10 stale")
+	owned("west", "replaced", "r-new", "r-new-a", "_ _ _ _ _ _ _ _ _ _ _ 1+0x4", "_ _ _ _ _ _ _ _ _ _ _ 1+0x4")
+	counter("west", "r-old-a", "app", "500", "0+6x10 stale")
+	counter("west", "r-new-a", "app", "500", "_ _ _ _ _ _ _ _ _ _ _ 0+0x4")
+	// No sample can disappear from increase() just because it was scraped once.
+	owned("west", "once", "once-rs", "once-p", whole, whole)
+	counter("west", "once-p", "app", "200", "0+60x15")
+	counter("west", "once-p", "app", "500", "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1")
+	// Both ownership and the app series stop early: neither proves retirement.
+	owned("west", "both-gap", "gap-rs", "gap-p", whole, "1+0x12 stale")
+	counter("west", "gap-p", "app", "200", "0+60x12 stale")
+	// Same labels except scrape endpoint: reject duplicated target population.
+	owned("west", "copies", "copies-rs", "copies-p", whole, whole)
+	for _, endpoint := range []string{"a", "b"} {
+		add("http_requests_total", fmt.Sprintf(`cluster="west",namespace="shop",pod="copies-p",job="app",instance="metrics",status="200",endpoint=%q`, endpoint), "0+60x15")
+	}
+	// ReplicaSet ownership changed: reject mixing both workloads' responses.
+	owned("west", "adopted", "adopted-rs", "adopted-p", whole, whole)
+	add("kube_replicaset_owner", `cluster="west",namespace="shop",replicaset="adopted-rs",owner_kind="Deployment",owner_name="other",owner_is_controller="true"`, "_ _ _ _ _ _ _ _ _ _ _ _ 1 stale")
+	counter("west", "adopted-p", "app", "200", "0+60x15")
+
 	tests := []map[string]any{}
 	check := func(query, at string, samples ...map[string]any) {
 		tests = append(tests, map[string]any{"expr": "round((" + query + "),0.000001)", "eval_time": at, "exp_samples": samples})
@@ -100,10 +122,10 @@ func TestHTTPRecoveryPromQL(t *testing.T) {
 	api := queries("api")
 	// Before: the replaced Pod's 300 OK and 30 errors, plus the new Pod's first
 	// 120 OK. Neither the other Deployment nor the other cluster is counted.
-	check(api.Counters, "10m", sample(`{job="app",status="200"}`, 420), sample(`{job="app",status="500"}`, 30))
-	check(api.Coverage, "10m", sample(`{check="owned"}`, 2), sample(`{check="observed"}`, 2), sample(`{check="targets"}`, 1))
+	check("sum by (job,status) ("+api.Counters+")", "10m", sample(`{job="app",status="200"}`, 420), sample(`{job="app",status="500"}`, 30))
+	check(api.Coverage, "10m", sample(`{check="owned"}`, 2), sample(`{check="partial"}`, 1), sample(`{check="observed"}`, 2), sample(`{check="targets"}`, 1))
 	// After: only the Pod that ran in the window, and no 5xx series at all.
-	check(api.Counters, "15m", sample(`{job="app",status="200"}`, 300))
+	check("sum by (job,status) ("+api.Counters+")", "15m", sample(`{job="app",status="200"}`, 300))
 	check(api.Coverage, "15m", sample(`{check="owned"}`, 1), sample(`{check="observed"}`, 1), sample(`{check="targets"}`, 1))
 
 	gap := queries("gap")
@@ -114,7 +136,15 @@ func TestHTTPRecoveryPromQL(t *testing.T) {
 	check(quiet.Coverage, "15m", sample(`{check="owned"}`, 1))
 
 	dup := queries("dup")
-	check(dup.Counters, "15m", sample(`{job="app",status="200"}`, 300), sample(`{job="mesh",status="200"}`, 300))
+	check("sum by (job,status) ("+dup.Counters+")", "15m", sample(`{job="app",status="200"}`, 300), sample(`{job="mesh",status="200"}`, 300))
 	check(dup.Coverage, "15m", sample(`{check="owned"}`, 1), sample(`{check="observed"}`, 1), sample(`{check="targets"}`, 2))
+
+	for _, at := range []string{"10m", "15m"} {
+		check(queries("replaced").Coverage, at, sample(`{check="owned"}`, 1), sample(`{check="observed"}`, 1), sample(`{check="targets"}`, 1))
+	}
+	for _, name := range []string{"once", "both-gap", "adopted"} {
+		check("sum("+queries(name).Coverage+`) by (check)`+` and on(check) label_replace(vector(1),"check","partial","",".*")`, "15m", sample(`{check="partial"}`, 1))
+	}
+	check(queries("copies").Coverage, "15m", sample(`{check="owned"}`, 1), sample(`{check="observed"}`, 1), sample(`{check="targets"}`, 2))
 	promtest.Run(t, image, input, tests)
 }
