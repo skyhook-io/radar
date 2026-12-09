@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // AccessReviews shares a SubjectAccessReview among the callers that ask the
@@ -57,27 +58,35 @@ type reviewVerdict struct{ allowed, authoritative bool }
 // under. perms is nil when nothing is cached for the identity; such callers
 // share reviews only with each other, and record nothing.
 func (a *AccessReviews) Decide(ctx context.Context, user *User, perms *UserPermissions, connection string, question AccessReviewQuestion, review func(context.Context) (allowed, authoritative bool)) (allowed, authoritative bool) {
+	allowed, authoritative, _ = a.DecideWithExpiry(ctx, user, perms, connection, question, review)
+	return allowed, authoritative
+}
+
+// DecideWithExpiry is Decide that also returns the expiry timestamp of the
+// UserPermissions entry backing the decision, or the zero time when no
+// reusable expiry exists (nil/mismatched entry or non-authoritative review).
+func (a *AccessReviews) DecideWithExpiry(ctx context.Context, user *User, perms *UserPermissions, connection string, question AccessReviewQuestion, review func(context.Context) (allowed, authoritative bool)) (allowed, authoritative bool, expiresAt time.Time) {
 	if ctx.Err() != nil {
-		return false, false
+		return false, false, time.Time{}
 	}
 	if perms != nil && perms.connection != connection {
 		perms = nil
 	}
 	if perms != nil {
 		if v, ok := perms.CanI(question.Verb, question.Group, question.Resource, question.Namespace); ok {
-			return v, true
+			return v, true, perms.ExpiresAt
 		}
 	}
 	k := reviewKey{perms: perms, identity: cacheKey(user.Username, user.Groups), connection: connection, question: question}
 	a.mu.Lock()
 	if ctx.Err() != nil {
 		a.mu.Unlock()
-		return false, false
+		return false, false, time.Time{}
 	}
 	if perms != nil {
 		if v, ok := perms.CanI(question.Verb, question.Group, question.Resource, question.Namespace); ok {
 			a.mu.Unlock()
-			return v, true
+			return v, true, perms.ExpiresAt
 		}
 	}
 	f := a.flights[k]
@@ -108,9 +117,12 @@ func (a *AccessReviews) Decide(ctx context.Context, user *User, perms *UserPermi
 
 	v, ok := f.await(ctx, &a.mu, func() { a.detachLocked(k, f) })
 	if !ok {
-		return false, false
+		return false, false, time.Time{}
 	}
-	return v.allowed, v.authoritative
+	if v.authoritative && perms != nil {
+		return v.allowed, v.authoritative, perms.ExpiresAt
+	}
+	return v.allowed, v.authoritative, time.Time{}
 }
 
 // detachLocked stops new callers from joining f, with a.mu held.

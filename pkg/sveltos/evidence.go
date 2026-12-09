@@ -161,11 +161,15 @@ func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*Appl
 			switch {
 			case grp.UID != "" && grp.UID != wantUID:
 				return nil, AppliedStateOwnerMismatch
-			case grp.UID == "" && len(ownerUIDs) > 0:
-				if !slices.Contains(ownerUIDs, wantUID) {
+			case grp.UID == "" && len(ownerUIDs) == 1:
+				if ownerUIDs[0] != wantUID {
 					return nil, AppliedStateOwnerMismatch
 				}
 				grp.UID = wantUID
+			case grp.UID == "" && len(ownerUIDs) > 1:
+				if !slices.Contains(ownerUIDs, wantUID) {
+					return nil, AppliedStateOwnerMismatch
+				}
 			}
 		}
 		g := grp

@@ -927,6 +927,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
 			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
+			r.Post("/workloads/health", s.handleWorkloadsHealth)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -998,6 +999,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/sveltos/overview", s.handleSveltosOverview)
 			r.Post("/sveltos/overview", s.handleSveltosOverviewPost)
 			r.Post("/sveltos/join-inventory", s.handleSveltosJoinInventory)
+			r.Post("/sveltos/applied", s.handleSveltosApplied)
 			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfileDetail)
 			r.Get("/sveltos/clusters/{type}/{namespace}/{name}", s.handleSveltosClusterDetail)
 			r.Get("/sveltos/managers", s.handleSveltosManagers)
@@ -1730,6 +1732,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		WorkloadHealthBatch:          true,
 	}
 }
 

@@ -125,6 +125,7 @@ export const RADAR_FEATURES = {
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
+  workloadHealthBatch: { label: 'Batch workload health checks', flag: 'workloadHealthBatch', flagShippedWithEndpoint: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

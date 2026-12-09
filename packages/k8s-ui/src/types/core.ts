@@ -279,6 +279,7 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  workloadHealthBatch?: boolean // POST /api/workloads/health
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

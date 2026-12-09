@@ -411,3 +411,43 @@ func TestFlight_CanceledCallerWithReadyResult(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessReviews_DecideWithExpiry(t *testing.T) {
+	var a AccessReviews
+	exp := time.Date(2026, 12, 8, 18, 2, 0, 0, time.UTC)
+	perms := &UserPermissions{connection: "1", ExpiresAt: exp}
+	q := AccessReviewQuestion{Verb: "list", Resource: "secrets", Namespace: "default"}
+
+	allowed, authoritative, gotExp := a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
+		return true, true
+	})
+	if !allowed || !authoritative || !gotExp.Equal(exp) {
+		t.Fatalf("fresh authoritative: got (%v, %v, %v), want (true, true, %v)", allowed, authoritative, gotExp, exp)
+	}
+
+	// Cached hit returns the same expiry without running the review.
+	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
+		t.Fatal("review should not run on cache hit")
+		return false, false
+	})
+	if !allowed || !authoritative || !gotExp.Equal(exp) {
+		t.Fatalf("cached hit: got (%v, %v, %v), want (true, true, %v)", allowed, authoritative, gotExp, exp)
+	}
+
+	// Non-authoritative failure returns zero expiry.
+	q2 := AccessReviewQuestion{Verb: "list", Resource: "pods", Namespace: "default"}
+	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q2, func(context.Context) (bool, bool) {
+		return false, false
+	})
+	if allowed || authoritative || !gotExp.IsZero() {
+		t.Fatalf("non-authoritative: got (%v, %v, %v), want (false, false, zero)", allowed, authoritative, gotExp)
+	}
+
+	// Nil perms (uncached identity) returns zero expiry even when authoritative.
+	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, nil, "1", q2, func(context.Context) (bool, bool) {
+		return true, true
+	})
+	if !allowed || !authoritative || !gotExp.IsZero() {
+		t.Fatalf("nil perms: got (%v, %v, %v), want (true, true, zero)", allowed, authoritative, gotExp)
+	}
+}
