@@ -47,6 +47,8 @@ regen() {
   local stale_ms out v4 legacy
   stale_ms=$(( ($(date +%s) - STALE_AGE_SECONDS) * 1000 ))
   out="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$out'" EXIT
   for f in dcgm-v4.prom dcgm-legacy.prom; do
     local text pod uid
     text="$(sed "s/__STALE_TS_MS__/$stale_ms/g" "$FIXTURES/$f")"
@@ -60,7 +62,6 @@ regen() {
   done
   v4="$out/dcgm-v4.prom"; legacy="$out/dcgm-legacy.prom"
   kctl -n monitoring create configmap dcgm-fixture --from-file="$v4" --from-file="$legacy" --dry-run=client -o yaml | kctl apply -f - >/dev/null
-  rm -rf "$out"
   kctl -n monitoring rollout restart deployment/dcgm-fixture >/dev/null
   kctl -n monitoring rollout status deployment/dcgm-fixture --timeout=120s >/dev/null
   echo "Exposition regenerated: train-uid's pod_uid is the live UID; the stale GPU's samples are stamped ${STALE_AGE_SECONDS}s ago."
@@ -143,13 +144,14 @@ check_radar() {
     expect "Pod $1" "$(radar_get "workloads/Pod/$NS/$1" | jq -r "$2")" "$3"
   }
   local dev='.status + " " + (.devices[0] | "\(.sharingMode) \(.provenance) \(.readingScope)")'
-  pod_case train-uid "$dev + \" \" + .schema" "available exclusive uid_verified pod v4.10"
-  pod_case infer-name "$dev" "available exclusive name_matched pod"
+  local reading='" " + (.devices[0] | "\(.computePercent | round) \(.computeMetricFamily) fb \(.fbUsedBytes)/\(.fbTotalBytes)")'
+  pod_case train-uid "$dev + \" \" + .schema + $reading" "available exclusive uid_verified pod v4.10 83 gr_engine_util_ratio fb 64424509440/85520809984"
+  pod_case infer-name "$dev + $reading" "available exclusive name_matched pod 42 gr_engine_util_ratio fb 17179869184/85520809984"
   pod_case idle-zero "$dev + \" \" + (.devices[0] | \"\(.computePercent) \(.fresh)\")" "available exclusive name_matched pod 0 true"
   pod_case ts-a "$dev + \" \" + .schema + \" \" + ([.devices[0].coResidentPods[].name] | join(\",\"))" "available time_sliced device_only device legacy ts-a,ts-b"
   pod_case ts-b "$dev + \" \" + (.devices[0].computePercent | tostring)" "available time_sliced device_only device 57"
   pod_case mig-slice "$dev + \" \" + .devices[0].migProfile" "available mig name_matched pod 1g.5gb"
-  pod_case hami-vgpu "$dev" "available hami device_only device"
+  pod_case hami-vgpu "$dev + $reading" "available hami device_only device 24 gr_engine_active fb 4194304000/24146608128"
   pod_case no-exporter '.status' "no_series_for_target"
   expect "node ${w}5 (no exporter)" "$(radar_get "nodes/${w}5" | jq -r .status)" "no_series_for_target"
   expect "node $w instant: stale GPU 3 absent" "$(radar_get "nodes/$w" | jq -r '[.devices[].gpu] | join(",")')" "0,1,2"
