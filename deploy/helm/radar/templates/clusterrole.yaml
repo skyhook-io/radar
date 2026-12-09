@@ -49,12 +49,15 @@
 {{- $coversVM := and (or (has "operator.victoriametrics.com" $groups) $anyGroup) (or $anyResource (has "vmagents" $resources) (has "vmclusters" $resources) (has "vmsingles" $resources)) }}
 {{- $coversBGP := and (or (has "metallb.io" $groups) $anyGroup) (or $anyResource (has "bgppeers" $resources)) }}
 {{- $coversKagent := and (or (has "api.kagent.dev" $groups) $anyGroup) (or $anyResource (has "remotemcpservers" $resources) (has "modelconfigs" $resources) (has "harnesses" $resources) (has "sandboxtemplates" $resources)) }}
-{{- if or $coversSecrets $coversVM $coversBGP $coversKagent }}
-{{- fail (printf "rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline (apiGroups %s, resources %s), which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers or kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (toJson $groups) (toJson $resources)) }}
+{{- $coversGenerators := and (or (has "generators.external-secrets.io" $groups) $anyGroup) (or $anyResource (has "fakes" $resources) (has "generatorstates" $resources) (has "clustergenerators" $resources)) }}
+{{- $coversLoggingOutputs := and (or (has "logging.banzaicloud.io" $groups) $anyGroup) (or $anyResource (has "outputs" $resources) (has "clusteroutputs" $resources) (has "syslogngoutputs" $resources) (has "syslogngclusteroutputs" $resources)) }}
+{{- $coversClickHouse := and (or (has "clickhouse.altinity.com" $groups) $anyGroup) (or $anyResource (has "clickhouseinstallations" $resources) (has "clickhouseinstallationtemplates" $resources) (has "clickhouseoperatorconfigurations" $resources)) }}
+{{- if or $coversSecrets $coversVM $coversBGP $coversKagent $coversGenerators $coversLoggingOutputs $coversClickHouse }}
+{{- fail (printf "rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline (apiGroups %s, resources %s), which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates, External Secrets Fakes/GeneratorStates/ClusterGenerators, Logging operator outputs or ClickHouse installations/templates/operator configurations. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (toJson $groups) (toJson $resources)) }}
 {{- end }}
 {{- end }}
 {{- range .Values.rbac.additionalCrdGroups }}
-{{- if has (toString .) (list "*" "" "operator.victoriametrics.com" "metallb.io" "api.kagent.dev") }}
+{{- if has (toString .) (list "*" "" "operator.victoriametrics.com" "metallb.io" "api.kagent.dev" "generators.external-secrets.io" "logging.banzaicloud.io" "clickhouse.altinity.com") }}
 {{- fail (printf "rbac.additionalCrdGroups lists %q, which conflicts with rbac.secretAccess=none: that group includes Secrets or objects that can hold credentials inline. Remove it from rbac.additionalCrdGroups." (toString .)) }}
 {{- end }}
 {{- end }}
@@ -181,6 +184,25 @@ rules:
   # environment values.
   - apiGroups: ["api.kagent.dev"]
     resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.externalSecrets }}
+  # A Fake returns its literal spec.data, a GeneratorState stores the value a
+  # generator produced, and a ClusterGenerator can embed either.
+  - apiGroups: ["generators.external-secrets.io"]
+    resources: ["fakes", "generatorstates", "clustergenerators"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.loggingOperator }}
+  # Every credential field of an output takes a literal value.
+  - apiGroups: ["logging.banzaicloud.io"]
+    resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.clickhouse }}
+  # configuration.users takes plaintext passwords.
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- end }}
@@ -431,6 +453,15 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.clickhouse }}
+  # Installations, their templates and the operator configuration are granted with Secrets above.
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhousebackups", "clickhousebackupschedules", "clickhouserestores"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["clickhouse-keeper.altinity.com"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.clusterApi }}
   - apiGroups:
       - "cluster.x-k8s.io"
@@ -438,11 +469,20 @@ rules:
       - "controlplane.cluster.x-k8s.io"
       - "bootstrap.cluster.x-k8s.io"
       - "addons.cluster.x-k8s.io"
+      - "ipam.cluster.x-k8s.io"
+      - "runtime.cluster.x-k8s.io"
+      - "clusterctl.cluster.x-k8s.io"
+      - "operator.cluster.x-k8s.io"
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.contour }}
   - apiGroups: ["projectcontour.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.cosi }}
+  - apiGroups: ["objectstorage.k8s.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -453,6 +493,11 @@ rules:
   {{- end }}
   {{- if .Values.rbac.crdGroups.descheduler }}
   - apiGroups: ["descheduler.alpha.kubernetes.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.envoyAiGateway }}
+  - apiGroups: ["aigateway.envoyproxy.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -470,6 +515,26 @@ rules:
   - apiGroups: ["external-secrets.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
+  # Fakes, GeneratorStates and ClusterGenerators are granted with Secrets above.
+  - apiGroups: ["generators.external-secrets.io"]
+    resources:
+      - acraccesstokens
+      - beyondtrustworkloadcredentialsdynamicsecrets
+      - cloudsmithaccesstokens
+      - ecrauthorizationtokens
+      - gcraccesstokens
+      - githubaccesstokens
+      - gitlabdeploytokens
+      - grafanas
+      - mfas
+      - passwords
+      - quayaccesstokens
+      - sshkeys
+      - stssessiontokens
+      - uuids
+      - vaultdynamicsecrets
+      - webhooks
+    verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.flux }}
   - apiGroups: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
@@ -481,8 +546,13 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.gatekeeper }}
+  - apiGroups: ["templates.gatekeeper.sh", "constraints.gatekeeper.sh", "mutations.gatekeeper.sh", "expansion.gatekeeper.sh", "externaldata.gatekeeper.sh", "config.gatekeeper.sh", "status.gatekeeper.sh", "syncset.gatekeeper.sh", "connection.gatekeeper.sh"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.gatewayApi }}
-  - apiGroups: ["gateway.networking.k8s.io"]
+  - apiGroups: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -577,13 +647,32 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.loggingOperator }}
+  # Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs are granted with Secrets above.
+  - apiGroups: ["logging.banzaicloud.io"]
+    resources: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["logging-extensions.banzaicloud.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.longhorn }}
   - apiGroups: ["longhorn.io"]
     resources: ["volumes", "engines", "replicas"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.nodeFeatureDiscovery }}
+  - apiGroups: ["nfd.k8s-sigs.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.nvidia }}
-  - apiGroups: ["nvidia.com"]
+  - apiGroups: ["nvidia.com", "resource.nvidia.com"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.objectBucket }}
+  - apiGroups: ["objectbucket.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -708,6 +797,11 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.rook }}
+  - apiGroups: ["ceph.rook.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.sealedSecrets }}
   - apiGroups: ["bitnami.com"]
     resources: ["*"]
@@ -721,6 +815,9 @@ rules:
   {{- if .Values.rbac.crdGroups.volumeSnapshots }}
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots", "volumesnapshotcontents", "volumesnapshotclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["groupsnapshot.storage.k8s.io"]
+    resources: ["volumegroupsnapshots", "volumegroupsnapshotcontents", "volumegroupsnapshotclasses"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.strimzi }}

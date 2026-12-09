@@ -123,7 +123,9 @@ rbac:
   # rbac.additionalCrdGroups may grant Secrets under manual.
   # none: this chart gives Radar's ServiceAccount and radar:system no Secret
   # read, and no read on VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB
-  # BGPPeers or kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
+  # BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
+  # External Secrets Fakes/GeneratorStates/ClusterGenerators, Logging operator
+  # outputs or ClickHouse installations/templates/operator configurations,
   # which can hold credentials inline. Radar never collects Secrets,
   # even where other RBAC would let it, so views built from them (the Secrets
   # list, certificates from TLS Secrets, background Helm release checks) say
@@ -226,20 +228,24 @@ rbac:
     calico: true            # projectcalico.org, crd.projectcalico.org (Calico policies, IPPools, HostEndpoints, Tiers)
     certManager: true       # cert-manager.io, acme.cert-manager.io
     cilium: true            # cilium.io (CiliumClusterwideNetworkPolicy etc. in topology)
+    clickhouse: true        # clickhouse-keeper.altinity.com (Altinity ClickHouse Keeper installations); clickhouse.altinity.com installations, templates and operator configurations only when Secrets are granted, as they can hold plaintext user passwords
     cloudnativePg: true     # postgresql.cnpg.io, barmancloud.cnpg.io (CloudNativePG: Clusters, Poolers, Backups, ObjectStores)
-    clusterApi: true        # *.cluster.x-k8s.io (CAPI core + infrastructure / controlplane / bootstrap / addons)
+    clusterApi: true        # *.cluster.x-k8s.io (CAPI core + infrastructure / controlplane / bootstrap / addons / ipam / runtime, clusterctl providers, Cluster API Operator providers)
     contour: true           # projectcontour.io
+    cosi: true              # objectstorage.k8s.io (Container Object Storage Interface: Buckets, BucketClaims, BucketAccesses and their classes)
     crossplane: true        # crossplane.io, pkg.crossplane.io, apiextensions.crossplane.io, helm.crossplane.io, kubernetes.crossplane.io. For Upbound provider CRDs (s3.aws.upbound.io, compute.gcp.upbound.io, etc.) list them in additionalCrdGroups — K8s RBAC has no apiGroup wildcards.
     amdGpu: true            # amd.com (AMD GPU Operator: DeviceConfig)
     descheduler: true       # descheduler.alpha.kubernetes.io
     dra: true               # resource.k8s.io (Dynamic Resource Allocation — ResourceClaims, DeviceClasses, ResourceSlices)
+    envoyAiGateway: true    # aigateway.envoyproxy.io (Envoy AI Gateway routes, backends, security and quota policies)
     envoyGateway: true      # gateway.envoyproxy.io
     inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai (Inference Gateway + llm-d routing APIs)
     externalDns: true       # externaldns.k8s.io
-    externalSecrets: true   # external-secrets.io
+    externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates and ClusterGenerators only when Secrets are granted, as they can hold literal or generated secret values)
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
     fluxOperator: true      # fluxcd.controlplane.io (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider)
-    gatewayApi: true        # gateway.networking.k8s.io
+    gatekeeper: true        # *.gatekeeper.sh (OPA Gatekeeper ConstraintTemplates, constraints, mutators, expansion templates, providers, config and status)
+    gatewayApi: true        # gateway.networking.k8s.io, gateway.networking.x-k8s.io (experimental kinds)
     gcpMonitoring: true     # monitoring.googleapis.com
     grafana: true           # monitoring.grafana.com, tempo/loki/grafana.integreatly.org
     istio: true             # networking.istio.io, security.istio.io
@@ -258,6 +264,7 @@ rbac:
     kueue: true             # kueue.x-k8s.io + autoscaling.x-k8s.io (queues, workloads, ProvisioningRequests) + get localqueues/pendingworkloads in visibility.kueue.x-k8s.io (pending position)
     kured: true             # kured.io
     kyverno: true           # kyverno.io, policies.kyverno.io (modern CEL policy family), wgpolicyk8s.io, reports.kyverno.io, openreports.io
+    loggingOperator: true   # logging.banzaicloud.io, logging-extensions.banzaicloud.io (Logging operator; Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs only when Secrets are granted, as they can hold credentials inline)
     longhorn: true          # longhorn.io volumes, engines and replicas (read-only)
     lws: true               # leaderworkerset.x-k8s.io
     mariadb: true           # mariadb.mmontes.io
@@ -266,7 +273,9 @@ rbac:
     networkPolicyApi: true  # policy.networking.k8s.io (Admin/Baseline/ClusterNetworkPolicy — SIG-network)
     nginx: true             # nginx.org
     nimOperator: true       # apps.nvidia.com (NVIDIA NIM: NIMServices, NIMCaches, NIMPipelines)
-    nvidia: true            # nvidia.com (GPU Operator: ClusterPolicy, NVIDIADriver)
+    nodeFeatureDiscovery: true  # nfd.k8s-sigs.io (NodeFeatures, NodeFeatureRules, NodeFeatureGroups)
+    nvidia: true            # nvidia.com (GPU Operator: ClusterPolicy, NVIDIADriver), resource.nvidia.com (DRA driver ComputeDomains)
+    objectBucket: true      # objectbucket.io (ObjectBucketClaims, ObjectBuckets from Rook, NooBaa and other bucket provisioners)
     openshift: true         # observability.openshift.io
     flagger: false         # Opt in to get/list/watch flagger.app Canaries and MetricTemplates. No default collection expansion.
     k3sHelm: false         # Opt in to get/list/watch helm.cattle.io HelmCharts and HelmChartConfigs (k3s/RKE2). Values can hold credentials.
@@ -275,6 +284,7 @@ rbac:
     prometheus: true        # monitoring.coreos.com
     reflector: true         # reflector.v1.k8s.emberstack.com
     reloader: true          # reloader.stakater.com
+    rook: true              # ceph.rook.io (Rook Ceph clusters, pools, filesystems, object stores and their users)
     sealedSecrets: true     # bitnami.com
     secretsStoreCsi: true   # secrets-store.csi.x-k8s.io (Secrets Store CSI Driver: SecretProviderClasses, SecretProviderClassPodStatuses)
     strimzi: true           # strimzi.io, kafka.strimzi.io, core.strimzi.io (StrimziPodSet only)
@@ -284,7 +294,7 @@ rbac:
     velero: true            # velero.io
     verticalPodAutoscaler: true  # autoscaling.k8s.io (VPA — granted by default; no-op on clusters where VPA isn't installed)
     volcano: true           # batch.volcano.sh, scheduling.volcano.sh, flow.volcano.sh, bus.volcano.sh
-    volumeSnapshots: true   # snapshot.storage.k8s.io (CSI VolumeSnapshots, VolumeSnapshotContents, VolumeSnapshotClasses)
+    volumeSnapshots: true   # snapshot.storage.k8s.io, groupsnapshot.storage.k8s.io (CSI VolumeSnapshots, VolumeSnapshotContents, VolumeSnapshotClasses and their group snapshot kinds)
 
   # Additional CRD API groups for custom/unlisted CRDs
   # Example: ["mycompany.io", "custom.example.com"]

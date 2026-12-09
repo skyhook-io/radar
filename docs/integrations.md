@@ -1368,7 +1368,7 @@ A VolumeSnapshot with `status.error` that is not ready to use produces one warni
 | VolumeSnapshotContent | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 | VolumeSnapshotClass | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 
-Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads only these three kinds. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
+Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads these three kinds, plus the group snapshot kinds in `groupsnapshot.storage.k8s.io`, which Radar shows generically. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
 
 Checked against snapshot-controller v8.6.0 and the csi-hostpath driver on kind: ready dynamic snapshots with Delete and Retain classes, a missing class, a missing PVC, an unbound PVC, and pre-provisioned contents with a valid and an unknown snapshot handle.
 

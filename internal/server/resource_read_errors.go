@@ -91,6 +91,9 @@ var errReadHandlesChanged = errors.New("Radar's cluster connection changed durin
 var credentialBearingKinds = map[string]bool{
 	"vmagents": true, "vmclusters": true, "vmsingles": true, "bgppeers": true,
 	"remotemcpservers": true, "modelconfigs": true, "harnesses": true, "sandboxtemplates": true,
+	"fakes": true, "generatorstates": true, "clustergenerators": true,
+	"outputs": true, "clusteroutputs": true, "syslogngoutputs": true, "syslogngclusteroutputs": true,
+	"clickhouseinstallations": true, "clickhouseinstallationtemplates": true, "clickhouseoperatorconfigurations": true,
 }
 
 func collectionFailure(resource string, err error) *resourceReadFailure {
