@@ -8,12 +8,37 @@ import (
 
 const sveltosConfigGroup = "config.projectsveltos.io"
 
+// SveltosWithheldReason identifies why Radar withheld a dry-run diff or message.
+type SveltosWithheldReason string
+
+const (
+	SveltosWithheldSecretObject        SveltosWithheldReason = "secret_object"
+	SveltosWithheldHelmValues          SveltosWithheldReason = "helm_values"
+	SveltosWithheldSecretSourceProfile SveltosWithheldReason = "secret_source_profile"
+	SveltosWithheldOwnerUnresolved     SveltosWithheldReason = "owner_unresolved"
+)
+
 // Messages Radar puts in place of a withheld Sveltos dry-run diff or message.
 const (
 	SveltosSecretDiffWithheld   = "Radar withheld this diff: it holds the contents of a Secret."
 	SveltosValuesDiffWithheld   = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
 	SveltosSecretSourceWithheld = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
 )
+
+// SveltosWithheldReasonForMessage maps Radar's redacted placeholder messages
+// back to their typed withholding reason.
+func SveltosWithheldReasonForMessage(message string) SveltosWithheldReason {
+	switch message {
+	case SveltosSecretDiffWithheld:
+		return SveltosWithheldSecretObject
+	case SveltosValuesDiffWithheld:
+		return SveltosWithheldHelmValues
+	case SveltosSecretSourceWithheld:
+		return SveltosWithheldSecretSourceProfile
+	default:
+		return ""
+	}
+}
 
 // sveltosReportEntryLists are the ClusterReport status arrays whose entries
 // name a Kubernetes resource and carry Sveltos' verdict in message.

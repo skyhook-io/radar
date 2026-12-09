@@ -15,6 +15,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/server"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -56,6 +57,10 @@ type diagnoseSveltos struct {
 }
 
 func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
+	_, perms, authoritative := resolveUserPermsDecision(ctx)
+	if !authoritative {
+		perms = nil
+	}
 	return server.SveltosReadAuth{
 		CanReadDecision: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return canReadInNamespaceDecision(reqCtx, group, resource, namespace, verb)
@@ -63,45 +68,42 @@ func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
 		CanReadExactDecision: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return canReadExactInNamespaceDecision(reqCtx, group, resource, namespace, verb)
 		},
+		CachedDecision: func(group, resource, namespace, verb string) (bool, bool) {
+			if perms == nil {
+				return false, false
+			}
+			return perms.CanI(verb, group, resource, namespace)
+		},
 		UserNamespacesStatus: func(reqCtx context.Context) ([]string, bool) {
 			return filterNamespacesForUserWithStatus(reqCtx, nil)
 		},
+		Budget: readscope.NewStagedBudget(readscope.MaxAccessChecks),
 	}
 }
 
-func newMCPSveltosReportProjector(ctx context.Context, verb string) *k8s.SveltosReportProjector {
-	var canExact func(ns, v string) bool
-	if user, _ := resolveUserPerms(ctx); user != nil {
-		canExact = func(ns, v string) bool {
-			allowed, _ := canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", ns, v)
-			return allowed
-		}
-	}
-	return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(ctx), verb, canExact)
-}
-
-func mcpSveltosReportSearchProjector(ctx context.Context) func(*unstructured.Unstructured) *unstructured.Unstructured {
+func newMCPSveltosReportProjector(ctx context.Context, verb string, budget *readscope.StagedBudget) *k8s.SveltosReportProjector {
 	if user, _ := resolveUserPerms(ctx); user == nil {
-		return nil
+		return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(ctx), verb, nil)
 	}
-	projector := newMCPSveltosReportProjector(ctx, "list")
-	return func(u *unstructured.Unstructured) *unstructured.Unstructured {
-		return projector.Project(ctx, u)
-	}
+	return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(ctx), verb, mcpReportAccessChecker(ctx, budget))
 }
 
 func projectMCPSveltosReport(ctx context.Context, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
 	if !k8score.IsSveltosClusterReport(u) {
 		return u
 	}
-	return newMCPSveltosReportProjector(ctx, verb).Project(ctx, u)
+	return newMCPSveltosReportProjector(ctx, verb, nil).Project(ctx, u)
 }
 
-func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured) []*unstructured.Unstructured {
+func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured, seeded *k8s.ReportNamespaceAccess, budget *readscope.StagedBudget) ([]*unstructured.Unstructured, bool) {
 	if len(items) == 0 {
-		return items
+		return items, false
 	}
-	return newMCPSveltosReportProjector(ctx, "list").ProjectList(ctx, items)
+	projector := newMCPSveltosReportProjector(ctx, "list", budget)
+	if seeded != nil {
+		projector.SeedAccess(*seeded)
+	}
+	return projector.ProjectList(ctx, items), projector.StructureFallback()
 }
 
 func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, bool) {

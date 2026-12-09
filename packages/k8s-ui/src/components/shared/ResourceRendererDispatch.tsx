@@ -6,7 +6,6 @@ import {
   SveltosClusterReportRenderer,
   SveltosClusterSetRenderer,
   SveltosClassifierRenderer,
-  getSveltosClusterReportStatus,
   getSveltosClusterSetStatus,
 } from '../resources/renderers'
 import {
@@ -1154,8 +1153,6 @@ export function ResourceRendererDispatch({
         <SveltosProfileRenderer
           data={data}
           facts={sveltos?.profile}
-          delivery={sveltos?.delivery}
-          deliveryError={sveltos?.deliveryError}
           expanded
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
@@ -1175,6 +1172,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1188,6 +1186,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1195,11 +1194,13 @@ export function ResourceRendererDispatch({
       return (
         <SveltosClusterConfigurationRenderer
           data={data}
+          facts={sveltos?.configuration}
           expanded
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1213,6 +1214,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1324,8 +1326,6 @@ export function ResourceRendererDispatch({
           <SveltosProfileRenderer
             data={data}
             facts={sveltos?.profile}
-            delivery={sveltos?.delivery}
-            deliveryError={sveltos?.deliveryError}
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
@@ -1339,6 +1339,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosCluster && (
@@ -1348,14 +1349,17 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterConfig && (
           <SveltosClusterConfigurationRenderer
             data={data}
+            facts={sveltos?.configuration}
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterReport && (
@@ -1365,6 +1369,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosClusterSet && (
@@ -1653,40 +1658,7 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
     }
   }
   if (isSveltosProfileKind(k, apiVersionToGroup(data.apiVersion))) {
-    const delivery = sveltos?.delivery
     const profile = sveltos?.profile
-    if (delivery) {
-      const state = delivery.boardState || delivery.worst
-      if (state) {
-        const tone = SVELTOS_STATE_TONE[state]
-        return {
-          text: SVELTOS_STATE_LABEL[state],
-          color: SEVERITY_BADGE[tone.badge],
-          level: tone.dot,
-        }
-      }
-      if (delivery.rolloutHalted) {
-        return {
-          text: 'Rollout halted',
-          color: SEVERITY_BADGE.alert,
-          level: 'unhealthy',
-        }
-      }
-      if (profile?.paused) {
-        return {
-          text: sveltosPauseLabel(profile.pauseState, profile.reconciliationLabel) || 'Paused',
-          color: SEVERITY_BADGE.neutral,
-          level: 'unknown',
-        }
-      }
-      if (profile?.syncMode === 'DryRun') {
-        return { text: 'Dry run', color: SEVERITY_BADGE.neutral, level: 'unknown' }
-      }
-      if (delivery.counts.total === 0 && !profile?.targetsNotEvaluated) {
-        return { text: 'No matching clusters', color: SEVERITY_BADGE.neutral, level: 'unknown' }
-      }
-      return null
-    }
     if (profile?.paused) {
       return {
         text: sveltosPauseLabel(profile.pauseState, profile.reconciliationLabel) || 'Paused',
@@ -1700,7 +1672,24 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
     return null
   }
   if (k === 'clusterreports' && isApiGroup(data.apiVersion, SVELTOS_CONFIG_GROUP)) {
-    return getSveltosClusterReportStatus(data)
+    const plan = sveltos?.report?.plan
+    if (!plan?.previewState) return null
+    switch (plan.previewState) {
+      case 'error':
+        return { text: 'Error', color: SEVERITY_BADGE.error, level: 'unhealthy' }
+      case 'wouldConflict':
+        return { text: 'Would conflict', color: SEVERITY_BADGE.warning, level: 'degraded' }
+      case 'changes': {
+        const count = plan.entriesTotal ?? plan.entries?.length ?? 0
+        return {
+          text: count > 0 ? `${count} ${count === 1 ? 'change' : 'changes'}` : 'Changes',
+          color: SEVERITY_BADGE.info,
+          level: 'neutral',
+        }
+      }
+      case 'clean':
+        return { text: 'No changes', color: SEVERITY_BADGE.neutral, level: 'unknown' }
+    }
   }
   if ((k === 'clustersets' || k === 'sets') && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP)) {
     return getSveltosClusterSetStatus(data)

@@ -487,8 +487,8 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 					t.Errorf("%s secret-src ClusterProfile leaked %q: %s", name, forbidden, body)
 				}
 			}
-			if !strings.Contains(body, `\"withheld\":\"secretSource\"`) {
-				t.Errorf("%s secret-src ClusterProfile missing withheld=secretSource: %s", name, body)
+			if !strings.Contains(body, `\"withheldReason\":\"secret_source_profile\"`) {
+				t.Errorf("%s secret-src ClusterProfile missing withheldReason=secret_source_profile: %s", name, body)
 			}
 		}
 
@@ -646,22 +646,26 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 			entries := make([]sveltos.PlanEntry, 25)
 			for j := range 25 {
 				entries[j] = sveltos.PlanEntry{
-					Source:    "Resources",
-					Action:    "Update",
-					Kind:      "ConfigMap",
-					Namespace: "apps",
-					Name:      fmt.Sprintf("cm-%d-%d", i, j),
-					Diff:      "--- old\n+++ new\n" + strings.Repeat("d", 1024),
+					Source: "resources",
+					Action: "Update",
+					Ref: sveltos.PlanEntryRef{
+						Kind:      "ConfigMap",
+						Namespace: "apps",
+						Name:      fmt.Sprintf("cm-%d-%d", i, j),
+					},
+					Diff: "--- old\n+++ new\n" + strings.Repeat("d", 1024),
 				}
 			}
 			groups[i] = sveltos.PlanGroup{
 				Plan: sveltos.Plan{
+					State:        sveltos.PlanStateReported,
 					Detail:       sveltos.PlanDetailFull,
-					Hash:         fmt.Sprintf("hash-%d", i),
+					PreviewState: sveltos.PlanPreviewChanges,
+					Hash:         fmt.Sprintf("sha256:hash-%d", i),
 					Summary:      "25 updates",
+					ActionCounts: &sveltos.PlanActionCounts{Update: 25},
 					Entries:      entries,
 					EntriesTotal: 25,
-					Changes:      25,
 				},
 				Targets:      []sveltos.ClusterRef{{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%d", i)}},
 				TargetsTotal: 1,
@@ -1459,5 +1463,117 @@ func TestSveltosProfileListIssueSync(t *testing.T) {
 	}
 	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Counts: sveltos.DeliveryCounts{Delivered: 3}}); got != "" {
 		t.Fatalf("healthy profile issue = %q, want empty", got)
+	}
+}
+
+func TestMCPSveltosUnifiedClusterReportPolicy_ExactOnlyCaller(t *testing.T) {
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next", "uid": "uid-gn"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"namespace":  "fleet",
+				"name":       "prod-eks",
+			}},
+		},
+	}}
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "guardrails-next--sveltos--prod-eks",
+			"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"name":       "guardrails-next",
+				"uid":        "uid-gn",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod-eks"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Conflict",
+					"message":  "owned by baseline-guardrails",
+					"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+				},
+				map[string]any{
+					"action":   "Update",
+					"message":  "--- old\n+++ new\n+secret: raw-secret-token\n",
+					"resource": map[string]any{"group": "", "kind": "Secret", "namespace": "platform-guardrails", "name": "webhook-secret"},
+				},
+			},
+		},
+	}}
+	setupMCPSveltosClusterBudgetCluster(t, cp, rep)
+	t.Cleanup(func() { getPermCache().Invalidate() })
+
+	callText := func(t *testing.T, res any) string {
+		t.Helper()
+		b, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// Caller has exact clusterreports access in fleet, and NO clustersummaries access anywhere.
+	ctx := withRestrictedUser(t, "mcp-reports-only", []string{"fleet"})
+	perms := getPermCache().Get("mcp-reports-only", nil)
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	for _, ns := range []string{"", "fleet"} {
+		for _, verb := range []string{"get", "list", "watch"} {
+			perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, false)
+			perms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, ns == "fleet")
+		}
+	}
+
+	getRes, _, err := handleGetResource(ctx, nil, getResourceInput{
+		Kind:      "ClusterReport",
+		Group:     sveltos.ConfigGroup,
+		Namespace: "fleet",
+		Name:      "guardrails-next--sveltos--prod-eks",
+		Context:   "none",
+	})
+	if err != nil {
+		t.Fatalf("MCP get_resource clusterreport: %v", err)
+	}
+	getBody := callText(t, getRes)
+	if !strings.Contains(getBody, "owned by baseline-guardrails") || strings.Contains(getBody, "raw-secret-token") {
+		t.Fatalf("MCP get_resource clusterreport = %s", getBody)
+	}
+
+	listRes, _, err := handleListResources(ctx, nil, listResourcesInput{
+		Kind:      "clusterreports",
+		Group:     sveltos.ConfigGroup,
+		Namespace: "fleet",
+		Context:   "none",
+	})
+	if err != nil {
+		t.Fatalf("MCP list_resources clusterreports: %v", err)
+	}
+	if listBody := callText(t, listRes); !strings.Contains(listBody, "guardrails-next--sveltos--prod-eks") {
+		t.Fatalf("MCP list_resources clusterreports = %s", listBody)
+	}
+
+	searchRes, _, err := handleSearch(ctx, nil, searchInput{
+		Query:   "kind:ClusterReport guardrails-next",
+		Include: "raw",
+		Context: "none",
+	})
+	if err != nil {
+		t.Fatalf("MCP search clusterreports: %v", err)
+	}
+	if searchBody := callText(t, searchRes); !strings.Contains(searchBody, "guardrails-next--sveltos--prod-eks") {
+		t.Fatalf("MCP search clusterreports = %s", searchBody)
 	}
 }

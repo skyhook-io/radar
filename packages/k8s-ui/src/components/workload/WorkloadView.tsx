@@ -901,11 +901,11 @@ export function WorkloadView({
   // the drawer's renderer is thorough but the tab has the tree + insights +
   // operations the drawer can't reproduce inline.
   const headerGitOpsLink = useMemo(() => {
-    const sveltosLink = sveltosHeaderLink(resource)
+    const sveltosLink = sveltosHeaderLink(sveltos)
     if (sveltosLink) return sveltosLink
     const path = gitOpsRouteForResource(resource)
     return path ? { path, label: 'Open in GitOps' } : null
-  }, [resource])
+  }, [resource, sveltos])
 
   // Copy to clipboard
   const copyToClipboard = useCallback((text: string, key: string) => {

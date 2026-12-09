@@ -561,9 +561,9 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     ...dryDetail,
     planOverview: [
       {
-        hash: 'h-1',
+        hash: 'sha256:h-1',
         summary: '1 update',
-        entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }],
+        entries: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }],
         targets: [targetRef, { ...targetRef, name: 'spoke-b' }],
       },
     ],
@@ -578,9 +578,9 @@ it('fetches target evidence on expand, links only Local applied resources, and l
         ...dryDetail.targets[0],
         plan: {
           detail: 'full',
-          hash: 'h-1',
+          hash: 'sha256:h-1',
           summary: '1 update',
-          entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas', diff: '--- a\n+++ b\n' }],
+          entries: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }],
           entriesTotal: 1,
         },
       },
@@ -2451,7 +2451,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
         hash: 'same-conflict-plan',
         summary: '1 conflict · 2 creates',
         entriesTotal: 1,
-        entries: [{ source: 'Resources', action: 'Conflict', kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' }],
+        entries: [{ source: 'resources', action: 'Conflict', ref: { kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }],
         targetsTotal: 2,
         targets: [
           { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },

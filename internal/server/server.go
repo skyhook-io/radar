@@ -80,6 +80,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -2111,15 +2112,16 @@ func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, g
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
+	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		decision := k8s.EvaluateClusterReportAccess(ctx, s.sveltosReportAccessCheckerForUser(ctx, user, nil), namespace, verb)
+		return decision.Allowed(), decision.Checked
+	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
-	if remap {
-		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
-	}
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	return s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
@@ -2130,44 +2132,54 @@ func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, g
 	})
 }
 
-func (s *Server) newSveltosReportProjector(r *http.Request, verb string) *k8s.SveltosReportProjector {
-	var canExact func(ns, v string) bool
-	if auth.UserFromContext(r.Context()) != nil {
-		canExact = func(ns, v string) bool {
-			allowed, _ := s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", ns, v)
-			return allowed
-		}
+func (s *Server) sveltosReportAccessCheckerForUser(ctx context.Context, user *auth.User, budget *readscope.StagedBudget) k8s.ReportAccessChecker {
+	if user == nil || s.permCache == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
 	}
-	return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(r.Context()), verb, canExact)
+	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
+	return k8s.ReportAccessChecker{
+		Budget: budget,
+		Cached: func(group, resource, namespace, verb string) (bool, bool) {
+			if perms == nil {
+				return false, false
+			}
+			return perms.CanI(verb, group, resource, namespace)
+		},
+		Check: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return s.canReadUserDecisionMode(checkCtx, user, group, resource, namespace, verb, false)
+		},
+	}
 }
 
-func (s *Server) sveltosReportSearchProjector(r *http.Request) func(*unstructured.Unstructured) *unstructured.Unstructured {
-	if auth.UserFromContext(r.Context()) == nil {
-		return nil
-	}
-	projector := s.newSveltosReportProjector(r, "list")
-	return func(u *unstructured.Unstructured) *unstructured.Unstructured {
-		return projector.Project(r.Context(), u)
-	}
+func (s *Server) sveltosReportAccessChecker(r *http.Request, budget *readscope.StagedBudget) k8s.ReportAccessChecker {
+	return s.sveltosReportAccessCheckerForUser(r.Context(), auth.UserFromContext(r.Context()), budget)
+}
+
+func (s *Server) newSveltosReportProjector(r *http.Request, verb string, budget *readscope.StagedBudget) *k8s.SveltosReportProjector {
+	return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(r.Context()), verb, s.sveltosReportAccessChecker(r, budget))
 }
 
 func (s *Server) projectSveltosReport(r *http.Request, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
-	projected, _ := s.projectSveltosReportWithDetail(r, u, verb)
+	projected, _ := s.projectSveltosReportWithFacts(r, u, verb)
 	return projected
 }
 
-func (s *Server) projectSveltosReportWithDetail(r *http.Request, u *unstructured.Unstructured, verb string) (*unstructured.Unstructured, sveltos.PlanDetailLevel) {
+func (s *Server) projectSveltosReportWithFacts(r *http.Request, u *unstructured.Unstructured, verb string) (*unstructured.Unstructured, *sveltos.ReportDrawerFacts) {
 	if !k8score.IsSveltosClusterReport(u) {
-		return u, ""
+		return u, nil
 	}
-	return s.newSveltosReportProjector(r, verb).ProjectWithDetail(r.Context(), u)
+	projected, planOpts, decision := s.newSveltosReportProjector(r, verb, nil).ProjectWithPlanOptions(r.Context(), u)
+	if !decision.Allowed() || projected == nil {
+		return projected, nil
+	}
+	return projected, sveltos.DescribeReport(projected, planOpts)
 }
 
 func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if len(items) == 0 {
 		return items
 	}
-	return s.newSveltosReportProjector(r, "list").ProjectList(r.Context(), items)
+	return s.newSveltosReportProjector(r, "list", readscope.NewStagedBudget(readscope.MaxAccessChecks)).ProjectList(r.Context(), items)
 }
 
 // canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's
@@ -2672,7 +2684,22 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = s.projectSveltosReportList(r, list.rows)
+		var rows []*unstructured.Unstructured
+		if authz.reportAccess != nil {
+			proj := s.newSveltosReportProjector(r, "list", authz.reportBudget)
+			proj.SeedAccess(*authz.reportAccess)
+			rows = proj.ProjectList(r.Context(), list.rows)
+			if proj.StructureFallback() && len(authz.reportAccess.StructureOnly) == 0 {
+				list.gaps = append(list.gaps, resourceapi.Gap{
+					Code:       readreason.UserPermissionCheckFailed,
+					Namespaces: resourceapi.UnknownNames(),
+				})
+				coverage = target.coverage(list.read, list.gaps)
+			}
+		} else {
+			rows = s.projectSveltosReportList(r, list.rows)
+		}
+		var result any = rows
 		if includeSummary {
 			result = applySummaryStrip(result)
 		}
@@ -3370,8 +3397,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setTypeMeta(dynObj)
-		var reportDetail sveltos.PlanDetailLevel
-		resource, reportDetail = s.projectSveltosReportWithDetail(r, dynObj, "get")
+		var reportFacts *sveltos.ReportDrawerFacts
+		var projected *unstructured.Unstructured
+		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		resource = projected
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3388,18 +3421,18 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := newResourceReadResponse(read)
-		if reportDetail != "" {
+		if reportFacts != nil {
 			if resp.Sveltos == nil {
 				resp.Sveltos = &sveltos.ResourceFacts{}
 			}
-			resp.Sveltos.Report = &sveltos.ReportDrawerFacts{Detail: reportDetail}
+			resp.Sveltos.Report = reportFacts
 		}
 		s.writeJSON(w, resp)
 		return
 	}
 
 	// Try typed cache for known resource types first
-	var reportDetail sveltos.PlanDetailLevel
+	var reportFacts *sveltos.ReportDrawerFacts
 	typedKind := kind
 	if readable != nil {
 		typedKind = ""
@@ -3606,7 +3639,13 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setTypeMeta(dynObj)
-		resource, reportDetail = s.projectSveltosReportWithDetail(r, dynObj, "get")
+		var projected *unstructured.Unstructured
+		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		resource = projected
 	}
 
 	if err != nil {
@@ -3643,11 +3682,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := newResourceReadResponse(response)
-	if reportDetail != "" {
+	if reportFacts != nil {
 		if resp.Sveltos == nil {
 			resp.Sveltos = &sveltos.ResourceFacts{}
 		}
-		resp.Sveltos.Report = &sveltos.ReportDrawerFacts{Detail: reportDetail}
+		resp.Sveltos.Report = reportFacts
 	}
 	s.writeJSON(w, resp)
 }
@@ -5985,7 +6024,14 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 	base := func(group, resource, namespace, verb string) (bool, bool) {
 		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
 		defer cancel()
-		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
+		if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+			decision := k8s.EvaluateClusterReportAccess(sarCtx, k8s.ReportAccessChecker{
+				Check: func(c context.Context, g, res, ns, v string) (bool, bool) {
+					return s.canReadUserSAR(c, user, g, res, ns, v)
+				},
+			}, namespace, verb)
+			return decision.Allowed(), decision.Checked
+		}
 		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
 	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)

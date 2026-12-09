@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -459,18 +460,71 @@ func formatPlanConflictReason(conflicts []planConflict) string {
 type ReadPlanOptions struct {
 	Detail               PlanDetailLevel
 	WithholdSecretSource bool
+	OwnerUnresolved      bool
+	IncludeNoAction      bool
 	Redact               func(string) string
+}
+
+func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
+	if isRelease {
+		switch action {
+		case "Install":
+			counts.Create++
+		case "Upgrade", "Update Values":
+			counts.Update++
+		case "Delete":
+			counts.Delete++
+		case "Conflict":
+			counts.Conflict++
+		case "No Action":
+			counts.NoAction++
+		case "Error":
+			counts.Error++
+		default:
+			counts.Other++
+		}
+		return
+	}
+	switch action {
+	case "Create":
+		counts.Create++
+	case "Update":
+		counts.Update++
+	case "Delete":
+		counts.Delete++
+	case "Conflict":
+		counts.Conflict++
+	case "No Action":
+		counts.NoAction++
+	case "Error":
+		counts.Error++
+	default:
+		counts.Other++
+	}
+}
+
+func classifyPlanPreviewState(counts PlanActionCounts) PlanPreviewState {
+	switch {
+	case counts.Error > 0:
+		return PlanPreviewError
+	case counts.Conflict > 0:
+		return PlanPreviewWouldConflict
+	case counts.Create > 0 || counts.Update > 0 || counts.Delete > 0 || counts.Other > 0:
+		return PlanPreviewChanges
+	default:
+		return PlanPreviewClean
+	}
 }
 
 // ReadPlanWithOptions parses a Sveltos ClusterReport with explicit detail
 // level, secret-source withholding, and redaction. PlanDetailStructure retains
-// only entry structure (source, action, group, kind, namespace, name, version)
-// and withholds all diffs and free-form messages so structure-only readers
-// neither read nor distinguish report messages via plan hashes. PlanDetailFull
-// withholds Secret and Helm-values diffs and passes remaining diffs and
-// messages through opts.Redact. When WithholdSecretSource is true at
-// PlanDetailFull, every non-empty diff and Sveltos message is collapsed to a
-// uniform withheld marker so plan hashes cannot distinguish withheld contents.
+// only entry structure (source, action, ref, version) and withholds all diffs
+// and free-form messages so structure-only readers neither read nor distinguish
+// report messages via plan hashes. PlanDetailFull withholds Secret and
+// Helm-values diffs and passes remaining diffs and messages through opts.Redact.
+// When WithholdSecretSource is true at PlanDetailFull, every non-empty diff and
+// Sveltos message is collapsed to a uniform withheld reason so plan hashes
+// cannot distinguish withheld contents.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
 	target *ClusterRef,
@@ -500,7 +554,11 @@ func ReadPlanWithOptions(
 		status = nestedMap(report.Object, "status")
 	}
 
-	parseResources := func(source string, raw []any) []PlanEntry {
+	var counts PlanActionCounts
+	var excludedNoAction int
+	rawCountByFeature := map[string]int{}
+
+	parseResources := func(source, featureID string, raw []any) []PlanEntry {
 		if len(raw) == 0 {
 			return nil
 		}
@@ -514,19 +572,27 @@ func ReadPlanWithOptions(
 			if res == nil {
 				continue
 			}
+			rawCountByFeature[featureID]++
 			action := nestedString(m, "action")
 			if action == "" {
 				action = "Unknown"
 			}
+			tallyPlanAction(&counts, action, false)
+			if !opts.IncludeNoAction && action == "No Action" {
+				excludedNoAction++
+				continue
+			}
 			group := nestedString(res, "group")
 			kind := nestedString(res, "kind")
 			entry := PlanEntry{
-				Source:    source,
-				Action:    action,
-				Group:     group,
-				Kind:      kind,
-				Namespace: nestedString(res, "namespace"),
-				Name:      nestedString(res, "name"),
+				Source: source,
+				Action: action,
+				Ref: PlanEntryRef{
+					Group:     group,
+					Kind:      kind,
+					Namespace: nestedString(res, "namespace"),
+					Name:      nestedString(res, "name"),
+				},
 			}
 			if detail == PlanDetailFull {
 				applyPlanMessage(&entry, nestedString(m, "message"), kind == "Secret" && group == "", false, withholdSecretSource, redact)
@@ -542,32 +608,34 @@ func ReadPlanWithOptions(
 		if !ok {
 			continue
 		}
+		rawCountByFeature["Helm"]++
 		action := nestedString(m, "action")
 		if action == "" {
 			action = "Unknown"
 		}
+		tallyPlanAction(&counts, action, true)
+		if !opts.IncludeNoAction && action == "No Action" {
+			excludedNoAction++
+			continue
+		}
 		entry := PlanEntry{
-			Source:    "Helm",
-			Action:    action,
-			Kind:      "Helm release",
-			Namespace: nestedString(m, "releaseNamespace"),
-			Name:      firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
-			Version:   nestedString(m, "chartVersion"),
+			Source: "helm",
+			Action: action,
+			Ref: PlanEntryRef{
+				Kind:      "Helm release",
+				Namespace: nestedString(m, "releaseNamespace"),
+				Name:      firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
+			},
+			Version: nestedString(m, "chartVersion"),
 		}
 		if detail == PlanDetailFull {
 			applyPlanMessage(&entry, nestedString(m, "message"), false, true, withholdSecretSource, redact)
 		}
 		helm = append(helm, entry)
 	}
-	helm = append(helm, parseResources("Helm", nestedSlice(status, "helmResourceReports"))...)
-	resEntries := parseResources("Resources", nestedSlice(status, "resourceReports"))
-	kustEntries := parseResources("Kustomize", nestedSlice(status, "kustomizeResourceReports"))
-
-	bySource := map[string][]PlanEntry{
-		"Helm":      helm,
-		"Resources": resEntries,
-		"Kustomize": kustEntries,
-	}
+	helm = append(helm, parseResources("helm", "Helm", nestedSlice(status, "helmResourceReports"))...)
+	resEntries := parseResources("resources", "Resources", nestedSlice(status, "resourceReports"))
+	kustEntries := parseResources("kustomize", "Kustomize", nestedSlice(status, "kustomizeResourceReports"))
 
 	entries := make([]PlanEntry, 0, len(helm)+len(resEntries)+len(kustEntries))
 	entries = append(entries, helm...)
@@ -576,24 +644,42 @@ func ReadPlanWithOptions(
 
 	var pending []string
 	for _, src := range configured {
-		if len(bySource[src]) == 0 {
+		if rawCountByFeature[src] == 0 {
 			pending = append(pending, src)
 		}
 	}
 
-	var changes int
-	var hasWithheld bool
-	for _, e := range entries {
-		if e.Action != "No Action" {
-			changes++
+	withheldSeen := make(map[PlanWithheldReason]bool)
+	var withheldReasons []PlanWithheldReason
+	addWithheld := func(r PlanWithheldReason) {
+		if r == "" || withheldSeen[r] {
+			return
 		}
-		if e.Withheld != "" {
-			hasWithheld = true
-		}
+		withheldSeen[r] = true
+		withheldReasons = append(withheldReasons, r)
 	}
+	for _, e := range entries {
+		addWithheld(e.WithheldReason)
+	}
+	if detail == PlanDetailStructure && opts.OwnerUnresolved {
+		addWithheld(WithheldOwnerUnresolved)
+	}
+	slices.Sort(withheldReasons)
 
-	var previous bool
-	if len(entries) > 0 {
+	totalRaw := counts.Create + counts.Update + counts.Delete + counts.Conflict + counts.NoAction + counts.Error + counts.Other
+	var state PlanState
+	var previewState PlanPreviewState
+	var actionCounts *PlanActionCounts
+	var freshness *PlanFreshness
+	if totalRaw == 0 {
+		state = PlanStatePending
+	} else {
+		state = PlanStateReported
+		previewState = classifyPlanPreviewState(counts)
+		c := counts
+		actionCounts = &c
+
+		var previous bool
 		if dryRunRemoval {
 			specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
 			if specCopy != nil && (nestedString(specCopy, "syncMode") != "DryRun" || len(configuredFeatureIDs(specCopy)) > 0) {
@@ -603,6 +689,16 @@ func ReadPlanWithOptions(
 			}
 		} else {
 			previous = planSpecMismatch(profile, summary)
+		}
+		if previous {
+			freshness = &PlanFreshness{
+				Status: PlanFreshnessPreviousSpec,
+				Basis:  PlanFreshnessBasisSpecCopyDiff,
+			}
+		} else {
+			freshness = &PlanFreshness{
+				Status: PlanFreshnessUnknown,
+			}
 		}
 	}
 
@@ -628,14 +724,17 @@ func ReadPlanWithOptions(
 	}
 
 	plan := Plan{
-		Detail:       detail,
-		Pending:      pending,
-		Entries:      entries,
-		EntriesTotal: len(entries),
-		Changes:      changes,
-		Previous:     previous,
-		Failed:       failed,
-		HasWithheld:  hasWithheld,
+		State:                   state,
+		Detail:                  detail,
+		PreviewState:            previewState,
+		ActionCounts:            actionCounts,
+		Freshness:               freshness,
+		Pending:                 pending,
+		Failed:                  failed,
+		WithheldReasons:         withheldReasons,
+		EntriesExcludedNoAction: excludedNoAction,
+		Entries:                 entries,
+		EntriesTotal:            len(entries),
 	}
 	plan.Summary = formatPlanSummary(plan)
 	plan.Hash = computePlanHash(plan)
@@ -697,36 +796,33 @@ func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease,
 	if message == "" {
 		return
 	}
-	switch {
-	case message == SecretDiffWithheld:
-		entry.Withheld = "secret"
-	case message == ValuesDiffWithheld:
-		entry.Withheld = "values"
-	case message == SecretSourceWithheld:
-		entry.Withheld = "secretSource"
-	case strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- "):
+	if reason := k8score.SveltosWithheldReasonForMessage(message); reason != "" {
+		entry.WithheldReason = reason
+		return
+	}
+	if strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- ") {
 		if isCoreSecret {
-			entry.Withheld = "secret"
+			entry.WithheldReason = WithheldSecretObject
 		} else if isRelease {
-			entry.Withheld = "values"
+			entry.WithheldReason = WithheldHelmValues
 		} else if withholdSecretSource {
-			entry.Withheld = "secretSource"
+			entry.WithheldReason = WithheldSecretSourceProfile
 		} else {
 			if redact != nil {
 				message = redact(message)
 			}
 			entry.Diff = message
 		}
-	default:
-		if withholdSecretSource {
-			entry.Withheld = "secretSource"
-		} else {
-			if redact != nil {
-				message = redact(message)
-			}
-			entry.Note = message
-		}
+		return
 	}
+	if withholdSecretSource {
+		entry.WithheldReason = WithheldSecretSourceProfile
+		return
+	}
+	if redact != nil {
+		message = redact(message)
+	}
+	entry.Note = message
 }
 
 var planActionLabels = map[string]string{
@@ -767,28 +863,27 @@ func formatPlanSummary(plan Plan) string {
 	}
 
 	var parts []string
-	if len(plan.Pending) > 0 || len(plan.Entries) == 0 {
+	if plan.State == PlanStatePending || len(plan.Pending) > 0 {
 		parts = append(parts, "Plan pending")
 	}
-	if len(plan.Entries) > 0 && len(actions) == 0 {
+	if plan.State == PlanStateReported && len(actions) == 0 {
 		parts = append(parts, "No changes reported")
 	}
 	parts = append(parts, actions...)
-	if plan.Previous {
-		parts = append(parts, "Computed for the previous profile spec")
-	}
-	if len(plan.Failed) > 0 {
-		parts = append(parts, fmt.Sprintf("Plan may be partial (%s failed)", strings.Join(plan.Failed, " and ")))
-	}
 	return strings.Join(parts, " · ")
 }
 
 type canonicalPlanDigest struct {
-	Detail   PlanDetailLevel `json:"detail,omitempty"`
-	Pending  []string        `json:"pending"`
-	Entries  []PlanEntry     `json:"entries"`
-	Previous bool            `json:"previous"`
-	Failed   []string        `json:"failed"`
+	State                   PlanState            `json:"state"`
+	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
+	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
+	ActionCounts            *PlanActionCounts    `json:"actionCounts,omitempty"`
+	Freshness               *PlanFreshness       `json:"freshness,omitempty"`
+	Pending                 []string             `json:"pending"`
+	Failed                  []string             `json:"failed"`
+	WithheldReasons         []PlanWithheldReason `json:"withheldReasons,omitempty"`
+	EntriesExcludedNoAction int                  `json:"entriesExcludedNoAction,omitempty"`
+	Entries                 []PlanEntry          `json:"entries"`
 }
 
 func computePlanHash(plan Plan) string {
@@ -797,29 +892,36 @@ func computePlanHash(plan Plan) string {
 		return cmp.Or(
 			cmp.Compare(a.Source, b.Source),
 			cmp.Compare(a.Action, b.Action),
-			cmp.Compare(a.Group, b.Group),
-			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(a.Namespace, b.Namespace),
-			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Ref.Group, b.Ref.Group),
+			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
+			cmp.Compare(a.Ref.Name, b.Ref.Name),
 			cmp.Compare(a.Version, b.Version),
 			cmp.Compare(a.Diff, b.Diff),
 			cmp.Compare(a.Note, b.Note),
-			cmp.Compare(a.Withheld, b.Withheld),
+			cmp.Compare(a.WithheldReason, b.WithheldReason),
 		)
 	})
 	pending := slices.Clone(plan.Pending)
 	slices.Sort(pending)
 	failed := slices.Clone(plan.Failed)
 	slices.Sort(failed)
+	withheld := slices.Clone(plan.WithheldReasons)
+	slices.Sort(withheld)
 	raw, _ := json.Marshal(canonicalPlanDigest{
-		Detail:   plan.Detail,
-		Pending:  pending,
-		Entries:  entries,
-		Previous: plan.Previous,
-		Failed:   failed,
+		State:                   plan.State,
+		Detail:                  plan.Detail,
+		PreviewState:            plan.PreviewState,
+		ActionCounts:            plan.ActionCounts,
+		Freshness:               plan.Freshness,
+		Pending:                 pending,
+		Failed:                  failed,
+		WithheldReasons:         withheld,
+		EntriesExcludedNoAction: plan.EntriesExcludedNoAction,
+		Entries:                 entries,
 	})
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // groupPlansRedacted groups targets strictly by each plan's full pre-truncation

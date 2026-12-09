@@ -6,7 +6,6 @@ import { TimeValue } from '../ui/ScheduleValue'
 import { DiffLine } from '../shared/UnifiedDiff'
 import { pluralize } from '../../utils/pluralize'
 import {
-  stripSveltosPlanSummaryNotes,
   type SveltosAppliedChart,
   type SveltosAppliedEvidence,
   type SveltosAppliedResource,
@@ -14,8 +13,30 @@ import {
   type SveltosPlanEntry,
   type SveltosPlanEvidence,
   type SveltosPlanGroup,
+  type SveltosPlanWithheldReason,
   type SveltosRolloutPosition,
 } from './sveltos-display'
+
+const PLAN_SOURCE_LABEL: Record<string, string> = {
+  helm: 'Helm',
+  resources: 'Resources',
+  kustomize: 'Kustomize',
+}
+
+function planWithheldCopy(reason: SveltosPlanWithheldReason, action: string): string {
+  switch (reason) {
+    case 'secret_object':
+      return 'Radar withholds this diff: it holds the contents of a Secret.'
+    case 'helm_values':
+      return 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'
+    case 'secret_source_profile':
+      return action === 'Error' || action === 'Conflict'
+        ? "Radar withholds this message: this profile deploys content read from a Secret, and you can't read its ClusterReports."
+        : "Radar withholds this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
+    case 'owner_unresolved':
+      return "Radar withholds this diff: it couldn't verify whether this profile reads from a Secret, so diffs need access to ClusterReports."
+  }
+}
 
 const ACTION_TONE: Record<string, BadgeSeverity> = {
   Create: 'info',
@@ -65,29 +86,23 @@ export function SveltosPlanEntryRow({
       <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm" className="min-w-[4.5rem] shrink-0 justify-center">
         {entry.action}
       </Badge>
-      {showSource && entry.source && <Badge tone="structural" size="sm">{entry.source}</Badge>}
+      {showSource && entry.source && (
+        <Badge tone="structural" size="sm">{PLAN_SOURCE_LABEL[entry.source] ?? entry.source}</Badge>
+      )}
       <span className="min-w-0 truncate text-theme-text-primary">
-        <span className="text-theme-text-secondary">{entry.kind}</span>{' '}
-        <span className="font-mono">{objectName(entry.namespace, entry.name)}</span>
+        <span className="text-theme-text-secondary">{entry.ref.kind}</span>{' '}
+        <span className="font-mono">{objectName(entry.ref.namespace, entry.ref.name)}</span>
         {entry.version ? <span className="text-theme-text-tertiary"> · {entry.version}</span> : null}
       </span>
     </span>
   )
-  if (entry.withheld) {
-    const withheldCopy =
-      entry.withheld === 'secret'
-        ? 'Radar withholds this diff: it holds the contents of a Secret.'
-        : entry.withheld === 'values'
-          ? 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'
-          : entry.action === 'Error' || entry.action === 'Conflict'
-            ? "Radar withholds this message: this profile deploys content read from a Secret, and you can't read its ClusterReports."
-            : "Radar withholds this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
+  if (entry.withheldReason) {
     return (
       <li className={className}>
         <div className="space-y-0.5 pl-5">
           {head}
           <p className="italic text-theme-text-secondary">
-            {withheldCopy}
+            {planWithheldCopy(entry.withheldReason, entry.action)}
           </p>
         </div>
       </li>
@@ -309,9 +324,8 @@ export function SveltosTargetEvidence({
   const entries = plan?.entries ?? []
   const pending = plan?.pending ?? []
   const failed = plan?.failed ?? []
-  const parsedPlan = plan ? stripSveltosPlanSummaryNotes(plan.summary) : undefined
-  const showPrevious = Boolean(plan?.previous || parsedPlan?.hadPreviousNote)
-  const showMayPredate = !showPrevious && Boolean(plan?.mayPredateProfile || parsedPlan?.hadPredateNote)
+  const showPrevious = plan?.freshness?.status === 'previousSpec'
+  const showMayPredate = plan?.freshness?.status === 'mayPredateChange'
 
   return (
     <div className="space-y-2 text-xs">
@@ -328,7 +342,7 @@ export function SveltosTargetEvidence({
           : plan && (
             <div className="space-y-1.5">
               <p className="font-medium text-theme-text-primary">
-                Dry-run plan: {parsedPlan?.summary ?? plan.summary}
+                Dry-run plan: {plan.summary}
                 {pending.length > 0 && (
                   <span className="font-normal text-theme-text-secondary">
                     {' · '}Sveltos hasn't reported {pending.join(' and ')} for this cluster yet
@@ -359,6 +373,11 @@ export function SveltosTargetEvidence({
                 <ul className="space-y-2">
                   {entries.map((entry, index) => <SveltosPlanEntryRow key={index} entry={entry} />)}
                 </ul>
+              )}
+              {(plan.entriesExcludedNoAction ?? 0) > 0 && (
+                <p className="text-theme-text-tertiary">
+                  {pluralize(plan.entriesExcludedNoAction!, 'unchanged entry', 'unchanged entries')} omitted.
+                </p>
               )}
               {plan.truncated && (
                 <p className="text-theme-text-tertiary">Plan entries were shortened to fit the response size limit.</p>
@@ -478,7 +497,7 @@ export function SveltosPlanOverview({
     (singleGroup.entriesTotal ?? singleGroup.entries?.length ?? 0) > 0,
   )
   const singleHasWithheld = Boolean(
-    singleGroup && (singleGroup.hasWithheld || singleGroup.entries?.some(entry => entry.withheld)),
+    singleGroup && ((singleGroup.withheldReasons?.length ?? 0) > 0 || singleGroup.entries?.some(entry => entry.withheldReason)),
   )
   const singleStructureOnly = singleGroup?.detail === 'structure'
   const equivalenceLabel = samePlan
@@ -502,14 +521,13 @@ export function SveltosPlanOverview({
           <div className="space-y-3">
             {groups.map((group, index) => {
               const targetCount = groupTargetCount(group)
-              const parsed = stripSveltosPlanSummaryNotes(group.summary)
-              const headline = formatPlanGroupHeadline(parsed.summary, targetCount)
+              const headline = formatPlanGroupHeadline(group.summary, targetCount)
               const entries = group.entries ?? []
               const pending = group.pending ?? []
               const failed = group.failed ?? []
-              const groupHasWithheld = Boolean(group.hasWithheld || entries.some(entry => entry.withheld))
-              const showPrevious = Boolean(group.previous || parsed.hadPreviousNote)
-              const showMayPredate = !showPrevious && Boolean(group.mayPredateProfile || parsed.hadPredateNote)
+              const groupHasWithheld = Boolean((group.withheldReasons?.length ?? 0) > 0 || entries.some(entry => entry.withheldReason))
+              const showPrevious = group.freshness?.status === 'previousSpec'
+              const showMayPredate = group.freshness?.status === 'mayPredateChange'
               const extraTargets = Math.max(0, targetCount - group.targets.length)
               const visibleTargets = group.targets.slice(0, 6)
               const hiddenTargets = Math.max(0, group.targets.length - visibleTargets.length) + extraTargets
@@ -596,7 +614,7 @@ export function SveltosPlanOverview({
                   {entries.length > 0 ? (
                     <ul className="space-y-2.5 border-t border-theme-border-subtle pt-2.5">
                       {entries.map((entry, entryIndex) => (
-                        <SveltosPlanEntryRow key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${entryIndex}`} entry={entry} />
+                        <SveltosPlanEntryRow key={`${entry.source}/${entry.action}/${entry.ref.kind}/${entry.ref.namespace ?? ''}/${entry.ref.name}/${entryIndex}`} entry={entry} />
                       ))}
                     </ul>
                   ) : (group.entriesTotal ?? 0) > 0 && (

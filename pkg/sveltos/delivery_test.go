@@ -373,7 +373,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		teamA := findByName(t, ps, "team-a")
 		teamADel := ReadDeliveryWithOptions(teamA, summaries, fleetRead, DeliveryOptions{})
 		teamASrc := extractProfileSource(teamA)
-		if teamADel.DeliveryLabel != "2/2 delivered" || teamASrc.Label != "1 referenced ConfigMap/Secret" {
+		if teamADel.DeliveryLabel != "2/2 delivered" || teamASrc.Label != "1 ConfigMap/Secret" {
 			t.Fatalf("team-a label=%q source=%+v", teamADel.DeliveryLabel, teamASrc)
 		}
 	})

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Boxes, Code2, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
+import { Boxes, Code2, ExternalLink, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import { SEVERITY_BADGE } from '../../../utils/badge-colors'
 import { apiVersionToGroup } from '../../../utils/navigation'
@@ -9,37 +9,18 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   sveltosClusterKey,
-  type SveltosAppliedChart,
-  type SveltosAppliedResource,
   type SveltosClusterRef,
-  type SveltosPlanEntry,
+  type SveltosConfigurationDrawerFacts,
   type SveltosReportDrawerFacts,
-  sveltosClusterRefFromType,
-  sveltosOwnerProfile,
 } from '../../gitops/sveltos-display'
 import { SveltosAppliedList, SveltosEmptyAppliedProfilesLine, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
 import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
 import { SveltosTargetLink } from './SveltosRenderers'
-import { SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
+import { SveltosActionButton, SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
 
 type Navigate = (ref: ResourceRef) => void
-
-const SECRET_DIFF_WITHHELD = 'Radar withheld this diff: it holds the contents of a Secret.'
-const VALUES_DIFF_WITHHELD = 'Radar withheld this values diff: rendered Helm values can include data read from Secrets.'
-const SECRET_SOURCE_WITHHELD = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
-
-const REPORT_ACTION_LABEL: Record<string, string> = {
-  Create: 'create',
-  Install: 'install',
-  Update: 'update',
-  'Update Values': 'values update',
-  Upgrade: 'upgrade',
-  Delete: 'delete',
-  Conflict: 'conflict',
-  Error: 'error',
-}
 
 const K8S_VERSION_COMPARISON: Record<string, string> = {
   Equal: '=',
@@ -87,81 +68,6 @@ function CollapsedCodeDisclosure({ label, code }: { label: string; code: string 
 // ClusterConfiguration (config.projectsveltos.io)
 // ============================================================================
 
-interface AppliedProfileGroup {
-  kind: 'ClusterProfile' | 'Profile'
-  namespace?: string
-  name: string
-  resources: SveltosAppliedResource[]
-  charts: SveltosAppliedChart[]
-}
-
-function parseAppliedFeatures(features: any[]): { resources: SveltosAppliedResource[]; charts: SveltosAppliedChart[] } {
-  const resources: SveltosAppliedResource[] = []
-  const charts: SveltosAppliedChart[] = []
-  for (const feature of features) {
-    if (!feature || typeof feature !== 'object') continue
-    if (Array.isArray(feature.resources)) {
-      for (const r of feature.resources) {
-        if (!r || typeof r !== 'object' || !r.name) continue
-        resources.push({
-          group: typeof r.group === 'string' ? r.group : '',
-          kind: typeof r.kind === 'string' ? r.kind : '',
-          namespace: typeof r.namespace === 'string' && r.namespace ? r.namespace : undefined,
-          name: String(r.name),
-          deploymentType: typeof r.deploymentType === 'string' && r.deploymentType ? r.deploymentType : undefined,
-          lastAppliedTime: typeof r.lastAppliedTime === 'string' && r.lastAppliedTime ? r.lastAppliedTime : undefined,
-        })
-      }
-    }
-    if (Array.isArray(feature.charts)) {
-      for (const c of feature.charts) {
-        if (!c || typeof c !== 'object' || !c.releaseName) continue
-        charts.push({
-          releaseName: String(c.releaseName),
-          releaseNamespace: typeof c.namespace === 'string' && c.namespace ? c.namespace : undefined,
-          chartVersion: typeof c.chartVersion === 'string' && c.chartVersion ? c.chartVersion : undefined,
-          repoURL: typeof c.repoURL === 'string' && c.repoURL ? c.repoURL : undefined,
-          lastAppliedTime: typeof c.lastAppliedTime === 'string' && c.lastAppliedTime ? c.lastAppliedTime : undefined,
-        })
-      }
-    }
-  }
-  return { resources, charts }
-}
-
-function extractClusterConfigGroups(data: any): AppliedProfileGroup[] {
-  const status = data?.status
-  if (!status || typeof status !== 'object') return []
-  const out: AppliedProfileGroup[] = []
-  if (Array.isArray(status.clusterProfileResources)) {
-    for (const entry of status.clusterProfileResources) {
-      if (!entry || typeof entry !== 'object' || !entry.clusterProfileName) continue
-      const { resources, charts } = parseAppliedFeatures(Array.isArray(entry.Features) ? entry.Features : [])
-      out.push({
-        kind: 'ClusterProfile',
-        name: String(entry.clusterProfileName),
-        resources,
-        charts,
-      })
-    }
-  }
-  const configNs = data?.metadata?.namespace ?? ''
-  if (Array.isArray(status.profileResources)) {
-    for (const entry of status.profileResources) {
-      if (!entry || typeof entry !== 'object' || !entry.profileName) continue
-      const { resources, charts } = parseAppliedFeatures(Array.isArray(entry.Features) ? entry.Features : [])
-      out.push({
-        kind: 'Profile',
-        namespace: configNs || undefined,
-        name: String(entry.profileName),
-        resources,
-        charts,
-      })
-    }
-  }
-  return out
-}
-
 function hasLabelSelectorCriteria(selector: any): boolean {
   if (!selector || typeof selector !== 'object' || Array.isArray(selector)) return false
   if ('matchLabels' in selector || 'matchExpressions' in selector) {
@@ -203,38 +109,57 @@ function extractEvaluateCEL(raw: unknown): Array<{ name?: string; code: string }
 
 export function SveltosClusterConfigurationRenderer({
   data,
+  facts,
   expanded,
   sidebar,
   extraFooter,
   onNavigate,
+  onNavigateGitOpsPath,
+  headerHasGitOpsLink,
 }: {
-  data: any
+  data?: any
+  facts?: SveltosConfigurationDrawerFacts
   expanded?: boolean
   sidebar?: ReactNode
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  headerHasGitOpsLink?: boolean
 }) {
-  const labels = data?.metadata?.labels ?? {}
-  const clusterNs = data?.metadata?.namespace ?? ''
-  const clusterName = typeof labels['projectsveltos.io/cluster-name'] === 'string' ? labels['projectsveltos.io/cluster-name'] : ''
-  const clusterType = typeof labels['projectsveltos.io/cluster-type'] === 'string' ? labels['projectsveltos.io/cluster-type'] : ''
-  const clusterRef = sveltosClusterRefFromType(clusterNs, clusterName, clusterType)
+  if (!facts) {
+    return (
+      <SveltosDetailLayout fullscreen={expanded} sidebar={sidebar} extraFooter={extraFooter}>
+        <SveltosCard title="Applied inventory" icon={Boxes} fullscreen={expanded}>
+          <p className="text-xs text-theme-text-tertiary">Sveltos configuration facts are not available for this read.</p>
+        </SveltosCard>
+      </SveltosDetailLayout>
+    )
+  }
 
-  const hasStatus = data?.status != null && typeof data.status === 'object'
-  const groups = extractClusterConfigGroups(data)
-  const populatedGroups = groups.filter(g => g.resources.length > 0 || g.charts.length > 0)
-  const emptyGroups = groups.filter(g => g.resources.length === 0 && g.charts.length === 0)
-  const totalResources = groups.reduce((acc, g) => acc + g.resources.length, 0)
-  const totalCharts = groups.reduce((acc, g) => acc + g.charts.length, 0)
-
+  const clusterRef = facts.target
+  const hasStatus = Boolean(facts.hasStatus)
+  const groups = facts.groups ?? []
+  const populatedGroups = groups.filter(g => (g.resources?.length ?? 0) > 0 || (g.charts?.length ?? 0) > 0)
+  const emptyGroups = groups.filter(g => (g.resources?.length ?? 0) === 0 && (g.charts?.length ?? 0) === 0)
+  const totalResources = facts.resourcesTotal ?? groups.reduce((acc, g) => acc + (g.resourcesTotal ?? g.resources?.length ?? 0), 0)
+  const totalCharts = facts.chartsTotal ?? groups.reduce((acc, g) => acc + (g.chartsTotal ?? g.charts?.length ?? 0), 0)
+  const totalGroups = facts.groupsTotal ?? groups.length
 
   const fallbackTarget: SveltosClusterRef = clusterRef ?? {
     group: SVELTOS_CLUSTER_GROUP,
     kind: 'SveltosCluster',
-    namespace: clusterNs,
-    name: clusterName || data?.metadata?.name || '',
+    namespace: data?.metadata?.namespace ?? '',
+    name: data?.metadata?.name ?? '',
   }
+
+  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+        <ExternalLink className="h-3.5 w-3.5" />
+        {facts.detailLabel || 'Open in GitOps'}
+      </SveltosActionButton>
+    </div>
+  ) : undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
@@ -245,9 +170,7 @@ export function SveltosClusterConfigurationRenderer({
           clusterRef ? (
             <SveltosTargetLink target={clusterRef} onNavigate={onNavigate} />
           ) : (
-            <span className="text-theme-text-secondary">
-              {[clusterNs, clusterName].filter(Boolean).join('/') || 'Not reported'}
-            </span>
+            <span className="text-theme-text-secondary">Not reported</span>
           )
         }
         subtitle={clusterRef?.kind}
@@ -265,7 +188,7 @@ export function SveltosClusterConfigurationRenderer({
                 : 'None recorded')
             : 'Not reported yet'
         }
-        subtitle={hasStatus ? `From ${pluralize(groups.length, 'profile')}` : undefined}
+        subtitle={hasStatus ? `From ${pluralize(totalGroups, 'profile')}` : undefined}
       />
     </SveltosTileGrid>
   )
@@ -275,6 +198,7 @@ export function SveltosClusterConfigurationRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
+      actions={actions}
       glance={glance}
     >
       <SveltosCard
@@ -288,9 +212,13 @@ export function SveltosClusterConfigurationRenderer({
         ) : (
           <div className="space-y-3">
             {populatedGroups.map(group => {
+              const resources = group.resources ?? []
+              const charts = group.charts ?? []
+              const resCount = group.resourcesTotal ?? resources.length
+              const chartCount = group.chartsTotal ?? charts.length
               const countSummary = [
-                group.charts.length > 0 && pluralize(group.charts.length, 'Helm release'),
-                group.resources.length > 0 && pluralize(group.resources.length, 'object'),
+                chartCount > 0 && pluralize(chartCount, 'Helm release'),
+                resCount > 0 && pluralize(resCount, 'object'),
               ].filter(Boolean).join(' · ')
               return (
                 <div
@@ -312,8 +240,8 @@ export function SveltosClusterConfigurationRenderer({
                     <span className="text-theme-text-tertiary">{countSummary}</span>
                   </div>
                   <SveltosAppliedList
-                    resources={group.resources}
-                    charts={group.charts}
+                    resources={resources}
+                    charts={charts}
                     target={fallbackTarget}
                   />
                 </div>
@@ -321,7 +249,7 @@ export function SveltosClusterConfigurationRenderer({
             })}
             {emptyGroups.length > 0 && (
               <SveltosEmptyAppliedProfilesLine
-                key={data?.metadata?.uid || `${clusterNs}/${data?.metadata?.name ?? ''}`}
+                key={data?.metadata?.uid || `${fallbackTarget.namespace}/${fallbackTarget.name}`}
                 profiles={emptyGroups}
                 label={`${pluralize(emptyGroups.length, 'profile')} recorded nothing on this cluster:`}
                 renderProfile={group => (
@@ -336,6 +264,9 @@ export function SveltosClusterConfigurationRenderer({
                 )}
               />
             )}
+            {facts.truncated && (
+              <p className="text-xs text-theme-text-tertiary">Applied inventory was shortened to fit the response size limit.</p>
+            )}
           </div>
         )}
       </SveltosCard>
@@ -347,128 +278,50 @@ export function SveltosClusterConfigurationRenderer({
 // ClusterReport (config.projectsveltos.io — NOT openreports.io)
 // ============================================================================
 
-function classifyReportMessage(
-  message: string | undefined,
-  isCoreSecret: boolean,
-  isRelease: boolean,
-): Pick<SveltosPlanEntry, 'diff' | 'note' | 'withheld'> {
-  if (!message) return {}
-  if (message === SECRET_DIFF_WITHHELD) return { withheld: 'secret' }
-  if (message === VALUES_DIFF_WITHHELD) return { withheld: 'values' }
-  if (message === SECRET_SOURCE_WITHHELD) return { withheld: 'secretSource' }
-  if (message.trimStart().startsWith('--- ')) {
-    if (isCoreSecret) return { withheld: 'secret' }
-    if (isRelease) return { withheld: 'values' }
-    return { diff: message }
-  }
-  return { note: message }
-}
-
-function extractClusterReportEntries(data: any): SveltosPlanEntry[] {
-  const status = data?.status
-  if (!status || typeof status !== 'object') return []
-  const out: SveltosPlanEntry[] = []
-
-  const pushResourceReports = (source: 'Helm' | 'Resources' | 'Kustomize', raw: unknown) => {
-    if (!Array.isArray(raw)) return
-    for (const item of raw) {
-      if (!item || typeof item !== 'object') continue
-      const res = (item as any).resource
-      if (!res || typeof res !== 'object') continue
-      const action = typeof (item as any).action === 'string' && (item as any).action ? (item as any).action : 'Unknown'
-      const group = typeof res.group === 'string' ? res.group : ''
-      const kind = typeof res.kind === 'string' ? res.kind : ''
-      const msg = typeof (item as any).message === 'string' ? (item as any).message : ''
-      const classified = classifyReportMessage(msg, kind === 'Secret' && group === '', false)
-      out.push({
-        source,
-        action,
-        group,
-        kind: kind || 'Resource',
-        namespace: typeof res.namespace === 'string' && res.namespace ? res.namespace : undefined,
-        name: typeof res.name === 'string' ? res.name : '',
-        ...classified,
-      })
-    }
-  }
-
-  if (Array.isArray(status.releaseReports)) {
-    for (const item of status.releaseReports) {
-      if (!item || typeof item !== 'object') continue
-      const action = typeof item.action === 'string' && item.action ? item.action : 'Unknown'
-      const msg = typeof item.message === 'string' ? item.message : ''
-      const classified = classifyReportMessage(msg, false, true)
-      out.push({
-        source: 'Helm',
-        action,
-        kind: 'Helm release',
-        namespace: typeof item.releaseNamespace === 'string' && item.releaseNamespace ? item.releaseNamespace : undefined,
-        name: String(item.releaseName || item.chartName || ''),
-        version: typeof item.chartVersion === 'string' && item.chartVersion ? item.chartVersion : undefined,
-        ...classified,
-      })
-    }
-  }
-
-  pushResourceReports('Helm', status.helmResourceReports)
-  pushResourceReports('Resources', status.resourceReports)
-  pushResourceReports('Kustomize', status.kustomizeResourceReports)
-  return out
-}
-
-function summarizeReportActions(entries: readonly SveltosPlanEntry[]): string {
-  if (entries.length === 0) return 'Not reported yet'
-  const order: string[] = []
-  const counts = new Map<string, number>()
-  for (const entry of entries) {
-    if (entry.action === 'No Action') continue
-    const label = REPORT_ACTION_LABEL[entry.action] ?? entry.action.toLowerCase()
-    if (!counts.has(label)) order.push(label)
-    counts.set(label, (counts.get(label) ?? 0) + 1)
-  }
-  if (order.length === 0) return 'No changes reported'
-  return order.map(label => pluralize(counts.get(label) ?? 0, label)).join(' · ')
-}
-
-export function getSveltosClusterReportStatus(data: any): { text: string; color: string; level?: string } | null {
-  const entries = extractClusterReportEntries(data)
-  if (entries.length === 0) return null
-  const hasConflict = entries.some(e => e.action === 'Conflict')
-  const hasError = entries.some(e => e.action === 'Error')
-  if (hasConflict) return { text: 'Conflict', color: SEVERITY_BADGE.error, level: 'unhealthy' }
-  if (hasError) return { text: 'Error', color: SEVERITY_BADGE.error, level: 'unhealthy' }
-  const changes = entries.filter(e => e.action !== 'No Action').length
-  if (changes === 0) return { text: 'No changes', color: SEVERITY_BADGE.neutral, level: 'unknown' }
-  return { text: pluralize(changes, 'change'), color: SEVERITY_BADGE.info, level: 'neutral' }
-}
-
 export function SveltosClusterReportRenderer({
-  data,
   facts,
   expanded,
   sidebar,
   extraFooter,
   onNavigate,
+  onNavigateGitOpsPath,
+  headerHasGitOpsLink,
 }: {
-  data: any
+  data?: any
   facts?: SveltosReportDrawerFacts
   expanded?: boolean
   sidebar?: ReactNode
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  headerHasGitOpsLink?: boolean
 }) {
-  const spec = data?.spec ?? {}
-  const labels = data?.metadata?.labels ?? {}
-  const clusterNs = typeof spec.clusterNamespace === 'string' ? spec.clusterNamespace : (data?.metadata?.namespace ?? '')
-  const clusterName = typeof spec.clusterName === 'string' ? spec.clusterName : ''
-  const clusterType = typeof labels['projectsveltos.io/cluster-type'] === 'string' ? labels['projectsveltos.io/cluster-type'] : ''
-  const clusterRef = sveltosClusterRefFromType(clusterNs, clusterName, clusterType)
-  const owner = sveltosOwnerProfile(data)
-  const entries = extractClusterReportEntries(data)
-  const actionSummary = summarizeReportActions(entries)
-  const structureOnly = facts?.detail === 'structure'
+  if (!facts) {
+    return (
+      <SveltosDetailLayout fullscreen={expanded} sidebar={sidebar} extraFooter={extraFooter}>
+        <SveltosCard title="Reported changes" icon={FileDiff} fullscreen={expanded}>
+          <p className="text-xs text-theme-text-tertiary">Sveltos report facts are not available for this read.</p>
+        </SveltosCard>
+      </SveltosDetailLayout>
+    )
+  }
 
+  const clusterRef = facts.target
+  const owner = facts.ownerProfile
+  const plan = facts.plan
+  const entries = plan?.entries ?? []
+  const excludedNoAction = plan?.entriesExcludedNoAction ?? 0
+  const structureOnly = facts.detail === 'structure' || plan?.detail === 'structure'
+  const actionSummary = plan?.summary || (entries.length === 0 ? 'Not reported yet' : undefined)
+
+  const actions = facts.detailHref && onNavigateGitOpsPath && !headerHasGitOpsLink ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(facts.detailHref!)}>
+        <FileDiff className="h-3.5 w-3.5" />
+        {facts.detailLabel || 'Open in GitOps'}
+      </SveltosActionButton>
+    </div>
+  ) : undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
@@ -479,9 +332,7 @@ export function SveltosClusterReportRenderer({
           clusterRef ? (
             <SveltosTargetLink target={clusterRef} onNavigate={onNavigate} />
           ) : (
-            <span className="text-theme-text-secondary">
-              {[clusterNs, clusterName].filter(Boolean).join('/') || 'Not reported'}
-            </span>
+            <span className="text-theme-text-secondary">Not reported</span>
           )
         }
         subtitle={clusterRef?.kind}
@@ -494,7 +345,7 @@ export function SveltosClusterReportRenderer({
             <ResourceLink
               name={owner.name}
               namespace={owner.namespace || undefined}
-              kind={owner.kind}
+              kind={owner.kind || 'ClusterProfile'}
               group={SVELTOS_CONFIG_GROUP}
               label={[owner.namespace, owner.name].filter(Boolean).join('/')}
               onNavigate={onNavigate}
@@ -508,9 +359,9 @@ export function SveltosClusterReportRenderer({
     </SveltosTileGrid>
   )
 
-  const reportHeaderRight = (entries.length > 0 || structureOnly) ? (
+  const reportHeaderRight = (actionSummary || structureOnly) ? (
     <div className="flex items-center gap-2">
-      {entries.length > 0 && (
+      {actionSummary && (
         <span className="text-xs text-theme-text-tertiary">{actionSummary}</span>
       )}
       {structureOnly && <Badge tone="note" size="sm">Structure only</Badge>}
@@ -522,6 +373,7 @@ export function SveltosClusterReportRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
+      actions={actions}
       glance={glance}
     >
       <SveltosCard
@@ -536,18 +388,32 @@ export function SveltosClusterReportRenderer({
           </p>
         )}
         {entries.length === 0 ? (
-          <p className="text-xs text-theme-text-tertiary">No dry-run entries recorded yet.</p>
+          <p className="text-xs text-theme-text-tertiary">
+            {excludedNoAction > 0
+              ? `No changes reported (${pluralize(excludedNoAction, 'unchanged entry', 'unchanged entries')} omitted).`
+              : 'No dry-run entries recorded yet.'}
+          </p>
         ) : (
-          <ul className="space-y-2">
-            {entries.map((entry, index) => (
-              <SveltosPlanEntryRow
-                key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${index}`}
-                entry={entry}
-                showSource
-                className="card-inner text-xs"
-              />
-            ))}
-          </ul>
+          <div className="space-y-2">
+            <ul className="space-y-2">
+              {entries.map((entry, index) => (
+                <SveltosPlanEntryRow
+                  key={`${entry.source}/${entry.action}/${entry.ref.kind}/${entry.ref.namespace ?? ''}/${entry.ref.name}/${index}`}
+                  entry={entry}
+                  showSource
+                  className="card-inner text-xs"
+                />
+              ))}
+            </ul>
+            {excludedNoAction > 0 && (
+              <p className="text-xs text-theme-text-tertiary">
+                {pluralize(excludedNoAction, 'unchanged entry', 'unchanged entries')} omitted.
+              </p>
+            )}
+            {plan?.truncated && (
+              <p className="text-xs text-theme-text-tertiary">Plan entries were shortened to fit the response size limit.</p>
+            )}
+          </div>
         )}
       </SveltosCard>
     </SveltosDetailLayout>

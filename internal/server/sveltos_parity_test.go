@@ -1486,11 +1486,15 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 		t.Fatalf("REST overview?include=registrations missing visible fleet/spoke-a facts: %+v", spokeAOv)
 	}
 
-	// Destination identity keeps its exact per-kind LIST gate.
+	// Destination identity keeps its exact per-kind LIST gate isolated under
+	// coverage["destinations"] without mutating sveltosclusters coverage.
 	var restDest sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=destinations", headers, &restDest)
-	if restDest.Coverage["sveltosclusters"] == nil || len(restDest.Coverage["sveltosclusters"].Gaps) == 0 || restDest.Coverage["sveltosclusters"].Gaps[0].Code != readreason.UserForbidden {
-		t.Fatalf("REST overview?include=destinations sveltosclusters coverage = %+v, want user_forbidden", restDest.Coverage["sveltosclusters"])
+	if restDest.Coverage["sveltosclusters"] == nil || restDest.Coverage["sveltosclusters"].Status != resourceapi.CoverageComplete {
+		t.Fatalf("REST overview?include=destinations must keep sveltosclusters complete: %+v", restDest.Coverage["sveltosclusters"])
+	}
+	if restDest.Coverage["destinations"] == nil || len(restDest.Coverage["destinations"].Gaps) == 0 || restDest.Coverage["destinations"].Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("REST overview?include=destinations destinations coverage = %+v, want user_forbidden", restDest.Coverage["destinations"])
 	}
 
 	var restDetailSC, restDetailCAPI sveltos.ClusterDetail

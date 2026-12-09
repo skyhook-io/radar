@@ -8,8 +8,9 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   type SveltosClusterDrawerFacts,
-  type SveltosProfileDeliverySummary,
+  type SveltosConfigurationDrawerFacts,
   type SveltosProfileDrawerFacts,
+  type SveltosReportDrawerFacts,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
 import { SveltosProfileConfigView } from '../../gitops/SveltosProfileConfigView'
@@ -18,7 +19,6 @@ import { ResourceRendererDispatch, diagnoseHealthHint, getResourceStatus } from 
 import {
   SveltosClusterRenderer,
   SveltosClusterSummaryRenderer,
-  SveltosProfileFacts,
   SveltosProfileRenderer,
 } from './SveltosRenderers'
 import {
@@ -175,11 +175,14 @@ describe('SveltosRenderers', () => {
     expect(clusterHtml).toContain('v1.35.9')
   })
 
-  it('shows a quiet shortened note instead of none configured when envelopeTruncated names cut sections', () => {
+  it('shows a quiet shortened note instead of none configured when totals exceed shown items or envelopeTruncated names cut sections', () => {
     const html = renderToStaticMarkup(
-      <SveltosProfileFacts
-        facts={{
+      <SveltosProfileConfigView
+        profile={{
           kind: 'ClusterProfile',
+          namespace: '',
+          syncMode: 'Continuous',
+          pauseState: 'active',
           specSummary: {
             clusterRefs: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
             clusterRefsTotal: 80,
@@ -348,35 +351,36 @@ describe('SveltosRenderers', () => {
   })
 
   it('renders Go pauseState labels for Profile Paused, ClusterProfile Pause requested, Resume requested, and Suspended', () => {
+    const baseProfile: SveltosProfileDrawerFacts = {
+      matchingCount: 0,
+      syncMode: 'Continuous',
+      paused: true,
+      pauseAnnotationPresent: true,
+      pauseState: 'paused',
+      specSummary: {},
+    }
     const profileHtml = renderToStaticMarkup(
-      <SveltosProfileFacts
-        facts={{
-          kind: 'Profile',
-          pauseState: 'paused',
-          reconciliationLabel: 'Paused',
-          specSummary: {},
-        }}
+      <SveltosProfileRenderer
+        data={{ kind: 'Profile' }}
+        facts={{ ...baseProfile, pauseState: 'paused', reconciliationLabel: 'Paused' }}
       />,
     )
     expect(profileHtml).toContain('Paused')
     expect(profileHtml).not.toContain('Pause requested')
 
     const requestedHtml = renderToStaticMarkup(
-      <SveltosProfileFacts
-        facts={{
-          kind: 'ClusterProfile',
-          pauseState: 'pause-requested',
-          reconciliationLabel: 'Pause requested',
-          specSummary: {},
-        }}
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile' }}
+        facts={{ ...baseProfile, pauseState: 'pause-requested', reconciliationLabel: 'Pause requested' }}
       />,
     )
     expect(requestedHtml).toContain('Pause requested')
 
     const resumeHtml = renderToStaticMarkup(
-      <SveltosProfileFacts
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile' }}
         facts={{
-          kind: 'ClusterProfile',
+          ...baseProfile,
           pauseState: 'resume-requested',
           reconciliationLabel: 'Resume requested',
           specSummary: { suspensionReason: 'ClusterProfile is paused' },
@@ -386,9 +390,10 @@ describe('SveltosRenderers', () => {
     expect(resumeHtml).toContain('Resume requested')
 
     const suspendedHtml = renderToStaticMarkup(
-      <SveltosProfileFacts
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile' }}
         facts={{
-          kind: 'ClusterProfile',
+          ...baseProfile,
           pauseState: 'suspended',
           reconciliationLabel: 'Suspended',
           specSummary: { suspensionReason: 'Waiting for operator review' },
@@ -399,7 +404,7 @@ describe('SveltosRenderers', () => {
     expect(suspendedHtml).toContain('Waiting for operator review')
   })
 
-  it('derives header status for ClusterSummary and ClusterProfile/Profile from Go/delivery facts', () => {
+  it('derives header status for ClusterSummary and ClusterProfile/Profile from single-object Go facts', () => {
     const summaryObj = {
       apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
       kind: 'ClusterSummary',
@@ -418,7 +423,6 @@ describe('SveltosRenderers', () => {
       kind: 'ClusterProfile',
       metadata: { name: 'canary-config' },
     }
-    // While delivery is loading/unavailable for an active profile, return null (no fake zeros).
     expect(getResourceStatus('clusterprofiles', profileObj, {
       profile: {
         matchingCount: 2,
@@ -430,35 +434,31 @@ describe('SveltosRenderers', () => {
       },
     })).toBeNull()
 
-    const haltedDelivery: SveltosProfileDeliverySummary = {
-      counts: { total: 2, failed: 1, waiting: 1 },
-      worst: 'failed',
-      boardState: 'failed',
-      rolloutHalted: true,
-      targetsTotal: 2,
-      targets: [],
-    }
-    expect(getResourceStatus('clusterprofiles', profileObj, { delivery: haltedDelivery })).toMatchObject({
-      text: 'Failed',
-      level: 'unhealthy',
-    })
-    expect(diagnoseHealthHint('clusterprofiles', profileObj, { delivery: haltedDelivery })).toBe('problem')
+    expect(getResourceStatus('clusterprofiles', profileObj, {
+      profile: {
+        matchingCount: 2,
+        syncMode: 'DryRun',
+        paused: false,
+        pauseAnnotationPresent: false,
+        pauseState: 'active',
+        specSummary: {},
+      },
+    })).toMatchObject({ text: 'Dry run', level: 'unknown' })
+
+    expect(getResourceStatus('clusterprofiles', profileObj, {
+      profile: {
+        matchingCount: 2,
+        syncMode: 'Continuous',
+        paused: true,
+        pauseAnnotationPresent: true,
+        pauseState: 'paused',
+        reconciliationLabel: 'Paused',
+        specSummary: {},
+      },
+    })).toMatchObject({ text: 'Paused', level: 'unknown' })
   })
 
-  it('renders ClusterProfile delivery tiles, worst targets, payload sources, humanized sync mode, and DryRun actions', () => {
-    const delivery: SveltosProfileDeliverySummary = {
-      counts: { total: 6, delivered: 4, failed: 1, waiting: 1 },
-      worst: 'failed',
-      boardState: 'failed',
-      rolloutHalted: true,
-      rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
-      targetsTotal: 6,
-      targets: Array.from({ length: 6 }, (_, i) => ({
-        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: `spoke-${i + 1}` },
-        state: i === 0 ? 'failed' : i === 1 ? 'waiting' : 'delivered',
-        reason: i === 0 ? 'chart podinfo-99.0.0 not found' : undefined,
-      })),
-    }
+  it('renders ClusterProfile thin single-object inspector with payload sources, humanized sync mode, and Go detailHref CTA', () => {
     const facts: SveltosProfileDrawerFacts = {
       matchingCount: 6,
       syncMode: 'ContinuousWithDriftDetection',
@@ -468,6 +468,8 @@ describe('SveltosRenderers', () => {
       maxUpdate: '1',
       tier: 50,
       dependsOn: ['baseline'],
+      detailHref: '/gitops/detail/clusterprofiles/_/canary-config?apiGroup=config.projectsveltos.io',
+      detailLabel: 'Open in GitOps',
       specSummary: {
         clusterSelector: { matchLabels: { env: 'prod' } },
         helmCharts: [{ chartName: 'podinfo/podinfo', chartVersion: '6.17.0', releaseNamespace: 'podinfo', releaseName: 'podinfo' }],
@@ -480,61 +482,45 @@ describe('SveltosRenderers', () => {
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
         facts={facts}
-        delivery={delivery}
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
       />,
     )
-    expect(drawerHtml).toContain('4/6 delivered')
+    expect(drawerHtml).toContain('Matching clusters')
+    expect(drawerHtml).toContain('>6<')
     expect(drawerHtml).toContain('Continuous, with drift detection')
     expect(drawerHtml).not.toContain('ContinuousWithDriftDetection')
-    expect(drawerHtml).toContain('Rollout halted')
-    expect(drawerHtml).toContain('status-alert')
-    expect(drawerHtml).not.toContain('bg-amber-50')
-    expect(drawerHtml).not.toContain('bg-red-50')
     expect(drawerHtml).toContain('Open in GitOps')
-    expect(drawerHtml).toContain('All 6 clusters in GitOps')
-    expect(drawerHtml).toContain('fleet/spoke-1')
-    expect(drawerHtml).toContain('fleet/spoke-5')
-    expect(drawerHtml).not.toContain('fleet/spoke-6')
     expect(drawerHtml).toContain('podinfo/podinfo')
     expect(drawerHtml).toContain('fleet/guardrails')
     expect(drawerHtml).toContain('./base')
+    expect(drawerHtml).toContain('Max update')
+    expect(drawerHtml).toContain('Tier')
 
     // When the host header already has an "Open in GitOps" chip, suppress the duplicate button
     const dedupedDrawerHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
         facts={facts}
-        delivery={delivery}
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
         headerHasGitOpsLink
       />,
     )
     expect(dedupedDrawerHtml).not.toContain('Open in GitOps')
-    expect(dedupedDrawerHtml).toContain('All 6 clusters in GitOps')
 
-    // Fullscreen shows up to 20 targets
-    const fullHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
-        facts={facts}
-        delivery={delivery}
-        expanded
-        onNavigate={() => {}}
-        onNavigateGitOpsPath={() => {}}
-        headerHasGitOpsLink
-      />,
-    )
-    expect(fullHtml).toContain('fleet/spoke-6')
-    expect(fullHtml).not.toContain('Open in GitOps')
-
-    // The drawer header carries the dry-run plan link, so the body adds no button
+    // Dry-run profile CTA uses Go detailLabel and suppresses when header already links
+    const dryRunFacts: SveltosProfileDrawerFacts = {
+      ...facts,
+      syncMode: 'DryRun',
+      modeNote: 'Dry run · nothing applied',
+      detailHref: '/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=config.projectsveltos.io',
+      detailLabel: 'Open dry-run plan',
+    }
     const dryRunHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'team-quotas' } }}
-        facts={{ ...facts, syncMode: 'DryRun', modeNote: 'Dry run · nothing applied' }}
+        facts={dryRunFacts}
         onNavigateGitOpsPath={() => {}}
         headerHasGitOpsLink
       />,
@@ -544,20 +530,20 @@ describe('SveltosRenderers', () => {
     const dryRunNoHeaderHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'team-quotas' } }}
-        facts={{ ...facts, syncMode: 'DryRun', modeNote: 'Dry run · nothing applied' }}
+        facts={dryRunFacts}
         onNavigateGitOpsPath={() => {}}
       />,
     )
     expect(dryRunNoHeaderHtml).toContain('Open dry-run plan')
-    expect(dryRunHtml).not.toContain('Needs attention')
   })
 
-  it('drops an optimistic-concurrency conflict beside another failure on a ClusterSummary', () => {
+  it('drops an optimistic-concurrency conflict beside another failure on a ClusterSummary using Go flags', () => {
     const conflictMsg = 'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo": the object has been modified; please apply your changes to the latest version and try again'
     const htmlWithFeatureFailure = renderToStaticMarkup(
       <SveltosTargetDiagnostics
         facts={{
           profileFailure: conflictMsg,
+          profileFailureIsOptimisticLockConflict: true,
           features: [
             {
               featureID: 'Helm',
@@ -579,37 +565,36 @@ describe('SveltosRenderers', () => {
       <SveltosTargetDiagnostics
         facts={{
           profileFailure: conflictMsg,
+          profileFailureIsOptimisticLockConflict: true,
           features: [{ featureID: 'Helm', status: 'Provisioned' }],
         }}
       />,
     )
     expect(htmlOnlyConflict).toContain('Profile reconciliation failed for this cluster')
 
-    // The drawer header carries the profile link, so the body adds no button
+    // Summary drawer reads Go ownerProfile and suppresses body CTA when header already links
     const summaryHtml = renderToStaticMarkup(
       <SveltosClusterSummaryRenderer
-        data={{
-          metadata: {
-            namespace: 'fleet',
-            name: 'podinfo-sveltos-spoke-a',
-            ownerReferences: [{ apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`, kind: 'ClusterProfile', name: 'podinfo' }],
-          },
-        }}
         facts={{
+          ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'podinfo' },
           target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           state: 'failed',
           stateLabel: 'Failed',
           paused: false,
           features: [{ featureID: 'Helm', status: 'Failed', failing: true, lastAppliedTime: '2026-12-05T21:04:21Z' }],
+          detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-a',
+          detailLabel: 'Open profile on this cluster',
         }}
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
       />,
     )
     expect(summaryHtml).not.toContain('Open profile on this cluster')
     // Tiles name the cluster and the profile, like the ClusterReport drawer; the state lives in the header.
     expect(summaryHtml).not.toContain('Delivery state')
     expect(summaryHtml).toContain('Profile')
+    expect(summaryHtml).toContain('podinfo')
     expect(summaryHtml.match(/Last reconciled/g)).toHaveLength(1)
     expect(summaryHtml).not.toContain('Last activity')
 
@@ -701,44 +686,37 @@ describe('SveltosRenderers', () => {
     expect(readyFalseDownHtml).not.toContain('Sveltos reports Ready')
   })
 
-  it('renders ClusterConfiguration inventory grouped by profile and explicit empty state', () => {
+  it('renders ClusterConfiguration inventory grouped by profile from Go facts and explicit empty state', () => {
+    const configFacts: SveltosConfigurationDrawerFacts = {
+      target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      hasStatus: true,
+      groupsTotal: 2,
+      resourcesTotal: 1,
+      chartsTotal: 1,
+      groups: [
+        {
+          kind: 'ClusterProfile',
+          name: 'podinfo',
+          charts: [{ releaseName: 'podinfo', releaseNamespace: 'podinfo', chartVersion: '6.17.0' }],
+          chartsTotal: 1,
+        },
+        {
+          kind: 'Profile',
+          namespace: 'fleet',
+          name: 'team-a',
+          resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'cfg' }],
+          resourcesTotal: 1,
+        },
+      ],
+      detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-a?apiGroup=lib.projectsveltos.io',
+      detailLabel: 'Open managed cluster',
+    }
     const populatedHtml = renderToStaticMarkup(
       <SveltosClusterConfigurationRenderer
-        data={{
-          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-          kind: 'ClusterConfiguration',
-          metadata: {
-            namespace: 'fleet',
-            name: 'sveltos--spoke-a',
-            labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
-          },
-          status: {
-            clusterProfileResources: [
-              {
-                clusterProfileName: 'podinfo',
-                Features: [
-                  {
-                    featureID: 'Helm',
-                    charts: [{ releaseName: 'podinfo', namespace: 'podinfo', chartVersion: '6.17.0' }],
-                  },
-                ],
-              },
-            ],
-            profileResources: [
-              {
-                profileName: 'team-a',
-                Features: [
-                  {
-                    featureID: 'Resources',
-                    resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'cfg' }],
-                  },
-                ],
-              },
-            ],
-          },
-        }}
+        facts={configFacts}
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
       />,
     )
     expect(populatedHtml).toContain('fleet/spoke-a')
@@ -751,57 +729,64 @@ describe('SveltosRenderers', () => {
 
     const emptyHtml = renderToStaticMarkup(
       <SveltosClusterConfigurationRenderer
-        data={{
-          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-          kind: 'ClusterConfiguration',
-          metadata: { namespace: 'fleet', name: 'sveltos--empty' },
-        }}
+        facts={{ hasStatus: false }}
       />,
     )
     expect(emptyHtml).toContain('Sveltos recorded nothing here yet')
   })
 
-  it('renders Sveltos ClusterReport entries, keeps Secret diffs withheld, and ignores openreports.io ClusterReport', () => {
+  it('renders Sveltos ClusterReport from Go facts, uses amber for wouldConflict, keeps Secret diffs withheld, and ignores openreports.io ClusterReport', () => {
     const sveltosReport = {
       apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
       kind: 'ClusterReport',
-      metadata: {
-        namespace: 'fleet',
-        name: 'team-quotas--sveltos--spoke-a',
-        labels: { 'projectsveltos.io/cluster-type': 'Sveltos' },
-        ownerReferences: [{ apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`, kind: 'ClusterProfile', name: 'team-quotas' }],
-      },
-      spec: { clusterNamespace: 'fleet', clusterName: 'spoke-a' },
-      status: {
-        releaseReports: [
+      metadata: { namespace: 'fleet', name: 'team-quotas--sveltos--spoke-a' },
+    }
+    const reportFacts: SveltosReportDrawerFacts = {
+      ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
+      target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      detail: 'full',
+      plan: {
+        state: 'reported',
+        detail: 'full',
+        previewState: 'changes',
+        summary: '1 upgrade · 2 updates',
+        actionCounts: { update: 3 },
+        withheldReasons: ['helm_values', 'secret_object'],
+        entriesExcludedNoAction: 2,
+        entriesTotal: 3,
+        entries: [
           {
+            source: 'helm',
             action: 'Upgrade',
-            releaseNamespace: 'podinfo',
-            releaseName: 'podinfo',
-            chartVersion: '6.18.0',
-            message: '--- old\n+++ new\n-secretToken: leaked',
-          },
-        ],
-        resourceReports: [
-          {
-            action: 'Update',
-            message: '--- deployed\n+++ proposed\n-cpu: 40\n+cpu: 60',
-            resource: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
+            ref: { kind: 'Helm release', namespace: 'podinfo', name: 'podinfo' },
+            version: '6.18.0',
+            withheldReason: 'helm_values',
           },
           {
+            source: 'resources',
             action: 'Update',
-            message: '--- deployed\n+++ proposed\n-apiKey: topsecret',
-            resource: { group: '', kind: 'Secret', namespace: 'platform', name: 'quota-api-key' },
+            ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
+            diff: '--- deployed\n+++ proposed\n-cpu: 40\n+cpu: 60',
+          },
+          {
+            source: 'resources',
+            action: 'Update',
+            ref: { group: '', kind: 'Secret', namespace: 'platform', name: 'quota-api-key' },
+            withheldReason: 'secret_object',
           },
         ],
       },
+      detailHref: '/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-a',
+      detailLabel: 'Open plan on this cluster',
     }
 
     const html = renderToStaticMarkup(
       <SveltosClusterReportRenderer
         data={sveltosReport}
+        facts={reportFacts}
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
       />,
     )
     expect(html).toContain('fleet/spoke-a')
@@ -811,49 +796,60 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('platform/team-quotas')
     expect(html).toContain('Radar withholds this diff: it holds the contents of a Secret.')
     expect(html).toContain('Radar withholds this values diff: rendered Helm values can include data read from Secrets.')
-    expect(html).not.toContain('topsecret')
-    expect(html).not.toContain('leaked')
+    expect(html).toContain('2 unchanged entries omitted.')
     expect(html).not.toContain('<details')
-    expect(getResourceStatus('clusterreports', sveltosReport)).toMatchObject({ text: '3 changes', level: 'neutral' })
+    expect(getResourceStatus('clusterreports', sveltosReport, { report: reportFacts })).toMatchObject({ text: '3 changes', level: 'neutral' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'wouldConflict' } },
+    })).toMatchObject({ text: 'Would conflict', level: 'degraded' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'error' } },
+    })).toMatchObject({ text: 'Error', level: 'unhealthy' })
 
     // Structure-only ClusterReport shows the same withheld-access note as the Plan tab
-    const structureOnlyReport = {
-      apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-      kind: 'ClusterReport',
-      metadata: {
-        namespace: 'fleet',
-        name: 'team-quotas--sveltos--spoke-a',
-        labels: { 'projectsveltos.io/cluster-type': 'Sveltos' },
-        ownerReferences: [{ apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`, kind: 'ClusterProfile', name: 'team-quotas' }],
-      },
-      spec: { clusterNamespace: 'fleet', clusterName: 'spoke-a' },
-      status: {
-        resourceReports: [
-          { action: 'Update', resource: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } },
-        ],
-      },
-    }
     const structureOnlyHtml = renderToStaticMarkup(
-      <SveltosClusterReportRenderer data={structureOnlyReport} facts={{ detail: 'structure' }} />,
+      <SveltosClusterReportRenderer
+        facts={{
+          ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          detail: 'structure',
+          plan: {
+            state: 'reported',
+            detail: 'structure',
+            previewState: 'changes',
+            summary: '1 update',
+            entriesTotal: 1,
+            entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } }],
+          },
+        }}
+      />,
     )
     expect(structureOnlyHtml).toContain('Structure only')
     expect(structureOnlyHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(structureOnlyHtml).toContain('platform/team-quotas')
 
-    const secretSourceReport = {
-      ...structureOnlyReport,
-      status: {
-        resourceReports: [
-          {
-            action: 'Update',
-            message: "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports.",
-            resource: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
-          },
-        ],
-      },
-    }
     const secretSourceHtml = renderToStaticMarkup(
-      <SveltosClusterReportRenderer data={secretSourceReport} facts={{ detail: 'full' }} />,
+      <SveltosClusterReportRenderer
+        facts={{
+          ownerProfile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'team-quotas' },
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          detail: 'full',
+          plan: {
+            state: 'reported',
+            detail: 'full',
+            previewState: 'changes',
+            summary: '1 update',
+            withheldReasons: ['secret_source_profile'],
+            entriesTotal: 1,
+            entries: [{
+              source: 'resources',
+              action: 'Update',
+              ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
+              withheldReason: 'secret_source_profile',
+            }],
+          },
+        }}
+      />,
     )
     expect(secretSourceHtml).not.toContain('Structure only')
     expect(secretSourceHtml).toContain("Radar withholds this diff: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
@@ -1100,115 +1096,22 @@ describe('SveltosRenderers', () => {
     })).toMatchObject({ text: 'Connected', level: 'healthy' })
   })
 
-  it('renders honest unknown/lower-bound delivery and refresh-failure note in SveltosProfileRenderer', () => {
-    const facts: SveltosProfileDrawerFacts = {
-      matchingCount: 2,
-      syncMode: 'Continuous',
-      paused: false,
-      pauseAnnotationPresent: false,
-      pauseState: 'active',
-      specSummary: {},
-    }
-
-    const unknownHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'unreadable' } }}
-        facts={facts}
-        delivery={{
-          counts: { total: 2, unknown: 2 },
-          worst: 'unknown',
-          boardState: 'unknown',
-          partial: true,
-          targetsTotal: 2,
-          targets: [],
+  it('renders workload identity from Go cluster facts rather than raw spec', () => {
+    const html = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-wi' } }}
+        facts={{
+          ready: true,
+          disconnected: false,
+          connectionStatus: 'Healthy',
+          paused: false,
+          pullMode: false,
+          hasWorkloadIdentity: true,
         }}
       />,
     )
-    expect(unknownHtml).toContain('Delivery unknown')
-    expect(unknownHtml).not.toContain('≥0/2')
-    expect(unknownHtml).not.toContain('0/2 delivered')
-    expect(unknownHtml).toContain('Unknown')
-
-    const partialFailedHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'partial-fail' } }}
-        facts={facts}
-        delivery={{
-          counts: { total: 2, failed: 1, unknown: 1 },
-          worst: 'failed',
-          boardState: 'failed',
-          partial: true,
-          targetsTotal: 2,
-          targets: [],
-          refreshError: 'network error',
-        }}
-      />,
-    )
-    expect(partialFailedHtml).toContain('Delivery unknown')
-    expect(partialFailedHtml).toContain('≥1 cluster')
-    expect(partialFailedHtml).toContain('≥1 failed')
-    expect(partialFailedHtml).toContain("Couldn&#x27;t refresh delivery")
-
-    // Envelope-wide partial flag does not force Delivery unknown or ≥ when every target was read
-    const scopedCompleteHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'scoped-complete' } }}
-        facts={facts}
-        delivery={{
-          counts: { total: 2, failed: 1, provisioning: 1 },
-          worst: 'failed',
-          boardState: 'failed',
-          deliveryLabel: '0/2 delivered · 1 failed · 1 in progress',
-          partial: true,
-          targetsTotal: 2,
-          targets: [],
-        }}
-      />,
-    )
-    expect(scopedCompleteHtml).toContain('0/2 delivered')
-    expect(scopedCompleteHtml).toContain('1 cluster')
-    expect(scopedCompleteHtml).toContain('1 failed')
-    expect(scopedCompleteHtml).not.toContain('Delivery unknown')
-    expect(scopedCompleteHtml).not.toContain('≥')
-    expect(scopedCompleteHtml).not.toContain('Partial cluster coverage')
-
-    // Rollout halted banner uses orange alert severity (status-alert), matching the GitOps profile page
-    const haltedHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'halted-prof' } }}
-        facts={facts}
-        delivery={{
-          counts: { total: 2, failed: 1, waiting: 1 },
-          worst: 'failed',
-          boardState: 'failed',
-          rolloutHalted: true,
-          rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
-          targetsTotal: 2,
-          targets: [],
-        }}
-      />,
-    )
-    expect(haltedHtml).toContain('Rollout halted')
-    expect(haltedHtml).toContain('status-alert')
-    expect(haltedHtml).not.toContain('bg-amber-50')
-
-    // First delivery fetch failure shows muted error line instead of silently falling back
-    const firstErrorHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'err-prof' } }}
-        facts={facts}
-        deliveryError="500 internal error"
-      />,
-    )
-    expect(firstErrorHtml).toContain("Couldn&#x27;t load delivery for this profile")
-
-    const noDeliveryNoErrorHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'ok-prof' } }}
-        facts={facts}
-      />,
-    )
-    expect(noDeliveryNoErrorHtml).not.toContain("Couldn&#x27;t load delivery for this profile")
+    expect(html).toContain('Authentication')
+    expect(html).toContain('Workload identity')
   })
 
   it('spans the last tile across both columns in 2-column drawer grids when the tile count is odd', () => {
@@ -1242,33 +1145,33 @@ describe('SveltosRenderers', () => {
       await act(async () =>
         root.render(
           <SveltosClusterConfigurationRenderer
-            data={{
-              apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-              kind: 'ClusterConfiguration',
-              metadata: {
-                namespace: 'fleet',
-                name: 'sveltos--spoke-a',
-                labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
-              },
-              status: {
-                clusterProfileResources: [
-                  { clusterProfileName: 'empty-1', Features: [] },
-                  {
-                    clusterProfileName: 'real-helm',
-                    Features: [{ featureID: 'Helm', charts: [{ releaseName: 'web', namespace: 'apps', chartVersion: '1.0.0' }] }],
-                  },
-                  { clusterProfileName: 'empty-2', Features: [] },
-                  { clusterProfileName: 'empty-3', Features: [] },
-                  { clusterProfileName: 'empty-4', Features: [] },
-                  { clusterProfileName: 'empty-5', Features: [] },
-                  { clusterProfileName: 'empty-6', Features: [] },
-                  {
-                    clusterProfileName: 'real-res',
-                    Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }] }],
-                  },
-                  { clusterProfileName: 'empty-7', Features: [] },
-                ],
-              },
+            facts={{
+              target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+              hasStatus: true,
+              groupsTotal: 9,
+              resourcesTotal: 1,
+              chartsTotal: 1,
+              groups: [
+                { kind: 'ClusterProfile', name: 'empty-1' },
+                {
+                  kind: 'ClusterProfile',
+                  name: 'real-helm',
+                  charts: [{ releaseName: 'web', releaseNamespace: 'apps', chartVersion: '1.0.0' }],
+                  chartsTotal: 1,
+                },
+                { kind: 'ClusterProfile', name: 'empty-2' },
+                { kind: 'ClusterProfile', name: 'empty-3' },
+                { kind: 'ClusterProfile', name: 'empty-4' },
+                { kind: 'ClusterProfile', name: 'empty-5' },
+                { kind: 'ClusterProfile', name: 'empty-6' },
+                {
+                  kind: 'ClusterProfile',
+                  name: 'real-res',
+                  resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }],
+                  resourcesTotal: 1,
+                },
+                { kind: 'ClusterProfile', name: 'empty-7' },
+              ],
             }}
             onNavigate={ref => navigated.push({ kind: ref.kind, name: ref.name })}
           />,
@@ -1307,9 +1210,14 @@ describe('SveltosRenderers', () => {
   it('shows "version set per cluster" instead of raw Go templates in drawer and Config tab Helm charts', () => {
     const templateVersion = '{{ if eq .Cluster.metadata.labels.tier "1" }}6.17.0{{ else }}6.16.0{{ end }}'
     const drawerHtml = renderToStaticMarkup(
-      <SveltosProfileFacts
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile' }}
         facts={{
-          kind: 'ClusterProfile',
+          matchingCount: 1,
+          syncMode: 'Continuous',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
           specSummary: {
             helmCharts: [
               {
@@ -1370,73 +1278,26 @@ describe('SveltosRenderers', () => {
           tier: 100,
           specSummary: { clusterSelector: { matchLabels: { env: 'demo' } } },
         }}
-        delivery={{
-          counts: { total: 2, dryRun: 2 },
-          worst: 'dry-run',
-          boardState: 'dry-run',
-          targetsTotal: 2,
-          targets: [
-            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'dry-run' },
-          ],
-        }}
         onNavigateGitOpsPath={() => {}}
         headerHasGitOpsLink
       />,
     )
-    expect(dryRunDrawer).toContain('2 clusters')
+    expect(dryRunDrawer).toContain('Matching clusters')
     expect(dryRunDrawer).not.toContain('Dry run · nothing applied')
     expect(dryRunDrawer.match(/Nothing applied/g)).toHaveLength(1)
     expect(dryRunDrawer.match(/>Sync mode</g)).toHaveLength(1)
-    // "None" in Needs attention is neutral text, never success green.
-    expect(dryRunDrawer).toContain('text-theme-text-secondary">None</span>')
-    expect(dryRunDrawer).not.toContain('text-emerald-700 dark:text-emerald-400">None</span>')
-    // Rollout tile already shows Tier, so Targeting and sources drops the duplicate Tier row.
-    expect(dryRunDrawer).toContain('Tier 100')
-    expect(dryRunDrawer).not.toContain('>Tier<')
-
-    const withRolloutAndMaxUpdate = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
-        facts={{
-          matchingCount: 2,
-          syncMode: 'Continuous',
-          paused: false,
-          pauseAnnotationPresent: false,
-          pauseState: 'active',
-          maxUpdate: '1',
-          tier: 100,
-          specSummary: { clusterSelector: { matchLabels: { env: 'demo' } } },
-        }}
-        delivery={{
-          counts: { total: 2, failed: 1, waiting: 1 },
-          worst: 'failed',
-          boardState: 'failed',
-          targetsTotal: 2,
-          targets: [],
-        }}
-      />,
-    )
-    expect(withRolloutAndMaxUpdate).toContain('Max update 1')
-    expect(withRolloutAndMaxUpdate).toContain('Tier 100')
-    expect(withRolloutAndMaxUpdate).not.toContain('>Max update<')
-    expect(withRolloutAndMaxUpdate).not.toContain('>Tier<')
 
     const ccfgHtml = renderToStaticMarkup(
       <SveltosClusterConfigurationRenderer
-        data={{
-          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-          kind: 'ClusterConfiguration',
-          metadata: {
-            namespace: 'fleet',
-            name: 'sveltos--spoke-a',
-            labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
-          },
-          status: {
-            clusterProfileResources: [
-              { clusterProfileName: 'p1', Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' }] }] },
-              { clusterProfileName: 'p2', Features: [] },
-            ],
-          },
+        facts={{
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          hasStatus: true,
+          groupsTotal: 2,
+          resourcesTotal: 1,
+          groups: [
+            { kind: 'ClusterProfile', name: 'p1', resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' }], resourcesTotal: 1 },
+            { kind: 'ClusterProfile', name: 'p2' },
+          ],
         }}
       />,
     )
@@ -1495,68 +1356,10 @@ describe('SveltosRenderers', () => {
     const csMainCol = csSidebar.previousElementSibling!
     expect(csMainCol.textContent).not.toContain('Not reported')
     expect(csFullHtml).toContain('Not reported')
-
-    // Dry-run profile labels the first KPI tile "Targets" (keeping "2 clusters"); Continuous keeps "Delivery".
-    const dryRunConflictHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'guardrails-next' } }}
-        facts={{
-          matchingCount: 2,
-          syncMode: 'DryRun',
-          modeNote: 'Dry run · nothing applied',
-          paused: false,
-          pauseAnnotationPresent: false,
-          pauseState: 'active',
-          specSummary: {},
-        }}
-        delivery={{
-          counts: { total: 2, wouldConflict: 2, attention: 2 },
-          worst: 'wouldConflict',
-          boardState: 'wouldConflict',
-          targetsTotal: 2,
-          targets: [],
-        }}
-      />,
-    )
-    expect(dryRunConflictHtml).toContain('>Targets<')
-    expect(dryRunConflictHtml).not.toContain('>Delivery<')
-    expect(dryRunConflictHtml).toContain('2 clusters')
-
-    const longReason = 'Resources: health check failed for ConfigMap canary/kube-root-ca.crt: ready=nil\nsecond line'
-    const profileClusterListHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
-        facts={{
-          matchingCount: 3,
-          syncMode: 'Continuous',
-          paused: false,
-          pauseAnnotationPresent: false,
-          pauseState: 'active',
-          specSummary: {},
-        }}
-        delivery={{
-          counts: { total: 3, failed: 1, wouldConflict: 1, waiting: 1 },
-          worst: 'failed',
-          boardState: 'failed',
-          targetsTotal: 3,
-          targets: [
-            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: longReason },
-            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' }, state: 'wouldConflict', reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile' },
-            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'waiting', reason: 'Waiting for a rollout slot' },
-          ],
-        }}
-      />,
-    )
-    // Problem states (failed, conflict, wouldConflict, blocked) render unclamped; other states stay line-clamp-2 + title.
-    expect(profileClusterListHtml).toContain('<p class="break-words text-xs text-theme-text-secondary">Resources: health check failed for ConfigMap canary/kube-root-ca.crt: ready=nil</p>')
-    expect(profileClusterListHtml).toContain('<p class="break-words text-xs text-theme-text-secondary">ConfigMap platform-guardrails/guardrails would conflict with another profile</p>')
-    expect(profileClusterListHtml).toContain('<p class="line-clamp-2 break-words text-xs text-theme-text-secondary" title="Waiting for a rollout slot">Waiting for a rollout slot</p>')
-    expect(profileClusterListHtml).toContain('bg-sky-100')
   })
 
-  it('shows profile current stopMatchingBehavior in facts/config while using per-target summary policy on cleanup rows and summary drawers', () => {
-    // Profile currently says LeavePolicies, but the cleaning target's ClusterSummary recorded WithdrawPolicies (e.g. OneTime).
-    const divergedDrawerHtml = renderToStaticMarkup(
+  it('shows profile current stopMatchingBehavior in drawer/config while using per-target summary policy on summary drawers', () => {
+    const profileDrawerHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'podinfo' } }}
         facts={{
@@ -1567,57 +1370,10 @@ describe('SveltosRenderers', () => {
           pauseState: 'active',
           specSummary: { stopMatchingBehavior: 'LeavePolicies' },
         }}
-        delivery={{
-          counts: { total: 2, cleanup: 2 },
-          targetsTotal: 2,
-          targets: [
-            {
-              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-              state: 'cleanup',
-              cleaning: true,
-              stopMatchingBehavior: 'WithdrawPolicies',
-            },
-            {
-              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-              state: 'cleanup',
-              cleaning: true,
-            },
-          ],
-        }}
       />,
     )
-    expect(divergedDrawerHtml).toContain('When a cluster stops matching')
-    expect(divergedDrawerHtml).toContain('Leave deployed objects in place')
-    expect(divergedDrawerHtml).toContain('Removing what this profile deployed')
-    expect(divergedDrawerHtml).not.toContain('Leaving deployed objects in place (LeavePolicies)')
-
-    const leaveTargetDrawerHtml = renderToStaticMarkup(
-      <SveltosProfileRenderer
-        data={{ kind: 'Profile', metadata: { namespace: 'apps', name: 'podinfo' } }}
-        facts={{
-          matchingCount: 1,
-          syncMode: 'Continuous',
-          paused: false,
-          pauseAnnotationPresent: false,
-          pauseState: 'active',
-          specSummary: { stopMatchingBehavior: 'LeavePolicies' },
-        }}
-        delivery={{
-          counts: { total: 1, cleanup: 1 },
-          targetsTotal: 1,
-          targets: [
-            {
-              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'apps', name: 'spoke-a' },
-              state: 'cleanup',
-              cleaning: true,
-              stopMatchingBehavior: 'LeavePolicies',
-            },
-          ],
-        }}
-      />,
-    )
-    expect(leaveTargetDrawerHtml).toContain('Leaving deployed objects in place (LeavePolicies)')
-    expect(leaveTargetDrawerHtml).not.toContain('Removing what this profile deployed')
+    expect(profileDrawerHtml).toContain('When a cluster stops matching')
+    expect(profileDrawerHtml).toContain('Leave deployed objects in place')
 
     const summaryCleanupHtml = renderToStaticMarkup(
       <SveltosClusterSummaryRenderer

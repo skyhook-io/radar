@@ -1,8 +1,10 @@
 package sveltos
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -429,11 +431,11 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 				"resourceReports": []any{
 					map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cm"}, "message": cmDiff},
 					map[string]any{"action": "Error", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cm-err"}, "message": errMsg},
-					map[string]any{"action": "Update", "resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "sec"}, "message": SecretDiffWithheld},
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "sec"}, "message": k8score.SveltosSecretDiffWithheld},
 					map[string]any{"action": "No Action", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "same"}},
 				},
 				"releaseReports": []any{
-					map[string]any{"action": "Update Values", "chartName": "app", "releaseNamespace": "apps", "message": ValuesDiffWithheld},
+					map[string]any{"action": "Update Values", "chartName": "app", "releaseNamespace": "apps", "message": k8score.SveltosValuesDiffWithheld},
 				},
 			},
 		}}
@@ -445,8 +447,8 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 	planA := ReadPlanWithOptions(prof, repA, nil, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
 	planB := ReadPlanWithOptions(prof, repB, nil, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
 
-	if planA.Detail != PlanDetailFull || !planA.HasWithheld {
-		t.Fatalf("planA = %+v, want detail=full HasWithheld=true", planA)
+	if planA.Detail != PlanDetailFull || !slices.Contains(planA.WithheldReasons, WithheldSecretSourceProfile) || planA.EntriesExcludedNoAction != 1 {
+		t.Fatalf("planA = %+v, want detail=full WithheldReasons including secret_source_profile and 1 excluded No Action", planA)
 	}
 	if planA.Hash != planB.Hash {
 		t.Fatalf("secret-source withheld plans with differing diffs/messages must share identical hash: %s != %s", planA.Hash, planB.Hash)
@@ -455,23 +457,21 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 		if e.Diff != "" || e.Note != "" {
 			t.Errorf("secret-source plan leaked diff/note on %+v", e)
 		}
-		switch e.Name {
+		switch e.Ref.Name {
 		case "cm", "cm-err":
-			if e.Withheld != "secretSource" {
-				t.Errorf("entry %s withheld = %q, want secretSource", e.Name, e.Withheld)
+			if e.WithheldReason != WithheldSecretSourceProfile {
+				t.Errorf("entry %s withheldReason = %q, want %q", e.Ref.Name, e.WithheldReason, WithheldSecretSourceProfile)
 			}
 		case "sec":
-			if e.Withheld != "secret" {
-				t.Errorf("entry %s withheld = %q, want secret", e.Name, e.Withheld)
+			if e.WithheldReason != WithheldSecretObject {
+				t.Errorf("entry %s withheldReason = %q, want %q", e.Ref.Name, e.WithheldReason, WithheldSecretObject)
 			}
 		case "app":
-			if e.Withheld != "values" {
-				t.Errorf("entry %s withheld = %q, want values", e.Name, e.Withheld)
+			if e.WithheldReason != WithheldHelmValues {
+				t.Errorf("entry %s withheldReason = %q, want %q", e.Ref.Name, e.WithheldReason, WithheldHelmValues)
 			}
-		case "same":
-			if e.Withheld != "" {
-				t.Errorf("No Action entry without message should have empty withheld, got %q", e.Withheld)
-			}
+		default:
+			t.Errorf("unexpected entry in planA: %+v", e)
 		}
 	}
 

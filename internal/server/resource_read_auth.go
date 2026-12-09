@@ -8,6 +8,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // listAuthorization is what a list may read after the per-user RBAC gates:
@@ -15,8 +16,10 @@ import (
 // namespaces they can see — the kind denied by exact authorization there, or
 // a check that couldn't complete.
 type listAuthorization struct {
-	namespaces []string
-	gaps       []resourceapi.Gap
+	namespaces   []string
+	gaps         []resourceapi.Gap
+	reportAccess *k8s.ReportNamespaceAccess
+	reportBudget *readscope.StagedBudget
 }
 
 // preflightResourceList runs the per-user RBAC gates shared by the REST
@@ -81,6 +84,38 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	resourceGroup, resource := k8s.ExactNamespaceAccessResource(conn.Discovery(), kind, exactGroup)
 	if resource == "" {
 		return listAuthorization{namespaces: namespaces}, nil
+	}
+	if resourceGroup == sveltos.ConfigGroup && resource == "clusterreports" {
+		budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		access := k8s.EvaluateClusterReportAccessNamespaces(r.Context(), s.sveltosReportAccessChecker(r, budget), namespaces, "list")
+		authz := listAuthorization{
+			namespaces:   access.Allowed,
+			reportAccess: &access,
+			reportBudget: budget,
+		}
+		if namespaces == nil {
+			if access.Allowed == nil {
+				return authz, nil
+			}
+			checked := len(access.Unchecked) == 0
+			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", resource))
+		}
+		if len(access.Denied) > 0 {
+			authz.gaps = append(authz.gaps, gapOf(readreason.UserForbidden, access.Denied))
+		}
+		if len(access.Unchecked) > 0 {
+			authz.gaps = append(authz.gaps, gapOf(readreason.UserPermissionCheckFailed, access.Unchecked))
+		}
+		if len(access.StructureOnly) > 0 {
+			authz.gaps = append(authz.gaps, resourceapi.Gap{
+				Code:       readreason.UserPermissionCheckFailed,
+				Namespaces: resourceapi.UnknownNames(),
+			})
+		}
+		if len(access.Allowed) == 0 {
+			return authz, permissionFailure(len(access.Unchecked) == 0, fmt.Sprintf("insufficient permissions to list %s", resource))
+		}
+		return authz, nil
 	}
 	if namespaces == nil {
 		// A caller with cluster-wide namespace access (e.g. picked up via

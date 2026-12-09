@@ -494,7 +494,12 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	if !isUnstructured {
 		k8s.SetTypeMeta(obj)
 	} else if u, ok := obj.(*unstructured.Unstructured); ok {
-		obj = s.projectSveltosReport(r, u, "get")
+		projected := s.projectSveltosReport(r, u, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		obj = projected
 	}
 
 	minified, err := minifyForAI(obj, isUnstructured, level)

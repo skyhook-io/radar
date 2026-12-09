@@ -290,7 +290,16 @@ func TestSSEChangeAuthorizerSveltosClusterReportFollowsSummaryRBAC(t *testing.T)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(reviews) != 2 || reviews[0].Resource != "clustersummaries" || reviews[1].Resource != "clustersummaries" {
-		t.Fatalf("expected SSE ClusterReport SAR to remap to clustersummaries, got %+v", reviews)
+	var sawSummaryFleet, sawSummaryOther bool
+	for _, r := range reviews {
+		if r.Resource == "clustersummaries" && r.Namespace == "fleet" {
+			sawSummaryFleet = true
+		}
+		if r.Resource == "clustersummaries" && r.Namespace == "other" {
+			sawSummaryOther = true
+		}
+	}
+	if !sawSummaryFleet || !sawSummaryOther {
+		t.Fatalf("expected SSE ClusterReport policy to consult clustersummaries in fleet and other, got %+v", reviews)
 	}
 }

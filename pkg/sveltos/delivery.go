@@ -563,8 +563,10 @@ func evaluateTarget(
 		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
 		ModeNote:               summaryModeNote,
 		StopMatchingBehavior:   summaryStopMatchingBehavior,
-		ProfileFailure:         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
-		SummaryFailure:         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
+		ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
+		SummaryFailure:                         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		SummaryFailureIsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
 		Dependencies:           clipDiagnostic(redact, deps, MaxDiagnosticBytes),
 		DependencyBlockers:     blockers,
 		Features:               featureDetails,
@@ -1044,7 +1046,7 @@ func extractProfileSource(profile *unstructured.Unstructured) ProfileSource {
 	case src.RepositoryURL != "":
 		src.Label = src.RepositoryURL
 	case len(charts) == 0 && refCount > 0:
-		src.Label = pluralize(refCount, "referenced ConfigMap/Secret", "referenced ConfigMaps/Secrets")
+		src.Label = pluralize(refCount, "ConfigMap/Secret", "ConfigMaps/Secrets")
 	}
 	return src
 }

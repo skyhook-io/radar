@@ -182,8 +182,8 @@ func TestF1_NamespacedProfileRefsWithoutNamespace(t *testing.T) {
 		t.Fatalf("dry-run namespaced Profile state = %q, want wouldConflict", dDry.Targets[0].Detail.State)
 	}
 	plan := ReadPlanWithOptions(dryProfile, report, nil, drySummary, ReadPlanOptions{})
-	if plan.Previous {
-		t.Fatalf("dry-run namespaced Profile plan.Previous = true, want false: %+v", plan)
+	if plan.Freshness != nil && plan.Freshness.Status == PlanFreshnessPreviousSpec {
+		t.Fatalf("dry-run namespaced Profile plan freshness = %+v, want not previousSpec", plan.Freshness)
 	}
 	if findings := EvaluateSummaryPlanIssuesIndexed(dryProfile, drySummary, IndexReports([]*unstructured.Unstructured{report})); len(findings) != 1 || findings[0].Reason != "SveltosWouldConflict" {
 		t.Fatalf("dry-run namespaced Profile findings = %+v, want SveltosWouldConflict", findings)
@@ -562,13 +562,16 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		}
 	}
 	if spokeB == nil || !spokeB.Unmatched || spokeB.State != StateDryRun || spokeB.Plan == nil ||
-		spokeB.Plan.Previous || len(spokeB.Plan.Pending) != 0 || spokeB.Plan.Changes != 1 ||
+		(spokeB.Plan.Freshness != nil && spokeB.Plan.Freshness.Status == PlanFreshnessPreviousSpec) ||
+		len(spokeB.Plan.Pending) != 0 || spokeB.Plan.EntriesTotal != 1 ||
+		spokeB.Plan.ActionCounts == nil || spokeB.Plan.ActionCounts.Delete != 1 ||
 		len(spokeB.Plan.Entries) != 1 || spokeB.Plan.Entries[0].Action != "Delete" {
 		t.Fatalf("spoke-b DryRun removal preview target = %+v", spokeB)
 	}
 	hasDeleteGroup := slices.ContainsFunc(detail.PlanOverview, func(g PlanGroup) bool {
 		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" &&
-			len(g.Entries) == 1 && g.Entries[0].Action == "Delete" && !g.Previous
+			len(g.Entries) == 1 && g.Entries[0].Action == "Delete" &&
+			(g.Freshness == nil || g.Freshness.Status != PlanFreshnessPreviousSpec)
 	})
 	if !hasDeleteGroup {
 		t.Fatalf("PlanOverview missing Delete group for spoke-b: %+v", detail.PlanOverview)

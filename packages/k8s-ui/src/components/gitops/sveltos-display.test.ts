@@ -11,13 +11,10 @@ import {
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
   formatSveltosSourceLabel,
-  isSveltosOptimisticLockConflict,
   isSveltosProfileKind,
   parseSveltosTargetParam,
-  stripSveltosPlanSummaryNotes,
   sveltosClusterConnectionStatus,
   sveltosClusterDeliverySegments,
-  sveltosClusterDeliverySummary,
   sveltosClusterProfilesTooltip,
   sveltosActiveCleanupBehaviorLabel,
   sveltosCleanupBehaviorLabel,
@@ -54,16 +51,16 @@ describe('sveltos-display', () => {
     expect(sveltosSyncBucket(undefined)).toBe('Unknown')
   })
 
-  it('shortens referenced ConfigMap/Secret source labels and preserves Helm URLs', () => {
-    expect(formatSveltosSourceLabel({ referencedCount: 1, label: '1 referenced ConfigMap/Secret' })).toBe('1 ConfigMap/Secret')
-    expect(formatSveltosSourceLabel({ referencedCount: 3, label: '3 referenced ConfigMaps/Secrets' })).toBe('3 ConfigMaps/Secrets')
+  it('preserves server-formatted source labels and falls back to referencedCount', () => {
+    expect(formatSveltosSourceLabel({ referencedCount: 1, label: '1 ConfigMap/Secret' })).toBe('1 ConfigMap/Secret')
+    expect(formatSveltosSourceLabel({ referencedCount: 3, label: '3 ConfigMaps/Secrets' })).toBe('3 ConfigMaps/Secrets')
     expect(formatSveltosSourceLabel({ referencedCount: 1 })).toBe('1 ConfigMap/Secret')
     expect(formatSveltosSourceLabel({ referencedCount: 2 })).toBe('2 ConfigMaps/Secrets')
     expect(formatSveltosSourceLabel({ repositoryURL: 'https://charts.example.com', label: 'https://charts.example.com' })).toBe('https://charts.example.com')
     expect(formatSveltosSourceLabel(undefined)).toBe('')
   })
 
-  it('derives compact state badge and single-line breakdown for Sveltos profile sync cells', () => {
+  it('derives compact state badge and breakdown from structured state fields without string parsing', () => {
     expect(sveltosProfileSyncDisplay({ state: 'delivered', deliveryLabel: '2/2 delivered' }))
       .toEqual({ badgeLabel: 'Delivered', badgeSeverity: 'success', breakdown: '2/2 delivered' })
     expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: '1/2 delivered · 1 failed' }))
@@ -73,16 +70,16 @@ describe('sveltos-display', () => {
     expect(sveltosProfileSyncDisplay({ state: 'blocked', deliveryLabel: '1/2 delivered · 1 blocked' }))
       .toEqual({ badgeLabel: 'Blocked', badgeSeverity: 'warning', breakdown: '1/2 delivered · 1 blocked' })
     expect(sveltosProfileSyncDisplay({ state: 'dry-run', deliveryLabel: 'Dry run · nothing applied' }))
-      .toEqual({ badgeLabel: 'Dry run', badgeSeverity: 'neutral', breakdown: 'Nothing applied' })
+      .toEqual({ badgeLabel: 'Dry run', badgeSeverity: 'neutral', breakdown: 'Dry run · nothing applied' })
     expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Dry run · nothing applied · 1 needs attention' }))
       .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: 'Dry run · nothing applied · 1 needs attention' })
     expect(sveltosProfileSyncDisplay({ paused: true, deliveryLabel: 'Paused · targets not evaluated' }))
-      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'info', breakdown: 'Targets not evaluated' })
+      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'info', breakdown: 'Paused · targets not evaluated' })
     expect(sveltosProfileSyncDisplay({ noTargets: true, deliveryLabel: 'No matching clusters' }))
       .toEqual({ badgeLabel: 'No targets', badgeSeverity: 'neutral', breakdown: 'No matching clusters' })
     expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Failed' }))
       .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: undefined })
-    expect(sveltosProfileSyncDisplay({ deliveryLabel: 'Cleaning up' }))
+    expect(sveltosProfileSyncDisplay({ cleaning: true, deliveryLabel: 'Cleanup' }))
       .toEqual({ badgeLabel: 'Cleanup', badgeSeverity: 'warning', breakdown: undefined })
   })
 
@@ -186,16 +183,11 @@ describe('sveltos-display', () => {
     expect(gitOpsRouteForKind('Profile', 'fleet', 'team-a', 'other.example.io')).toBeNull()
   })
 
-  it('humanizes sync modes, detects optimistic-lock conflicts, and summarizes payloads/targets/plans', () => {
+  it('humanizes sync modes and summarizes payloads/targets', () => {
     expect(sveltosSyncModeLabel('ContinuousWithDriftDetection')).toBe('Continuous, with drift detection')
     expect(sveltosSyncModeLabel('DryRun')).toBe('Dry run')
     expect(sveltosSyncModeLabel('OneTime')).toBe('One-time')
     expect(sveltosSyncModeLabel('Continuous')).toBe('Continuous')
-
-    expect(isSveltosOptimisticLockConflict(
-      'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "x": the object has been modified; please apply your changes to the latest version and try again',
-    )).toBe(true)
-    expect(isSveltosOptimisticLockConflict('namespace "foo" not found')).toBe(false)
 
     expect(formatSveltosDeploysSummary({
       helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: '99.0.0' }],
@@ -213,12 +205,6 @@ describe('sveltos-display', () => {
     })).toBe('env=demo, tier=1 +1 · Set: tier-1')
 
     expect(sveltosWorstDeliveryState({ total: 5, failed: 1, delivered: 4 })).toEqual({ state: 'failed', count: 1 })
-    expect(stripSveltosPlanSummaryNotes('2 updates · Plan may predate the latest profile change')).toEqual({
-      summary: '2 updates',
-      hadPredateNote: true,
-      hadPreviousNote: false,
-      hadPartialNote: false,
-    })
   })
 
   it('truncates firstSveltosReasonLine to maxLength with an ellipsis and replaces templated chart versions', () => {
@@ -267,109 +253,62 @@ describe('sveltos-display', () => {
 })
 
 describe('sveltosHeaderLink', () => {
-  const owner = [{ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', name: 'podinfo' }]
-
-  it('opens the managed cluster from a SveltosCluster or ClusterConfiguration', () => {
+  it('reads Go-provided detailHref and detailLabel across all five Sveltos drawer fact shapes', () => {
     expect(sveltosHeaderLink({
-      apiVersion: 'lib.projectsveltos.io/v1beta1', kind: 'SveltosCluster', metadata: { namespace: 'fleet', name: 'spoke-b' },
-    })).toEqual({ path: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io', label: 'Open managed cluster' })
-    expect(sveltosHeaderLink({
-      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterConfiguration',
-      metadata: { namespace: 'fleet', name: 'sveltos--spoke-b', labels: { 'projectsveltos.io/cluster-name': 'spoke-b', 'projectsveltos.io/cluster-type': 'Sveltos' } },
-    })?.path).toBe('/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io')
-  })
-
-  it('opens the owning profile pinned to the cluster from a ClusterSummary or ClusterReport', () => {
-    const spec = { clusterNamespace: 'fleet', clusterName: 'spoke-b', clusterType: 'Sveltos' }
-    const summary = sveltosHeaderLink({
-      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterSummary',
-      metadata: { namespace: 'fleet', name: 'podinfo-sveltos-spoke-b', ownerReferences: owner }, spec,
+      cluster: {
+        disconnected: false,
+        paused: false,
+        pullMode: false,
+        detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
+        detailLabel: 'Open managed cluster',
+      },
+    })).toEqual({
+      path: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
+      label: 'Open managed cluster',
     })
-    expect(summary?.label).toBe('Open profile on this cluster')
-    expect(summary?.path).toContain('/gitops/detail/clusterprofiles/_/podinfo?')
-    expect(summary?.path).toContain('target=')
-    expect(sveltosHeaderLink({
-      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterReport',
-      metadata: { namespace: 'fleet', name: 'r', ownerReferences: owner }, spec,
-    })?.label).toBe('Open plan on this cluster')
-  })
 
-  it('links only dry-run profiles, and nothing for unrelated kinds', () => {
-    expect(sveltosHeaderLink({ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', metadata: { name: 'p' }, spec: { syncMode: 'Continuous' } })).toBeNull()
-    expect(sveltosHeaderLink({ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', metadata: { name: 'p' }, spec: { syncMode: 'DryRun' } })?.label).toBe('Open dry-run plan')
-    expect(sveltosHeaderLink({ apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
-    expect(sveltosHeaderLink({ apiVersion: 'v1', kind: 'Service', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
+    expect(sveltosHeaderLink({
+      configuration: {
+        detailHref: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io',
+        detailLabel: 'Open managed cluster',
+      },
+    })?.path).toBe('/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io')
+
+    expect(sveltosHeaderLink({
+      summary: {
+        paused: false,
+        features: [],
+        detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+        detailLabel: 'Open profile on this cluster',
+      },
+    })?.label).toBe('Open profile on this cluster')
+
+    expect(sveltosHeaderLink({
+      report: {
+        detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-b',
+        detailLabel: 'Open plan on this cluster',
+      },
+    })?.label).toBe('Open plan on this cluster')
+
+    expect(sveltosHeaderLink({
+      profile: {
+        matchingCount: 1,
+        syncMode: 'DryRun',
+        paused: false,
+        pauseAnnotationPresent: false,
+        pauseState: 'active',
+        specSummary: {},
+        detailHref: '/gitops/detail/clusterprofiles/_/p?apiGroup=config.projectsveltos.io',
+        detailLabel: 'Open dry-run plan',
+      },
+    })?.label).toBe('Open dry-run plan')
+
+    expect(sveltosHeaderLink(undefined)).toBeNull()
+    expect(sveltosHeaderLink({})).toBeNull()
   })
 })
 
-describe('sveltosClusterDeliverySummary', () => {
-  it('excludes dry runs from delivered denominator and preserves honesty on partial coverage', () => {
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 3, delivered: 4 },
-      }),
-    ).toEqual({
-      worstState: 'failed',
-      value: '4 of 7 delivered',
-      subtitle: 'Not counted: 3 dry run',
-    })
-
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 2, wouldConflict: 1, delivered: 4 },
-      }),
-    ).toEqual({
-      worstState: 'failed',
-      value: '4 of 7 delivered',
-      subtitle: 'Not counted: 3 dry run (1 would conflict)',
-    })
-
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 2, dryRun: 2 },
-      }),
-    ).toEqual({
-      worstState: 'dry-run',
-      value: '2 dry run',
-      subtitle: 'Nothing applied',
-    })
-
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 2, failed: 1, blocked: 1 },
-        incomplete: true,
-        profilesPartial: true,
-      }),
-    ).toEqual({
-      worstState: 'failed',
-      value: 'Delivery unknown',
-      subtitle: 'Partial coverage',
-    })
-
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 5, delivered: 3, failed: 2 },
-        incomplete: true,
-        profilesPartial: true,
-      }),
-    ).toEqual({
-      worstState: 'failed',
-      value: '≥3 of ≥5 delivered',
-      subtitle: 'Partial coverage',
-    })
-
-    expect(
-      sveltosClusterDeliverySummary({
-        counts: { total: 5, delivered: 3, unknown: 2 },
-        incomplete: true,
-        profilesPartial: false,
-      }),
-    ).toEqual({
-      worstState: 'unknown',
-      value: '≥3 of 5 delivered',
-      subtitle: '2 profiles unreadable',
-    })
-  })
+describe('sveltos display tones and cleanup labels', () => {
 
   it('uses info (blue) for waiting for rollout and keeps badge and dot tones aligned across all states', () => {
     expect(SVELTOS_STATE_TONE.waiting).toEqual({ badge: 'info', dot: 'neutral' })

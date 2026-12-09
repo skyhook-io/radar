@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -15,15 +16,12 @@ import (
 )
 
 const (
-	ConfigGroup          = "config.projectsveltos.io"
-	ClusterGroup         = "lib.projectsveltos.io"
-	CAPIGroup            = "cluster.x-k8s.io"
-	PauseAnnotation      = "profile.projectsveltos.io/paused"
-	CAPIPauseAnnotation  = "cluster.x-k8s.io/paused"
-	DryRunMessage        = "mode is DryRun. Nothing is reconciled"
-	SecretDiffWithheld   = "Radar withheld this diff: it holds the contents of a Secret."
-	ValuesDiffWithheld   = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
-	SecretSourceWithheld = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
+	ConfigGroup         = "config.projectsveltos.io"
+	ClusterGroup        = "lib.projectsveltos.io"
+	CAPIGroup           = "cluster.x-k8s.io"
+	PauseAnnotation     = "profile.projectsveltos.io/paused"
+	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
+	DryRunMessage       = "mode is DryRun. Nothing is reconciled"
 
 	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
 	DefaultByteBudget = 2 << 20
@@ -397,6 +395,12 @@ type HelmTarget struct {
 	ReleaseName      string `json:"releaseName"`
 }
 
+// SourceSummary summarizes the kinds of payload sources configured on a profile.
+type SourceSummary struct {
+	Kinds []string `json:"kinds,omitempty"`
+	Count int      `json:"count"`
+}
+
 // ProfileSource summarizes a profile's chart or referenced ConfigMap/Secret source.
 type ProfileSource struct {
 	RepositoryURL   string `json:"repositoryURL,omitempty"`
@@ -760,7 +764,11 @@ type ProfileDetailInput struct {
 	// messages even when the profile reads from a Secret. Namespaces covered
 	// only by ReportsRead still receive diffs/messages on plain profiles, with
 	// all diffs and messages withheld when the profile reads from a Secret.
-	ReportsFullRead          ScopeRead
+	ReportsFullRead ScopeRead
+	// ReportsExactChecked, when non-nil, reports whether the exact
+	// clusterreports check completed for namespace ns. Unchecked namespaces
+	// covered by ReportsRead fail closed to PlanDetailStructure.
+	ReportsExactChecked      func(ns string) bool
 	ExplainTargets           []TargetKey
 	IncludeExplainCandidates bool
 	ExplainCandidatesOnly    bool
@@ -895,8 +903,10 @@ type TargetDetail struct {
 	ClusterPausedReason    string              `json:"clusterPausedReason,omitempty"`
 	ModeNote               string              `json:"modeNote,omitempty"`
 	StopMatchingBehavior   string              `json:"stopMatchingBehavior,omitempty"`
-	ProfileFailure         string              `json:"profileFailure,omitempty"`
-	SummaryFailure         string              `json:"summaryFailure,omitempty"`
+	ProfileFailure                         string              `json:"profileFailure,omitempty"`
+	ProfileFailureIsOptimisticLockConflict bool                `json:"profileFailureIsOptimisticLockConflict,omitempty"`
+	SummaryFailure                         string              `json:"summaryFailure,omitempty"`
+	SummaryFailureIsOptimisticLockConflict bool                `json:"summaryFailureIsOptimisticLockConflict,omitempty"`
 	Dependencies           string              `json:"dependencies,omitempty"`
 	DependencyBlockers     []string            `json:"dependencyBlockers,omitempty"`
 	Features               []FeatureDetail     `json:"features"`
@@ -1030,25 +1040,99 @@ type AppliedEvidence struct {
 	UnavailableCode readreason.Code   `json:"unavailableCode,omitempty"`
 }
 
+// PlanWithheldReason identifies why a dry-run diff or message was withheld.
+type PlanWithheldReason = k8score.SveltosWithheldReason
+
+const (
+	WithheldSecretObject        PlanWithheldReason = k8score.SveltosWithheldSecretObject
+	WithheldHelmValues          PlanWithheldReason = k8score.SveltosWithheldHelmValues
+	WithheldSecretSourceProfile PlanWithheldReason = k8score.SveltosWithheldSecretSourceProfile
+	WithheldOwnerUnresolved     PlanWithheldReason = k8score.SveltosWithheldOwnerUnresolved
+)
+
+// PlanState reports whether a target's dry-run plan was reported, is still
+// pending from Sveltos, or could not be read.
+type PlanState string
+
+const (
+	PlanStateReported    PlanState = "reported"
+	PlanStatePending     PlanState = "pending"
+	PlanStateUnavailable PlanState = "unavailable"
+)
+
+// PlanPreviewState classifies a reported dry-run plan by worst action
+// precedence (error > wouldConflict > changes > clean).
+type PlanPreviewState string
+
+const (
+	PlanPreviewError         PlanPreviewState = "error"
+	PlanPreviewWouldConflict PlanPreviewState = "wouldConflict"
+	PlanPreviewChanges       PlanPreviewState = "changes"
+	PlanPreviewClean         PlanPreviewState = "clean"
+)
+
+// PlanActionCounts tallies exact upstream ClusterReport actions mapped into
+// typed buckets.
+type PlanActionCounts struct {
+	Create   int `json:"create"`
+	Update   int `json:"update"`
+	Delete   int `json:"delete"`
+	Conflict int `json:"conflict"`
+	NoAction int `json:"noAction"`
+	Error    int `json:"error"`
+	Other    int `json:"other"`
+}
+
+// PlanFreshnessStatus states what Radar can honestly infer about whether a
+// ClusterReport reflects the current profile spec.
+type PlanFreshnessStatus string
+
+const (
+	PlanFreshnessUnknown          PlanFreshnessStatus = "unknown"
+	PlanFreshnessPreviousSpec     PlanFreshnessStatus = "previousSpec"
+	PlanFreshnessMayPredateChange PlanFreshnessStatus = "mayPredateChange"
+)
+
+// PlanFreshnessBasis records the evidence source for a non-unknown freshness status.
+type PlanFreshnessBasis string
+
+const (
+	PlanFreshnessBasisSpecCopyDiff              PlanFreshnessBasis = "spec_copy_diff"
+	PlanFreshnessBasisSummaryReconcileHeuristic PlanFreshnessBasis = "summary_reconcile_heuristic"
+)
+
+// PlanFreshness pairs freshness status with its evidence basis when known.
+type PlanFreshness struct {
+	Status PlanFreshnessStatus `json:"status"`
+	Basis  PlanFreshnessBasis  `json:"basis,omitempty"`
+}
+
+// PlanEntryRef identifies the Kubernetes object or Helm release named by a PlanEntry.
+// Group is always serialized explicitly ("" means the core API group).
+type PlanEntryRef struct {
+	Group     string `json:"group"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+}
+
 // PlanEntry describes one previewed resource or Helm release action from a ClusterReport.
 type PlanEntry struct {
-	Source        string `json:"source"`
-	Action        string `json:"action"`
-	Group         string `json:"group,omitempty"`
-	Kind          string `json:"kind"`
-	Namespace     string `json:"namespace,omitempty"`
-	Name          string `json:"name"`
-	Version       string `json:"version,omitempty"`
-	Diff          string `json:"diff,omitempty"`
-	DiffTruncated bool   `json:"diffTruncated,omitempty"`
-	Note          string `json:"note,omitempty"`
-	Withheld      string `json:"withheld,omitempty"`
+	Source         string             `json:"source"`
+	Action         string             `json:"action"`
+	Ref            PlanEntryRef       `json:"ref"`
+	Version        string             `json:"version,omitempty"`
+	Diff           string             `json:"diff,omitempty"`
+	DiffTruncated  bool               `json:"diffTruncated,omitempty"`
+	Note           string             `json:"note,omitempty"`
+	WithheldReason PlanWithheldReason `json:"withheldReason,omitempty"`
 }
 
 // PlanDetailLevel states how much of a dry-run ClusterReport the caller was
 // authorized to see: structure-only (entry identity + action, used when
-// failing closed because the owning profile cannot be resolved) or full (diffs
-// and secret-redacted messages, with per-entry withheld reasons where needed).
+// failing closed because the owning profile cannot be resolved or the exact
+// check budget was exhausted) or full (diffs and secret-redacted messages,
+// with per-entry withheld reasons where needed).
 type PlanDetailLevel string
 
 const (
@@ -1061,17 +1145,21 @@ const (
 // computed over the full untruncated content visible to the caller before any
 // entry or diff cap.
 type Plan struct {
-	Detail       PlanDetailLevel `json:"detail,omitempty"`
-	Hash         string          `json:"hash,omitempty"`
-	Summary      string          `json:"summary"`
-	Pending      []string        `json:"pending,omitempty"`
-	Entries      []PlanEntry     `json:"entries,omitempty"`
-	EntriesTotal int             `json:"entriesTotal,omitempty"`
-	Changes      int             `json:"changes,omitempty"`
-	Previous     bool            `json:"previous,omitempty"`
-	Failed       []string        `json:"failed,omitempty"`
-	HasWithheld  bool            `json:"hasWithheld,omitempty"`
-	Truncated    bool            `json:"truncated,omitempty"`
+	State                   PlanState            `json:"state"`
+	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
+	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
+	Hash                    string               `json:"hash,omitempty"`
+	Summary                 string               `json:"summary,omitempty"`
+	ActionCounts            *PlanActionCounts    `json:"actionCounts,omitempty"`
+	Freshness               *PlanFreshness       `json:"freshness,omitempty"`
+	Pending                 []string             `json:"pending,omitempty"`
+	Failed                  []string             `json:"failed,omitempty"`
+	WithheldReasons         []PlanWithheldReason `json:"withheldReasons,omitempty"`
+	EntriesExcludedNoAction int                  `json:"entriesExcludedNoAction,omitempty"`
+	Entries                 []PlanEntry          `json:"entries,omitempty"`
+	EntriesTotal            int                  `json:"entriesTotal,omitempty"`
+	Truncated               bool                 `json:"truncated,omitempty"`
+	UnavailableCode         readreason.Code      `json:"unavailableCode,omitempty"`
 }
 
 // PlanEvidence is the bounded dry-run plan attached to a TargetDetail.
@@ -1114,35 +1202,42 @@ type FeatureDrift struct {
 
 // ProfileDrawerFacts holds single-object facts for ClusterProfile and Profile drawers.
 type ProfileDrawerFacts struct {
-	MatchingCount          int         `json:"matchingCount"`
-	TargetsNotEvaluated    bool        `json:"targetsNotEvaluated,omitempty"`
-	SyncMode               string      `json:"syncMode"`
-	ModeNote               string      `json:"modeNote,omitempty"`
-	Paused                 bool        `json:"paused"`
-	PauseAnnotationPresent bool        `json:"pauseAnnotationPresent"`
-	PauseState             PauseState  `json:"pauseState"`
-	ReconciliationLabel    string      `json:"reconciliationLabel,omitempty"`
-	SpecSummary            SpecSummary `json:"specSummary"`
-	MaxUpdate              string      `json:"maxUpdate,omitempty"`
-	Tier                   *int64      `json:"tier,omitempty"`
-	DependsOn              []string    `json:"dependsOn,omitempty"`
+	MatchingCount          int           `json:"matchingCount"`
+	TargetsNotEvaluated    bool          `json:"targetsNotEvaluated,omitempty"`
+	SyncMode               string        `json:"syncMode"`
+	ModeNote               string        `json:"modeNote,omitempty"`
+	SourceSummary          SourceSummary `json:"sourceSummary"`
+	Paused                 bool          `json:"paused"`
+	PauseAnnotationPresent bool          `json:"pauseAnnotationPresent"`
+	PauseState             PauseState    `json:"pauseState"`
+	ReconciliationLabel    string        `json:"reconciliationLabel,omitempty"`
+	SpecSummary            SpecSummary   `json:"specSummary"`
+	MaxUpdate              string        `json:"maxUpdate,omitempty"`
+	Tier                   *int64        `json:"tier,omitempty"`
+	DependsOn              []string      `json:"dependsOn,omitempty"`
+	DetailHref             string        `json:"detailHref,omitempty"`
+	DetailLabel            string        `json:"detailLabel,omitempty"`
 }
 
 // SummaryDrawerFacts holds single-object facts for ClusterSummary drawers.
 type SummaryDrawerFacts struct {
-	Target               *ClusterRef         `json:"target,omitempty"`
-	State                TargetState         `json:"state,omitempty"`
-	StateLabel           string              `json:"stateLabel,omitempty"`
-	Cleaning             bool                `json:"cleaning,omitempty"`
-	Paused               bool                `json:"paused"`
-	SuspensionReason     string              `json:"suspensionReason,omitempty"`
-	PendingFeatures      []PendingFeature    `json:"pendingFeatures,omitempty"`
-	ModeNote             string              `json:"modeNote,omitempty"`
-	StopMatchingBehavior string              `json:"stopMatchingBehavior,omitempty"`
-	FailureMessage       string              `json:"failureMessage,omitempty"`
-	Dependencies         string              `json:"dependencies,omitempty"`
-	Features             []FeatureDetail     `json:"features"`
-	HelmReleases         []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	OwnerProfile             *ObjectRef          `json:"ownerProfile,omitempty"`
+	Target                   *ClusterRef         `json:"target,omitempty"`
+	State                    TargetState         `json:"state,omitempty"`
+	StateLabel               string              `json:"stateLabel,omitempty"`
+	Cleaning                 bool                `json:"cleaning,omitempty"`
+	Paused                   bool                `json:"paused"`
+	SuspensionReason         string              `json:"suspensionReason,omitempty"`
+	PendingFeatures          []PendingFeature    `json:"pendingFeatures,omitempty"`
+	ModeNote                 string              `json:"modeNote,omitempty"`
+	StopMatchingBehavior     string              `json:"stopMatchingBehavior,omitempty"`
+	FailureMessage           string              `json:"failureMessage,omitempty"`
+	IsOptimisticLockConflict bool                `json:"isOptimisticLockConflict,omitempty"`
+	Dependencies             string              `json:"dependencies,omitempty"`
+	Features                 []FeatureDetail     `json:"features"`
+	HelmReleases             []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	DetailHref               string              `json:"detailHref,omitempty"`
+	DetailLabel              string              `json:"detailLabel,omitempty"`
 }
 
 // ClusterDrawerFacts holds single-object facts for SveltosCluster drawers.
@@ -1154,21 +1249,43 @@ type ClusterDrawerFacts struct {
 	KubernetesVersion   string `json:"kubernetesVersion,omitempty"`
 	Paused              bool   `json:"paused"`
 	PullMode            bool   `json:"pullMode"`
+	HasWorkloadIdentity bool   `json:"hasWorkloadIdentity,omitempty"`
 	AgentLastReportTime string `json:"agentLastReportTime,omitempty"`
 	KubeconfigSecret    string `json:"kubeconfigSecret,omitempty"`
+	DetailHref          string `json:"detailHref,omitempty"`
+	DetailLabel         string `json:"detailLabel,omitempty"`
 }
 
-// ReportDrawerFacts carries server-derived drawer facts for a ClusterReport.
+// ReportDrawerFacts carries server-derived single-object drawer facts for a ClusterReport.
 type ReportDrawerFacts struct {
-	Detail PlanDetailLevel `json:"detail,omitempty"`
+	OwnerProfile *ObjectRef      `json:"ownerProfile,omitempty"`
+	Target       *ClusterRef     `json:"target,omitempty"`
+	Detail       PlanDetailLevel `json:"detail,omitempty"`
+	Plan         *Plan           `json:"plan,omitempty"`
+	DetailHref   string          `json:"detailHref,omitempty"`
+	DetailLabel  string          `json:"detailLabel,omitempty"`
+}
+
+// ConfigurationDrawerFacts carries server-derived single-object drawer facts for a ClusterConfiguration.
+type ConfigurationDrawerFacts struct {
+	Target         *ClusterRef    `json:"target,omitempty"`
+	HasStatus      bool           `json:"hasStatus,omitempty"`
+	Groups         []AppliedGroup `json:"groups,omitempty"`
+	GroupsTotal    int            `json:"groupsTotal,omitempty"`
+	ResourcesTotal int            `json:"resourcesTotal,omitempty"`
+	ChartsTotal    int            `json:"chartsTotal,omitempty"`
+	Truncated      bool           `json:"truncated,omitempty"`
+	DetailHref     string         `json:"detailHref,omitempty"`
+	DetailLabel    string         `json:"detailLabel,omitempty"`
 }
 
 // ResourceFacts is attached as resourceReadResponse.Sveltos for generic resource drawers.
 type ResourceFacts struct {
-	Profile *ProfileDrawerFacts `json:"profile,omitempty"`
-	Summary *SummaryDrawerFacts `json:"summary,omitempty"`
-	Cluster *ClusterDrawerFacts `json:"cluster,omitempty"`
-	Report  *ReportDrawerFacts  `json:"report,omitempty"`
+	Profile       *ProfileDrawerFacts       `json:"profile,omitempty"`
+	Summary       *SummaryDrawerFacts       `json:"summary,omitempty"`
+	Cluster       *ClusterDrawerFacts       `json:"cluster,omitempty"`
+	Report        *ReportDrawerFacts        `json:"report,omitempty"`
+	Configuration *ConfigurationDrawerFacts `json:"configuration,omitempty"`
 }
 
 // ManagerEvidence classifies how a profile manages a target Helm release or object.
@@ -1294,6 +1411,12 @@ func SummaryTarget(summary *unstructured.Unstructured) (ClusterRef, bool) {
 
 func isSveltosPauseSuspension(reason string) bool {
 	return reason == "ClusterProfile is paused" || reason == "Profile is paused"
+}
+
+// ProfilePauseState returns the reconciliation pause lifecycle state and
+// human-readable label for a ClusterProfile or Profile.
+func ProfilePauseState(profile *unstructured.Unstructured) (PauseState, string) {
+	return profilePauseState(profile)
 }
 
 func profilePauseState(profile *unstructured.Unstructured) (PauseState, string) {

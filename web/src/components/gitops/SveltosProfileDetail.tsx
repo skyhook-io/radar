@@ -31,7 +31,6 @@ import {
   kindToPluralWithGroup,
   radarUpgradeNoteText,
   sveltosClusterKey,
-  sveltosDeliveryCertainty,
   sveltosPauseLabel,
   sveltosTargetApiKey,
   sveltosTargetParam,
@@ -208,12 +207,14 @@ function ProfileGlanceStrip({
   const delivered = detail.counts.delivered ?? 0
   const total = detail.counts.total
   const unknownCount = detail.counts.unknown ?? 0
-  const { hasUnreadTargets, deliveryUnknown, boundCount } = sveltosDeliveryCertainty({
-    counts: detail.counts,
-    deliveryLabel: detail.deliveryLabel,
-    targetsNotEvaluated: detail.targetsNotEvaluated,
-    dryRun: isDryRun,
-  })
+  const summariesPartial = Boolean(detail.coverage?.clustersummaries && detail.coverage.clustersummaries.status !== 'complete')
+  const hasUnreadTargets = unknownCount > 0 || summariesPartial
+  const deliveryUnknown =
+    !detail.targetsNotEvaluated &&
+    !isDryRun &&
+    total > 0 &&
+    ((hasUnreadTargets && delivered === 0) || unknownCount === total)
+  const boundCount = (n: number) => (hasUnreadTargets && n < total ? `≥${n}` : String(n))
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =

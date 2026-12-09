@@ -18,6 +18,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -96,10 +97,6 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	needP := includeProfiles || includeRegistrations || includeDestinations
 	needSum := includeProfiles || includeRegistrations
 	needSC := includeRegistrations || includeDestinations
-	scSpec := sveltosKindSveltosClusterRegistrations
-	if includeDestinations {
-		scSpec = sveltosKindSveltosClusters
-	}
 
 	var pinSpecs []sveltosKindSpec
 	if needP {
@@ -109,7 +106,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		pinSpecs = append(pinSpecs, sveltosKindClusterSummaries)
 	}
 	if needSC {
-		pinSpecs = append(pinSpecs, scSpec)
+		pinSpecs = append(pinSpecs, sveltosKindSveltosClusterRegistrations)
 	}
 	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -121,25 +118,37 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	readAuth := s.sveltosReadAuth(r)
+	if needCP || needP || needSum {
+		readAuth.Budget.Reserve(readscope.StagePrimaryInventory, 24)
+	}
+	if needSC {
+		readAuth.Budget.Reserve(readscope.StageRegistrations, 16)
+	}
+	if includeDestinations && !s.noSveltosDestinations {
+		readAuth.Budget.Reserve(readscope.StageDestinations, 16)
+	}
+
 	var cpRead, pRead, scRead sveltosKindRead
 
 	var wg sync.WaitGroup
 	if needCP {
 		wg.Go(func() {
-			cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			cpRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
 		})
 	}
 	if needP {
 		wg.Go(func() {
-			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, requested)
+			pRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
 		})
 	}
 	if needSC {
 		wg.Go(func() {
-			scRead = s.readSveltosKind(r, conn, started, startedDynamic, scSpec, requested)
+			scRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
 		})
 	}
 	wg.Wait()
+	readAuth.Budget.Finish(readscope.StagePrimaryInventory)
 
 	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -166,19 +175,9 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	readAuth := s.sveltosReadAuth(r)
 	var regNamespaceAllowed func(string) bool
 	if includeRegistrations || includeDestinations {
-		regNamespaceAllowed = sveltosRegistrationNamespaceFilter(r.Context(), readAuth, conn, requested, scRead.ScopeRead, pRead.ScopeRead, includeDestinations)
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
-			return
-		}
-	}
-
-	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
-	if includeDestinations && !s.noSveltosDestinations {
-		destinations = resolveSveltosDestinations(r.Context(), conn, started, scRead.Items, cpRead.Items, pRead.Items, regNamespaceAllowed)
+		regNamespaceAllowed = sveltosRegistrationNamespaceFilter(r.Context(), readAuth, conn, requested)
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
@@ -193,7 +192,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		coverage[sveltosKindProfiles.Key] = pRead.Coverage
 	}
 	if needSC && scRead.Coverage != nil {
-		coverage[sveltosKindSveltosClusters.Key] = scRead.Coverage
+		coverage[sveltosKindSveltosClusterRegistrations.Key] = scRead.Coverage
 	}
 
 	installed := false
@@ -210,10 +209,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		allProfs = append(allProfs, cpRead.Items...)
 		allProfs = append(allProfs, pRead.Items...)
 		plan := sveltos.PlanDeliveryEvidence(allProfs, requested)
-		skipRolloutSC := needSC && includeDestinations
-		ev := loadSveltosDeliveryEvidence(r.Context(), readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{
-			SkipSveltosClusters: skipRolloutSC,
-		})
+		ev := loadSveltosDeliveryEvidence(r.Context(), readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{})
 		if ev.Changed {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
@@ -240,6 +236,29 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 			rolloutRegs = make([]*unstructured.Unstructured, 0, len(ev.SveltosClusters.Items)+len(capiRead.Items))
 			rolloutRegs = append(rolloutRegs, ev.SveltosClusters.Items...)
 			rolloutRegs = append(rolloutRegs, capiRead.Items...)
+		}
+	}
+	readAuth.Budget.Finish(readscope.StageRegistrations)
+
+	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
+	if includeDestinations && !s.noSveltosDestinations {
+		destRead := readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterDestinations, requested)
+		readAuth.Budget.Finish(readscope.StageDestinations)
+		if destRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+			return
+		}
+		if destRead.Coverage != nil {
+			coverage[sveltosKindSveltosClusterDestinations.Key] = destRead.Coverage
+		}
+		destAllowNS := func(ns string) bool {
+			return (regNamespaceAllowed == nil || regNamespaceAllowed(ns)) &&
+				destRead.ScopeRead.Covers != nil && destRead.ScopeRead.Covers(ns)
+		}
+		destinations = resolveSveltosDestinations(r.Context(), conn, started, destRead.Items, cpRead.Items, pRead.Items, destAllowNS)
+		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+			return
 		}
 	}
 

@@ -19,15 +19,27 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// SveltosReadAuth supplies caller authorization checks for shared Sveltos
-// readers reused by both REST handlers and MCP tools.
+// SveltosReadAuth supplies caller authorization checks and one per-request
+// staged SAR budget for shared Sveltos readers reused by REST and MCP.
 type SveltosReadAuth struct {
 	CanReadDecision      func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool)
 	CanReadExactDecision func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool)
+	CachedDecision       func(group, resource, namespace, verb string) (allowed, ok bool)
 	UserNamespacesStatus func(ctx context.Context) (namespaces []string, failed bool)
+	Budget               *readscope.StagedBudget
 }
 
 func (s *Server) sveltosReadAuth(r *http.Request) SveltosReadAuth {
+	user := auth.UserFromContext(r.Context())
+	var cached func(group, resource, namespace, verb string) (bool, bool)
+	if user != nil && s.permCache != nil {
+		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
+		if perms != nil {
+			cached = func(group, resource, namespace, verb string) (bool, bool) {
+				return perms.CanI(verb, group, resource, namespace)
+			}
+		}
+	}
 	return SveltosReadAuth{
 		CanReadDecision: func(_ context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return s.canReadDecision(r, group, resource, namespace, verb)
@@ -35,8 +47,33 @@ func (s *Server) sveltosReadAuth(r *http.Request) SveltosReadAuth {
 		CanReadExactDecision: func(_ context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return s.canReadExactDecision(r, group, resource, namespace, verb)
 		},
+		CachedDecision: cached,
 		UserNamespacesStatus: func(_ context.Context) ([]string, bool) {
 			return s.getUserNamespacesWithStatus(r, nil)
+		},
+		Budget: readscope.NewStagedBudget(readscope.MaxAccessChecks),
+	}
+}
+
+func (a SveltosReadAuth) ensureBudget() *readscope.StagedBudget {
+	if a.Budget != nil {
+		return a.Budget
+	}
+	return readscope.NewStagedBudget(readscope.MaxAccessChecks)
+}
+
+func (a SveltosReadAuth) reportAccessChecker(ctx context.Context) k8s.ReportAccessChecker {
+	if auth.UserFromContext(ctx) == nil && a.CanReadDecision == nil && a.CanReadExactDecision == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
+	}
+	if auth.UserFromContext(ctx) == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
+	}
+	return k8s.ReportAccessChecker{
+		Budget: a.ensureBudget(),
+		Cached: a.CachedDecision,
+		Check: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return a.canReadExactDecision(checkCtx, group, resource, namespace, verb)
 		},
 	}
 }
@@ -58,8 +95,14 @@ func (a SveltosReadAuth) canReadExactDecision(ctx context.Context, group, resour
 	return false, false
 }
 
-func (a SveltosReadAuth) partitionNamespacesByCanReadExact(ctx context.Context, group, resource, verb string, namespaces []string) (allowed, denied, unchecked []string) {
-	return readscope.PartitionAccess(namespaces, func(ns string) (bool, bool) {
+func (a SveltosReadAuth) clusterFirstCanRead(ctx context.Context, group, resource, verb string, stage readscope.AccessStage, namespaces []string) (allowed, denied, unchecked []string) {
+	var cached func(string) (bool, bool)
+	if a.CachedDecision != nil {
+		cached = func(ns string) (bool, bool) {
+			return a.CachedDecision(group, resource, ns, verb)
+		}
+	}
+	return readscope.ClusterFirstNamespaceAccessWith(ctx, namespaces, a.ensureBudget().StageConsumer(stage), cached, func(ns string) (bool, bool) {
 		return a.canReadExactDecision(ctx, group, resource, ns, verb)
 	})
 }
@@ -69,12 +112,6 @@ func (a SveltosReadAuth) userNamespacesStatus(ctx context.Context) ([]string, bo
 		return nil, false
 	}
 	return a.UserNamespacesStatus(ctx)
-}
-
-func (a SveltosReadAuth) partitionNamespacesByCanRead(ctx context.Context, group, resource, verb string, namespaces []string) (allowed, denied, unchecked []string) {
-	return readscope.PartitionAccess(namespaces, func(ns string) (bool, bool) {
-		return a.canReadDecision(ctx, group, resource, ns, verb)
-	})
 }
 
 func (a SveltosReadAuth) namespaceSelection(ctx context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
@@ -392,7 +429,6 @@ func ReadSveltosProfileDetailWithOptions(
 
 	var ev sveltosDeliveryEvidence
 	var cfgRead, setsRead, siblingRead sveltosKindRead
-	var reportsFullRead sveltos.ScopeRead
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		evOpts := sveltosDeliveryEvidenceOptions{
@@ -410,18 +446,6 @@ func ReadSveltosProfileDetailWithOptions(
 	if readConfigs {
 		wg.Go(func() {
 			cfgRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterConfigurations, evidenceNS)
-		})
-	}
-	if readReports {
-		wg.Go(func() {
-			fullAllowed, _, _ := readAuth.partitionNamespacesByCanReadExact(ctx, sveltos.ConfigGroup, "clusterreports", "list", evidenceNS)
-			fullSet := make(map[string]bool, len(fullAllowed))
-			for _, ns := range fullAllowed {
-				fullSet[ns] = true
-			}
-			reportsFullRead = sveltos.ScopeRead{
-				Covers: func(ns string) bool { return fullSet[ns] },
-			}
 		})
 	}
 	if readSets {
@@ -456,31 +480,41 @@ func ReadSveltosProfileDetailWithOptions(
 		loadedReportNS := mergeSortedStrings(plan.DryRunReportNamespaces, evidenceNS)
 		extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, loadedReportNS, sumRequested, pinnedTarget, opts.IncludePlanOverview)
 		if len(extraRemovalNS) > 0 {
-			var extraRep sveltosKindRead
-			var extraFullSet map[string]bool
-			var extraWG sync.WaitGroup
-			extraWG.Go(func() {
-				extraRep = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraRemovalNS)
-			})
-			extraWG.Go(func() {
-				allowed, _, _ := readAuth.partitionNamespacesByCanReadExact(ctx, sveltos.ConfigGroup, "clusterreports", "list", extraRemovalNS)
-				extraFullSet = make(map[string]bool, len(allowed))
-				for _, ns := range allowed {
-					extraFullSet[ns] = true
-				}
-			})
-			extraWG.Wait()
+			extraRep := readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraRemovalNS)
 			if extraRep.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 				return sveltos.ProfileDetail{}, true, nil
 			}
 			repRead = mergeSveltosKindReads(repRead, extraRep)
 			readReports = true
 			ev.ReadReports = true
-			baseFull := reportsFullRead
+		}
+	}
+
+	var reportsFullRead sveltos.ScopeRead
+	var reportsExactChecked func(string) bool
+	if repRead.ReportAccess != nil {
+		access := *repRead.ReportAccess
+		if access.ClusterWideFull {
 			reportsFullRead = sveltos.ScopeRead{
-				Covers: func(ns string) bool {
-					return (baseFull.Covers != nil && baseFull.Covers(ns)) || extraFullSet[ns]
-				},
+				Complete: true,
+				Covers:   func(ns string) bool { return ns != "" },
+			}
+		} else {
+			fullSet := make(map[string]bool, len(access.FullRedacted))
+			for _, ns := range access.FullRedacted {
+				fullSet[ns] = true
+			}
+			reportsFullRead = sveltos.ScopeRead{
+				Covers: func(ns string) bool { return fullSet[ns] },
+			}
+		}
+		if access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
+			structureSet := make(map[string]bool, len(access.StructureOnly))
+			for _, ns := range access.StructureOnly {
+				structureSet[ns] = true
+			}
+			reportsExactChecked = func(ns string) bool {
+				return !access.ClusterWideExactUnchecked && !structureSet[ns]
 			}
 		}
 	}
@@ -550,6 +584,7 @@ func ReadSveltosProfileDetailWithOptions(
 		Reports:                  repRead.Items,
 		ReportsRead:              repRead.ScopeRead,
 		ReportsFullRead:          reportsFullRead,
+		ReportsExactChecked:      reportsExactChecked,
 		ExplainTargets:           explainTargets,
 		IncludeExplainCandidates: opts.IncludeExplainCandidates,
 		ExplainCandidatesOnly:    explainCandidatesOnly,
@@ -961,10 +996,32 @@ func mergeSveltosKindReads(base, extra sveltosKindRead) sveltosKindRead {
 		cov.Gaps = append(slices.Clone(cov.Gaps), extra.Coverage.Gaps...)
 	}
 
+	var mergedAccess *k8s.ReportNamespaceAccess
+	switch {
+	case base.ReportAccess != nil && extra.ReportAccess != nil:
+		a := k8s.ReportNamespaceAccess{
+			ClusterWideFull:           base.ReportAccess.ClusterWideFull || extra.ReportAccess.ClusterWideFull,
+			ClusterWideExactUnchecked: base.ReportAccess.ClusterWideExactUnchecked || extra.ReportAccess.ClusterWideExactUnchecked,
+			FullRedacted:              mergeSortedStrings(base.ReportAccess.FullRedacted, extra.ReportAccess.FullRedacted),
+			SummaryD1:                 mergeSortedStrings(base.ReportAccess.SummaryD1, extra.ReportAccess.SummaryD1),
+			StructureOnly:             mergeSortedStrings(base.ReportAccess.StructureOnly, extra.ReportAccess.StructureOnly),
+			Denied:                    mergeSortedStrings(base.ReportAccess.Denied, extra.ReportAccess.Denied),
+			Unchecked:                 mergeSortedStrings(base.ReportAccess.Unchecked, extra.ReportAccess.Unchecked),
+		}
+		mergedAccess = &a
+	case base.ReportAccess != nil:
+		a := *base.ReportAccess
+		mergedAccess = &a
+	case extra.ReportAccess != nil:
+		a := *extra.ReportAccess
+		mergedAccess = &a
+	}
+
 	baseSR, extraSR := base.ScopeRead, extra.ScopeRead
 	return sveltosKindRead{
-		Items:    mergedItems,
-		Coverage: &cov,
+		Items:        mergedItems,
+		Coverage:     &cov,
+		ReportAccess: mergedAccess,
 		ScopeRead: sveltos.ScopeRead{
 			Complete:        baseSR.Complete && extraSR.Complete,
 			ClusterComplete: baseSR.ClusterComplete && extraSR.ClusterComplete,

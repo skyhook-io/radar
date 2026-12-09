@@ -187,8 +187,11 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Redact: planRedact,
 			}
 		}
-		if !profileResolved {
+		if in.ReportsExactChecked != nil && !in.ReportsExactChecked(ns) {
 			return ReadPlanOptions{Detail: PlanDetailStructure}
+		}
+		if !profileResolved {
+			return ReadPlanOptions{Detail: PlanDetailStructure, OwnerUnresolved: true}
 		}
 		return ReadPlanOptions{
 			Detail:               PlanDetailFull,
@@ -237,6 +240,10 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
 				} else {
 					d.Targets[i].Detail.Plan = &PlanEvidence{
+						Plan: Plan{
+							State:           PlanStateUnavailable,
+							UnavailableCode: in.ReportsRead.gapCodeFor(ref.Namespace, coverage["clusterreports"]),
+						},
 						Unavailable: fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
 					}
 				}

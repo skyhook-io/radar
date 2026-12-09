@@ -20,6 +20,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // mcpChangeAuthorizer returns the per-kind authorizer for the ctx user, for the
@@ -427,6 +428,28 @@ func canReadExactInNamespaceDecision(ctx context.Context, group, resource, names
 	return canReadInNamespaceDecisionMode(ctx, group, resource, namespace, verb, false)
 }
 
+func mcpReportAccessChecker(ctx context.Context, budget *readscope.StagedBudget) k8s.ReportAccessChecker {
+	user, perms, authoritative := resolveUserPermsDecision(ctx)
+	if user == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
+	}
+	if !authoritative {
+		perms = nil
+	}
+	return k8s.ReportAccessChecker{
+		Budget: budget,
+		Check: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return canReadExactInNamespaceDecision(reqCtx, group, resource, namespace, verb)
+		},
+		Cached: func(group, resource, namespace, verb string) (bool, bool) {
+			if perms == nil {
+				return false, false
+			}
+			return perms.CanI(verb, group, resource, namespace)
+		},
+	}
+}
+
 func canReadInNamespaceDecisionMode(ctx context.Context, group, resource, namespace, verb string, remap bool) (bool, bool) {
 	user, perms, authoritative := resolveUserPermsDecision(ctx)
 	if user == nil {
@@ -435,14 +458,15 @@ func canReadInNamespaceDecisionMode(ctx context.Context, group, resource, namesp
 	if !authoritative {
 		perms = nil
 	}
+	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		decision := k8s.EvaluateClusterReportAccess(ctx, mcpReportAccessChecker(ctx, nil), namespace, verb)
+		return decision.Allowed(), decision.Checked
+	}
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
-	if remap {
-		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
-	}
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	return accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
 		if client == nil {

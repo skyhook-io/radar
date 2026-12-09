@@ -77,26 +77,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
     spec: { syncMode: 'DryRun' },
   }
 
-  it.each([['drawer', false], ['full view', true]])('omits a separate Dry run badge beside Would conflict in %s while keeping Dry run as the primary status when clean', (_, expanded) => {
-    const conflictHtml = renderToStaticMarkup(
-      <WorkloadView
-        kind="clusterprofiles"
-        group="config.projectsveltos.io"
-        namespace=""
-        name="guardrails-next"
-        resource={dryRunProfile}
-        sveltos={{
-          profile: { matchingCount: 2, syncMode: 'DryRun', paused: false, pauseAnnotationPresent: false, pauseState: 'active', specSummary: {} },
-          delivery: { counts: { total: 2, wouldConflict: 2, attention: 2 }, worst: 'wouldConflict', boardState: 'wouldConflict', targetsTotal: 2, targets: [] },
-        }}
-        onBack={() => {}}
-        activeTab="overview"
-        expanded={expanded}
-      />,
-    )
-    expect(conflictHtml).toContain('>Would conflict<')
-    expect(conflictHtml).not.toContain('>Dry run<')
-
+  it.each([['drawer', false], ['full view', true]])('keeps Dry run as the single primary status badge for a thin DryRun ClusterProfile in %s', (_, expanded) => {
     const cleanDryRunHtml = renderToStaticMarkup(
       <WorkloadView
         kind="clusterprofiles"
@@ -105,8 +86,16 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
         name="guardrails-next"
         resource={dryRunProfile}
         sveltos={{
-          profile: { matchingCount: 2, syncMode: 'DryRun', paused: false, pauseAnnotationPresent: false, pauseState: 'active', specSummary: {} },
-          delivery: { counts: { total: 2, dryRun: 2 }, worst: 'dry-run', boardState: 'dry-run', targetsTotal: 2, targets: [] },
+          profile: {
+            matchingCount: 2,
+            syncMode: 'DryRun',
+            paused: false,
+            pauseAnnotationPresent: false,
+            pauseState: 'active',
+            specSummary: {},
+            detailHref: '/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=config.projectsveltos.io',
+            detailLabel: 'Open dry-run plan',
+          },
         }}
         onBack={() => {}}
         activeTab="overview"
@@ -117,10 +106,30 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
   })
 
   it.each([
-    ['Sveltos ClusterProfile', 'clusterprofiles', 'config.projectsveltos.io', '', 'guardrails-next', dryRunProfile, 'Open dry-run plan'],
-    ['Argo CD Application', 'applications', 'argoproj.io', 'argocd', 'guestbook', { apiVersion: 'argoproj.io/v1alpha1', kind: 'Application', metadata: { name: 'guestbook', namespace: 'argocd' } }, 'Open in GitOps'],
-    ['Flux Kustomization', 'kustomizations', 'kustomize.toolkit.fluxcd.io', 'flux-system', 'apps', { apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization', metadata: { name: 'apps', namespace: 'flux-system' } }, 'Open in GitOps'],
-  ])('puts the %s GitOps link on the actions row in the drawer (left of YAML)', (_, kind, group, namespace, name, resource, expectedLabel) => {
+    [
+      'Sveltos ClusterProfile',
+      'clusterprofiles',
+      'config.projectsveltos.io',
+      '',
+      'guardrails-next',
+      dryRunProfile,
+      {
+        profile: {
+          matchingCount: 2,
+          syncMode: 'DryRun',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active' as const,
+          specSummary: {},
+          detailHref: '/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=config.projectsveltos.io',
+          detailLabel: 'Open dry-run plan',
+        },
+      },
+      'Open dry-run plan',
+    ],
+    ['Argo CD Application', 'applications', 'argoproj.io', 'argocd', 'guestbook', { apiVersion: 'argoproj.io/v1alpha1', kind: 'Application', metadata: { name: 'guestbook', namespace: 'argocd' } }, undefined, 'Open in GitOps'],
+    ['Flux Kustomization', 'kustomizations', 'kustomize.toolkit.fluxcd.io', 'flux-system', 'apps', { apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization', metadata: { name: 'apps', namespace: 'flux-system' } }, undefined, 'Open in GitOps'],
+  ])('puts the %s GitOps link on the actions row in the drawer (left of YAML)', (_, kind, group, namespace, name, resource, sveltos, expectedLabel) => {
     const html = renderToStaticMarkup(
       <WorkloadView
         kind={kind}
@@ -128,6 +137,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
         namespace={namespace}
         name={name}
         resource={resource}
+        sveltos={sveltos}
         onBack={() => {}}
         onNavigateGitOpsPath={() => {}}
         activeTab="overview"

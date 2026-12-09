@@ -221,6 +221,5 @@ export {
   SveltosClusterReportRenderer,
   SveltosClusterSetRenderer,
   SveltosClassifierRenderer,
-  getSveltosClusterReportStatus,
   getSveltosClusterSetStatus,
 } from './SveltosExtraRenderers'

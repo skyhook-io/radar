@@ -430,7 +430,9 @@ export function SveltosTargetList({
                                     ? undefined
                                     : row.modeNote,
                                 profileFailure: row.profileFailure,
+                                profileFailureIsOptimisticLockConflict: row.profileFailureIsOptimisticLockConflict,
                                 failureMessage: row.summaryFailure,
+                                isOptimisticLockConflict: row.summaryFailureIsOptimisticLockConflict,
                                 dependencies: row.dependencies,
                                 dependencyBlockers: row.dependencyBlockers,
                                 features: row.features,

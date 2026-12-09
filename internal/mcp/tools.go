@@ -11,13 +11,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -45,6 +45,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -942,10 +943,12 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		}
 	}
 	readable := target.namespaces
+	var reportAccess *k8s.ReportNamespaceAccess
+	var reportBudget *readscope.StagedBudget
 	if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" && !clusterScoped {
 		var secretGaps gapSet
 		var err error
-		if readable, secretGaps, err = narrowByExactAccess(ctx, readable, exactGroup, resource, "list"); err != nil {
+		if readable, secretGaps, reportAccess, reportBudget, err = narrowByExactAccessWithReport(ctx, readable, exactGroup, resource, "list"); err != nil {
 			return nil, nil, withListCoverage(ctx, err, kind, target, clusterScoped)
 		}
 		gaps.merge(secretGaps)
@@ -979,7 +982,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	// informer for built-ins — so only true CRDs / plural collisions go dynamic.
 	// Mirrors the group-aware dispatch in the REST handlers.
 	if plan == nil || (group != "" && !k8s.TypedKindOwnsGroup(kind, group)) {
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context, reportAccess, reportBudget)
 	}
 
 	readAll := plan.all
@@ -1013,7 +1016,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		// issue index drops the namespace filter for cluster-scoped
 		// CRDs — those issues live at namespace="" and would otherwise
 		// be filtered out by the user's namespaced-access set.
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context, reportAccess, reportBudget)
 	}
 	if err != nil {
 		var re *readError
@@ -2865,35 +2868,31 @@ func splitCSVStr(v string) []string {
 
 // mcpSearchKindRBAC mirrors the REST exact-kind gate for namespaced searches.
 func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]string, []string, []string) {
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
+	return mcpSearchKindRBACWith(ctx, readscope.NewStagedBudget(readscope.MaxAccessChecks), nil)
+}
+
+func mcpSearchKindRBACWith(ctx context.Context, budget *readscope.StagedBudget, projector *k8s.SveltosReportProjector) func([]string, string, string) ([]string, []string, []string) {
 	return func(namespaces []string, group, resource string) (allowed, denied, unchecked []string) {
 		user, perms := resolveUserPerms(ctx)
 		if user == nil {
 			return namespaces, nil, nil
 		}
-		checkResource := func(nsList []string, g, res string) ([]string, []string, []string) {
-			return readscope.ClusterFirstNamespaceAccess(ctx, nsList, budget,
-				func(ns string) (bool, bool) {
-					if perms == nil {
-						return false, false
-					}
-					return perms.CanI("list", g, res, ns)
-				},
-				func(ns string) (bool, bool) {
-					return canReadExactInNamespaceDecision(ctx, g, res, ns, "list")
-				})
+		if group == sveltos.ConfigGroup && resource == "clusterreports" {
+			access := k8s.EvaluateClusterReportAccessNamespaces(ctx, mcpReportAccessChecker(ctx, budget), namespaces, "list")
+			if projector != nil {
+				projector.SeedAccess(access)
+			}
+			return access.Allowed, access.Denied, access.Unchecked
 		}
-		authGroup, authResource := k8s.ReadAuthorizingResource(group, resource, "list")
-		if authGroup == group && authResource == resource {
-			return checkResource(namespaces, group, resource)
-		}
-		return readscope.UnionClusterFirstNamespaceAccess(namespaces,
-			func(nsList []string) ([]string, []string, []string) {
-				return checkResource(nsList, authGroup, authResource)
+		return readscope.ClusterFirstNamespaceAccessWith(ctx, namespaces, budget.StageConsumer(readscope.StagePrimaryInventory),
+			func(ns string) (bool, bool) {
+				if perms == nil {
+					return false, false
+				}
+				return perms.CanI("list", group, resource, ns)
 			},
-			func(nsList []string) ([]string, []string, []string) {
-				return checkResource(nsList, group, resource)
+			func(ns string) (bool, bool) {
+				return canReadExactInNamespaceDecision(ctx, group, resource, ns, "list")
 			})
 	}
 }
@@ -2944,7 +2943,18 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		return nil, nil, fmt.Errorf("unknown include=%q (want: summary, raw, none)", input.Include)
 	}
 
-	kindRBAC := mcpSearchKindRBAC(ctx)
+	searchBudget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	var reportProjector *k8s.SveltosReportProjector
+	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
+	var reportStructureFallback func() bool
+	if user, _ := resolveUserPerms(ctx); user != nil {
+		reportProjector = newMCPSveltosReportProjector(ctx, "list", searchBudget)
+		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			return reportProjector.Project(ctx, u)
+		}
+		reportStructureFallback = reportProjector.StructureFallback
+	}
+	kindRBAC := mcpSearchKindRBACWith(ctx, searchBudget, reportProjector)
 	opts := search.Options{
 		TypedKindAccess: kindRBAC,
 		Limit:           input.Limit,
@@ -2952,8 +2962,9 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},
-		DynamicKindAccess:    mcpSearchKindAccess(ctx, kindRBAC),
-		ProjectSveltosReport: mcpSveltosReportSearchProjector(ctx),
+		DynamicKindAccess:              mcpSearchKindAccess(ctx, kindRBAC),
+		ProjectSveltosReport:           projectReport,
+		SveltosReportStructureFallback: reportStructureFallback,
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

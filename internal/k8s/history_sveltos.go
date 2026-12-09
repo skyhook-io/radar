@@ -735,26 +735,30 @@ func (k sveltosReportKey) targetID() string {
 
 func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
 	read := func(u *unstructured.Unstructured) map[sveltosReportKey]sveltos.PlanEntry {
-		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets})
+		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{
+			Detail:          sveltos.PlanDetailFull,
+			IncludeNoAction: true,
+			Redact:          aicontext.RedactSecrets,
+		})
 		if len(plan.Entries) == 0 {
 			return nil
 		}
 		out := make(map[sveltosReportKey]sveltos.PlanEntry, len(plan.Entries))
 		for _, e := range plan.Entries {
-			if e.Name == "" {
+			if e.Ref.Name == "" {
 				continue
 			}
 			list := "resourceReports"
-			if e.Source == "Kustomize" {
+			if e.Source == "kustomize" {
 				list = "kustomizeResourceReports"
-			} else if e.Source == "Helm" {
-				if e.Kind == "Helm release" {
+			} else if e.Source == "helm" {
+				if e.Ref.Kind == "Helm release" {
 					list = "releaseReports"
 				} else {
 					list = "helmResourceReports"
 				}
 			}
-			out[sveltosReportKey{list: list, group: e.Group, kind: e.Kind, namespace: e.Namespace, name: e.Name}] = e
+			out[sveltosReportKey{list: list, group: e.Ref.Group, kind: e.Ref.Kind, namespace: e.Ref.Namespace, name: e.Ref.Name}] = e
 		}
 		return out
 	}
@@ -802,7 +806,7 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 		default:
 			actionChanged := o.Action != n.Action
 			versionChanged := o.Version != n.Version
-			detailChanged := o.Diff != n.Diff || o.Note != n.Note || o.Withheld != n.Withheld
+			detailChanged := o.Diff != n.Diff || o.Note != n.Note || o.WithheldReason != n.WithheldReason
 			if actionChanged {
 				d.add(path, o.Action, n.Action)
 				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s → %s", label, o.Action, n.Action))
@@ -814,7 +818,7 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 				}
 			}
 			if detailChanged {
-				oldVal, newVal := hiddenValues(o.Diff != "" || o.Note != "" || o.Withheld != "", n.Diff != "" || n.Note != "" || n.Withheld != "")
+				oldVal, newVal := hiddenValues(o.Diff != "" || o.Note != "" || o.WithheldReason != "", n.Diff != "" || n.Note != "" || n.WithheldReason != "")
 				d.add(path+".message", oldVal, newVal)
 				if !actionChanged && !versionChanged {
 					entrySummaries = append(entrySummaries, label+" details changed")

@@ -665,6 +665,9 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			} else if k8score.IsSveltosClusterReport(u) {
 				if opts.ProjectSveltosReport != nil {
 					matchObject = opts.ProjectSveltosReport(u)
+					if matchObject == nil {
+						continue
+					}
 				} else {
 					matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
 				}
@@ -708,6 +711,10 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		// in one this kind left out.
 		if gvr.Group == trivyGroup && findings.exhausted() {
 			findingsIncomplete = append(findingsIncomplete, resourceapi.KindRef{Kind: kind, Group: gvr.Group})
+		}
+		if gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports" &&
+			opts.SveltosReportStructureFallback != nil && opts.SveltosReportStructureFallback() {
+			cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, true)
 		}
 	}
 

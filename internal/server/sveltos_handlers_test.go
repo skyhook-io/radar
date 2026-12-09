@@ -720,10 +720,12 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertValidCoverageMap(t, deniedOv.Coverage)
-				if len(deniedOv.Profiles) != 0 || len(deniedOv.Registrations) != 0 || !deniedOv.Partial {
-					t.Fatalf("denied caller must see zero profiles/registrations: %+v", deniedOv)
+				// Registrations follow namespace visibility (default is visible); profiles
+				// and destination identity require exact per-kind LIST and report user_forbidden.
+				if len(deniedOv.Profiles) != 0 || len(deniedOv.Registrations) != 1 || deniedOv.Registrations[0].Ref.Name != "spoke-default" || deniedOv.Registrations[0].Destination != nil || !deniedOv.Partial {
+					t.Fatalf("denied caller must see zero profiles and only visible registration without destination: %+v", deniedOv)
 				}
-				for _, k := range []string{"clusterprofiles", "profiles", "sveltosclusters"} {
+				for _, k := range []string{"clusterprofiles", "profiles", "destinations"} {
 					cov := deniedOv.Coverage[k]
 					if cov == nil || cov.Status != resourceapi.CoveragePartial || cov.Read != nil || len(cov.Gaps) != 1 || cov.Gaps[0].Code != readreason.UserForbidden {
 						t.Fatalf("coverage[%q] = %+v, want user_forbidden gap", k, cov)
@@ -808,7 +810,7 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		for _, k := range []string{"clusterprofiles", "profiles", "sveltosclusters"} {
+		for _, k := range []string{"clusterprofiles", "profiles", "destinations"} {
 			cov := ov.Coverage[k]
 			if cov == nil || len(cov.Gaps) != 1 || cov.Gaps[0].Code != readreason.UserPermissionCheckFailed {
 				t.Fatalf("coverage[%q] = %+v, want user_permission_check_failed", k, cov)
@@ -2247,7 +2249,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 			t.Fatalf("overview?include=registrations leaked hidden target namespace: %s", wOvReg.Body.String())
 		}
 
-		// Destination identity keeps its exact per-kind LIST gate.
+		// Destination identity keeps its exact per-kind LIST gate isolated under
+		// coverage["destinations"] without changing registration rows or sveltosclusters coverage.
 		wOvDest := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=destinations", "limited-cluster", "", "same-origin")
 		if wOvDest.Code != http.StatusOK {
 			t.Fatalf("overview?include=destinations = %d %s", wOvDest.Code, wOvDest.Body.String())
@@ -2256,8 +2259,14 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if err := json.Unmarshal(wOvDest.Body.Bytes(), &ovDest); err != nil {
 			t.Fatal(err)
 		}
-		if ovDest.Coverage["sveltosclusters"] == nil || len(ovDest.Coverage["sveltosclusters"].Gaps) == 0 || ovDest.Coverage["sveltosclusters"].Gaps[0].Code != readreason.UserForbidden {
-			t.Fatalf("include=destinations sveltosclusters coverage = %+v, want user_forbidden", ovDest.Coverage["sveltosclusters"])
+		if len(ovDest.Registrations) != 1 || ovDest.Registrations[0].Ref.Name != "spoke-apps" || ovDest.Registrations[0].Destination != nil {
+			t.Fatalf("include=destinations must keep visible registration without destination: %+v", ovDest.Registrations)
+		}
+		if ovDest.Coverage["sveltosclusters"] == nil || ovDest.Coverage["sveltosclusters"].Status != resourceapi.CoverageComplete {
+			t.Fatalf("include=destinations must not degrade sveltosclusters coverage: %+v", ovDest.Coverage["sveltosclusters"])
+		}
+		if ovDest.Coverage["destinations"] == nil || len(ovDest.Coverage["destinations"].Gaps) == 0 || ovDest.Coverage["destinations"].Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("include=destinations destinations coverage = %+v, want user_forbidden", ovDest.Coverage["destinations"])
 		}
 
 		// Visible namespace succeeds under namespace visibility with secondary profiles denial in coverage and partial=true.
@@ -2568,7 +2577,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wPlan.Body.Bytes(), &detail); err != nil {
 			t.Fatal(err)
 		}
-		if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].Targets) != 2 || detail.PlanOverview[0].Summary != "2 updates" || !detail.PlanOverview[0].HasWithheld {
+		if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].Targets) != 2 || detail.PlanOverview[0].Summary != "2 updates" || len(detail.PlanOverview[0].WithheldReasons) == 0 {
 			t.Fatalf("planOverview = %+v", detail.PlanOverview)
 		}
 

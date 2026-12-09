@@ -149,7 +149,7 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 					t.Fatalf("%s: response leaked secret material: %s", path, body)
 				}
 				switch {
-				case tt.summaries:
+				case tt.summaries || tt.reports:
 					if w.Code != http.StatusOK || !strings.Contains(body, sveltosConfigMapValueA) ||
 						!strings.Contains(body, k8score.SveltosSecretDiffWithheld) ||
 						!strings.Contains(body, k8score.SveltosValuesDiffWithheld) ||
@@ -184,11 +184,11 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 					t.Fatalf("%s: decode ProfileDetail: %v", path, err)
 				}
 				switch {
-				case tt.summaries:
+				case tt.summaries || tt.reports:
 					if !strings.Contains(body, sveltosConfigMapValueA) ||
 						!strings.Contains(body, `"detail":"full"`) ||
-						!strings.Contains(body, `"withheld":"secret"`) ||
-						!strings.Contains(body, `"withheld":"values"`) ||
+						!strings.Contains(body, `"withheldReason":"secret_object"`) ||
+						!strings.Contains(body, `"withheldReason":"helm_values"`) ||
 						!strings.Contains(body, "[REDACTED]") {
 						t.Errorf("%s: body %s, want full secret-redacted plan for plain profile", path, body)
 					}
@@ -460,7 +460,7 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 					t.Errorf("%s: leaked withheld content %q: %s", path, forbidden, body)
 				}
 			}
-			if !strings.Contains(body, `"withheld":"secretSource"`) || !strings.Contains(body, `"withheld":"secret"`) || !strings.Contains(body, `"withheld":"values"`) {
+			if !strings.Contains(body, `"withheldReason":"secret_source_profile"`) || !strings.Contains(body, `"withheldReason":"secret_object"`) || !strings.Contains(body, `"withheldReason":"helm_values"`) {
 				t.Errorf("%s: missing expected withheld reasons: %s", path, body)
 			}
 			if strings.Contains(path, "plan-overview") {
@@ -468,8 +468,8 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 				if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
 					t.Fatalf("decode ProfileDetail: %v", err)
 				}
-				if len(detail.PlanOverview) != 1 || !detail.PlanOverview[0].HasWithheld {
-					t.Errorf("secret-source summary reader must see 1 merged plan group with HasWithheld=true, got %+v", detail.PlanOverview)
+				if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].WithheldReasons) == 0 {
+					t.Errorf("secret-source summary reader must see 1 merged plan group with withheldReasons, got %+v", detail.PlanOverview)
 				}
 			}
 		}

@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"strconv"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -60,7 +63,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	kindRBAC := s.computeSearchKindRBAC(r)
+	searchBudget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+	var reportProjector *k8s.SveltosReportProjector
+	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
+	var reportFallback func() bool
+	if auth.UserFromContext(r.Context()) != nil {
+		reportProjector = s.newSveltosReportProjector(r, "list", searchBudget)
+		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			return reportProjector.Project(r.Context(), u)
+		}
+		reportFallback = reportProjector.StructureFallback
+	}
+	kindRBAC := s.computeSearchKindRBACWith(r, searchBudget, reportProjector)
 	opts := search.Options{
 		TypedKindAccess: kindRBAC,
 		Limit:           parseLimit(r.URL.Query().Get("limit")),
@@ -68,8 +82,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return s.canReadDecision(r, group, resource, "", "list")
 		},
-		DynamicKindAccess:    s.searchKindAccess(r, kindRBAC),
-		ProjectSveltosReport: s.sveltosReportSearchProjector(r),
+		DynamicKindAccess:              s.searchKindAccess(r, kindRBAC),
+		ProjectSveltosReport:           projectReport,
+		SveltosReportStructureFallback: reportFallback,
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

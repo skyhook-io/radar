@@ -18,28 +18,27 @@ const spoke = (name: string): SveltosClusterRef => ({
 })
 
 const quotasPlan: SveltosPlanEvidence = {
-  hash: 'h-quotas',
+  state: 'reported',
+  previewState: 'changes',
+  hash: 'sha256:h-quotas',
   summary: '2 updates',
-  changes: 2,
-  hasWithheld: true,
+  actionCounts: { update: 2 },
+  withheldReasons: ['secret_object'],
   entries: [
     {
-      source: 'Resources',
+      source: 'resources',
       action: 'Update',
-      kind: 'ConfigMap',
-      namespace: 'platform-baseline',
-      name: 'team-quotas',
+      ref: { group: '', kind: 'ConfigMap', namespace: 'platform-baseline', name: 'team-quotas' },
       diff: '--- deployed\n+++ proposed\n-  cpu: "4"\n+  cpu: "8"\n',
     },
     {
-      source: 'Resources',
+      source: 'resources',
       action: 'Update',
-      kind: 'Secret',
-      namespace: 'platform-baseline',
-      name: 'quota-api-key',
-      withheld: 'secret',
+      ref: { group: '', kind: 'Secret', namespace: 'platform-baseline', name: 'quota-api-key' },
+      withheldReason: 'secret_object',
     },
   ],
+  entriesTotal: 2,
 }
 
 describe('SveltosTargetEvidence', () => {
@@ -188,12 +187,16 @@ describe('SveltosTargetEvidence', () => {
   it('uses "Same reported plan on N clusters" when no diffs are withheld and includes Delete actions inline', () => {
     const groups: SveltosPlanGroup[] = [
       {
-        hash: 'h-clean',
+        state: 'reported',
+        previewState: 'changes',
+        hash: 'sha256:h-clean',
         summary: '1 update · 1 delete',
+        actionCounts: { update: 1, delete: 1 },
         entries: [
-          { source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'cfg', diff: '--- a\n+++ b\n' },
-          { source: 'Resources', action: 'Delete', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' },
+          { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, diff: '--- a\n+++ b\n' },
+          { source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' } },
         ],
+        entriesTotal: 2,
         targets: [spoke('spoke-a'), spoke('spoke-b')],
       },
     ]
@@ -223,10 +226,14 @@ describe('SveltosTargetEvidence', () => {
   it('flags withheld Helm values diffs in a group once', () => {
     const groups: SveltosPlanGroup[] = [
       {
-        hash: 'h-values',
+        state: 'reported',
+        previewState: 'changes',
+        hash: 'sha256:h-values',
         summary: '1 values update',
-        hasWithheld: true,
-        entries: [{ source: 'Helm', action: 'Update Values', kind: 'Helm release', namespace: 'apps', name: 'podinfo', withheld: 'values' }],
+        actionCounts: { update: 1 },
+        withheldReasons: ['helm_values'],
+        entries: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' }, withheldReason: 'helm_values' }],
+        entriesTotal: 1,
         targets: [spoke('spoke-a'), spoke('spoke-b')],
       },
     ]
@@ -276,10 +283,12 @@ describe('SveltosTargetEvidence', () => {
         target={spoke('spoke-a')}
         dryRun
         plan={{
+          state: 'reported',
           detail: 'structure',
-          summary: '1 update · Plan may predate the latest profile change',
-          mayPredateProfile: true,
-          entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }],
+          previewState: 'changes',
+          summary: '1 update',
+          freshness: { status: 'mayPredateChange', basis: 'summary_reconcile_heuristic' },
+          entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }],
           entriesTotal: 1,
         }}
       />,
@@ -291,10 +300,12 @@ describe('SveltosTargetEvidence', () => {
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
+          state: 'reported',
           detail: 'structure',
-          hash: 'h-struct',
-          summary: '1 update · Plan may predate the latest profile change',
-          mayPredateProfile: true,
+          previewState: 'changes',
+          hash: 'sha256:h-struct',
+          summary: '1 update',
+          freshness: { status: 'mayPredateChange', basis: 'summary_reconcile_heuristic' },
           entries: [],
           entriesTotal: 1,
           targets: [],
@@ -310,17 +321,19 @@ describe('SveltosTargetEvidence', () => {
     expect(overviewHtml).toContain('3 additional plan groups omitted to fit the response size limit.')
   })
 
-  it('renders secretSource withheld entries on diffs and error messages without a Structure only badge', () => {
+  it('renders secret_source_profile withheld entries on diffs and error messages without a Structure only badge', () => {
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
+          state: 'reported',
           detail: 'full',
-          hash: 'h-secret-src',
+          previewState: 'error',
+          hash: 'sha256:h-secret-src',
           summary: '1 update · 1 error',
-          hasWithheld: true,
+          withheldReasons: ['secret_source_profile'],
           entries: [
-            { source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'cfg', withheld: 'secretSource' },
-            { source: 'Resources', action: 'Error', kind: 'ConfigMap', namespace: 'apps', name: 'bad', withheld: 'secretSource' },
+            { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile' },
+            { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile' },
           ],
           entriesTotal: 2,
           targets: [spoke('spoke-a'), spoke('spoke-b')],
@@ -349,7 +362,7 @@ describe('SveltosTargetEvidence', () => {
     const withheldCardHtml = renderToStaticMarkup(
       <ul>
         <SveltosPlanEntryRow
-          entry={{ source: 'Resources', action: 'Update', kind: 'Secret', namespace: 'platform', name: 'api-key', withheld: 'secret' }}
+          entry={{ source: 'resources', action: 'Update', ref: { group: '', kind: 'Secret', namespace: 'platform', name: 'api-key' }, withheldReason: 'secret_object' }}
           showSource
           className="card-inner text-xs"
         />
@@ -360,12 +373,15 @@ describe('SveltosTargetEvidence', () => {
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
-          hash: 'h1',
+          state: 'reported',
+          previewState: 'wouldConflict',
+          hash: 'sha256:h1',
           summary: '1 conflict · 1 create',
           entries: [
-            { source: 'Resources', action: 'Conflict', kind: 'ConfigMap', namespace: 'apps', name: 'a' },
-            { source: 'Resources', action: 'Create', kind: 'ConfigMap', namespace: 'apps', name: 'b' },
+            { source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'a' } },
+            { source: 'resources', action: 'Create', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'b' } },
           ],
+          entriesTotal: 2,
           targets: [spoke('spoke-a'), spoke('spoke-b')],
         }]}
       />,

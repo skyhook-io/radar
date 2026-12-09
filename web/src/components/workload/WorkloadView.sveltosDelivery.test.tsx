@@ -17,7 +17,7 @@ const CLUSTER_PROFILE = {
   spec: { syncMode: 'Continuous' },
 }
 
-describe('WorkloadView Sveltos profile delivery error state', () => {
+describe('WorkloadView thin Sveltos profile drawer', () => {
   let host: HTMLDivElement
   let root: ReturnType<typeof createRoot>
   let client: QueryClient
@@ -39,6 +39,8 @@ describe('WorkloadView Sveltos profile delivery error state', () => {
           pauseAnnotationPresent: false,
           pauseState: 'active',
           specSummary: {},
+          detailHref: '/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io',
+          detailLabel: 'Open in GitOps',
         },
       },
     })
@@ -55,17 +57,7 @@ describe('WorkloadView Sveltos profile delivery error state', () => {
     onlineManager.setOnline(wasOnline)
   })
 
-  it('shows a muted load-error note when the first delivery fetch fails without cached data', async () => {
-    detailSpy.mockReturnValue({
-      data: undefined,
-      isError: true,
-      error: new Error('503 service unavailable'),
-      isLoading: false,
-      isFetching: false,
-      support: 'supported',
-      upgrade: undefined,
-    } as unknown as ReturnType<typeof sveltosApi.useSveltosProfileDetail>)
-
+  it('renders Go-provided single-object profile facts without firing a secondary profile detail fetch', async () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
@@ -87,7 +79,8 @@ describe('WorkloadView Sveltos profile delivery error state', () => {
       )
     })
 
+    expect(detailSpy).not.toHaveBeenCalled()
     expect(host.textContent).toContain('Matching clusters')
-    expect(host.textContent).toContain("Couldn't load delivery for this profile")
+    expect(host.textContent).toContain('Open in GitOps')
   })
 })

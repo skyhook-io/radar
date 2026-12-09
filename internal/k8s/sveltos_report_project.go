@@ -2,7 +2,6 @@ package k8s
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,59 +33,164 @@ type sveltosSummaryKey struct {
 }
 
 // SveltosReportProjector projects config.projectsveltos.io ClusterReports to a
-// caller's authorized view while memoizing exact-access checks and owner
-// profile/summary lookups across a single request.
+// caller's authorized view under EvaluateClusterReportAccess while memoizing
+// policy decisions and owner profile/summary lookups across a single request.
 type SveltosReportProjector struct {
-	conn     *Connection
-	verb     string
-	canExact func(namespace, verb string) bool
+	conn      *Connection
+	verb      string
+	checker   ReportAccessChecker
+	hasPolicy bool
 
-	exactByNS        map[string]bool
-	profileByKey     map[sveltosOwnerKey]*unstructured.Unstructured
-	profileSeen      map[sveltosOwnerKey]bool
-	summaryIndexByNS map[string]map[sveltosSummaryKey][]*unstructured.Unstructured
-	summaryWarmed    map[string]bool
+	decisionByNS      map[string]ReportAccessDecision
+	structureFallback bool
+	profileByKey      map[sveltosOwnerKey]*unstructured.Unstructured
+	profileSeen       map[sveltosOwnerKey]bool
+	summaryIndexByNS  map[string]map[sveltosSummaryKey][]*unstructured.Unstructured
+	summaryWarmed     map[string]bool
 }
 
-// NewSveltosReportProjector returns a request-scoped ClusterReport projector.
-// A nil canExact callback treats every caller as a full ClusterReport reader
-// (local / no-auth mode).
-func NewSveltosReportProjector(conn *Connection, verb string, canExact func(namespace, verb string) bool) *SveltosReportProjector {
+// NewSveltosReportProjectorWithPolicy returns a request-scoped ClusterReport
+// projector backed by EvaluateClusterReportAccess and the request's shared SAR budget.
+func NewSveltosReportProjectorWithPolicy(conn *Connection, verb string, checker ReportAccessChecker) *SveltosReportProjector {
 	return &SveltosReportProjector{
-		conn:     conn,
-		verb:     verb,
-		canExact: canExact,
+		conn:      conn,
+		verb:      verb,
+		checker:   checker,
+		hasPolicy: true,
 	}
 }
 
+// NewSveltosReportProjector returns a request-scoped ClusterReport projector
+// for callers that have already admitted the namespace under clustersummaries
+// and only supply an exact clusterreports check callback. A nil canExact
+// callback treats every caller as a full ClusterReport reader (local / no-auth mode).
+func NewSveltosReportProjector(conn *Connection, verb string, canExact func(namespace, verb string) bool) *SveltosReportProjector {
+	if canExact == nil {
+		return NewSveltosReportProjectorWithPolicy(conn, verb, ReportAccessChecker{Unauthenticated: true})
+	}
+	return NewSveltosReportProjectorWithPolicy(conn, verb, ReportAccessChecker{
+		Cached: func(_, resource, _, _ string) (bool, bool) {
+			if resource == "clustersummaries" {
+				return true, true
+			}
+			return false, false
+		},
+		Check: func(_ context.Context, _, resource, namespace, v string) (bool, bool) {
+			if resource == "clustersummaries" {
+				return true, true
+			}
+			return canExact(namespace, v), true
+		},
+	})
+}
+
+// SeedAccess pre-populates memoized namespace decisions from a batch
+// EvaluateClusterReportAccessNamespaces result so per-object projection never
+// repeats admission SARs.
+func (p *SveltosReportProjector) SeedAccess(access ReportNamespaceAccess) {
+	if p == nil {
+		return
+	}
+	if p.decisionByNS == nil {
+		p.decisionByNS = make(map[string]ReportAccessDecision)
+	}
+	if access.ClusterWideFull {
+		p.checker.Unauthenticated = true
+		return
+	}
+	for _, ns := range access.FullRedacted {
+		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
+	}
+	for _, ns := range access.SummaryD1 {
+		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessSummaryD1, Checked: true}
+	}
+	for _, ns := range access.StructureOnly {
+		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessStructure, Checked: false}
+		p.structureFallback = true
+	}
+	for _, ns := range access.Denied {
+		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessDenied, Checked: true}
+	}
+	for _, ns := range access.Unchecked {
+		p.decisionByNS[ns] = ReportAccessDecision{Tier: ReportAccessDenied, Checked: false}
+	}
+	if access.ClusterWideExactUnchecked {
+		p.structureFallback = true
+		// Cluster-wide exact check failed; fail closed to Tier 3 without starting more exact SARs.
+		p.checker.Check = func(_ context.Context, _, resource, _, _ string) (bool, bool) {
+			if resource == "clustersummaries" {
+				return true, true
+			}
+			return false, false
+		}
+	}
+}
+
+// StructureFallback reports whether any projected ClusterReport fell back to
+// Tier 3 (structure-only) because the exact clusterreports check could not complete.
+func (p *SveltosReportProjector) StructureFallback() bool {
+	return p != nil && p.structureFallback
+}
+
 // Project projects u to the caller's authorized view. Non-ClusterReport objects
-// are returned unchanged.
+// are returned unchanged. Returns nil for a ClusterReport the caller is denied.
 func (p *SveltosReportProjector) Project(ctx context.Context, u *unstructured.Unstructured) *unstructured.Unstructured {
-	projected, _ := p.ProjectWithDetail(ctx, u)
+	projected, _, _ := p.ProjectWithPlanOptions(ctx, u)
 	return projected
 }
 
 // ProjectWithDetail projects u to the caller's authorized view and returns its
 // PlanDetailLevel ("" for non-ClusterReport objects).
 func (p *SveltosReportProjector) ProjectWithDetail(ctx context.Context, u *unstructured.Unstructured) (*unstructured.Unstructured, sveltos.PlanDetailLevel) {
+	projected, opts, decision := p.ProjectWithPlanOptions(ctx, u)
+	if !k8score.IsSveltosClusterReport(u) || !decision.Allowed() {
+		return projected, ""
+	}
+	return projected, opts.Detail
+}
+
+// ProjectWithPlanOptions evaluates EvaluateClusterReportAccess for u's
+// namespace, projects u according to its tier and D1 rules, and returns the
+// matching ReadPlanOptions for deriving ReportDrawerFacts. Non-ClusterReport
+// objects are returned unchanged with ReportAccessFullRedacted.
+func (p *SveltosReportProjector) ProjectWithPlanOptions(ctx context.Context, u *unstructured.Unstructured) (*unstructured.Unstructured, sveltos.ReadPlanOptions, ReportAccessDecision) {
 	if !k8score.IsSveltosClusterReport(u) {
-		return u, ""
+		return u, sveltos.ReadPlanOptions{}, ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
 	}
-	if p.canReadExactReport(u.GetNamespace()) {
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets), sveltos.PlanDetailFull
-	}
-	switch p.resolveOwnerState(ctx, u) {
-	case reportOwnerPlain:
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets), sveltos.PlanDetailFull
-	case reportOwnerSecretSource:
-		return k8score.RedactSveltosReportSecretSourceCopy(u), sveltos.PlanDetailFull
-	default:
-		return k8score.ProjectSveltosReportStructureCopy(u), sveltos.PlanDetailStructure
+	decision := p.decisionForNamespace(ctx, u.GetNamespace())
+	switch decision.Tier {
+	case ReportAccessDenied:
+		return nil, sveltos.ReadPlanOptions{}, decision
+	case ReportAccessFullRedacted:
+		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets),
+			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets},
+			decision
+	case ReportAccessStructure:
+		p.structureFallback = true
+		return k8score.ProjectSveltosReportStructureCopy(u),
+			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure},
+			decision
+	default: // ReportAccessSummaryD1
+		switch p.resolveOwnerState(ctx, u) {
+		case reportOwnerPlain:
+			return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets),
+				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets},
+				decision
+		case reportOwnerSecretSource:
+			return k8score.RedactSveltosReportSecretSourceCopy(u),
+				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, WithholdSecretSource: true, Redact: aicontext.RedactSecrets},
+				decision
+		default:
+			return k8score.ProjectSveltosReportStructureCopy(u),
+				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, OwnerUnresolved: true},
+				decision
+		}
 	}
 }
 
 // ProjectList projects every Sveltos ClusterReport in items without mutating
-// the input slice when no ClusterReport is present.
+// the input slice when no ClusterReport is present. Denied ClusterReports are
+// excluded from the returned slice.
 func (p *SveltosReportProjector) ProjectList(ctx context.Context, items []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if len(items) == 0 {
 		return items
@@ -94,12 +198,18 @@ func (p *SveltosReportProjector) ProjectList(ctx context.Context, items []*unstr
 	var out []*unstructured.Unstructured
 	for i, u := range items {
 		if !k8score.IsSveltosClusterReport(u) {
+			if out != nil {
+				out = append(out, u)
+			}
 			continue
 		}
 		if out == nil {
-			out = slices.Clone(items)
+			out = make([]*unstructured.Unstructured, 0, len(items))
+			out = append(out, items[:i]...)
 		}
-		out[i] = p.Project(ctx, u)
+		if projected := p.Project(ctx, u); projected != nil {
+			out = append(out, projected)
+		}
 	}
 	if out != nil {
 		return out
@@ -107,19 +217,19 @@ func (p *SveltosReportProjector) ProjectList(ctx context.Context, items []*unstr
 	return items
 }
 
-func (p *SveltosReportProjector) canReadExactReport(ns string) bool {
-	if p == nil || p.canExact == nil {
-		return true
+func (p *SveltosReportProjector) decisionForNamespace(ctx context.Context, ns string) ReportAccessDecision {
+	if p == nil || !p.hasPolicy || p.checker.Unauthenticated {
+		return ReportAccessDecision{Tier: ReportAccessFullRedacted, Checked: true}
 	}
-	if p.exactByNS == nil {
-		p.exactByNS = make(map[string]bool)
+	if p.decisionByNS == nil {
+		p.decisionByNS = make(map[string]ReportAccessDecision)
 	}
-	if allowed, seen := p.exactByNS[ns]; seen {
-		return allowed
+	if d, seen := p.decisionByNS[ns]; seen {
+		return d
 	}
-	allowed := p.canExact(ns, p.verb)
-	p.exactByNS[ns] = allowed
-	return allowed
+	d := EvaluateClusterReportAccess(ctx, p.checker, ns, p.verb)
+	p.decisionByNS[ns] = d
+	return d
 }
 
 func (p *SveltosReportProjector) resolveOwnerState(ctx context.Context, report *unstructured.Unstructured) sveltosReportOwnerState {

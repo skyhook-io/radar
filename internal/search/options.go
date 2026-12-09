@@ -52,8 +52,13 @@ type Options struct {
 	SummaryBuilder SummaryBuilderFunc
 	// ProjectSveltosReport, when non-nil, projects a Sveltos ClusterReport to
 	// the caller's authorized view before token matching, CEL filtering, and
-	// hit serialization. Nil falls back to full secret-redacted projection.
+	// hit serialization. Returning nil excludes the report from search. Nil
+	// callback falls back to full secret-redacted projection.
 	ProjectSveltosReport func(*unstructured.Unstructured) *unstructured.Unstructured
+	// SveltosReportStructureFallback, when non-nil and returning true after
+	// scanning ClusterReports, records a coarse user_permission_check_failed gap
+	// on ClusterReports because the exact-check SAR budget fell back to structure-only.
+	SveltosReportStructureFallback func() bool
 	// skip and visit carry Scan's options; see Scan.
 	skip  func(kind, group string) bool
 	visit func(ScannedObject)

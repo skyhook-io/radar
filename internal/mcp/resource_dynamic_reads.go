@@ -12,23 +12,29 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // listDynamicResources lists a kind the dynamic cache serves. namespaces is
 // what the caller may read of target (nil: every namespace); gaps carries what
 // the caller's own access already withheld. Each namespace is a separate read
 // unit: one that fails is a gap, and the list fails only when none succeeds.
-func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, contextMode string) (*mcp.CallToolResult, any, error) {
+func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, contextMode string, reportAccess *k8s.ReportNamespaceAccess, reportBudget *readscope.StagedBudget) (*mcp.CallToolResult, any, error) {
 	r, err := readDynamicList(ctx, cache, kind, group, target, namespaces, gaps, clusterScoped, true)
 	if err != nil {
 		return nil, nil, err
 	}
-	r.items = projectMCPSveltosReportList(ctx, r.items)
+	var structureFallback bool
+	r.items, structureFallback = projectMCPSveltosReportList(ctx, r.items, reportAccess, reportBudget)
+	if structureFallback {
+		r.gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, "list", sveltos.ConfigGroup, "clusterreports", ""))
+	}
 	allItems := make([]any, 0, len(r.items))
 	for _, item := range r.items {
 		allItems = append(allItems, aicontext.MinifyUnstructured(item, aicontext.LevelSummary))

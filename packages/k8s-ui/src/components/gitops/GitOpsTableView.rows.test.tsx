@@ -192,7 +192,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     pauseAnnotationPresent: false,
     pauseState: 'active',
     maxUpdate: '1',
-    source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+    source: { referencedCount: 1, label: '1 ConfigMap/Secret' },
     worst: 'failed',
     boardState: 'failed',
     deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
@@ -288,7 +288,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
 
     // Paused does not inflate Unknown; No targets gets its own Sync facet button with count 1.
     expect(html).toContain('No targets')
-    expect(html).toContain('Targets not evaluated')
+    expect(html).toContain('Paused · targets not evaluated')
     expect(html).toContain('No matching clusters')
     expect(html).toContain('Delivered')
     expect(html).toContain('2/2 delivered')

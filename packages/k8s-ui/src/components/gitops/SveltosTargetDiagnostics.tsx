@@ -5,7 +5,6 @@ import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { TimeValue } from '../ui/ScheduleValue'
 import { AlertBanner, Property } from '../ui/drawer-components'
 import {
-  isSveltosOptimisticLockConflict,
   type SveltosFeatureDetail,
   type SveltosHelmReleaseDetail,
 } from './sveltos-display'
@@ -16,7 +15,9 @@ export interface SveltosTargetDiagnosticsData {
   clusterPausedReason?: string
   modeNote?: string
   profileFailure?: string
+  profileFailureIsOptimisticLockConflict?: boolean
   failureMessage?: string
+  isOptimisticLockConflict?: boolean
   dependencies?: string
   dependencyBlockers?: string[]
   features: SveltosFeatureDetail[]
@@ -125,8 +126,8 @@ export function SveltosTargetDiagnostics({
     failingFeatures.length > 0 ||
     releases.some(r => Boolean(r.failureMessage || r.conflictMessage || r.rawStatus === 'Conflict' || r.status === 'Conflict'))
 
-  const profileIsConflict = isSveltosOptimisticLockConflict(facts.profileFailure)
-  const summaryIsConflict = isSveltosOptimisticLockConflict(facts.failureMessage)
+  const profileIsConflict = Boolean(facts.profileFailureIsOptimisticLockConflict)
+  const summaryIsConflict = Boolean(facts.isOptimisticLockConflict)
   const hasRealSummaryFailure = Boolean(facts.failureMessage && !summaryIsConflict)
   const hasRealProfileFailure = Boolean(facts.profileFailure && !profileIsConflict)
 

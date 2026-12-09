@@ -2230,7 +2230,7 @@ func TestListDynamicResourcesRejectsRetiredCacheHandle(t *testing.T) {
 	retired := k8s.GetResourceCache()
 	k8s.ResetResourceCache()
 	target := readTarget{namespaces: []string{"alpha", "beta"}}
-	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, "none")
+	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, "none", nil, nil)
 	if err == nil || !strings.HasPrefix(err.Error(), "connection_changed:") {
 		t.Fatalf("retired cache served a multi-namespace read: %v", err)
 	}

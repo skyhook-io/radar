@@ -156,11 +156,7 @@ import {
   getInitContainerNames,
   sveltosManagerClaims,
   isSveltosProfileKind,
-  firstSveltosReasonLine,
-  type SveltosProfileDeliverySummary,
-  type SveltosResourceFacts,
 } from '@skyhook-io/k8s-ui'
-import { useSveltosProfileDetail } from '../../api/sveltos'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
 import { ScheduledWorkloadLogsViewer } from '../logs/ScheduledWorkloadLogsViewer'
@@ -1405,57 +1401,7 @@ export function WorkloadView({
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
   const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
-  const isSveltosProfileResource = isSveltosProfileKind(apiKind.toLowerCase(), identityGroup)
-  const sveltosProfileDetailQuery = useSveltosProfileDetail(
-    apiKind,
-    namespace,
-    name,
-    { limit: 20 },
-    {
-      enabled: isSveltosProfileResource && rest.active !== false && workloadSourceVisible,
-      refetchInterval: false,
-      refetchOnMount: 'always',
-    },
-  )
-  const sveltosProfileDelivery = useMemo<SveltosProfileDeliverySummary | undefined>(() => {
-    const page = sveltosProfileDetailQuery.data?.pages[0]
-    if (!isSveltosProfileResource || !page) return undefined
-    return {
-      counts: page.counts,
-      worst: page.worst,
-      boardState: page.boardState,
-      deliveryLabel: page.deliveryLabel,
-      partial: page.partial,
-      rolloutHalted: Boolean(page.rolloutHaltedBy && page.rolloutHaltedBy.length > 0),
-      rolloutHaltedBy: page.rolloutHaltedBy,
-      targetsTotal: page.targetsTotal,
-      targets: page.targets.map(target => ({
-        ref: target.ref,
-        state: target.state,
-        cleaning: target.cleaning,
-        stopMatchingBehavior: target.stopMatchingBehavior,
-        reason: firstSveltosReasonLine(target.reason),
-      })),
-      refreshError: sveltosProfileDetailQuery.isError
-        ? (sveltosProfileDetailQuery.error?.message || "Couldn't refresh delivery")
-        : undefined,
-    }
-  }, [isSveltosProfileResource, sveltosProfileDetailQuery.data, sveltosProfileDetailQuery.isError, sveltosProfileDetailQuery.error])
-  const sveltosProfileDeliveryError =
-    isSveltosProfileResource &&
-    !sveltosProfileDelivery &&
-    sveltosProfileDetailQuery.isError
-      ? (sveltosProfileDetailQuery.error?.message || "Couldn't load delivery for this profile")
-      : undefined
-  const sveltosFacts = useMemo<SveltosResourceFacts | undefined>(() => {
-    const base = resourceResponse?.sveltos
-    if (!sveltosProfileDelivery && !sveltosProfileDeliveryError) return base
-    return {
-      ...base,
-      ...(sveltosProfileDelivery ? { delivery: sveltosProfileDelivery } : {}),
-      ...(sveltosProfileDeliveryError ? { deliveryError: sveltosProfileDeliveryError } : {}),
-    }
-  }, [resourceResponse?.sveltos, sveltosProfileDelivery, sveltosProfileDeliveryError])
+  const sveltosFacts = resourceResponse?.sveltos
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&
