@@ -194,6 +194,7 @@
     "disableExec": { "type": "boolean", "description": "Turn off pod exec through Radar for everyone on this cluster. Wins over rbac.podExec and mcp.execTools." },
     "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
     "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
+    "rbacOnly": { "type": "boolean", "description": "Install only Radar's RBAC (ServiceAccount, ClusterRoles, bindings and the Radar Cloud bindings), for a cluster that a Radar running elsewhere reads through a kubeconfig. Requires rbac.create=true." },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
     "podSecurityContext": { "type": "object" },

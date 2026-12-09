@@ -1,17 +1,19 @@
 import { useLocation } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
-import { clsx } from 'clsx'
 import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
+import { getApiBase } from '../../api/config'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import { ScreenBody, ScreenEmptyState } from '../workspace/layout'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
-import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import { NavTab, NavTabs } from '../ui/NavTabs'
+import { withCrossViewParams } from '../../utils/navigation'
 import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
+import { ListSkeleton, LoadErrorState, useRetriableLoadError } from './shared'
 
 const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
 
@@ -29,7 +31,6 @@ export function GPUView({
   onClearNamespaces,
 }: WorkspaceScreenProps) {
   const location = useLocation()
-  const navigate = useWorkspaceNavigate()
   const route = parseGPUsRoute(location.pathname)
   const { drawerTarget, inspect } = useWorkspaceDrawer({
     selectedResource,
@@ -37,52 +38,37 @@ export function GPUView({
     onCloseResource,
   })
   const workspaceQuery = useGPUWorkspace(namespaces)
+  const loadError = useRetriableLoadError(
+    workspaceQuery,
+    `${getApiBase()}\0${[...namespaces].sort().join(',')}`,
+  )
 
   const renderContent = () => {
-    if (workspaceQuery.isError) {
-      if (workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
-        return (
-          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-            <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
-          </div>
-        )
-      }
-      if (!workspaceQuery.data) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Could not load GPUs workspace"
-            detail={
-              workspaceQuery.error instanceof Error
-                ? workspaceQuery.error.message
-                : 'Unexpected error while reading GPU inventory.'
-            }
-            action={
-              <button
-                type="button"
-                onClick={() => workspaceQuery.refetch()}
-                className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
-              >
-                Retry
-              </button>
-            }
-          />
-        )
-      }
+    if (workspaceQuery.isError && workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={workspaceQuery.error.radarUpgrade} />
+        </div>
+      )
+    }
+    if (loadError.showError) {
+      return (
+        <LoadErrorState
+          title="Could not load GPUs workspace"
+          error={loadError.error}
+          fallback="Unexpected error while reading GPU inventory."
+          retrying={loadError.retrying}
+          paused={loadError.paused}
+          onRetry={loadError.retry}
+        />
+      )
     }
 
     if (workspaceQuery.isPending && !workspaceQuery.data) {
       return (
         <ScreenBody>
           <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
-          <div className="space-y-3">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface"
-              />
-            ))}
-          </div>
+          <ListSkeleton label="Loading GPUs workspace" />
         </ScreenBody>
       )
     }
@@ -129,25 +115,14 @@ export function GPUView({
 
     return (
       <>
-        <nav
-          aria-label="GPUs sections"
-          className="flex shrink-0 items-center gap-1 border-b border-theme-border bg-theme-surface/60 px-5 xl:px-7"
-        >
+        <NavTabs label="GPUs sections" className="shrink-0 bg-theme-surface/60 px-5 xl:px-7">
           {GPU_TABS.map((screen) => {
-            const active = route.screen === screen
             const count = tabCount(screen)
             return (
-              <button
+              <NavTab
                 key={screen}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => navigate(GPUS_SCREENS[screen].path)}
-                className={clsx(
-                  'relative inline-flex items-center gap-1.5 px-3 py-2.5 text-sm font-medium transition-colors',
-                  active
-                    ? 'text-theme-text-primary'
-                    : 'text-theme-text-tertiary hover:text-theme-text-secondary',
-                )}
+                to={withCrossViewParams(GPUS_SCREENS[screen].path, location.search)}
+                active={route.screen === screen}
               >
                 <span>{GPUS_SCREENS[screen].label}</span>
                 {count !== undefined && (
@@ -156,16 +131,10 @@ export function GPUView({
                     {count}
                   </Badge>
                 )}
-                {active && (
-                  <span
-                    aria-hidden
-                    className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-accent"
-                  />
-                )}
-              </button>
+              </NavTab>
             )
           })}
-        </nav>
+        </NavTabs>
 
         {route.screen === 'devices' ? (
           <GPUDevices onInspect={inspect} inspected={drawerTarget} />

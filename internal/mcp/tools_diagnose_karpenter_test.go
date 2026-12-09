@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -304,6 +305,157 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		}
 		if capProv == nil || len(capProv.Pools) != 1 || capProv.Pools[0].Pool != "gpu-batch-ready" {
 			t.Fatalf("CapacityProvisioning = %+v, want populated pool summary", capProv)
+		}
+	})
+}
+
+func TestHandleDiagnose_KarpenterPinnedNotReadyAndUntoleratedTaint(t *testing.T) {
+	defer k8s.ResetTestState()
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	now := time.Now().UTC()
+	timeline.SetObservationStartForTest(now.Add(-time.Hour))
+
+	poolGVR := schema.GroupVersionResource{Group: karpenter.Group, Version: "v1", Resource: "nodepools"}
+	notReadyPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1,
+		"kind":       karpenter.NodePoolKind,
+		"metadata":   map[string]any{"name": "gpu-broken", "generation": int64(1)},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{
+				"type": "Ready", "status": "False", "observedGeneration": int64(1),
+				"reason": "NodeClassNotReady", "message": `EC2NodeClass "broken" not found`,
+			}},
+		},
+	}}
+	taintedPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1,
+		"kind":       karpenter.NodePoolKind,
+		"metadata":   map[string]any{"name": "gpu-tainted", "generation": int64(1)},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"taints": []any{
+						map[string]any{"key": "nvidia.com/gpu", "value": "true", "effect": "NoSchedule"},
+					},
+				},
+			},
+		},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+		},
+	}}
+
+	k8s.ResetTestDynamicState()
+	t.Cleanup(k8s.ResetTestDynamicState)
+	dynamicClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{poolGVR: "NodePoolList"},
+		notReadyPool, taintedPool,
+	)
+	if err := k8s.InitTestDynamicResourceCache(dynamicClient, []k8s.APIResource{
+		{Group: karpenter.Group, Version: "v1", Kind: karpenter.NodePoolKind, Name: "nodepools", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	dc := k8s.GetDynamicResourceCache()
+	if err := dc.EnsureWatching(poolGVR); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	if !dc.WaitForSync(poolGVR, 2*time.Second) {
+		t.Fatal("nodepools did not sync")
+	}
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}}}
+	schedMsg := "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."
+	mkPod := func(name, poolName string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ml", UID: types.UID("uid-" + name)},
+			Spec: corev1.PodSpec{
+				NodeSelector: map[string]string{karpenter.NodePoolLabelKey: poolName},
+				Containers:   []corev1.Container{{Name: "app"}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				Conditions: []corev1.PodCondition{{
+					Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+					Reason: corev1.PodReasonUnschedulable, Message: schedMsg,
+				}},
+			},
+		}
+	}
+	notReadyPod := mkPod("broken-job", "gpu-broken")
+	taintPod := mkPod("taint-job", "gpu-tainted")
+
+	if err := k8s.InitTestResourceCache(fake.NewClientset(node, notReadyPod, taintPod)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+
+	decodeResult := func(t *testing.T, name string) diagnoseResponse {
+		t.Helper()
+		res, _, err := handleDiagnose(context.Background(), &mcp.CallToolRequest{}, testDiagnoseInput("pod", "ml", name))
+		if err != nil {
+			t.Fatalf("handleDiagnose(%s): %v", name, err)
+		}
+		var out diagnoseResponse
+		text := res.Content[0].(*mcp.TextContent).Text
+		if err := json.Unmarshal([]byte(text), &out); err != nil {
+			t.Fatalf("unmarshal diagnose(%s): %v", name, err)
+		}
+		return out
+	}
+
+	t.Run("pinned NotReady pool aligns startupBlockers and relatedIssues without capacityProvisioning", func(t *testing.T) {
+		got := decodeResult(t, "broken-job")
+		if got.CapacityProvisioning != nil {
+			t.Errorf("CapacityProvisioning = %+v, want nil for NotReady pool", got.CapacityProvisioning)
+		}
+		if len(got.StartupBlockers) != 1 || !strings.Contains(got.StartupBlockers[0].Message, `NodePool "gpu-broken" is NotReady`) || strings.Contains(strings.ToLower(got.StartupBlockers[0].Action), "relax") {
+			t.Errorf("StartupBlockers = %+v, want NotReady diagnosis without relax", got.StartupBlockers)
+		}
+		if len(got.RelatedIssues) == 0 || !strings.Contains(got.RelatedIssues[0].Message, `NodePool "gpu-broken" is NotReady`) {
+			t.Errorf("RelatedIssues = %+v, want NotReady issue", got.RelatedIssues)
+		}
+	})
+
+	t.Run("pinned Ready pool with untolerated taint aligns startupBlockers and relatedIssues without capacityProvisioning", func(t *testing.T) {
+		got := decodeResult(t, "taint-job")
+		if got.CapacityProvisioning != nil {
+			t.Errorf("CapacityProvisioning = %+v, want nil for untolerated taint", got.CapacityProvisioning)
+		}
+		if len(got.StartupBlockers) != 1 || !strings.Contains(got.StartupBlockers[0].Message, "nvidia.com/gpu=true:NoSchedule") || strings.Contains(strings.ToLower(got.StartupBlockers[0].Action), "relax") {
+			t.Errorf("StartupBlockers = %+v, want untolerated taint diagnosis without relax", got.StartupBlockers)
+		}
+		if len(got.RelatedIssues) == 0 || !strings.Contains(got.RelatedIssues[0].Message, "nvidia.com/gpu=true:NoSchedule") {
+			t.Errorf("RelatedIssues = %+v, want untolerated taint issue", got.RelatedIssues)
+		}
+	})
+
+	t.Run("rbac: denied nodepools degrades startupBlockers and omits CapacityProvisioning without leaking pool state or taints", func(t *testing.T) {
+		t.Cleanup(invalidateTestPermCache)
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", false)
+		perms.SetCanI("list", "", "nodes", "", true)
+		seedTestPermCache("no-karpenter-pinned", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-karpenter-pinned"})
+
+		for _, pod := range []*corev1.Pod{notReadyPod, taintPod} {
+			blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", pod.Name, []*corev1.Pod{pod})
+			if capProv != nil {
+				t.Errorf("%s: CapacityProvisioning = %+v, want nil", pod.Name, capProv)
+			}
+			if len(blockers) != 1 {
+				t.Fatalf("%s: StartupBlockers = %+v, want 1", pod.Name, blockers)
+			}
+			if strings.Contains(blockers[0].Message, "NotReady") || strings.Contains(blockers[0].Message, "nvidia.com/gpu") || strings.Contains(blockers[0].Message, "Karpenter") {
+				t.Errorf("%s: degraded blocker leaked NodePool info: %+v", pod.Name, blockers[0])
+			}
+			if !strings.Contains(blockers[0].Action, "relax it") {
+				t.Errorf("%s: degraded blocker should fall back to baseline relax advice: %+v", pod.Name, blockers[0])
+			}
 		}
 	})
 }

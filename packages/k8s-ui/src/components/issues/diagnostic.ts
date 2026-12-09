@@ -73,6 +73,7 @@ export function diagnosticFactLabel(type: string): string {
     case 'kueue_provisioning_request':
       return 'Provisioning request';
     case 'karpenter_pool_provisioning':
+    case 'karpenter_pinned_pool':
       return 'Karpenter NodePool';
     default:
       return type.replace(/_/g, ' ');
