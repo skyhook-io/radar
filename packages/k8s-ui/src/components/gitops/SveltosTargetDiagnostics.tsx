@@ -176,7 +176,7 @@ export function SveltosTargetDiagnostics({
               )}
               {feature.lastAppliedTime && (
                 <span>
-                  Last applied <TimeValue timestamp={feature.lastAppliedTime} />
+                  Last attempt <TimeValue timestamp={feature.lastAppliedTime} />
                 </span>
               )}
             </div>

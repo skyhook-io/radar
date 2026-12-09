@@ -548,7 +548,7 @@ describe('SveltosRenderers', () => {
     expect(summaryHtml).not.toContain('Delivery state')
     expect(summaryHtml).toContain('Profile')
     expect(summaryHtml).toContain('podinfo')
-    expect(summaryHtml.match(/Last applied/g)).toHaveLength(1)
+    expect(summaryHtml.match(/Last attempt/g)).toHaveLength(1)
     expect(summaryHtml).not.toContain('Last activity')
 
     const healthySummaryHtml = renderToStaticMarkup(
