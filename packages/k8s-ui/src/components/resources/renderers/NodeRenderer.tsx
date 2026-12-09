@@ -291,14 +291,14 @@ function formatLowerBoundMemory(raw: string): string {
 }
 
 // Preserve the 0% and 100% scheduling boundaries so rounding never hides a
-// small positive request as "0%" or conflates under-allocatable (<100%) and
-// overcommitted (>100%) totals with an exact 100% fit.
+// small positive request as "0%" (or rounds <1% up to "1%") or conflates
+// under-allocatable (<100%) and overcommitted (>100%) totals with an exact 100% fit.
 function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
   if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
   if (reqVal === 0) return '0%'
   const pct = (reqVal / allocVal) * 100
+  if (pct < 1) return '<1%'
   const rounded = Math.round(pct)
-  if (rounded === 0) return '<1%'
   if (reqVal < allocVal && rounded >= 100) return '<100%'
   if (reqVal > allocVal && rounded <= 100) return '>100%'
   return `${rounded}%`
@@ -332,73 +332,67 @@ function NodeCapacityRequestedRow({
   if (allocatedUnsupported || (!allocated && !allocatedUnavailable && !allocatedLoading)) return null
 
   const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
-
-  if (allocatedLoading && !allocated && !allocatedUnavailable) {
-    return (
-      <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-        <span className="text-theme-text-tertiary">Requested</span>
-        <span
-          className="font-mono font-medium text-theme-text-tertiary tabular-nums"
-          aria-label={`${resourceLabel} requested: loading`}
-        >
-          –
-        </span>
-      </div>
-    )
-  }
-
   const errorTitle = allocatedError
     ? `Pod requests unavailable: ${allocatedError}`
     : 'Pod requests unavailable — failed to load scheduled requests.'
-
   const coverageDetail = allocated && allocated.certainty !== 'exact'
     ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
     : undefined
 
-  if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
-    const unavailableTitle = allocatedUnavailable ? errorTitle : coverageDetail
-    return (
-      <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-        <span className="text-theme-text-tertiary">Requested</span>
-        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
-          <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
-          <span>Unavailable</span>
-        </span>
-      </div>
+  let valueNode: React.ReactNode
+  if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    valueNode = (
+      <span
+        className="font-mono font-medium text-theme-text-tertiary tabular-nums"
+        aria-label={`${resourceLabel} requested: loading`}
+      >
+        –
+      </span>
     )
-  }
-
-  const rawRequested = allocated.requests[resourceKey] ?? '0'
-
-  if (allocated.certainty === 'lower_bound') {
-    const lowerFmt = formatLowerBound(rawRequested)
-    const lowerBoundTitle = coverageDetail
-      ? `${resourceLabel} requested: at least ${lowerFmt}. ${coverageDetail}`
-      : `${resourceLabel} requested: at least ${lowerFmt}.`
-    return (
-      <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-        <span className="text-theme-text-tertiary">Requested</span>
+  } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
+    const unavailableTitle = allocatedUnavailable ? errorTitle : coverageDetail
+    valueNode = (
+      <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+        <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
+        <span>Unavailable</span>
+      </span>
+    )
+  } else if (allocated.certainty === 'lower_bound') {
+    const rawRequested = allocated.requests[resourceKey] ?? '0'
+    const reqVal = parseValue(rawRequested)
+    if (!Number.isFinite(reqVal) || reqVal <= 0) {
+      const zeroBoundTitle = coverageDetail
+        ? `${resourceLabel} requested: none observed in scope. ${coverageDetail}`
+        : `${resourceLabel} requested: none observed in scope.`
+      valueNode = (
+        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+          <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
+          <span>None in scope</span>
+        </span>
+      )
+    } else {
+      const lowerFmt = formatLowerBound(rawRequested)
+      const lowerBoundTitle = coverageDetail
+        ? `${resourceLabel} requested: at least ${lowerFmt}. ${coverageDetail}`
+        : `${resourceLabel} requested: at least ${lowerFmt}.`
+      valueNode = (
         <span className="inline-flex items-center gap-1 font-mono font-medium text-theme-text-primary tabular-nums">
           <CertaintyGlyph certainty="lower_bound" title={lowerBoundTitle} />
           <span>{lowerFmt}</span>
         </span>
-      </div>
-    )
-  }
-
-  const reqFmt = formatValue(rawRequested)
-  const reqVal = parseValue(rawRequested)
-  const reqPct = formatExactRequestPercent(reqVal, allocValue)
-  const podCount = allocated.requestingPods?.[resourceKey] ?? (reqVal === 0 ? 0 : undefined)
-  const pctPart = reqPct !== null ? ` · ${reqPct} of allocatable` : ''
-  const podPart = podCount !== undefined ? ` (${pluralize(podCount, 'Pod')})` : ''
-  const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
-
-  const exactAriaLabel = `${resourceLabel} requested: ${reqFmt} (${exactTitle})`
-
-  return (
-    <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
-      <span className="text-theme-text-tertiary">Requested</span>
+      )
+    }
+  } else {
+    const rawRequested = allocated.requests[resourceKey] ?? '0'
+    const reqFmt = formatValue(rawRequested)
+    const reqVal = parseValue(rawRequested)
+    const reqPct = formatExactRequestPercent(reqVal, allocValue)
+    const podCount = allocated.requestingPods?.[resourceKey] ?? (reqVal === 0 ? 0 : undefined)
+    const pctPart = reqPct !== null ? ` · ${reqPct} of allocatable` : ''
+    const podPart = podCount !== undefined ? ` (${pluralize(podCount, 'Pod')})` : ''
+    const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
+    const exactAriaLabel = `${resourceLabel} requested: ${reqFmt} (${exactTitle})`
+    valueNode = (
       <WithTooltip tip={exactTitle}>
         <span
           tabIndex={0}
@@ -412,6 +406,13 @@ function NodeCapacityRequestedRow({
           )}
         </span>
       </WithTooltip>
+    )
+  }
+
+  return (
+    <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+      <span className="text-theme-text-tertiary">Requested</span>
+      {valueNode}
     </div>
   )
 }
@@ -737,6 +738,12 @@ export function NodeRenderer({
                   <div className="text-[10px] text-theme-text-tertiary">In Use</div>
                   <ResourceBar used={cpuUsedFmt} total={cpuAllocFmt} percent={cpuPct} />
                 </div>
+              ) : cpuUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{cpuUsedFmt}</div>
+                  <div className="text-[11px] text-theme-text-tertiary">- alloc</div>
+                </div>
               ) : (
                 <div>
                   <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{cpuAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
@@ -769,6 +776,12 @@ export function NodeRenderer({
                 <div className="space-y-0.5">
                   <div className="text-[10px] text-theme-text-tertiary">In Use</div>
                   <ResourceBar used={memUsedFmt} total={memAllocFmt} percent={memPct} />
+                </div>
+              ) : memUsedFmt ? (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-theme-text-tertiary">In Use</div>
+                  <div className="text-sm font-semibold font-mono text-theme-text-primary tabular-nums">{memUsedFmt}</div>
+                  <div className="text-[11px] text-theme-text-tertiary">- alloc</div>
                 </div>
               ) : (
                 <div>

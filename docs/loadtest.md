@@ -151,9 +151,12 @@ Baseline (Apple M1 Pro, 8 cores, Go 1.26, November 2026):
 | Pod relist, owner-UID index plus an index by Node | 34 ms (+5 ms) | 161 ms (+57 ms) |
 
 Radar keeps `k8score.PodNodeNameIndex` (`spec.nodeName`) because `/api/nodes/{name}/allocated` is polled every 30 s
-while any Node detail drawer is open — making per-node Pod lookup frequent rather than rare. At L/XL, the index turns
-each poll from a 10–40 ms / 19–63 MB full-cluster scan into a 14–27 µs lookup, trading +5 ms (L) / +57 ms (XL) on full
-Pod relists. `relations.PodPlacement` still scans until wired to the same index in a follow-up. An index of a busy kind
+while any Node detail drawer is open — making per-node Pod lookup frequent rather than rare. The `BenchmarkNodePods`
+rows above measure `relations.View.Referrers` (10–40 ms / 19–63 MB scanning every Pod vs 14–27 µs indexed at L/XL) and
+illustrate the gap between scanning every Pod and reading a per-Node index, traded against the Pod relist cost priced by
+`BenchmarkIndexRelist` above (34 ms L / 161 ms XL with both owner-UID and Node indexes vs 33 ms / 129 ms with owner-UID
+alone; the parenthesized deltas in the table come from the original paired relist run). `relations.PodPlacement`
+continues to scan independently for rare Node relationship reads while excluding terminal Pods. An index of a busy kind
 earns its keep only when its question is frequent; the Reflector index (`Reflections`' `ReferrersIndex`) files only
 mirrors, so it holds next to nothing.
 

@@ -6721,6 +6721,7 @@ export function useNodeAllocated(
         fetchJSON<NodeAllocatedResources>(
           `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
           signal,
+          apiBase,
         ),
       ),
     enabled: Boolean(nodeName) && support === 'supported',

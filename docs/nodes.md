@@ -102,11 +102,13 @@ advertises `nodeAllocatedResources`:
   unavailable). `exact` shows the formatted quantity and `%` of
   `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
-  (never rounding upward) and omits `%`; `unknown`, fetch errors, or failed
-  capability checks render `?` `Unavailable` with a coverage/error tooltip;
-  in-flight capability/request loads show a `–` placeholder to avoid layout
-  shift. On older Radar servers without `nodeAllocatedResources`, the CPU and
-  Memory `Requested` rows are omitted cleanly rather than fabricating `0`.
+  (never rounding upward) and omits `%`, or `None in scope` when zero visible
+  requests were observed so a partial read never looks like an idle Node;
+  `unknown`, fetch errors, or failed capability checks render `?` `Unavailable`
+  with a coverage/error tooltip; in-flight capability/request loads show a `–`
+  placeholder to avoid layout shift. On older Radar servers without
+  `nodeAllocatedResources`, the CPU and Memory `Requested` rows are omitted
+  cleanly rather than fabricating `0`.
 - **Accelerators sub-group** renders accelerator rows labeled `Requested` on
   Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
   on older Radar agents under Hub.
