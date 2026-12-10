@@ -27,7 +27,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
-import { GPUWorkloadRowActions, useGPUWorkloadActionDialog } from './GPUWorkloadRowActions'
+import { GPUWorkloadRowActions, useGPUWorkloadActionDialog, type StartRowAction } from './GPUWorkloadRowActions'
 import {
   GPUUndiscoveredState,
   ListSkeleton,
@@ -56,18 +56,30 @@ function workloadStatusTone(status: GPUWorkloadRow['status']): StatusTone {
   }
 }
 
-export function GPUWorkloads({
+// The review dialog lives outside the list, so it stays mounted, with its
+// state, when the list swaps to its empty or undiscovered screen.
+export function GPUWorkloads(props: GPUWorkloadsProps) {
+  const rowActions = useGPUWorkloadActionDialog()
+  return (
+    <>
+      <GPUWorkloadsList {...props} onStartAction={rowActions.start} />
+      {rowActions.dialog}
+    </>
+  )
+}
+
+function GPUWorkloadsList({
   namespaces,
   onClearNamespaces,
   onInspect,
   inspected,
-}: GPUWorkloadsProps) {
+  onStartAction,
+}: GPUWorkloadsProps & { onStartAction: StartRowAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const localNamespace = (params.get('ns') ?? '').trim()
   const localScopeAll = !localNamespace && params.get('scope') === 'all'
   const [search, setSearch] = useState('')
-  const rowActions = useGPUWorkloadActionDialog()
   const debouncedSearch = useDebouncedValue(search, 250, (v) => v === '')
   const [offsetState, setOffset] = useState(0)
 
@@ -318,7 +330,7 @@ export function GPUWorkloads({
       header: <span className="sr-only">Actions</span>,
       width: '44px',
       className: 'text-right',
-      cell: (row) => <GPUWorkloadRowActions row={row} onStart={rowActions.start} />,
+      cell: (row) => <GPUWorkloadRowActions row={row} onStart={onStartAction} />,
     },
   ]
 
@@ -446,8 +458,6 @@ export function GPUWorkloads({
           onOffset={setOffset}
         />
       )}
-
-      {rowActions.dialog}
     </ScreenBody>
   )
 }
