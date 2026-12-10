@@ -19,7 +19,7 @@
 //             workload's old Pods keep it healthy. Still.
 export type NodeActivity =
   | { kind: 'working'; label?: string; since?: string; timeout?: string; note?: string; requested?: boolean }
-  | { kind: 'awaiting'; label: string; note?: string }
+  | { kind: 'awaiting'; label: string; note?: string; gate?: string }
   | { kind: 'holding'; label: string; phase: string; note?: string }
   | { kind: 'blocked'; label: string; note?: string }
   | { kind: 'unanswered'; label: string; requestedAt?: string; note: string }
@@ -41,7 +41,7 @@ function text(value: unknown): string | undefined {
 export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity | undefined {
   const awaiting = record(data?.awaiting)
   const awaitingLabel = text(awaiting?.label)
-  if (awaitingLabel) return { kind: 'awaiting', label: awaitingLabel, note: text(awaiting?.detail) }
+  if (awaitingLabel) return { kind: 'awaiting', label: awaitingLabel, note: text(awaiting?.detail), gate: text(awaiting?.gate) }
 
   const inFlight = record(data?.inFlight)
   if (inFlight) {

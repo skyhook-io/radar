@@ -269,14 +269,18 @@ type FeatureCapabilities struct {
 	// POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion};
 	// an older Radar ignores the body and restarts unconditionally.
 	WorkloadRestartPreconditions bool `json:"workloadRestartPreconditions"`
-	ResourceActions              bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
-	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
-	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
-	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
-	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
-	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
-	GitOpsActionCapabilities     bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
-	AgentSigninCheck             bool `json:"agentSigninCheck"`         // GET /api/agents/signin
+	// POST /api/rollouts/{ns}/{name}/promote accepts {gate} and refuses with
+	// 409 pause_changed once the Rollout waits elsewhere; topology's awaiting
+	// carries the gate. An older Radar ignores the body.
+	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
+	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
+	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
+	GitOpsWriteEvidence      bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
+	OwnerAccessGrantReview   bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
+	CloudClusterAccess       bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
+	GitOpsActionCapabilities bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
+	AgentSigninCheck         bool `json:"agentSigninCheck"`         // GET /api/agents/signin
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
 	// the history entry (id 0 included), and .../resume also clears
 	// spec.syncPolicy.automated.enabled: false. An older Radar writes an
