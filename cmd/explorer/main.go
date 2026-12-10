@@ -644,6 +644,7 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
+		tunnelConn := k8s.Current()
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -667,9 +668,12 @@ func main() {
 				Namespace:    namespace,
 				Release:      helmRelease,
 				APIServerURL: apiServerURL,
+				// The connection the tunnel started on, like the API server URL
+				// above: a later context switch must not report another
+				// cluster's CA under this cluster's identity.
 				ClusterCAFingerprints: func() []string {
-					if c := k8s.Current(); c != nil {
-						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					if tunnelConn != nil {
+						return cloud.DiscoverClusterCAFingerprints(tunnelConn.Config())
 					}
 					return nil
 				},
