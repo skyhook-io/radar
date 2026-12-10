@@ -1125,7 +1125,7 @@ namespace whose informer has synced is read even while another is loading. A
 namespace you name that Radar doesn't collect, or was refused in, is a gap too;
 on an unscoped request those namespaces narrow it (`namespace_collection`) instead.
 
-Secrets, Roles, RoleBindings, LimitRanges, Trivy Operator reports, MetalLB BGPPeers and kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates need your exact permission
+Secrets, Roles, RoleBindings, LimitRanges, Trivy Operator reports, MetalLB BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates, External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks, Logging operator Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs, and ClickHouse installations, installation templates and operator configurations need your exact permission
 on that kind, not just namespace visibility: namespaces you can see but can't
 list them in are a `user_forbidden` gap (or `user_permission_check_failed`
 when the check didn't complete), and a get needs `get` in the namespace. A
@@ -1569,7 +1569,7 @@ Readiness is judged per namespace: a namespace whose watch is still loading repo
 hits from namespaces that are ready.
 
 Ordinary namespaced kinds, including dynamic CRDs, use the same namespace visibility
-policy as resource lists. Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, MetalLB BGPPeers and kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates
+policy as resource lists. Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, MetalLB BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates, External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks, Logging operator Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs, and ClickHouse installations, installation templates and operator configurations
 use exact caller list gates. These gates try one cluster-wide check, then bounded parallel namespace
 checks only after a denial. Cluster-scoped kinds use an exact cluster-scoped check.
 
