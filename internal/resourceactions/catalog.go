@@ -83,7 +83,7 @@ const (
 	// Node operations.
 	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
 	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
-	ActionNodeDrain        ActionID = "core/Node/drain"
+	ActionNodeDrain        ActionID = pkgactions.ActionNodeDrain
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"
 

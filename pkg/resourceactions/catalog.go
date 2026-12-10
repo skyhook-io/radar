@@ -43,6 +43,7 @@ const (
 	ActionCronJobSuspend              ActionID = "batch/CronJob/suspend"
 	ActionCronJobTrigger              ActionID = "batch/CronJob/trigger"
 	ActionNodeCordon                  ActionID = "core/Node/cordon"
+	ActionNodeDrain                   ActionID = "core/Node/drain"
 	ActionNodeUncordon                ActionID = "core/Node/uncordon"
 	ActionPodEvict                    ActionID = "core/Pod/evict"
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
@@ -79,6 +80,7 @@ const (
 	paramSchemaScale
 	paramSchemaRollback
 	paramSchemaSetImages
+	paramSchemaDrain
 )
 
 type catalogSpec struct {
@@ -127,6 +129,7 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionNodeCordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
+	{id: ActionNodeDrain, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaDrain, observe: false},
 	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -263,6 +266,15 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 				},
 			},
 			"required":             []string{"updates"},
+			"additionalProperties": false,
+		}
+	case paramSchemaDrain:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"force":              map[string]any{"type": "boolean"},
+				"deleteEmptyDirData": map[string]any{"type": "boolean"},
+			},
 			"additionalProperties": false,
 		}
 	default:

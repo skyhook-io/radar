@@ -34,6 +34,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobSuspend,
 		ActionCronJobTrigger,
 		ActionNodeCordon,
+		ActionNodeDrain,
 		ActionNodeUncordon,
 		ActionPodEvict,
 		ActionFluxHelmReleaseReconcile,
@@ -62,13 +63,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 50 {
-		t.Fatalf("wantIDs count = %d, want 50", len(wantIDs))
+	if len(wantIDs) != 51 {
+		t.Fatalf("wantIDs count = %d, want 51", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 50 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/50", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 51 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/51", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -78,7 +79,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 			t.Errorf("catalog entry %q verb = %q, want %q", entry.ID, entry.Verb, key.Verb)
 		}
 		wantScope := ScopeNamespaced
-		if entry.ID == ActionNodeCordon || entry.ID == ActionNodeUncordon {
+		if entry.ID == ActionNodeCordon || entry.ID == ActionNodeDrain || entry.ID == ActionNodeUncordon {
 			wantScope = ScopeCluster
 		}
 		if entry.Scope != wantScope {
@@ -192,6 +193,23 @@ func TestValidateParametersAllActions(t *testing.T) {
 					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 513) + `"}]}`,
 					`{"updates":[{"type":"container","name":"app","image":"a:1"}]} trailing`,
 				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			case ActionNodeDrain:
+				for valid, want := range map[string]DrainParams{
+					``:               {},
+					`{}`:             {},
+					`{"force":true}`: {Force: true},
+					`{"deleteEmptyDirData":true,"force":false}`: {DeleteEmptyDirData: true},
+				} {
+					got, err := DecodeParameters(entry.ID, json.RawMessage(valid))
+					if err != nil || got != want {
+						t.Errorf("DecodeParameters(%s, %q) = %+v, %v; want %+v", entry.ID, valid, got, err, want)
+					}
+				}
+				for _, invalid := range []string{`null`, `[]`, `{"force":1}`, `{"force":"true"}`, `{"force":null}`, `{"Force":true}`, `{"timeout":30}`, `{"force":true,"force":false}`, `{}{}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
 						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
 					}
