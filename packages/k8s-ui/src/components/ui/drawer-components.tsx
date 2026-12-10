@@ -7,6 +7,7 @@ import { Copy, Check, Tag, AlertTriangle, CheckCircle, ExternalLink, Layers, X, 
 import { clsx } from 'clsx'
 import { formatDuration, formatResources } from '../resources/resource-utils'
 import { getEffectiveResources } from '../../utils/extended-resources'
+import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
 import { getKindColorClass } from '../ui/Badge'
@@ -309,6 +310,8 @@ function isConditionHealthy(cond: { type?: string; status?: string }): boolean {
 export type ConditionTone = 'ok' | 'warning' | 'fail' | 'unknown' | 'neutral'
 
 export function defaultConditionTone(cond: { type?: string; status?: string }): Exclude<ConditionTone, 'neutral'> {
+  const faultTone = getNodeFaultConditionTone(cond)
+  if (faultTone) return faultTone
   if (cond.status !== 'True' && cond.status !== 'False') return 'unknown'
   return isConditionHealthy(cond) ? 'ok' : 'fail'
 }
