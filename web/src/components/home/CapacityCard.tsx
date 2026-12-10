@@ -1,16 +1,20 @@
 import { Layers3 } from 'lucide-react'
 import { clsx } from 'clsx'
+import { StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
+import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useCapacityOverview } from '../../api/client'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
-import { coverageIsLowerBound, humanizeCode } from '../capacity/shared'
+import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
 // renders whenever the cluster has a capacity story: Karpenter available, a
 // Karpenter the caller is denied (softened rows, honest header — the denied
-// Overview shape carries real node/pod truth), or detected managers/groups on
-// a Karpenter-less cluster. Bare clusters with no story keep a quiet Home.
+// Overview shape carries real node/pod truth), detected managers/groups on a
+// Karpenter-less cluster, or recognized positive GPU/accelerator allocatable
+// quantities (bare-metal / NKP / vCluster GPU clusters). Ordinary CPU-only
+// bare clusters with no story keep a quiet Home.
 // Numbers the backend omitted (RBAC-denied / unobserved) render as "—",
 // never zero.
 export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
@@ -24,7 +28,9 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
   const karpenterDenied = data.state === 'denied'
   const karpenterless = data.state === 'not_detected'
   if (!karpenterDenied && !karpenterless && data.state !== 'available') return null
-  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0)
+  const accelerators = getAcceleratorResourceSummary(data.summary.clusterScheduling?.allocatable?.resources)
+  const hasAccelerators = accelerators.length > 0
+  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators)
     return null
 
   const actions = data.summary.actions ?? []
@@ -51,11 +57,14 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
     label: 'Pending pods',
     value: absentAsDash(data.summary.pendingPodCount, pendingIsLowerBound ? '≥' : ''),
   }
+  const hasManagers = (data.summary.managers?.length ?? 0) > 0
+  const allocCertainty = data.summary.clusterScheduling?.allocatable?.certainty
+  const accelStat = hasAccelerators ? formatAcceleratorStat(accelerators, allocCertainty) : null
   const stats: { label: string; value: string }[] = karpenterless
     ? [
         { label: 'Node groups', value: `${data.groups.length}` },
         pendingStat,
-        { label: 'Managers', value: `${data.summary.managers?.length ?? 0}` },
+        accelStat && !hasManagers ? accelStat : { label: 'Managers', value: `${data.summary.managers?.length ?? 0}` },
         { label: 'Nodes', value: absentAsDash(data.summary.nodeCount) },
       ]
     : [
@@ -95,19 +104,13 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
             <div className="mt-3 space-y-1">
               {actions.slice(0, 2).map((action) => (
                 <div key={action.code} className="flex items-center gap-1.5 text-[11px] text-theme-text-secondary">
-                  <span
-                    className={clsx(
-                      'h-1.5 w-1.5 shrink-0 rounded-full',
-                      action.highestSeverity === 'critical'
-                        ? 'bg-red-500'
-                        : action.highestSeverity === 'warning'
-                          ? 'bg-amber-400'
-                          : 'bg-sky-400',
-                    )}
-                  />
+                  <StatusDot tone={actionSeverityTone(action.highestSeverity)} size="xs" className="shrink-0" />
                   <span className="truncate">
                     {humanizeCode(action.code)}
-                    {action.count > 1 ? ` (${action.count})` : ''}
+                    {(() => {
+                      const detail = formatActionReasons(action.reasons)
+                      return detail ? `: ${detail}` : action.count > 1 ? ` (${action.count})` : ''
+                    })()}
                   </span>
                 </div>
               ))}
@@ -121,6 +124,30 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
       </div>
     </button>
   )
+}
+
+function actionSeverityTone(severity: string | undefined): StatusTone {
+  if (severity === 'critical') return 'unhealthy'
+  if (severity === 'warning') return 'degraded'
+  return 'neutral'
+}
+
+// ClusterScheduling.allocatable sums extended resources across every node,
+// where a single key like nvidia.com/gpu may span exclusive cards, single-mode
+// MIG slices, or time-sliced shares. Surface an honest presence indicator
+// instead of printing a potentially mixed-unit sum.
+function formatAcceleratorStat(
+  entries: AcceleratorResourceEntry[],
+  certainty: string | undefined,
+): { label: string; value: string } {
+  const allGpu = entries.every((e) => e.isGpu)
+  const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
+  const label = allGpu ? 'GPUs' : 'Accelerators'
+  const value =
+    entries.length === 1
+      ? 'Present'
+      : `${prefix}${entries.length} keys`
+  return { label, value }
 }
 
 function absentAsDash(value: number | undefined, prefix = ''): string {

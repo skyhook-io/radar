@@ -96,4 +96,23 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Sync…')
     expect(html).not.toContain('Reconcile')
   })
+
+  it('renders the Topology, Resources and Activity tabs as an underlined tablist', () => {
+    const html = renderToString(
+      <GitOpsDetailLayout
+        {...shell}
+        identity={{ kind: 'applications', group: 'argoproj.io', namespace: 'shop', name: 'wordpress', kindLabel: 'Application' }}
+        isArgoApp
+        activeTab="changes"
+      />,
+    )
+    expect(html).toContain('role="tablist"')
+    expect(html.match(/role="tab"/g)).toHaveLength(3)
+    expect(html.match(/aria-selected="true"/g)).toHaveLength(1)
+    expect(html).toContain('border-b-2')
+    expect(html).not.toContain('bg-skyhook-500 text-white')
+    expect(html).not.toContain('Fullscreen')
+    // Nothing to put after the tabs, so no empty trailing group to wrap.
+    expect(html).not.toContain('justify-end gap-2 pl-2')
+  })
 })

@@ -46,7 +46,7 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, er
 		if resp != nil {
 			defer resp.Body.Close()
 			if cfg.Enrolled && resp.StatusCode == http.StatusUnauthorized {
-				return nil, &handshakeStatusError{err: errEnrolledTokenRejected}
+				return nil, &handshakeStatusError{err: errEnrolledTokenRejected, status: resp.StatusCode}
 			}
 			return nil, handshakeRejectionError(resp.StatusCode, err)
 		}
@@ -81,12 +81,15 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	}
 	// Validate before send — the value comes from a ConfigMap on the
 	// cluster, and a corrupted ConfigMap shouldn't be able to inject
-	// header smuggling.
+	// header smuggling. Reject silently on bad shape; hub falls back
+	// to name-based correlation.
 	if apiURL, err := validateAPIServerURL(cfg.APIServerURL); err == nil && apiURL != "" {
 		headers.Set("X-Radar-API-Server-URL", apiURL)
 	}
-	if len(cfg.ClusterCAFingerprints) != 0 {
-		headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(cfg.ClusterCAFingerprints, ","))
+	if cfg.ClusterCAFingerprints != nil {
+		if fps := cfg.ClusterCAFingerprints(); len(fps) != 0 {
+			headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(fps, ","))
+		}
 	}
 	return headers
 }
@@ -143,7 +146,7 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 	default:
 		explained = fmt.Errorf("unexpected answer to the Cloud tunnel handshake (status=%d): %w", statusCode, dialErr)
 	}
-	return &handshakeStatusError{err: explained}
+	return &handshakeStatusError{err: explained, status: statusCode}
 }
 
 // handshakeStatusError marks a failure where the handshake was answered with
@@ -151,7 +154,8 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 // above already names what to check, so the reconnect loop suppresses its
 // generic "verify your flags" hint for these.
 type handshakeStatusError struct {
-	err error
+	err    error
+	status int
 }
 
 func (e *handshakeStatusError) Error() string { return e.err.Error() }

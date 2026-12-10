@@ -51,7 +51,7 @@ func AccountResources(nodes []*corev1.Node, pods []*corev1.Pod) ResourceAccounti
 		}
 		requests := EffectivePodRequests(pod)
 		if pod.Spec.NodeName == "" {
-			if !isDaemonSetPod(pod) && !isSchedulingGatedPod(pod) {
+			if isCapacityPendingPod(pod) {
 				addResources(accounting.PendingRequests, requests)
 			}
 			continue
@@ -62,6 +62,30 @@ func AccountResources(nodes []*corev1.Node, pods []*corev1.Pod) ResourceAccounti
 		}
 	}
 	return accounting
+}
+
+// AccountNodeScheduledRequests sums effective scheduled Pod requests and counts
+// how many non-terminal Pods bound to nodeName request each resource in a single
+// pass, sharing AccountResources's exact inclusion rules and EffectivePodRequests.
+func AccountNodeScheduledRequests(nodeName string, pods []*corev1.Pod) (corev1.ResourceList, map[string]int) {
+	scheduled := corev1.ResourceList{}
+	requestingPods := map[string]int{}
+	if nodeName == "" {
+		return scheduled, requestingPods
+	}
+	for _, pod := range pods {
+		if pod == nil || isTerminal(pod) || pod.Spec.NodeName != nodeName {
+			continue
+		}
+		requests := EffectivePodRequests(pod)
+		addResources(scheduled, requests)
+		for name, qty := range requests {
+			if qty.Sign() > 0 {
+				requestingPods[string(name)]++
+			}
+		}
+	}
+	return scheduled, requestingPods
 }
 
 // negativePriorityScheduledRequests sums the effective requests of the bound,

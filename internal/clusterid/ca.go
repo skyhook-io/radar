@@ -8,12 +8,16 @@ import (
 	"slices"
 )
 
-// CAFingerprints returns the sorted set of SHA-256 fingerprints for the first
-// 16 distinct certificates in a PEM bundle. Invalid and non-certificate blocks
-// are ignored.
+// maxCAFingerprints bounds the set; the Hub accepts no more.
+const maxCAFingerprints = 16
+
+// CAFingerprints returns the sorted set of SHA-256 fingerprints of the distinct
+// certificates in a PEM bundle. Invalid and non-certificate blocks are ignored.
+// A bundle with more than 16 distinct certificates returns nil: any 16 of them
+// would depend on the bundle's order, not on what the cluster trusts.
 func CAFingerprints(bundle []byte) []string {
 	fingerprints := []string{}
-	for len(fingerprints) < 16 {
+	for {
 		block, rest := pem.Decode(bundle)
 		if block == nil {
 			break
@@ -27,6 +31,9 @@ func CAFingerprints(bundle []byte) []string {
 		}
 		fingerprint := fmt.Sprintf("sha256:%x", sha256.Sum256(block.Bytes))
 		if !slices.Contains(fingerprints, fingerprint) {
+			if len(fingerprints) == maxCAFingerprints {
+				return nil
+			}
 			fingerprints = append(fingerprints, fingerprint)
 		}
 	}

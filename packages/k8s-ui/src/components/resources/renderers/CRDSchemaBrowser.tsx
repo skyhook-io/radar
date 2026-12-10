@@ -105,7 +105,7 @@ function SchemaBrowser({ data, theme, onCopy }: CRDSchemaBrowserProps) {
   }, [selection, selected])
   const nodes = useMemo(() => schema ? schemaChildren(schema) : [], [schema])
   const results = filter.trim() ? filterCRDSchema(index, filter) : undefined
-  return <div className="min-w-0">
+  return <div className="@container/crd-schema min-w-0">
     <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-theme-border bg-theme-surface p-3">
       {mode === 'fields' ? <SchemaFieldFilter value={filter} onChange={setFilter} /> : <p className="min-w-0 flex-1 text-xs text-theme-text-tertiary">The {version?.name} schema exactly as the CRD declares it</p>}
       {versions.length > 1 && <div className="flex items-center gap-2 text-xs text-theme-text-secondary"><span>Version</span><SelectMenu ariaLabel="Schema version" value={version?.name ?? ''} onChange={setPicked} options={versions.map(v => ({ value: v.name, label: v.name, description: [v.storage && 'storage', v.deprecated && 'deprecated', !v.served && 'not served', !v.schema?.openAPIV3Schema && 'schema not received'].filter(Boolean).join(' · ') }))} /></div>}
@@ -116,8 +116,8 @@ function SchemaBrowser({ data, theme, onCopy }: CRDSchemaBrowserProps) {
     </div>
     {!schema ? <p className="p-4 text-sm text-theme-text-tertiary">Radar didn't receive a schema for this version. The YAML tab shows the object as returned.</p>
       : mode === 'raw' ? <CodeViewer code={resourceToYaml(schema)} language="yaml" showCopyButton theme={theme} onCopy={onCopy} />
-      : <div className="grid min-w-0 md:grid-cols-[2fr_3fr]">
-        <div aria-label="Schema outline" className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto border-b border-theme-border p-3 md:border-b-0 md:border-r">
+      : <div className="grid min-w-0 @[760px]/crd-schema:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div aria-label="Schema outline" className="max-h-[min(16rem,40vh)] min-w-0 overflow-auto border-b border-theme-border p-3 @[760px]/crd-schema:max-h-[calc(100vh-15rem)] @[760px]/crd-schema:border-b-0 @[760px]/crd-schema:border-r">
           <OutlineRows key={`${version?.name}:${results ? 'filter' : 'tree'}`} nodes={results?.nodes ?? nodes} selected={selected && displaySchemaPath(selected.path)} onSelect={setSelection} query={filter.trim()} />
           {!results && nodes.length === 0 && <p className="text-sm text-theme-text-tertiary">This schema declares no fields.</p>}
         </div>

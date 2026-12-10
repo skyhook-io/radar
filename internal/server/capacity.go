@@ -81,7 +81,7 @@ func liveCapacityClusterIdentity(ctx context.Context) capacityClusterIdentity {
 		dynamic:              conn.DynamicResourceCache(),
 		discovery:            conn.Discovery(),
 		metrics:              conn.MetricsHistory(),
-		timeline:             internaltimeline.GetStore(),
+		timeline:             conn.TimelineStore(),
 	}
 }
 
@@ -216,6 +216,26 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.attachCapacityGroups(r, result, &response)
+	if nodePoolsObserved {
+		launchAction, ok, cov := s.capacityLaunchFailureAction(r, result)
+		if cov.Unavailable {
+			if cov.Err != nil {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = errorCoverage("timeline_query_failed", []string{"summary.actions"})
+			} else {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = unavailableCoverage("timeline_unavailable", []string{"summary.actions"})
+			}
+		} else if cov.Truncated {
+			partial := availableClusterCoverage(result.meta.GeneratedAt, 0, []string{"summary.actions"})
+			partial.Status = capacityapi.CoveragePartial
+			partial.ReasonCode = "timeline_query_bounded"
+			partial.ItemCount = nil
+			response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = partial
+		}
+		if ok {
+			response.Summary.Actions = append(response.Summary.Actions, launchAction)
+		}
+	}
+	s.attachCapacityKueue(r, result, &response)
 	response.Summary.Actions = append(response.Summary.Actions, capacityActions(*result.model, issueProjection.available)...)
 	summaries := result.model.Summaries()
 	if len(summaries) > capacityOverviewPoolLimit {
@@ -900,6 +920,102 @@ func capacityProvider(provider capacityapi.Provider, pools, claims []*unstructur
 	}
 	_ = nodeClasses
 	return provider
+}
+
+func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoadResult) (capacityapi.ActionSummary, bool, k8s.KarpenterLaunchFailureCoverage) {
+	if result.model == nil || len(result.model.Pools) == 0 || result.identity.resource == nil {
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
+	currentPools := make(map[string]capacitymodel.PoolIdentity, len(result.model.Pools))
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		if name == "" {
+			continue
+		}
+		currentPools[name] = capacitymodel.PoolIdentity{
+			UID: pool.Observation.Resource.UID,
+		}
+	}
+	if result.snapshot != nil {
+		for _, pool := range result.snapshot.NodePools {
+			if pool == nil || pool.GetName() == "" {
+				continue
+			}
+			id := currentPools[pool.GetName()]
+			if id.UID == "" {
+				id.UID = string(pool.GetUID())
+			}
+			id.CreatedAt = pool.GetCreationTimestamp().Time
+			currentPools[pool.GetName()] = id
+		}
+	}
+	visibility := s.newCapacityActivityVisibility(r)
+	// pool_launches_failing requires repeated NodeClaim launch failures; skip
+	// querying the timeline when this caller cannot read NodeClaims.
+	if !visibility.claimAllowed {
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
+	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(
+		r.Context(),
+		result.identity.resource,
+		result.identity.timeline,
+		result.meta.GeneratedAt,
+		capacitymodel.DefaultLaunchFailureWindow,
+		currentPools,
+		visibility.allows,
+	)
+	if len(failures) == 0 {
+		return capacityapi.ActionSummary{}, false, cov
+	}
+	type failingPool struct {
+		identity capacityapi.ResourceIdentity
+		summary  capacitymodel.PoolLaunchFailureSummary
+	}
+	var failing []failingPool
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		summary, ok := failures[name]
+		if !ok || !summary.Repeated() {
+			continue
+		}
+		failing = append(failing, failingPool{
+			identity: pool.Observation.Resource,
+			summary:  summary,
+		})
+	}
+	if len(failing) == 0 {
+		return capacityapi.ActionSummary{}, false, cov
+	}
+	action := capacityapi.NewActionSummary()
+	action.Code = "pool_launches_failing"
+	action.HighestSeverity = "warning"
+	action.Count = len(failing)
+	reasonCounts := map[string]*capacityapi.ActionReasonCount{}
+	for _, item := range failing {
+		if len(action.Pools) < capacityActionSubjectLimit {
+			action.Pools = append(action.Pools, item.identity)
+		} else {
+			action.Truncated = true
+		}
+		for _, r := range item.summary.Reasons {
+			key := strings.ToLower(r.Reason)
+			entry := reasonCounts[key]
+			if entry == nil {
+				entry = &capacityapi.ActionReasonCount{Reason: r.Reason}
+				reasonCounts[key] = entry
+			}
+			entry.Count += r.Count
+		}
+	}
+	if len(reasonCounts) > 0 {
+		reasons := make([]capacityapi.ActionReasonCount, 0, len(reasonCounts))
+		for _, entry := range reasonCounts {
+			reasons = append(reasons, *entry)
+		}
+		capacitymodel.SortActionReasons(reasons)
+		action.Reasons = reasons
+	}
+	return action, true, cov
 }
 
 func capacityActions(model capacitymodel.Model, canonicalIssuesAvailable bool) []capacityapi.ActionSummary {

@@ -154,6 +154,9 @@ type Finding struct {
 	// coverage Diagnosis can point at the actual pod. Empty = the hop's own
 	// resource is the subject.
 	Resource *ResourceRef `json:"resource,omitempty"`
+	// aboutOther marks an issue about another subject that only affects the
+	// hop's resource, such as a node fault linking the GPU Pods on the node.
+	aboutOther bool
 }
 
 // FindingChip is one tag in a Finding's chip strip. Tone "accent" renders the

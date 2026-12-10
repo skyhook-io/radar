@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -28,8 +29,16 @@ import (
 //     by convention but some hardened deployments lock it down)
 //   - the embedded kubeconfig has no clusters or no server URL
 //
-// Sveltos correlation can use the fingerprints from
-// DiscoverClusterCAFingerprints even on managed clusters without cluster-info.
+// All of the empty-string cases are fine: the hub falls back to name-based
+// correlation. A non-empty URL just gives correlation a stronger signal.
+//
+// Practical reach: since EKS/GKE/AKS omit cluster-info, URL correlation
+// is dormant on the cloud-K8s majority and only fires for kubeadm-style
+// installs (kind, k3d, on-prem, kubeadm). Closing this gap is a chart-
+// level escape hatch (helm value -> RADAR_API_SERVER_URL env var fed in
+// at install time from the operator's kubeconfig), not an in-cluster
+// discovery problem — pods can't see the external API server URL
+// without external input. Tracked as a follow-up; not blocking.
 //
 // Caller should pass a short timeout via ctx — a single ConfigMap GET
 // should resolve in well under a second.
@@ -43,6 +52,8 @@ func DiscoverAPIServerURL(ctx context.Context, client kubernetes.Interface) stri
 // DiscoverClusterCAFingerprints uses the CA configured for the active
 // Kubernetes connection. In-cluster config sets CAFile to the mounted
 // ServiceAccount ca.crt, while kubeconfig supplies inline CAData or a CAFile.
+// Unlike the API server URL, this works on managed clusters that omit
+// cluster-info.
 func DiscoverClusterCAFingerprints(config *rest.Config) []string {
 	if config == nil || config.Insecure {
 		return nil
@@ -53,11 +64,33 @@ func DiscoverClusterCAFingerprints(config *rest.Config) []string {
 	if config.CAFile == "" {
 		return nil
 	}
-	bundle, err := os.ReadFile(config.CAFile)
+	bundle, err := readCAFile(config.CAFile)
 	if err != nil {
 		return nil
 	}
 	return clusterid.CAFingerprints(bundle)
+}
+
+// maxCAFileBytes is far above any real CA bundle; it only bounds a bad path.
+const maxCAFileBytes = 1 << 20
+
+// readCAFile runs on every tunnel dial, so a path that is not a regular file
+// (a FIFO would block the open) or is implausibly large reports nothing rather
+// than stalling or bloating the handshake.
+func readCAFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxCAFileBytes {
+		return nil, fmt.Errorf("CA file %s is not a regular file under %d bytes", path, maxCAFileBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxCAFileBytes))
 }
 
 // LookupAPIServerURL is DiscoverAPIServerURL, except that a read that failed

@@ -143,6 +143,14 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // and licenses stay for the list, search and AI context; the summary keeps the
 // dependency count.
 //
+// For Trivy VulnerabilityReports and ClusterVulnerabilityReports, keeps only
+// the per-vulnerability fields read by Radar's vulnerability engine, search,
+// and UI table, stripping descriptions, links, CVSS maps, and target metadata.
+//
+// For PolicyReports / ClusterPolicyReports (wgpolicyk8s.io) and Reports /
+// ClusterReports (openreports.io), strips results[].properties, timestamp,
+// and scored, which are unused by the policy index, handlers, and UI cells.
+//
 // Every kind this strips beyond managedFields and last-applied must be listed
 // by TransformOmitsFields, so a single-object read returns the whole object.
 //
@@ -195,6 +203,50 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		}
 	}
 
+	if isTrivyVulnerabilityReport(u) {
+		vulns, _, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "vulnerabilities")
+		list, _ := vulns.([]any)
+		for i, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			// Build a right-sized map containing only kept keys so Go doesn't
+			// retain the larger pre-strip bucket table.
+			compact := make(map[string]any, min(len(m), len(trivyVulnerabilityKeptKeys)))
+			for _, key := range trivyVulnerabilityKeptKeys {
+				if v, exists := m[key]; exists {
+					compact[key] = v
+				}
+			}
+			list[i] = compact
+		}
+	}
+
+	if isPolicyReport(u) {
+		results, _, _ := unstructured.NestedFieldNoCopy(u.Object, "results")
+		list, _ := results.([]any)
+		for i, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			origLen := len(m)
+			delete(m, "properties")
+			delete(m, "timestamp")
+			delete(m, "scored")
+			// Go maps never shrink buckets on delete; re-pack when stripping
+			// drops an entry across the 8-slot single-bucket threshold.
+			if origLen > 8 && len(m) <= 8 {
+				compact := make(map[string]any, len(m))
+				for k, v := range m {
+					compact[k] = v
+				}
+				list[i] = compact
+			}
+		}
+	}
+
 	if u.GetKind() == "CustomResourceDefinition" {
 		// Strip .schema from each version entry. Preserve everything
 		// else (name, served, storage, deprecated, additionalPrinterColumns).
@@ -225,6 +277,46 @@ func isTrivySBOMReport(u *unstructured.Unstructured) bool {
 	return (kind == "SbomReport" || kind == "ClusterSbomReport") && strings.HasPrefix(u.GetAPIVersion(), trivyGroup+"/")
 }
 
+func isTrivyVulnerabilityReport(u *unstructured.Unstructured) bool {
+	kind := u.GetKind()
+	return (kind == "VulnerabilityReport" || kind == "ClusterVulnerabilityReport") && strings.HasPrefix(u.GetAPIVersion(), trivyGroup+"/")
+}
+
+func isPolicyReport(u *unstructured.Unstructured) bool {
+	kind := u.GetKind()
+	av := u.GetAPIVersion()
+	return ((kind == "PolicyReport" || kind == "ClusterPolicyReport") && strings.HasPrefix(av, "wgpolicyk8s.io/")) ||
+		((kind == "Report" || kind == "ClusterReport") && strings.HasPrefix(av, "openreports.io/"))
+}
+
+// trivyVulnerabilityKeptKeys are the vulnerability entry keys kept in cache.
+// Today's cache-backed readers use:
+//   - internal/vulnerabilities/engine.go (parseFindings)
+//   - internal/search/trivy.go
+//   - packages/k8s-ui/src/components/resources/resource-utils-trivy.ts
+//
+// cvsssource is kept alongside score because score is vendor-specific.
+//
+// Warning: any future cache-backed reader (list, index, search, rollup) that
+// reads another vulnerability field must add its key here. Detail views fetch
+// live from the API server (TransformOmitsFields), so an omitted key silently
+// reads empty in cache-backed paths while still appearing in detail views.
+var trivyVulnerabilityKeptKeys = [...]string{
+	"vulnerabilityID",
+	"severity",
+	"resource",
+	"installedVersion",
+	"fixedVersion",
+	"title",
+	"primaryLink",
+	"packageType",
+	"packagePURL",
+	"publishedDate",
+	"lastModifiedDate",
+	"score",
+	"cvsssource",
+}
+
 const trivyGroup = "aquasecurity.github.io"
 
 // TransformOmitsFields reports whether DropUnstructuredManagedFields removes
@@ -235,7 +327,11 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 	switch {
 	case gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions":
 		return true
-	case gvr.Group == trivyGroup && (gvr.Resource == "sbomreports" || gvr.Resource == "clustersbomreports"):
+	case gvr.Group == trivyGroup && (gvr.Resource == "sbomreports" || gvr.Resource == "clustersbomreports" || gvr.Resource == "vulnerabilityreports" || gvr.Resource == "clustervulnerabilityreports"):
+		return true
+	case gvr.Group == "wgpolicyk8s.io" && (gvr.Resource == "policyreports" || gvr.Resource == "clusterpolicyreports"):
+		return true
+	case gvr.Group == "openreports.io" && (gvr.Resource == "reports" || gvr.Resource == "clusterreports"):
 		return true
 	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
 		return true

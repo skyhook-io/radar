@@ -178,6 +178,25 @@ func viewForeignParts(checks []ViewMetric, ours string, span time.Duration) []vi
 				{labels: plain, extra: append([]viewMatcher{{label: "exported_namespace", op: "=", value: ""}}, inNamespace...)},
 			}
 		}
+		// Expand any alternate key-label spellings (e.g. "Hostname" alongside "hostname").
+		for idx, k := range f.Keys {
+			alts := f.KeyAltLabels[k.Label]
+			if len(alts) == 0 {
+				continue
+			}
+			var expanded []spelling
+			for _, sp := range spellings {
+				baseExtra := append(slices.Clone(sp.extra), viewMatcher{label: k.Label, op: "!=", value: ""})
+				expanded = append(expanded, spelling{labels: sp.labels, extra: baseExtra})
+				for _, alt := range alts {
+					altLabels := slices.Clone(sp.labels)
+					altLabels[idx] = alt
+					altExtra := append(slices.Clone(sp.extra), viewMatcher{label: alt, op: "!=", value: ""})
+					expanded = append(expanded, spelling{labels: altLabels, extra: altExtra})
+				}
+			}
+			spellings = expanded
+		}
 		for _, sp := range spellings {
 			var renames []string
 			for i, k := range f.Keys {
