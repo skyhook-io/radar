@@ -433,7 +433,14 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 			<-sem
 			return deadlineErr()
 		}
-		err := dispatchPodEvictionNoRetry(ctx, client, eviction)
+		var err error
+		// A single-attempt (reviewed) drain needs the HTTP status to agree with the body
+		// before it trusts either; a legacy drain keeps client-go's own retries.
+		if isSingleAttemptWriteContext(ctx) {
+			err = dispatchPodEvictionNoRetry(ctx, client, eviction)
+		} else {
+			err = client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
+		}
 		<-sem
 		attempted = true
 

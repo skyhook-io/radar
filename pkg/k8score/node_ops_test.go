@@ -2,8 +2,13 @@ package k8score
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +21,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -559,5 +565,59 @@ func TestDrainNodeNamesPendingPodsByUID(t *testing.T) {
 		if fmt.Sprint(res.PendingPodRefs) != fmt.Sprint(want) || len(res.EvictionFailures) != 0 {
 			t.Fatalf("PendingPodRefs = %+v, failures = %+v, want %+v and none", res.PendingPodRefs, res.EvictionFailures, want)
 		}
+	}
+}
+
+// A legacy drain keeps client-go's own retry of a 503 carrying Retry-After; a reviewed
+// drain (marked single-attempt) sends each eviction once and treats that 503 as unknown.
+func TestDrainNodeEvictionRetriesFollowTheCaller(t *testing.T) {
+	for _, reviewed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reviewed=%t", reviewed), func(t *testing.T) {
+			pod := drainTestPod("web-1")
+			pod.UID = "uid-web-1"
+			var evictions atomic.Int32
+			cfg := &rest.Config{
+				Host: "http://apiserver.test",
+				Transport: k8sRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.Method == http.MethodPatch:
+						_ = json.NewEncoder(rec).Encode(&corev1.Node{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"}, ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}})
+					case r.Method == http.MethodGet:
+						_ = json.NewEncoder(rec).Encode(&corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{pod}})
+					case evictions.Add(1) == 1:
+						rec.Header().Set("Retry-After", "0")
+						rec.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(rec, marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Code: 503, Reason: metav1.StatusReasonServiceUnavailable}))
+					default:
+						rec.WriteHeader(http.StatusCreated)
+						_, _ = io.WriteString(rec, marshalStatus(t, metav1.Status{Status: metav1.StatusSuccess, Code: 201}))
+					}
+					return rec.Result(), nil
+				}),
+			}
+			client, err := kubernetes.NewForConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if reviewed {
+				ctx = WithSingleAttemptWrite(ctx)
+			}
+			res, err := DrainNode(ctx, client, "worker-1", DrainOptions{IgnoreDaemonSets: true, Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatalf("DrainNode: %v", err)
+			}
+			if reviewed {
+				if evictions.Load() != 1 || len(res.EvictionFailures) != 1 || res.EvictionFailures[0].Reason != DrainEvictionUnknown {
+					t.Fatalf("evictions=%d failures=%+v, want one attempt recorded as unknown", evictions.Load(), res.EvictionFailures)
+				}
+				return
+			}
+			if evictions.Load() != 2 || len(res.EvictedPods) != 1 || len(res.Errors) != 0 {
+				t.Fatalf("evictions=%d result=%+v, want the 503 retried and the pod evicted", evictions.Load(), res)
+			}
+		})
 	}
 }
