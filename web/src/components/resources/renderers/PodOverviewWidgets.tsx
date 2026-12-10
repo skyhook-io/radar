@@ -354,7 +354,7 @@ export function PodRecentLogsPreview({
           No log output {effectivePrevious ? 'from previous instance' : 'yet'}.
         </div>
       ) : (
-        <pre className="max-h-56 overflow-auto rounded-lg border border-theme-border-subtle bg-theme-base px-3 py-2.5 font-mono text-[11px] leading-relaxed text-theme-text-secondary whitespace-pre-wrap break-words">
+        <pre className="max-h-56 overflow-auto rounded-lg border border-theme-border-subtle bg-theme-well px-3 py-2.5 font-mono text-[11px] leading-relaxed text-theme-text-secondary whitespace-pre-wrap break-words">
           {lines.join('\n')}
         </pre>
       )}

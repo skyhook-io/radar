@@ -3073,7 +3073,7 @@ function GitHubStarButton() {
           className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
+          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
           <p className="text-sm text-theme-text-primary mb-2">
             Enjoying Radar? Show your support with a star!
           </p>
