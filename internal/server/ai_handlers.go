@@ -41,6 +41,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/go-chi/chi/v5"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -489,6 +490,14 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeAIFetchError(w, kind, err)
 			return
 		}
+	}
+
+	if rs, ok := obj.(*appsv1.ReplicaSet); ok {
+		served, ok := s.servedHistoricalReplicaSet(w, r, rs)
+		if !ok {
+			return
+		}
+		obj = served.(runtime.Object)
 	}
 
 	if !isUnstructured {
