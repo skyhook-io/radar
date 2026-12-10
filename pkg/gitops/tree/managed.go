@@ -5,46 +5,36 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // Argo CD's per-resource tracking conventions.
-//
-// Modern Argo (default since Argo CD 2.x) stamps every managed resource with
-// the tracking-id annotation. The value format is:
-//
-//	<app-name>:<group>/<kind>:<namespace>/<name>
-//
-// Legacy Argo configurations (operator opt-in via the
-// `--application-instance-name` controller flag, or older deployments) use a
-// label instead. The label key is configurable, but the overwhelmingly
-// common value is `app.kubernetes.io/instance`. Custom keys aren't tried
-// here — the caller can pass the value through `extraLabels` if they need
-// to support a custom convention.
 const (
 	ArgoTrackingAnnotation = "argocd.argoproj.io/tracking-id"
 	ArgoInstanceLabel      = "app.kubernetes.io/instance"
 )
 
 // ArgoTrackingMatches reports whether the given resource carries an Argo CD
-// tracking identifier whose application name matches `app`.
-//
-// Returns true when EITHER:
-//   - annotation `argocd.argoproj.io/tracking-id` starts with `<app>:`
-//     (modern Argo). The colon anchor matters — without it `web` would
-//     accidentally claim `web-staging`'s resources.
-//   - label `app.kubernetes.io/instance == <app>` (legacy / operator
-//     opt-in).
-func ArgoTrackingMatches(obj *unstructured.Unstructured, app string) bool {
+// tracking annotation or instance label for app.
+func ArgoTrackingMatches(obj *unstructured.Unstructured, app, appNamespace string) bool {
 	if obj == nil || app == "" {
 		return false
 	}
-	if ann := obj.GetAnnotations(); ann != nil {
-		if tid, ok := ann[ArgoTrackingAnnotation]; ok && strings.HasPrefix(tid, app+":") {
+	trackingID := obj.GetAnnotations()[ArgoTrackingAnnotation]
+	label := obj.GetLabels()[ArgoInstanceLabel]
+	if appNamespace == "" {
+		return strings.HasPrefix(trackingID, app+":") || label == app
+	}
+
+	trackedApp, _, hasColon := strings.Cut(trackingID, ":")
+	// Argo CD's AppInstanceName uses the bare name in the controller's namespace.
+	for _, name := range []string{app, appNamespace + "_" + app} {
+		if hasColon && trackedApp == name || label == name {
 			return true
 		}
-	}
-	if lbl := obj.GetLabels(); lbl != nil {
-		if v, ok := lbl[ArgoInstanceLabel]; ok && v == app {
+		// Argo CD's TruncateLabel cuts annotation+label values to 63 bytes and strips trailing punctuation.
+		if label != "" && len(name) > validation.LabelValueMaxLength &&
+			label == strings.TrimRight(name[:validation.LabelValueMaxLength], "-._") {
 			return true
 		}
 	}

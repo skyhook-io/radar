@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -86,7 +87,67 @@ func TestArgoTrackingMatches_AnnotationPrefix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := unstr("apps/v1", "Deployment", "prod", "web", tc.ann, tc.lbl)
-			if got := ArgoTrackingMatches(obj, tc.app); got != tc.want {
+			if got := ArgoTrackingMatches(obj, tc.app, ""); got != tc.want {
+				t.Errorf("ArgoTrackingMatches = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestArgoTrackingMatches_AppInstanceName(t *testing.T) {
+	cases := []struct {
+		name         string
+		appNamespace string
+		trackingID   string
+		label        string
+		want         bool
+	}{
+		{name: "bare tracking ID", appNamespace: "team", trackingID: "web:apps/Deployment:prod/web", want: true},
+		{name: "qualified tracking ID", appNamespace: "team", trackingID: "team_web:apps/Deployment:prod/web", want: true},
+		{name: "bare instance label", appNamespace: "team", label: "web", want: true},
+		{name: "qualified instance label", appNamespace: "team", label: "team_web", want: true},
+		{name: "other namespace tracking ID", appNamespace: "team", trackingID: "other_web:apps/Deployment:prod/web"},
+		{name: "other namespace instance label", appNamespace: "team", label: "other_web"},
+		{name: "longer app tracking ID", appNamespace: "team", trackingID: "team_web-staging:apps/Deployment:prod/web"},
+		{name: "longer app instance label", appNamespace: "team", label: "team_web-staging"},
+		{name: "missing colon", appNamespace: "team", trackingID: "team_web"},
+		{name: "qualified tracking ID without namespace parameter", trackingID: "team_web:apps/Deployment:prod/web"},
+		{name: "qualified label without namespace parameter", label: "team_web"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := unstr("apps/v1", "Deployment", "prod", "web",
+				map[string]string{ArgoTrackingAnnotation: tc.trackingID},
+				map[string]string{ArgoInstanceLabel: tc.label})
+			if got := ArgoTrackingMatches(obj, "web", tc.appNamespace); got != tc.want {
+				t.Errorf("ArgoTrackingMatches = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestArgoTrackingMatches_TruncateLabel(t *testing.T) {
+	labelPrefix := strings.Repeat("a", 62)
+	app := labelPrefix + "-web"
+	cases := []struct {
+		name         string
+		appNamespace string
+		trackingID   string
+		label        string
+		want         bool
+	}{
+		{name: "bare truncation strips trailing hyphen", appNamespace: "team", label: labelPrefix, want: true},
+		{name: "qualified truncation uses the full instance name", appNamespace: "team", label: "team_" + labelPrefix[:58], want: true},
+		{name: "shorter label is not a match", appNamespace: "team", label: labelPrefix[:61]},
+		{name: "annotation is never truncated", appNamespace: "team", trackingID: labelPrefix + ":apps/Deployment:prod/web"},
+		{name: "truncated label without namespace parameter", label: labelPrefix},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := unstr("apps/v1", "Deployment", "prod", "web",
+				map[string]string{ArgoTrackingAnnotation: tc.trackingID},
+				map[string]string{ArgoInstanceLabel: tc.label})
+			if got := ArgoTrackingMatches(obj, app, tc.appNamespace); got != tc.want {
 				t.Errorf("ArgoTrackingMatches = %v, want %v", got, tc.want)
 			}
 		})

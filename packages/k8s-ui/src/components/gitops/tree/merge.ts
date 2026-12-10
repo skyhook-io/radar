@@ -12,12 +12,10 @@ import type { GitOpsResourceTree, GitOpsTreeEdge, GitOpsTreeNode, GitOpsTreeRef 
 //      ownerReferences past the resources it manages directly — it never
 //      sees ReplicaSets, Pods, EndpointSlices, etc.
 //
-//   2. The destination cluster's /api/gitops/managed-resources?app=...
-//      response ("destination tree"). Discovered by Argo's tracking
-//      annotation in the destination cluster's actual workloads. Carries
-//      the LIVE health/info from the in-cluster informer (more authoritative
-//      for "is this pod actually running") AND the walked descendant
-//      subtree (Deployment → ReplicaSet → Pod) that the controller can't see.
+//   2. The destination cluster's /api/gitops/managed-resources response
+//      ("destination tree"). Discovered by Argo's tracking metadata in the
+//      destination cluster's actual workloads, with live health/info and
+//      any descendant edges supplied by that cluster.
 //
 // Single-cluster Radar never needs this — for in-cluster apps the controller
 // tree already has everything because Radar runs in the same cluster as
@@ -27,9 +25,8 @@ import type { GitOpsResourceTree, GitOpsTreeEdge, GitOpsTreeNode, GitOpsTreeRef 
 // Strategy: controller is the spine (preserves Argo's declared view +
 // per-resource sync state); destination provides (a) live health/info
 // overlay onto matching nodes, (b) descendant nodes Argo doesn't track.
-// Destination's synthetic root is dropped; its non-root nodes that have
-// no controller match are added with prefixed IDs to avoid ID collisions
-// with the controller's node ids.
+// Destination tracking metadata can match multiple Applications, so only
+// resources linked from a controller match can extend the tree.
 //
 // Each output node carries an explicit `data._source` field set to
 // `'controller'` or `'destination'`, which downstream consumers
@@ -93,6 +90,8 @@ export function mergeGitOpsTrees(
     destByKey.set(refKey(n.ref), n)
   }
 
+  const controllerIdsByKey = new Map<string, string>()
+
   // Pass 1: walk controller nodes; for any match in destination, overlay
   // its live health, info, and topologyStatus onto the controller node.
   // Argo's per-resource sync state stays controller-side — it's
@@ -100,7 +99,9 @@ export function mergeGitOpsTrees(
   // Every controller node is tagged with _source='controller' for
   // resource-viewer routing.
   const nodes: GitOpsTreeNode[] = controller.nodes.map((n) => {
-    const dest = destByKey.get(refKey(n.ref))
+    const key = refKey(n.ref)
+    if (!controllerIdsByKey.has(key)) controllerIdsByKey.set(key, n.id)
+    const dest = destByKey.get(key)
     // Health provenance travels with the health it describes: when the
     // destination's live health wins, so do its source/reason/message.
     const healthFrom = dest?.health ? dest : n
@@ -120,36 +121,44 @@ export function mergeGitOpsTrees(
     return withSource(merged, 'controller')
   })
 
-  // Pass 2: any destination node WITHOUT a controller match is a descendant
-  // Argo doesn't track (ReplicaSet, Pod, EndpointSlice, etc.) — include
-  // them with a remapped ID to avoid colliding with controller IDs.
-  // destIdRemap is also used to rewrite destination edges in pass 3.
-  const controllerKeys = new Set(controller.nodes.map((n) => refKey(n.ref)))
-  const destOnly: GitOpsTreeNode[] = []
   const destIdRemap = new Map<string, string>()
-
   for (const n of destination.nodes) {
     if (n.role === 'root') continue
-    const k = refKey(n.ref)
-    if (controllerKeys.has(k)) {
-      // Match — point destination's id at the controller's id for edge rewriting.
-      const ctrlNode = nodes.find((c) => refKey(c.ref) === k)
-      if (ctrlNode) destIdRemap.set(n.id, ctrlNode.id)
-    } else {
-      const newId = `dest:${n.id}`
-      destIdRemap.set(n.id, newId)
-      // dest: ID prefix is the collision-avoidance mechanism (graph
-      // rendering breaks on duplicate IDs); _source='destination' is
-      // the routing signal consumers actually read. Two distinct
-      // concerns, two distinct fields.
-      destOnly.push(withSource({ ...n, id: newId }, 'destination'))
+    const controllerId = controllerIdsByKey.get(refKey(n.ref))
+    if (controllerId !== undefined) destIdRemap.set(n.id, controllerId)
+  }
+
+  // A synthetic root edge connects tracking candidates even when they belong
+  // to different Applications. Follow only edges between live resources.
+  const childrenById = new Map<string, string[]>()
+  for (const { source, target } of destination.edges) {
+    if (source === destination.root.id || target === destination.root.id) continue
+    const children = childrenById.get(source)
+    if (children) children.push(target)
+    else childrenById.set(source, [target])
+  }
+
+  const queue = [...destIdRemap.keys()]
+  const reachable = new Set(queue)
+  for (let i = 0; i < queue.length; i++) {
+    for (const child of childrenById.get(queue[i]) ?? []) {
+      if (reachable.has(child)) continue
+      reachable.add(child)
+      queue.push(child)
     }
+  }
+
+  const destOnly: GitOpsTreeNode[] = []
+  for (const n of destination.nodes) {
+    if (!reachable.has(n.id) || destIdRemap.has(n.id)) continue
+    const id = `dest:${n.id}`
+    destIdRemap.set(n.id, id)
+    destOnly.push(withSource({ ...n, id }, 'destination'))
   }
 
   // Pass 3: edge merge. Controller edges stay as-is (they describe Argo's
   // declared topology). Destination edges between non-root nodes are
-  // remapped via destIdRemap; skip any whose endpoint is the (dropped)
-  // synthetic dest root, and skip duplicates of controller edges.
+  // remapped via destIdRemap, skipping excluded endpoints and duplicates.
   const edgeKey = (e: GitOpsTreeEdge) => `${e.source}->${e.target}:${e.type}`
   const seen = new Set(controller.edges.map(edgeKey))
   const edges: GitOpsTreeEdge[] = [...controller.edges]
@@ -157,7 +166,7 @@ export function mergeGitOpsTrees(
   for (const e of destination.edges) {
     const src = destIdRemap.get(e.source)
     const tgt = destIdRemap.get(e.target)
-    if (!src || !tgt) continue // endpoint was the synthetic root — drop.
+    if (!src || !tgt) continue
     const merged: GitOpsTreeEdge = { source: src, target: tgt, type: e.type }
     const k = edgeKey(merged)
     if (seen.has(k)) continue
