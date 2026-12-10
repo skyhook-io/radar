@@ -392,7 +392,7 @@ function AssessmentHeadline({
       {stillOpen ? (
         <div
           data-assessment-unresolved
-          className="rounded-md border border-theme-border bg-theme-base/40 px-2.5 py-2"
+          className="rounded-md border border-theme-border bg-theme-well/40 px-2.5 py-2"
         >
           <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-theme-text-secondary">
             <HelpCircle className="h-3 w-3" aria-hidden />

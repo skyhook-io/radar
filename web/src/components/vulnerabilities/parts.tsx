@@ -591,7 +591,7 @@ export function RiskBadge({ factors, workloads = [], own = false, className }: {
           onKeyDown={onPanelKey}
           style={{ position: 'fixed', left: anchor.left, top: anchor.top, width: POPOVER_WIDTH, ...overlayTransitionStyle(isOpen, 'menu') }}
           className={clsx(
-            'z-50 origin-top-left rounded-md border border-theme-border bg-theme-surface p-3 text-xs shadow-theme-lg focus:outline-none',
+            'z-50 origin-top-left rounded-md border border-theme-border bg-theme-raised p-3 text-xs shadow-theme-lg focus:outline-none',
             TRANSITION_MENU,
             isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',

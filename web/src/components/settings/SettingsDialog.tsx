@@ -657,7 +657,7 @@ export function SettingsDialog({
           requestCloseRef.current()
         }}
         className={clsx(
-          'relative bg-theme-surface border border-theme-border shadow-theme-lg w-full outline-none flex flex-col',
+          'relative bg-theme-raised border border-theme-border shadow-theme-lg w-full outline-none flex flex-col',
           'max-sm:inset-0 max-sm:absolute max-sm:rounded-none max-sm:max-h-full max-sm:border-0',
           // Fixed height so the dialog doesn't jump when switching tabs — short
           // tabs leave breathing room, tall ones scroll inside the content pane.
@@ -1960,7 +1960,7 @@ function CostSection({
         </div>
       )}
 
-      <div className="space-y-4 rounded-lg border border-theme-border bg-theme-base/40 p-4">
+      <div className="space-y-4 rounded-lg border border-theme-border bg-theme-well/40 p-4">
         <p className="text-sm font-semibold text-theme-text-primary">Cost source</p>
         <div>
           <label htmlFor="cost-source" className="mb-1 block text-sm font-medium text-theme-text-primary">Data source</label>
@@ -1998,7 +1998,7 @@ function CostSection({
             </button>
             <Collapse open={advancedOpen}>
               <div id="cost-advanced-connection" className="pt-3">
-                <div className="space-y-3 rounded-md border border-theme-border-subtle bg-theme-base/60 p-3">
+                <div className="space-y-3 rounded-md border border-theme-border-subtle bg-theme-well/60 p-3">
                   <div>
                     <label htmlFor="cost-kubecost-url" className="mb-1 block text-sm font-medium text-theme-text-primary">Kubecost Aggregator URL</label>
                     <p id="cost-kubecost-url-help" className="mb-1 text-xs text-theme-text-tertiary">
@@ -2137,7 +2137,7 @@ function CostSection({
       </div>
 
       </>}
-      <div className={integration ? 'space-y-4 border-t border-theme-border-subtle pt-4' : 'rounded-lg border border-theme-border bg-theme-base/40 p-4'}>
+      <div className={integration ? 'space-y-4 border-t border-theme-border-subtle pt-4' : 'rounded-lg border border-theme-border bg-theme-well/40 p-4'}>
         {integration && <SubHeading>All clusters</SubHeading>}
         <div>
           <label htmlFor="cost-currency" className="block text-sm font-semibold text-theme-text-primary">

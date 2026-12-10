@@ -234,7 +234,7 @@ export function AuditFindingsTable({ groups, findings, checks, onResourceClick, 
   return (
     <div className="flex flex-col gap-4">
       {/* Toolbar */}
-      <div className="flex flex-col gap-2 px-4 py-3 border-b border-theme-border bg-theme-base rounded-xl shrink-0">
+      <div className="flex flex-col gap-2 px-4 py-3 border-b border-theme-border bg-theme-well rounded-xl shrink-0">
         {/* Row 1: Counts + Search + View toggle */}
         <div className="flex items-center gap-4">
           <SummaryBadge label="High" count={highCount} color={SEVERITY_TEXT_CLASS.high} />
@@ -581,7 +581,7 @@ function ContextMenu({ items }: { items: ContextMenuItem[] }) {
         <MoreHorizontal className="w-4 h-4" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full mt-1 min-w-48 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1">
+        <div className="absolute right-0 top-full mt-1 min-w-48 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
           {items.map((item, i) => (
             <button
               key={i}

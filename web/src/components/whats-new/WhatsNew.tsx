@@ -336,7 +336,7 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
     <>
       <div className="relative px-6 pt-5 pb-4 bg-gradient-to-b from-accent-muted to-transparent">
         <div className="flex items-center gap-4 pr-8">
-          <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-accent text-white shadow-glow-brand-sm shrink-0">
+          <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-accent text-on-brand shadow-glow-brand-sm shrink-0">
             <Megaphone className="w-5 h-5" aria-hidden />
           </div>
           <div className="min-w-0">
@@ -452,7 +452,7 @@ function HighlightCard({ item, lead = false, tone, tag, onNavigate }: {
     <>
       <span className={clsx(
         'flex items-center justify-center shrink-0 rounded-lg',
-        lead ? 'w-10 h-10 bg-accent text-white' : clsx('w-8 h-8', tone ?? 'bg-accent-muted text-accent'),
+        lead ? 'w-10 h-10 bg-accent text-on-brand' : clsx('w-8 h-8', tone ?? 'bg-accent-muted text-accent'),
       )}>
         <Icon className={lead ? 'w-5 h-5' : 'w-4 h-4'} aria-hidden />
       </span>

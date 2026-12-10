@@ -921,8 +921,8 @@ func SetTypeMeta(resource any) {
 	}
 }
 
-// ServableSecrets returns cached Secrets as they may be served: Helm release
-// Secrets without values (see k8score.WithoutHelmReleaseValues).
+// ServableSecrets returns cached Secrets as they may be served: Secrets with
+// digested cache values have those values blanked (see k8score.WithoutHelmReleaseValues).
 func ServableSecrets(items []*corev1.Secret) []*corev1.Secret {
 	out := make([]*corev1.Secret, len(items))
 	for i, item := range items {
