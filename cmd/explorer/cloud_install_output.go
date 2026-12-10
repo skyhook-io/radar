@@ -25,6 +25,7 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 		fmt.Fprintln(w, "  Action: install a new connected Radar release")
 		fmt.Fprintf(w, "  Stable target: chart %s, Radar %s\n", prepared.ChartVersion(), prepared.AppVersion())
 		fmt.Fprintln(w, "  Cloud feature RBAC: enabled for Helm, terminal, port-forward, and metrics")
+		fmt.Fprintf(w, "  Secrets: %s\n", secretsPlan(""))
 	} else {
 		current := prepared.CurrentValues()
 		fmt.Fprintln(w, "  Action: atomically upgrade and connect the existing native Helm release")
@@ -42,10 +43,24 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 		} else {
 			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/terminal/port-forward/metrics settings")
 		}
+		fmt.Fprintf(w, "  Secrets: %s\n", secretsPlan(current.SecretAccess))
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
 	}
 	fmt.Fprintf(w, "  Future one-click agent upgrades: %s\n", selfUpgradePlan(prepared.SelfUpgradeDisabled(), prepared.SelfUpgradeOffReason()))
 	fmt.Fprintln(w)
+}
+
+// secretsPlan is the plan's Secrets line for the release's rbac.secretAccess.
+// A connected Radar reads Secrets under the default, whatever rbac.secrets
+// says, so the plan names the setting that limits it.
+func secretsPlan(secretAccess string) string {
+	switch secretAccess {
+	case "none":
+		return "none collected (the release sets rbac.secretAccess: none)"
+	case "manual":
+		return "read only where you granted Radar's ServiceAccount access (the release sets rbac.secretAccess: manual)"
+	}
+	return "read across the cluster, and each person sees only the ones their own access allows; set rbac.secretAccess to none or manual to limit Radar's reads"
 }
 
 // selfUpgradePlan is the plan's self-upgrade line. offReason is the existing
@@ -73,6 +88,7 @@ func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.Prep
 	} else {
 		fmt.Fprintln(w, "  Cloud feature RBAC: omitted from the merge fragment so existing settings stay unchanged")
 	}
+	fmt.Fprintln(w, "  Secrets: unless the installation sets rbac.secretAccess to none or manual, read across the cluster, and each person sees only the ones their own access allows")
 	fmt.Fprintln(w, "  Future one-click agent upgrades: disabled because live image patches would drift from Git")
 	fmt.Fprintln(w)
 }

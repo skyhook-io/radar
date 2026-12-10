@@ -80,7 +80,7 @@ func TestServerDryRunFindsActualCloudDeployment(t *testing.T) {
 		},
 		"auth": map[string]any{"mode": "proxy"},
 		"rbac": map[string]any{
-			"helm": true, "secrets": true, "podExec": true,
+			"helm": true, "podExec": true,
 			"portForward": true, "metrics": true, "selfUpgrade": true,
 		},
 	}

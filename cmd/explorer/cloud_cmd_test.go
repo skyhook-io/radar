@@ -126,6 +126,24 @@ func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	}
 }
 
+func TestPreparedInstallPlanSaysHowSecretsAreRead(t *testing.T) {
+	var out bytes.Buffer
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
+	if got := out.String(); !strings.Contains(got, "Secrets: read across the cluster") || !strings.Contains(got, "rbac.secretAccess to none or manual") {
+		t.Fatalf("fresh install plan does not say how Secrets are read or limited:\n%s", got)
+	}
+	for access, want := range map[string]string{
+		"":       "read across the cluster",
+		"auto":   "read across the cluster",
+		"none":   "none collected (the release sets rbac.secretAccess: none)",
+		"manual": "the release sets rbac.secretAccess: manual",
+	} {
+		if got := secretsPlan(access); !strings.Contains(got, want) {
+			t.Errorf("secretsPlan(%q) = %q, want it to contain %q", access, got, want)
+		}
+	}
+}
+
 func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
 	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
 		t.Fatalf("default off = %q, want it to name the release setting", got)
