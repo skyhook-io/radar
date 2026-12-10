@@ -36,7 +36,7 @@
 {{- fail (printf "extraArgs %s conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it from extraArgs." $arg) }}
 {{- end }}
 {{- end }}
-{{- $tag := toString $.Values.image.tag }}
+{{- $tag := first (splitList "@" (toString $.Values.image.tag)) }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.19.1-0" $tag) }}
 {{- fail (printf "rbac.namespaces requires Radar 1.19.1 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.19.1 or later." $tag) }}
 {{- end }}
@@ -57,7 +57,7 @@
 {{- $typedFlags = append $typedFlags (list "disable-exec" "disableExec=true" "--disable-exec") }}
 {{- end }}
 {{- if .Values.disableSelfUpgrade }}
-{{- $suTag := toString .Values.image.tag }}
+{{- $suTag := first (splitList "@" (toString .Values.image.tag)) }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $suTag) (semverCompare "<1.23.0-0" $suTag) }}
 {{- fail (printf "disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --disable-self-upgrade and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $suTag) }}
 {{- end }}
@@ -65,7 +65,7 @@
 {{- end }}
 {{- if include "radar.secretAccessRestricted" . | eq "true" }}
 {{- $saValue := toString .Values.rbac.secretAccess }}
-{{- $saTag := toString .Values.image.tag }}
+{{- $saTag := first (splitList "@" (toString .Values.image.tag)) }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $saTag) (semverCompare "<1.23.0-0" $saTag) }}
 {{- fail (printf "rbac.secretAccess=%s requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --secret-access=%s and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $saValue $saTag $saValue) }}
 {{- end }}
@@ -118,7 +118,7 @@
 {{- end }}
 {{- end }}
 {{- if $remoteSecret }}
-{{- $rcTag := toString .Values.image.tag }}
+{{- $rcTag := first (splitList "@" (toString .Values.image.tag)) }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $rcTag) (semverCompare "<1.23.2-0" $rcTag) }}
 {{- fail (printf "remoteCluster.kubeconfigSecret requires a Radar release after 1.23.1, but image.tag pins %s, which doesn't know --remote-cluster and would not start. Unset image.tag to use the chart's version, or pin a later release." $rcTag) }}
 {{- end }}
@@ -126,7 +126,7 @@
 {{- /* Older images don't know the enrollment flags and refuse to start.
        Only release-style tags are checked; others can't be compared. */}}
 {{- if $enroll }}
-{{- $tag := toString .Values.image.tag }}
+{{- $tag := first (splitList "@" (toString .Values.image.tag)) }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.18.2-0" $tag) }}
 {{- fail (printf "cloud.enrollment requires Radar 1.18.2 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.18.2 or later." $tag) }}
 {{- end }}
