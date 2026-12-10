@@ -382,4 +382,41 @@ describe('GPUWorkloadRowActions', () => {
     expect(calls.filter((c) => c.url.endsWith('/execute')).map((c) => JSON.stringify(c.body))).toEqual([expect.not.stringContaining('wl-uid-new')])
     expect(showApiSuccess).not.toHaveBeenCalled()
   })
+
+  it('disables Scale with the reason when an HPA or KEDA ScaledObject controls the replicas', async () => {
+    const url = '/api/resources/deployments/ml/infer?group=apps'
+    const withScalers = (scalers: unknown[]) => {
+      replacements[url] = { ...(objects[url] as object), relationships: { scalers } }
+    }
+    withScalers([{ kind: 'HorizontalPodAutoscaler', namespace: 'ml', name: 'infer-hpa' }])
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain(
+      'Manual scaling is disabled because replicas are controlled by HorizontalPodAutoscaler ml/infer-hpa. Manage scaling there instead.',
+    ))
+    expect(enabled('Scale')).toBe(false)
+    await act(async () => item('Scale')!.click())
+    expect(document.querySelector('input[aria-label="Replicas"]')).toBeNull()
+
+    client.clear()
+    client.setQueryData(['connection-status'], { context: 'kind-gpu' })
+    client.setQueryData(['version-check', getApiBase()], {})
+    client.setQueryData(['capabilities'], { features: { resourceActions: true }, reviewedActions: { contractVersion: 1, actions: ALL_ACTIONS } })
+    withScalers([{ kind: 'ScaledObject', group: 'keda.sh', namespace: 'ml', name: 'infer-keda' }])
+    await renderRows([])
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('controlled by ScaledObject ml/infer-keda.'))
+    expect(enabled('Scale')).toBe(false)
+
+    client.clear()
+    client.setQueryData(['connection-status'], { context: 'kind-gpu' })
+    client.setQueryData(['version-check', getApiBase()], {})
+    client.setQueryData(['capabilities'], { features: { resourceActions: true }, reviewedActions: { contractVersion: 1, actions: ALL_ACTIONS } })
+    withScalers([{ kind: 'VerticalPodAutoscaler', namespace: 'ml', name: 'infer-vpa' }])
+    await renderRows([])
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+  })
 })

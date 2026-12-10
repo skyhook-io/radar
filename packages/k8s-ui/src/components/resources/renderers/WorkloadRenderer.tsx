@@ -7,6 +7,7 @@ import { Section, PropertyList, Property, ConditionsSection, PodTemplateSection,
 import { DialogPortal } from '../../ui/DialogPortal'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
+import { manualScaleBlockedReason } from '../../../utils/replica-scalers'
 import type { RBACSubjectResponse, RBACPolicyRule, ResourceRef, HPADiagnosis, WorkloadPodInfo } from '../../../types'
 import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
@@ -118,11 +119,6 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
   return problems
 }
 
-function formatScalerLabel(ref: ResourceRef): string {
-  const prefix = ref.namespace ? `${ref.namespace}/` : ''
-  return `${ref.kind} ${prefix}${ref.name}`
-}
-
 function compactHPASummary(diagnosis: HPADiagnosis): string {
   if (diagnosis.state === 'limited_max') {
     return `Wants more; capped at maxReplicas=${diagnosis.bounds.max}`
@@ -159,8 +155,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   // onScale's presence is the permission signal in every mode, as for the
   // actions bar's callbacks; a reviewed scale never calls it.
   const hasScaleAction = !!onScale
-  const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
-  const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
+  const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
     : scaleUnknown

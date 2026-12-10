@@ -6,6 +6,8 @@ import {
   ReplicaStepper,
   ReviewedActionDialog,
   RowActionMenu,
+  manualScaleBlockedReason,
+  replicaScalers,
   useReviewedActionSession,
   type ResourceActionClientAdapter,
   type RowActionItem,
@@ -123,6 +125,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   })
 
   const locator = active ? JSON.stringify([connectionId ?? '', adapter.context ?? '', spec?.plural, namespace, name]) : null
+  const scalers = replicaScalers(resource.relationships?.scalers)
   return {
     spec,
     supported,
@@ -130,6 +133,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     name,
     uid,
     replaced,
+    blockedReason: scalers ? manualScaleBlockedReason(scalers) : undefined,
     resource,
     access,
     currentReplicas: resource.data?.spec?.replicas ?? 1,
@@ -152,7 +156,11 @@ function scaleItem(t: ReturnType<typeof useScaleTarget>, onClick: () => void): R
     label: 'Scale',
     icon: Scale,
     onClick,
-    ...(t.replaced ? REPLACED : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale')),
+    ...(t.replaced
+      ? REPLACED
+      : t.blockedReason
+      ? { disabled: true, disabledReason: t.blockedReason }
+      : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale')),
   }
 }
 
@@ -161,7 +169,7 @@ function ScaleDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: R
   const session = useReviewedActionSession(adapter, t.identity, t.locator)
   const [target, setTarget] = useState(t.currentReplicas)
   const [baseline, setBaseline] = useState(t.currentReplicas)
-  useDialogLifetime(!!t.identity && !t.replaced, !!session.draft, onDone, () => {
+  useDialogLifetime(!!t.identity && !t.replaced && !t.blockedReason, !!session.draft, onDone, () => {
     if (!t.spec || !t.identity) return
     const replicas = t.currentReplicas
     setBaseline(replicas)
