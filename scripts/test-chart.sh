@@ -455,6 +455,10 @@ render "malformed cloud.defaultRbac.helm binds no Helm role" $CLOUD --set rbac.h
 assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "malformed block binds nothing"
 echo
 
+render "misspelled Helm toggle binds no Helm role" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.owneradmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "a misspelled opt-out fails closed"
+echo
+
 render "string 'false' tier switch must NOT bind Helm roles to it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.member=false --skip-schema-validation
 assert_not_contains 'name: radar-cloud-member-helm$'            "string-false member tier gets no Helm binding"
 echo

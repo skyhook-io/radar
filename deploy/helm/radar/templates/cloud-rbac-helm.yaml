@@ -11,8 +11,8 @@ runtime, and the Cloud install wizard leaves auth.mode at its default.
 A key that is missing or null keeps its default, on. An --reuse-values upgrade
 from an older chart reuses that chart's defaults, which have no such keys, so
 setting one toggle there must not turn the other two off. Only the boolean
-false turns a grant off; a string "false" that skipped schema validation, or a
-malformed block, binds nothing. ownerAdmin needs owner, so owner: false
+false turns a grant off; a string "false" that skipped schema validation, a
+misspelled key, or a malformed block binds nothing. ownerAdmin needs owner, so owner: false
 removes every Helm grant from owners. The outer gates are boolean-only for the
 same reason.
 */}}
@@ -25,9 +25,17 @@ same reason.
 {{- $toggles := $rbac.helm }}
 {{- $on := dict "owner" true "member" true "ownerAdmin" true }}
 {{- if not (kindIs "invalid" $toggles) }}
+{{- $unknown := false }}
+{{- if kindIs "map" $toggles }}
+{{- range $key := keys $toggles }}
+{{- if not (hasKey $on $key) }}
+{{- $unknown = true }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $key := keys $on }}
 {{- $value := false }}
-{{- if kindIs "map" $toggles }}
+{{- if and (kindIs "map" $toggles) (not $unknown) }}
 {{- $value = index $toggles $key }}
 {{- end }}
 {{- $_ := set $on $key (or (kindIs "invalid" $value) (and (kindIs "bool" $value) $value)) }}
