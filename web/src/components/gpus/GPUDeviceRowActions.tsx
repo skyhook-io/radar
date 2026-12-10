@@ -143,8 +143,8 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
     recheck: () => {
       if (!active) return
       if (resource.isError || replaced) void resource.refetch()
-      for (const access of [toggleAccess, drainAccess]) {
-        if (uid && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
+      for (const [action, access] of [[toggle, toggleAccess], ['drain', drainAccess]] as const) {
+        if (uid && supported[action] && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
       }
     },
   }

@@ -222,6 +222,19 @@ describe('GPUDeviceRowActions', () => {
     expect(trigger()).toBeNull()
   })
 
+  it('never asks for access to an action the connected Radar does not advertise, even on a later open', async () => {
+    setActions([RESOURCE_ACTION_IDS.nodeCordon, RESOURCE_ACTION_IDS.nodeUncordon])
+    await render(deviceRow())
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Cordon')).toBe(true))
+    await openMenu()
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 60_000)
+    await openMenu()
+    await vi.waitFor(() => expect(calls.filter((u) => u.endsWith('/cordon/access'))).toHaveLength(2))
+    expect(calls.filter((u) => u.endsWith('/drain/access'))).toHaveLength(0)
+  })
+
   it('disables the entries without any read when the node cannot be opened', async () => {
     await render(deviceRow(), true)
     await openMenu()
