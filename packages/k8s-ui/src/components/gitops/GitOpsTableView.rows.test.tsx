@@ -156,4 +156,9 @@ describe('GitOpsTableView Destination column', () => {
     expect(hasColumn([argo('local', { server: 'https://kubernetes.default.svc' }), flux({ secretRef: { name: 'kubernetes.default.svc-spoke' } })])).toBe(true)
     expect(hasColumn([argo('remote', { server: 'https://10.0.0.1' })])).toBe(true)
   })
+  it('spells the local cluster the same way for Argo CD and Flux rows', () => {
+    const html = renderToString(<GitOpsTableView rows={[argo('local', { server: 'https://kubernetes.default.svc' }), argo('remote', { server: 'https://10.0.0.1' })]} counts={{ 'argoproj.io/Application': 2 }} onRowClick={() => {}} />)
+    expect(html).toContain('>in-cluster</div>')
+    expect(html).toContain('>10.0.0.1</div>')
+  })
 })

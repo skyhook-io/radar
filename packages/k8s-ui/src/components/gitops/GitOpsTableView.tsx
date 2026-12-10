@@ -1709,9 +1709,9 @@ function GitOpsTile({
 }
 
 // DestinationCell renders line 1 of the Destination column. Three modes:
-//   - No fleet stamp (single-cluster OSS): show the raw `row.destination`
-//     string from the Argo/Flux spec (typically `https://kubernetes.default.svc`
-//     for in-cluster, or a public LB URL for hub-spoke).
+//   - No fleet stamp (single-cluster OSS): the `row.destination` from the
+//     Argo/Flux spec, compacted like the card view (the local API server
+//     reads "in-cluster", others lose their scheme), raw in the tooltip.
 //   - Fleet stamp with `in_cluster` or no destination match (Flux rows):
 //     show muted "same cluster" — the workload lives where the controller
 //     lives.
@@ -1732,9 +1732,8 @@ function DestinationCell({
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
 }) {
   const dest = row._destination
-  // Non-fleet (OSS) path — show the raw destination string.
   if (!dest) {
-    return <div className="block truncate text-theme-text-primary">{row.destination || '-'}</div>
+    return <div className="block truncate text-theme-text-primary" title={row.destination || undefined}>{row.destination ? compactClusterURL(row.destination) : '-'}</div>
   }
   if (dest.match === 'in_cluster') {
     return <span className="block truncate text-theme-text-tertiary">same cluster</span>
