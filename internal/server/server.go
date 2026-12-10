@@ -3141,12 +3141,6 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-// setTypeMeta sets the APIVersion and Kind fields on typed resources.
-// Delegates to k8s.SetTypeMeta.
-func setTypeMeta(resource any) {
-	k8s.SetTypeMeta(resource)
-}
-
 func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
@@ -3299,7 +3293,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		setTypeMeta(resource)
+		resource = k8s.WithTypeMeta(resource)
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3548,7 +3542,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set APIVersion and Kind for typed resources (informers don't populate these)
-	setTypeMeta(resource)
+	resource = k8s.WithTypeMeta(resource)
 
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
