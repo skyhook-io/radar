@@ -83,7 +83,7 @@ export function CodeViewer({
 
   // Set innerHTML via ref so React doesn't manage it (preserves our <mark> elements across re-renders)
   useEffect(() => {
-    if (contentRef.current && !highlighting && html) {
+    if (contentRef.current && !highlighting) {
       contentRef.current.innerHTML = html
     }
   }, [html, highlighting])

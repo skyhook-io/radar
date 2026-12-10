@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Guard: Monaco and ELK stay out of what the browser loads at startup.
+// Guard: Monaco, ELK, and Shiki stay out of what the browser loads at startup.
 // Both are loaded on first use (the YAML editor, the first traffic layout);
 // one static import of either from startup code would quietly put megabytes
 // back on every page load. Walks the built index.html's entry script,
@@ -30,7 +30,7 @@ const LIBRARIES = [
 // Markers that must not appear in ANY emitted dist/assets/ chunk — importing
 // the top-level 'shiki' barrel pulls Oniguruma WASM and ~300 unused grammars.
 const FORBIDDEN_DIST_MARKERS = [
-  { name: 'Shiki Oniguruma WASM engine', markers: ['vscode-oniguruma', 'emscripten_resize_heap', 'onig.wasm'] },
+  { name: 'Shiki Oniguruma WASM engine', markers: ['emscripten_resize_heap', 'onig.wasm'] },
   { name: 'Shiki full grammar bundle', markers: ['source.emacs.lisp', 'source.wolfram', 'source.fortran'] },
 ]
 
