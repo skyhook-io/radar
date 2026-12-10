@@ -60,7 +60,7 @@ func secretsPlan(secretAccess string) string {
 	case "manual":
 		return "read only where you granted Radar's ServiceAccount access (the release sets rbac.secretAccess: manual)"
 	}
-	return "read across the cluster, and each person sees only the ones their own access allows; set rbac.secretAccess to none or manual to limit Radar's reads"
+	return "read wherever the chart's RBAC grants it, cluster-wide by default, and each person sees only the ones their own access allows; rbac.secretAccess none or manual limits Radar's reads (chart 1.23.0 and later)"
 }
 
 // selfUpgradePlan is the plan's self-upgrade line. offReason is the existing
@@ -88,7 +88,7 @@ func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.Prep
 	} else {
 		fmt.Fprintln(w, "  Cloud feature RBAC: omitted from the merge fragment so existing settings stay unchanged")
 	}
-	fmt.Fprintln(w, "  Secrets: unless the installation sets rbac.secretAccess to none or manual, read across the cluster, and each person sees only the ones their own access allows")
+	fmt.Fprintln(w, "  Secrets: with the chart's RBAC, read cluster-wide by default unless rbac.secretAccess is none or manual (chart 1.23.0 and later); each person sees only the ones their own access allows")
 	fmt.Fprintln(w, "  Future one-click agent upgrades: disabled because live image patches would drift from Git")
 	fmt.Fprintln(w)
 }

@@ -129,12 +129,12 @@ func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 func TestPreparedInstallPlanSaysHowSecretsAreRead(t *testing.T) {
 	var out bytes.Buffer
 	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
-	if got := out.String(); !strings.Contains(got, "Secrets: read across the cluster") || !strings.Contains(got, "rbac.secretAccess to none or manual") {
+	if got := out.String(); !strings.Contains(got, "Secrets: read wherever the chart's RBAC grants it") || !strings.Contains(got, "rbac.secretAccess none or manual limits") {
 		t.Fatalf("fresh install plan does not say how Secrets are read or limited:\n%s", got)
 	}
 	for access, want := range map[string]string{
-		"":       "read across the cluster",
-		"auto":   "read across the cluster",
+		"":       "cluster-wide by default",
+		"auto":   "cluster-wide by default",
 		"none":   "none collected (the release sets rbac.secretAccess: none)",
 		"manual": "the release sets rbac.secretAccess: manual",
 	} {

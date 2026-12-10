@@ -144,7 +144,7 @@ func TestBuildGitOpsHandoffCanExplicitlyEnableFeatureRBAC(t *testing.T) {
 			t.Errorf("rbac.%s = %#v, want %t", key, rbac[key], value)
 		}
 	}
-	if !strings.Contains(handoff.Guidance, "Unless the installation sets rbac.secretAccess to none or manual, connecting lets Radar read Secrets") {
+	if !strings.Contains(handoff.Guidance, "connecting lets Radar read Secrets, cluster-wide by default, unless rbac.secretAccess is none or manual") {
 		t.Errorf("guidance does not say connecting grants Secret read:\n%s", handoff.Guidance)
 	}
 	if !handoff.CloudFeaturesEnabled || !strings.Contains(handoff.Guidance, "explicitly enables the Cloud feature RBAC") {
