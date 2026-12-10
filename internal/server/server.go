@@ -4190,6 +4190,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	limit, err := parseResourceListLimit(r, false)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	namespaces := s.parseNamespacesForUser(r)
 
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
@@ -4204,13 +4209,23 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var events any
-	var err error
-
 	if readscope.NoNamespaceAccess(namespaces) {
 		s.writeJSON(w, []any{})
 		return
-	} else if len(namespaces) == 1 {
+	}
+
+	if count := k8score.ListCountNamespaced(eventsLister, namespaces); count > limit {
+		s.writeReadFailure(w, "", &resourceReadFailure{
+			code:    readreason.ListTooLarge,
+			message: "Too many resources to load; select fewer namespaces",
+			count:   count,
+			limit:   limit,
+		}, nil)
+		return
+	}
+
+	var events any
+	if len(namespaces) == 1 {
 		events, err = eventsLister.Events(namespaces[0]).List(labels.Everything())
 	} else if len(namespaces) > 1 {
 		var merged []any
