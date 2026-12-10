@@ -105,6 +105,13 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
 
+### Object actions (drawer and page action rows)
+An integration's actions on one object follow the regular resource actions, in the drawer and on the page:
+- `objectActionClass('write')` (filled `btn-brand`) for an action that changes something; `objectActionClass('open')` (`btn-brand-muted`) for one that opens or shows something. Always an icon and a label — no icon-only object actions.
+- At most about three buttons in a row; the rest go in a `RowActionMenu` with `variant="toolbar"` (vertical dots, an anchored dropdown — never a dialog behind a caret). Give each item a one-line `description` in plain words; name the operator's own term second (`Switch primary (switchover)…`).
+- A disabled action stays in place, dimmed, with the reason in its tooltip (in a described menu item, in place of the description). Never write a reason into the action row: it reflows the row.
+- Don't repeat the header's expand as an "Open …" button.
+
 ### Badges
 Use the `<Badge>` component from `@skyhook-io/k8s-ui` — **never hand-write badge
 color strings** (`bg-<color>-NN/NN text-<color>-NN …`). Those bypass the theme
