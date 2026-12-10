@@ -1,0 +1,174 @@
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { AlertTriangle, Ban, Play } from 'lucide-react'
+import {
+  RESOURCE_ACTION_IDS,
+  RowActionMenu,
+  type ResourceActionClientAdapter,
+  type RowActionItem,
+} from '@skyhook-io/k8s-ui'
+import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
+import { nvsentinelQuarantineActive } from '@skyhook-io/k8s-ui/utils/node-faults'
+import type { GPUDeviceRow } from '../../api/gpus'
+import { useResource } from '../../api/client'
+import { getApiBase } from '../../api/config'
+import { useCurrentConnectionId } from '../../api/connectionBinding'
+import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
+import { ACCESS_STALE_MS } from '../resources/KueueWorkloadActiveAction'
+import { accessItemState, isReplaced, supports } from './rowActionState'
+
+export type NodeAction = 'cordon' | 'uncordon' | 'drain'
+export type StartDeviceAction = (action: NodeAction, row: GPUDeviceRow) => void
+
+export const NODE_ACTION_IDS: Record<NodeAction, string> = {
+  cordon: RESOURCE_ACTION_IDS.nodeCordon,
+  uncordon: RESOURCE_ACTION_IDS.nodeUncordon,
+  drain: RESOURCE_ACTION_IDS.nodeDrain,
+}
+
+export interface NodeObject {
+  metadata?: { name?: string; uid?: string; annotations?: Record<string, string>; deletionTimestamp?: string }
+  spec?: { unschedulable?: boolean; taints?: unknown[] }
+  status?: unknown
+}
+
+interface AccessState {
+  pending: boolean
+  value?: string
+}
+
+export interface DeviceActionInput {
+  supported: Record<NodeAction, boolean>
+  nodeReadOnly: boolean
+  rowUid?: string
+  rowUnschedulable?: boolean
+  node: { pending: boolean; error: boolean; data?: NodeObject }
+  toggleAccess: AccessState
+  drainAccess: AccessState
+}
+
+export interface DeviceActionEntry {
+  action: NodeAction
+  label: string
+  danger?: boolean
+  pending?: boolean
+  disabled?: boolean
+  disabledReason?: string
+}
+
+const disabled = (disabledReason: string) => ({ disabled: true, disabledReason })
+
+/** The menu entries for one Devices row, from what the row, the node read and the access checks say. */
+export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEntry[] {
+  const data = input.node.data
+  const cordoned = data ? !!data.spec?.unschedulable : !!input.rowUnschedulable
+  const toggle: NodeAction = cordoned ? 'uncordon' : 'cordon'
+  const actions = ([toggle, 'drain'] as const).filter((a) => input.supported[a])
+  const replaced = isReplaced(input.rowUid, data?.metadata?.uid)
+  // Removal and quarantine are read from the node, so they only apply once it is.
+  const removing = !!data && getNodeLifecycle(data).removing
+  const quarantined = !!data && nvsentinelQuarantineActive(data.metadata?.annotations)
+
+  return actions.map((action) => {
+    const entry = { action, label: action === 'drain' ? 'Drain' : cordoned ? 'Uncordon' : 'Cordon', danger: action === 'drain' }
+    const access = action === 'drain' ? input.drainAccess : input.toggleAccess
+    if (input.nodeReadOnly) return { ...entry, ...disabled("You don't have permission to read this node.") }
+    if (input.node.pending || input.node.error) return { ...entry, ...accessItemState(input.node.pending, undefined, input.node.error, action) }
+    if (replaced) return { ...entry, ...disabled('A different node now has this name. Wait for the list to refresh.') }
+    if (removing) return { ...entry, ...disabled('This node is being removed; its remover keeps Pods off it and drains it.') }
+    // A second drain would race NVSentinel's own node-drainer.
+    if (action === 'drain' && quarantined) return { ...entry, ...disabled("NVSentinel quarantined this node; its node-drainer evacuates it.") }
+    return { ...entry, ...accessItemState(access.pending, access.value, false, action, 'this node') }
+  })
+}
+
+/** Shared by a row (for its menu entries) and the list's dialog, so both read the same cached queries. */
+export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter: ResourceActionClientAdapter, enabled: boolean) {
+  const name = row.nodeName
+  const supported: Record<NodeAction, boolean> = {
+    cordon: supports(adapter, NODE_ACTION_IDS.cordon),
+    uncordon: supports(adapter, NODE_ACTION_IDS.uncordon),
+    drain: supports(adapter, NODE_ACTION_IDS.drain),
+  }
+  const available = !!name && row.nodeAccessible && (supported.cordon || supported.uncordon || supported.drain)
+  const active = available && enabled && !nodeReadOnly
+
+  const resource = useResource<NodeObject>('nodes', '', name, undefined, { enabled: active })
+  const currentUid = resource.data?.metadata?.uid ?? ''
+  const replaced = isReplaced(row.nodeUid, currentUid)
+  const uid = replaced ? '' : currentUid
+  const cordoned = resource.data ? !!resource.data.spec?.unschedulable : !!row.unschedulable
+  const toggle: NodeAction = cordoned ? 'uncordon' : 'cordon'
+  const apiBase = getApiBase()
+  const headerConnectionId = useCurrentConnectionId(apiBase)
+  const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
+  const accessQuery = (action: NodeAction) => ({
+    queryKey: ['resource-action-access', NODE_ACTION_IDS[action], apiBase, connectionId ?? '', '', name, uid],
+    queryFn: async ({ signal }: { signal: AbortSignal }) =>
+      (await checkResourceActionAccess(NODE_ACTION_IDS[action], { name }, { apiBase, connectionId, signal })).access,
+    enabled: active && !!uid && supported[action],
+    staleTime: ACCESS_STALE_MS,
+    retry: false,
+  })
+  const toggleAccess = useQuery(accessQuery(toggle))
+  const drainAccess = useQuery(accessQuery('drain'))
+
+  const locator = active ? JSON.stringify([connectionId ?? '', adapter.context ?? '', 'nodes', '', name]) : null
+  return {
+    name,
+    uid,
+    available,
+    resource,
+    quarantined: nvsentinelQuarantineActive(resource.data?.metadata?.annotations),
+    locator,
+    // The session follows whatever node now has the name, so a refusal
+    // because it was replaced stays on screen; the run itself binds `uid`.
+    identity: locator && currentUid ? `${locator}/${currentUid}` : null,
+    entries: deviceRowActionEntries({
+      supported,
+      nodeReadOnly,
+      rowUid: row.nodeUid,
+      rowUnschedulable: row.unschedulable,
+      node: { pending: resource.isPending, error: resource.isError, data: resource.data },
+      toggleAccess: { pending: !!uid && toggleAccess.isPending, value: toggleAccess.data },
+      drainAccess: { pending: !!uid && drainAccess.isPending, value: drainAccess.data },
+    }),
+    recheck: () => {
+      if (!active) return
+      if (resource.isError || replaced) void resource.refetch()
+      for (const access of [toggleAccess, drainAccess]) {
+        if (uid && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
+      }
+    },
+  }
+}
+
+const ICONS = { cordon: Ban, uncordon: Play, drain: AlertTriangle }
+
+/** Per-row node actions on the GPU Devices table. Entries the connected Radar does not offer are left out. */
+export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDeviceRow; nodeReadOnly: boolean; onStart: StartDeviceAction }) {
+  const adapter = useResourceActionAdapter()
+  // The node and access are read on first open, not for every row on the page.
+  const [opened, setOpened] = useState(false)
+  const target = useNodeTarget(row, nodeReadOnly, adapter, opened)
+  if (!target.available) return null
+  const items: RowActionItem[] = target.entries.map(({ action, ...entry }) => ({
+    ...entry,
+    key: action,
+    icon: ICONS[action],
+    onClick: () => onStart(action, row),
+  }))
+
+  return (
+    <RowActionMenu
+      portal
+      ariaLabel={`Actions for ${row.nodeName}`}
+      items={items}
+      onOpenChange={(open) => {
+        if (!open) return
+        if (opened) target.recheck()
+        setOpened(true)
+      }}
+    />
+  )
+}

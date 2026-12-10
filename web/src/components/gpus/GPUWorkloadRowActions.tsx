@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Play, Scale, Square } from 'lucide-react'
 import {
@@ -23,14 +23,12 @@ import {
   useKueueWorkloadActiveAction,
   type KueueWorkloadTarget,
 } from '../resources/KueueWorkloadActiveAction'
+import { accessItemState, isReplaced, supports, useDialogLifetime } from './rowActionState'
 
 const SCALE_ACTIONS: Record<string, { actionId: string; plural: string }> = {
   Deployment: { actionId: RESOURCE_ACTION_IDS.deploymentScale, plural: 'deployments' },
   StatefulSet: { actionId: RESOURCE_ACTION_IDS.statefulSetScale, plural: 'statefulsets' },
 }
-
-const supports = (adapter: ResourceActionClientAdapter, actionId: string) =>
-  adapter.support === 'supported' && adapter.supportsAction(actionId)
 
 type RowAction = 'scale' | 'kueue'
 export type StartRowAction = (action: RowAction, row: GPUWorkloadRow) => void
@@ -83,21 +81,6 @@ export function GPUWorkloadRowActions({ row, onStart }: { row: GPUWorkloadRow; o
 }
 
 const REPLACED = { disabled: true, disabledReason: 'A different object now has this name. Wait for the list to refresh.' }
-
-// The list names the object it saw by UID; an older Radar doesn't, and then the name alone binds.
-const isReplaced = (expectedUid: string | undefined, uid: string | undefined) => !!expectedUid && !!uid && uid !== expectedUid
-
-function accessItemState(loading: boolean, access: string | undefined, loadError: boolean, verb: string) {
-  if (loading) return { pending: true }
-  if (loadError) return { disabled: true, disabledReason: `Couldn't read this resource to ${verb} it.` }
-  if (access !== 'allowed') {
-    return {
-      disabled: true,
-      disabledReason: access === 'denied' ? `You don't have permission to ${verb} this.` : `Couldn't check your permission to ${verb} this.`,
-    }
-  }
-  return {}
-}
 
 /** Shared by a row (for its menu entry) and the list's dialog, so both read the same cached queries. */
 function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, enabled: boolean) {
@@ -253,20 +236,4 @@ function KueueDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: R
   const { replaced, resource, action } = useKueueTarget(row, adapter, true, 'Stopped in Kueue. It leaves this list once its Pods stop.')
   useDialogLifetime(!replaced && isKueueWorkloadActionEligible(resource.data), action.dialogOpen, onDone, action.openDialog)
   return action.dialog
-}
-
-/** Starts the session once its target is known, and reports when the dialog has closed. */
-function useDialogLifetime(ready: boolean, open: boolean, onDone: () => void, start: () => void) {
-  const started = useRef(false)
-  const wasOpen = useRef(false)
-  useEffect(() => {
-    if (!ready || started.current) return
-    started.current = true
-    start()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the target is first known
-  }, [ready])
-  useEffect(() => {
-    if (open) wasOpen.current = true
-    else if (wasOpen.current) onDone()
-  }, [open, onDone])
 }

@@ -31,3 +31,12 @@ export function getNodeFaultConditionTone(cond: { type?: string; status?: string
   if (cond.status !== row.faultStatus) return 'ok'
   return row.level === 'degraded' ? 'warning' : 'fail'
 }
+
+// Mirror of quarantinedByNVSentinel in internal/k8s/detect_node.go: NVSentinel
+// holds the node in quarantine (by cordon, taint or both) and its node-drainer
+// owns the evacuation. An empty or "[]" value is no quarantine, and a dry run
+// neither cordons nor drains.
+export function nvsentinelQuarantineActive(annotations: Record<string, string> | undefined): boolean {
+  const v = (annotations?.quarantineHealthEvent ?? '').trim()
+  return v !== '' && v !== '[]' && annotations?.quarantineHealthEventDryRun !== 'True'
+}
