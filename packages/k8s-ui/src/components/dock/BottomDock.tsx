@@ -23,7 +23,7 @@ interface BottomDockProps {
 export function BottomDock({ renderTabContent, renderTabHeaderExtra, leftOffset: leftOffsetProp, defaultHeight }: BottomDockProps) {
   const { tabs, activeTabId, isExpanded, leftOffset: leftOffsetCtx, height, isMaximized, isResizing, setHeight, setMaximized, setResizing, removeTab, setActiveTab, toggleExpanded, closeAll } = useDock()
   const leftOffset = leftOffsetProp ?? leftOffsetCtx
-  const prevDefaultHeight = useRef(defaultHeight)
+  const prevDefaultHeight = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (defaultHeight != null && defaultHeight !== prevDefaultHeight.current) {
       setHeight(defaultHeight)
