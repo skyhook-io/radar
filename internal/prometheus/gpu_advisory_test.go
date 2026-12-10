@@ -720,6 +720,39 @@ func TestGPUAdvisory_WorkloadSeesSharingWithOtherWorkloads(t *testing.T) {
 	}
 }
 
+// The node read treats a virtual-GPU marker on any of a GPU's series as
+// sharing; a workload read must too, even when only a series outside the
+// workload carries it.
+func TestGPUAdvisory_WorkloadSeesVirtualGPUMarkerOutsideItsSeries(t *testing.T) {
+	pod := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), pod)
+	own := advisorySeries("n1", "0", map[string]string{"pod_uid": "uid-train"}, advisoryPoints(gpuadvisory.Window, 0, 0, nil))
+	marked := advisorySeries("n1", "0", map[string]string{"vgpu": "1"}, advisoryPoints(3*time.Hour, 2*time.Hour, 0, nil))
+	delete(marked.Labels, "namespace")
+	delete(marked.Labels, "pod")
+	q := &fakeGPUQuerier{
+		onInstant: func(string) (*prom.QueryResult, error) { return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil },
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if strings.Contains(query, `UUID=~"^(GPU-n1-0)$"`) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{own, marked}}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{own}}, nil
+		},
+	}
+	scope := PodScopeFromPods("Deployment", "ml", "trainer", []*corev1.Pod{pod}, 10)
+	resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache},
+		GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "trainer"}, &scope, advisoryNow)
+	if err != nil || len(resp.Devices) != 1 {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	if d := resp.Devices[0]; d.Fire || d.Reason != gpuadvisory.ReasonSharingUnknown {
+		t.Fatalf("GPU with a virtual-GPU marker = (fire=%v, %q), want %q", d.Fire, d.Reason, gpuadvisory.ReasonSharingUnknown)
+	}
+	if resp.ReviewedActions != nil {
+		t.Fatalf("reviewedActions = %+v, want none", resp.ReviewedActions)
+	}
+}
+
 func TestGPUAdvisory_NodeReadRefusesAPodYoungerThanTheWindow(t *testing.T) {
 	pod := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
 	pod.CreationTimestamp = metav1.NewTime(advisoryNow.Truncate(time.Minute).Add(-(23*time.Hour + 50*time.Minute)))

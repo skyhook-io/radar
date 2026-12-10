@@ -716,7 +716,7 @@ func markDevicesSharedOutsideWorkload(ctx context.Context, deps gpuDeps, view Vi
 		if obs == nil || devices[i].Sharing != accelerators.SharingExclusive {
 			continue
 		}
-		if shared, _, _ := inspectRawDevicePods(obs, exported, deps.cache); shared {
+		if shared, vgpu, _ := inspectRawDevicePods(obs, exported, deps.cache); shared || vgpu {
 			devices[i].Sharing = accelerators.SharingUnknown
 		}
 	}
