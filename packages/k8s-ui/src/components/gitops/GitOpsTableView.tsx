@@ -1997,7 +1997,7 @@ function compactRepoSource(repo: string, path: string): string {
 function compactClusterURL(dest: string): string {
   return dest
     .replace(/^https?:\/\//, '')
-    .replace(/^kubernetes\.default\.svc(:\d+)?\/?$/, 'in-cluster')
+    .replace(/^kubernetes\.default\.svc(\.cluster\.local)?(:\d+)?\/?$/, 'in-cluster')
 }
 
 // How long deletion has been pending, not when it started.
@@ -2154,7 +2154,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
   const sourceName = sourceRef?.name ?? ''
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`) || sourceName
+  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2201,7 +2201,7 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const sourceName = sourceRef?.name ?? ''
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`) || sourceName
+  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2248,9 +2248,15 @@ export function buildFluxSourceUrlMap(sources: any[]): Map<string, string> {
     const name = src.metadata?.name ?? ''
     const url = src.spec?.url ?? src.spec?.endpoint ?? ''
     if (!kind || !name || !url) continue
-    out.set(`${kind}/${ns}/${name}`, url)
+    out.set(fluxSourceKey(src._cluster?.id, kind, ns, name), url)
   }
   return out
+}
+
+// Hub feeds every cluster's sources into one index, so a reference resolves
+// only against sources from its own cluster.
+function fluxSourceKey(clusterId: string | undefined, kind: string, namespace: string, name: string): string {
+  return `${clusterId ?? ''}|${kind}/${namespace}/${name}`
 }
 
 function isTerminating(resource: any): boolean {

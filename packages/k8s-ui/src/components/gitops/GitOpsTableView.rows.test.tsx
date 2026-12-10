@@ -135,6 +135,22 @@ describe('GitOps board rows for Argo CD and Flux', () => {
   })
 })
 
+describe('Flux sources on a fleet board', () => {
+  it('resolves a reference only against sources from its own cluster', () => {
+    const urls = buildFluxSourceUrlMap([
+      { kind: 'OCIRepository', metadata: { namespace: 'flux-system', name: 'payments' }, spec: { url: 'oci://staging.example/payments' }, _cluster: { id: 'staging', name: 'staging' } },
+    ])
+    const release = (clusterId: string) => normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease',
+      metadata: { name: 'payments', namespace: 'apps' },
+      spec: { chartRef: { kind: 'OCIRepository', name: 'payments', namespace: 'flux-system' } },
+      _cluster: { id: clusterId, name: clusterId },
+    }, urls)
+    expect(release('staging').repository).toBe('oci://staging.example/payments')
+    expect(release('prod').repository).toBe('payments')
+  })
+})
+
 describe('GitOpsTableView Destination column', () => {
   const argo = (name: string, destination: Record<string, string>) => normalizeArgoApplication({
     apiVersion: 'argoproj.io/v1alpha1', kind: 'Application',
@@ -151,6 +167,7 @@ describe('GitOpsTableView Destination column', () => {
 
   it('stays hidden while every row deploys to the local cluster, however it is spelled', () => {
     expect(hasColumn([argo('by-url', { server: 'https://kubernetes.default.svc' }), argo('by-name', { name: 'in-cluster' }), flux()])).toBe(false)
+    expect(hasColumn([argo('fqdn', { server: 'https://kubernetes.default.svc.cluster.local:443' })])).toBe(false)
   })
   it('shows when any row deploys elsewhere', () => {
     expect(hasColumn([argo('local', { server: 'https://kubernetes.default.svc' }), flux({ secretRef: { name: 'kubernetes.default.svc-spoke' } })])).toBe(true)
