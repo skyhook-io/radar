@@ -173,7 +173,8 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
     who = "Not attributed: the series' Pod UID does not match the live Pod"
   } else if (device.readingScope === 'device' && device.sharing !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
     const pods = device.coResidentPods ?? []
-    who = (
+    const hidden = device.coResidentWithheld ?? 0
+    who = pods.length === 0 ? `Shared by ${hidden} hidden ${hidden === 1 ? 'Pod' : 'Pods'}` : (
       <>
         Shared by <span className="font-mono text-theme-text-primary">{pods.map(podLabel).join(', ')}</span>
         {device.coResidentWithheld ? ` +${device.coResidentWithheld} hidden` : ''}

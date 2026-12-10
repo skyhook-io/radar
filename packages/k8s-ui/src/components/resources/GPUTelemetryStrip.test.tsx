@@ -100,6 +100,15 @@ describe('NodeGPUTelemetryStrip', () => {
     expect(html).toContain('Device only')
   })
 
+  it('names only a count when every co-resident Pod is hidden', () => {
+    const shared = (coResidentWithheld: number) => node(response({
+      devices: [device({ sharing: 'time_sliced', readingScope: 'device', provenance: 'device_only', pod: undefined, coResidentPods: [], coResidentWithheld })],
+    }))
+    expect(shared(2)).toContain('Shared by 2 hidden Pods')
+    expect(shared(1)).toContain('Shared by 1 hidden Pod<')
+    expect(shared(2)).not.toContain('+2 hidden')
+  })
+
   it('reads a response as the server sends it', () => {
     const html = node(demoNodeResponse as GPUTelemetryResponse)
     expect(html).toContain('radar-gpu-demo/train-uid')
