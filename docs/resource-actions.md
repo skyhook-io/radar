@@ -234,7 +234,7 @@ Response objects are additive-only and response enums on the wire (including err
 
 ### Partially applied
 
-`dispatch: partial` means writes were sent and Radar can say exactly what they left unchanged. Today only `core/Node/drain` emits it, when the drain ends incomplete and every Pod still on the node is accounted for. The `message` is the same sentence as for an incomplete drain reported as `dispatch_unknown`, and `partial` lists what remains:
+`dispatch: partial` means writes were sent and Radar can say exactly what they left unchanged. Today only `core/Node/drain` emits it, when the drain ends incomplete and every Pod it found on the node after cordoning is accounted for. The `message` is the same sentence as for an incomplete drain reported as `dispatch_unknown`, and `partial` lists what remains:
 
 ```json
 {
