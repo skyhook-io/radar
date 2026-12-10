@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Play, Scale, Square } from 'lucide-react'
 import {
@@ -29,27 +29,44 @@ const SCALE_ACTIONS: Record<string, { actionId: string; plural: string }> = {
 const supports = (adapter: ResourceActionClientAdapter, actionId: string) =>
   adapter.support === 'supported' && adapter.supportsAction(actionId)
 
-/** Per-row actions on the GPU Workloads table. Entries the connected Radar does not offer are left out. */
-export function GPUWorkloadRowActions({ row }: { row: GPUWorkloadRow }) {
-  const adapter = useResourceActionAdapter()
-  // Targets and access are read on first open, then kept so a dialog outlives the menu.
-  const [opened, setOpened] = useState(false)
-  const scale = useRowScale(row, adapter, opened)
-  const kueue = useRowKueue(row, adapter, opened)
-  const items = [scale.item, kueue.item].filter((item): item is RowActionItem => item !== null)
+type RowAction = 'scale' | 'kueue'
+export type StartRowAction = (action: RowAction, row: GPUWorkloadRow) => void
 
-  // The dialogs portal out of the row, but React still bubbles their clicks to it.
+/**
+ * Holds the review dialog for the GPU Workloads list. The list refetches, sorts
+ * and pages its rows, so a dialog owned by a row would vanish with it — mid-run,
+ * or with an execute error that is shown only inline.
+ */
+export function useGPUWorkloadActionDialog() {
+  const adapter = useResourceActionAdapter()
+  const [active, setActive] = useState<{ action: RowAction; row: GPUWorkloadRow; seq: number } | null>(null)
+  const start = useCallback<StartRowAction>((action, row) => setActive((prev) => ({ action, row, seq: (prev?.seq ?? 0) + 1 })), [])
+  const done = useCallback(() => setActive(null), [])
+  const Dialog = active?.action === 'scale' ? ScaleDialog : KueueDialog
+  return {
+    start,
+    dialog: active && <Dialog key={active.seq} row={active.row} adapter={adapter} onDone={done} />,
+  }
+}
+
+/** Per-row actions on the GPU Workloads table. Entries the connected Radar does not offer are left out. */
+export function GPUWorkloadRowActions({ row, onStart }: { row: GPUWorkloadRow; onStart: StartRowAction }) {
+  const adapter = useResourceActionAdapter()
+  // Targets and access are read on first open, not for every row on the page.
+  const [opened, setOpened] = useState(false)
+  const scale = useScaleTarget(row, adapter, opened)
+  const kueue = useKueueTarget(row, adapter, opened)
+  const items = [scaleItem(scale, () => onStart('scale', row)), kueueItem(kueue, () => onStart('kueue', row))].filter(
+    (item): item is RowActionItem => item !== null,
+  )
+
   return (
-    <div className="contents" onClick={(e) => e.stopPropagation()}>
-      <RowActionMenu
-        portal
-        ariaLabel={`Actions for ${row.ref.name}`}
-        items={items}
-        onOpenChange={(open) => open && setOpened(true)}
-      />
-      {scale.dialog}
-      {kueue.dialog}
-    </div>
+    <RowActionMenu
+      portal
+      ariaLabel={`Actions for ${row.ref.name}`}
+      items={items}
+      onOpenChange={(open) => open && setOpened(true)}
+    />
   )
 }
 
@@ -65,15 +82,16 @@ function accessItemState(loading: boolean, access: string | undefined, loadError
   return {}
 }
 
-function useRowScale(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, opened: boolean) {
+/** Shared by a row (for its menu entry) and the list's dialog, so both read the same cached queries. */
+function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, enabled: boolean) {
   const spec = row.ref.group === 'apps' ? SCALE_ACTIONS[row.ref.kind] : undefined
   const supported = !!spec && supports(adapter, spec.actionId)
   const namespace = row.ref.namespace ?? ''
   const name = row.ref.name
-  const enabled = supported && opened
+  const active = supported && enabled
 
   const resource = useResource<{ apiVersion?: string; metadata?: { uid?: string }; spec?: { replicas?: number } }>(
-    spec?.plural ?? '', namespace, name, 'apps', { enabled },
+    spec?.plural ?? '', namespace, name, 'apps', { enabled: active },
   )
   const uid = resource.data?.metadata?.uid ?? ''
   const apiBase = getApiBase()
@@ -82,107 +100,132 @@ function useRowScale(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, 
   const access = useQuery({
     queryKey: ['resource-action-access', spec?.actionId, apiBase, connectionId ?? '', namespace, name, uid],
     queryFn: async ({ signal }) => (await checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
-    enabled: enabled && !!uid,
+    enabled: active && !!uid,
     staleTime: 15_000,
     retry: false,
   })
 
-  const currentReplicas = resource.data?.spec?.replicas ?? 1
-  const locator = enabled ? JSON.stringify([connectionId ?? '', adapter.context ?? '', spec?.plural, namespace, name]) : null
-  const identity = locator && uid ? `${locator}/${uid}` : null
-  const session = useReviewedActionSession(adapter, identity, locator)
-  const [target, setTarget] = useState(currentReplicas)
-  const [baseline, setBaseline] = useState(currentReplicas)
-  const targetRef = useRef(currentReplicas)
-
-  if (!supported || !spec) return { item: null, dialog: null }
-
-  const update = (next: number) => {
-    const clamped = Math.min(10000, Math.max(0, next))
-    targetRef.current = clamped
-    setTarget(clamped)
-    if (clamped === baseline) session.clearPreview({ replicas: clamped })
-    else session.repreview({ replicas: clamped })
+  const locator = active ? JSON.stringify([connectionId ?? '', adapter.context ?? '', spec?.plural, namespace, name]) : null
+  return {
+    spec,
+    supported,
+    namespace,
+    name,
+    uid,
+    resource,
+    access,
+    currentReplicas: resource.data?.spec?.replicas ?? 1,
+    locator,
+    identity: locator && uid ? `${locator}/${uid}` : null,
   }
+}
 
-  const open = () => {
-    if (!identity) return
-    setBaseline(currentReplicas)
-    setTarget(currentReplicas)
-    targetRef.current = currentReplicas
+function scaleItem(t: ReturnType<typeof useScaleTarget>, onClick: () => void): RowActionItem | null {
+  if (!t.supported) return null
+  return {
+    key: 'scale',
+    label: 'Scale',
+    icon: Scale,
+    onClick,
+    ...accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale'),
+  }
+}
+
+function ScaleDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: ResourceActionClientAdapter; onDone: () => void }) {
+  const t = useScaleTarget(row, adapter, true)
+  const session = useReviewedActionSession(adapter, t.identity, t.locator)
+  const [target, setTarget] = useState(t.currentReplicas)
+  const [baseline, setBaseline] = useState(t.currentReplicas)
+  useDialogLifetime(!!t.identity, !!session.draft, onDone, () => {
+    if (!t.spec || !t.identity) return
+    const replicas = t.currentReplicas
+    setBaseline(replicas)
+    setTarget(replicas)
     session.start({
-      identity,
-      actionId: spec.actionId,
-      kind: spec.plural,
+      identity: t.identity,
+      actionId: t.spec.actionId,
+      kind: t.spec.plural,
       subjectKind: row.ref.kind,
-      namespace,
-      name,
-      uid,
-      parameters: { replicas: currentReplicas },
-      title: `Scale ${name}`,
-      fallbackEffect: `Set desired replicas from ${currentReplicas} to ${currentReplicas}.`,
+      namespace: t.namespace,
+      name: t.name,
+      uid: t.uid,
+      parameters: { replicas },
+      title: `Scale ${t.name}`,
+      fallbackEffect: `Set desired replicas from ${replicas} to ${replicas}.`,
       confirmLabel: 'Apply',
       pendingLabel: 'Scaling...',
       deferPreview: true,
       successMessage: (parameters) =>
         parameters.replicas === 0 ? 'Scaled to 0. It leaves this list once its Pods stop.' : undefined,
     })
+  })
+
+  const update = (next: number) => {
+    const clamped = Math.min(10000, Math.max(0, next))
+    setTarget(clamped)
+    if (clamped === baseline) session.clearPreview({ replicas: clamped })
+    else session.repreview({ replicas: clamped })
   }
 
-  const item: RowActionItem = {
-    key: 'scale',
-    label: 'Scale',
-    icon: Scale,
-    onClick: open,
-    ...accessItemState(resource.isPending || (!!uid && access.isPending), access.data, resource.isError, 'scale'),
-  }
-  if (session.isBusy()) item.pending = true
-
-  return {
-    item,
-    dialog: (
-      <ReviewedActionDialog
-        session={session}
-        adapter={adapter}
-        fallbackEffect={`Set desired replicas from ${baseline} to ${target}.`}
-        disruptive={target === 0}
-        incompleteReason={target === baseline ? 'Choose a different replica count' : undefined}
-      >
-        <div className="space-y-2">
-          <ReplicaStepper value={target} current={baseline} disabled={session.isExecuting} onChange={update} />
-        </div>
-      </ReviewedActionDialog>
-    ),
-  }
+  return (
+    <ReviewedActionDialog
+      session={session}
+      adapter={adapter}
+      fallbackEffect={`Set desired replicas from ${baseline} to ${target}.`}
+      disruptive={target === 0}
+      incompleteReason={target === baseline ? 'Choose a different replica count' : undefined}
+    >
+      <div className="space-y-2">
+        <ReplicaStepper value={target} current={baseline} disabled={session.isExecuting} onChange={update} />
+      </div>
+    </ReviewedActionDialog>
+  )
 }
 
-function useRowKueue(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, opened: boolean) {
+function useKueueTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, enabled: boolean, stopSuccessMessage?: string) {
   const name = row.kueueWorkload ?? ''
   const namespace = row.ref.namespace ?? ''
   const supported =
     !!name && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadStop) && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadResume)
-  const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && opened })
+  const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && enabled })
   const workload = resource.data ?? { metadata: { namespace, name } }
-  const action = useKueueWorkloadActiveAction(
-    workload,
-    adapter,
-    supported && opened,
-    'Stopped in Kueue. It leaves this list once its Pods stop.',
-  )
+  const action = useKueueWorkloadActiveAction(workload, adapter, supported && enabled, stopSuccessMessage)
+  return { supported, resource, action }
+}
 
-  if (!supported) return { item: null, dialog: null }
-
+function kueueItem({ supported, resource, action }: ReturnType<typeof useKueueTarget>, onClick: () => void): RowActionItem | null {
+  if (!supported) return null
   const eligible = isKueueWorkloadActionEligible(resource.data)
   const verb = action.stopping ? 'stop' : 'resume'
-  const item: RowActionItem = {
+  return {
     key: 'kueue',
     label: action.stopping ? 'Stop in Kueue' : 'Resume in Kueue',
     icon: action.stopping ? Square : Play,
-    onClick: action.openDialog,
+    onClick,
     ...(resource.data && !eligible
       ? { disabled: true, disabledReason: 'This Kueue Workload has finished or is being deleted.' }
       : accessItemState(resource.isPending || action.checking, action.access, resource.isError, verb)),
   }
-  if (action.busy) item.pending = true
-  return { item, dialog: action.dialog }
+}
+
+function KueueDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: ResourceActionClientAdapter; onDone: () => void }) {
+  const { resource, action } = useKueueTarget(row, adapter, true, 'Stopped in Kueue. It leaves this list once its Pods stop.')
+  useDialogLifetime(isKueueWorkloadActionEligible(resource.data), action.dialogOpen, onDone, action.openDialog)
+  return action.dialog
+}
+
+/** Starts the session once its target is known, and reports when the dialog has closed. */
+function useDialogLifetime(ready: boolean, open: boolean, onDone: () => void, start: () => void) {
+  const started = useRef(false)
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (!ready || started.current) return
+    started.current = true
+    start()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the target is first known
+  }, [ready])
+  useEffect(() => {
+    if (open) wasOpen.current = true
+    else if (wasOpen.current) onDone()
+  }, [open, onDone])
 }

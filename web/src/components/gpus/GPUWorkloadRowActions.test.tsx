@@ -8,7 +8,7 @@ import { getApiBase, setApiBase } from '../../api/config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
 import type { GPUWorkloadRow } from '../../api/gpus'
 import { showApiSuccess } from '../ui/Toast'
-import { GPUWorkloadRowActions } from './GPUWorkloadRowActions'
+import { GPUWorkloadRowActions, useGPUWorkloadActionDialog } from './GPUWorkloadRowActions'
 
 vi.mock('../ui/Toast', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ui/Toast')>()
@@ -61,6 +61,16 @@ const objects: Record<string, unknown> = {
   '/api/resources/workloads/ml/job-serve-abc?group=kueue.x-k8s.io': {
     resource: { apiVersion: 'kueue.x-k8s.io/v1beta1', kind: 'Workload', metadata: { namespace: 'ml', name: 'job-serve-abc', uid: 'wl-uid-2' }, spec: {} },
   },
+}
+
+function List({ rows, onRowClick }: { rows: GPUWorkloadRow[]; onRowClick?: () => void }) {
+  const actions = useGPUWorkloadActionDialog()
+  return (
+    <>
+      {rows.map((r) => <div key={r.id} onClick={onRowClick}><GPUWorkloadRowActions row={r} onStart={actions.start} /></div>)}
+      {actions.dialog}
+    </>
+  )
 }
 
 describe('GPUWorkloadRowActions', () => {
@@ -116,8 +126,9 @@ describe('GPUWorkloadRowActions', () => {
     vi.clearAllMocks()
   })
 
-  const render = (r: GPUWorkloadRow) =>
-    act(async () => root.render(<QueryClientProvider client={client}><GPUWorkloadRowActions row={r} /></QueryClientProvider>))
+  const renderRows = (rows: GPUWorkloadRow[]) =>
+    act(async () => root.render(<QueryClientProvider client={client}><List rows={rows} /></QueryClientProvider>))
+  const render = (r: GPUWorkloadRow) => renderRows([r])
   const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
   const openMenu = () => act(async () => trigger()!.click())
   const item = (label: string) =>
@@ -189,12 +200,12 @@ describe('GPUWorkloadRowActions', () => {
     expect(calls.find((c) => c.url.endsWith('/scale/execute'))?.body?.parameters).toEqual({ replicas })
   }
 
-  it('keeps clicks in its dialog from reaching the table row', async () => {
+  it('keeps clicks in its menu and dialog from reaching the table row', async () => {
     const onRowClick = vi.fn()
     await act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <div onClick={onRowClick}><GPUWorkloadRowActions row={deployment} /></div>
+          <List rows={[deployment]} onRowClick={onRowClick} />
         </QueryClientProvider>,
       ))
     await openMenu()
@@ -223,6 +234,36 @@ describe('GPUWorkloadRowActions', () => {
     await vi.waitFor(() => expect(button('Stop')?.disabled).toBe(false))
     await act(async () => button('Stop')!.click())
     await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Stopped in Kueue. It leaves this list once its Pods stop.'))
+  })
+
+  it('keeps an open dialog, and can still apply it, after its row leaves the list', async () => {
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="Replicas"]')).not.toBeNull())
+    await renderRows([kueueJob])
+    expect(trigger()).not.toBeNull()
+    expect(document.querySelector('input[aria-label="Replicas"]')).not.toBeNull()
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(button('Apply')?.disabled).toBe(false))
+    await act(async () => button('Apply')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Workload scaled'))
+    expect(document.querySelector('input[aria-label="Replicas"]')).toBeNull()
+  })
+
+  it('returns focus to the row trigger when the dialog closes', async () => {
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    item('Scale')!.focus()
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="Replicas"]')).not.toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true))
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger()))
   })
 
   it('asks before resuming in Kueue, even with a clean preview', async () => {

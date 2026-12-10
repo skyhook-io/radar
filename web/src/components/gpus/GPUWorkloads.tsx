@@ -24,7 +24,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
-import { GPUWorkloadRowActions } from './GPUWorkloadRowActions'
+import { GPUWorkloadRowActions, useGPUWorkloadActionDialog } from './GPUWorkloadRowActions'
 import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText, useRetriableLoadError } from './shared'
 
 const PAGE_SIZE = 50
@@ -55,6 +55,7 @@ export function GPUWorkloads({
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
+  const rowActions = useGPUWorkloadActionDialog()
   const [offsetState, setOffset] = useState(0)
 
   const scopeKey = `${[...namespaces].sort().join(',')}\0${classFilter}`
@@ -250,7 +251,7 @@ export function GPUWorkloads({
       header: <span className="sr-only">Actions</span>,
       width: '44px',
       className: 'text-right',
-      cell: (row) => <GPUWorkloadRowActions row={row} />,
+      cell: (row) => <GPUWorkloadRowActions row={row} onStart={rowActions.start} />,
     },
   ]
 
@@ -358,6 +359,8 @@ export function GPUWorkloads({
           onOffset={setOffset}
         />
       )}
+
+      {rowActions.dialog}
     </ScreenBody>
   )
 }
