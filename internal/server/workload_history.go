@@ -429,7 +429,7 @@ func (s *Server) workloadAttachments(r *http.Request, key resourceid.Ref, obj me
 		return nil
 	}
 	o = o.DeepCopyObject()
-	k8s.SetTypeMeta(o)
+	o = k8s.WithTypeMeta(o)
 	return attachedRefs(s.relationshipsFor(r, o), key.Namespace)
 }
 

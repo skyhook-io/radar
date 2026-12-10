@@ -501,7 +501,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isUnstructured {
-		k8s.SetTypeMeta(obj)
+		obj = k8s.WithTypeMeta(obj)
 	}
 
 	minified, err := minifyForAI(obj, isUnstructured, level)
