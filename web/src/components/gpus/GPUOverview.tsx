@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Clock, ExternalLink, Info } from 'lucide-react'
 import {
@@ -37,7 +37,6 @@ import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCust
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
 import {
-  IssueSeverityBadge,
   PhysicalInventorySummary,
   SharingBadge,
 } from './shared'
@@ -547,8 +546,8 @@ function ClassAllocationRow({
           {excessAboveAllocatable > 0 && (
             <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
               <span>
-                <Badge tone="note" size="sm">
-                  +{excessLowerBound ? '≥' : ''}
+                <Badge severity="warning" size="sm">
+                  {excessLowerBound ? '≥' : ''}
                   {excessAboveAllocatable.toLocaleString()} above node allocatable
                 </Badge>
               </span>
@@ -1142,16 +1141,58 @@ export function GPUOverview({
 
   const renderAttentionRow = (row: GPUAttentionItem) => {
     const selected = isInspected(row.kind, row.group, row.namespace, row.name)
+    const severityLabel = row.severity === 'critical' ? 'Critical' : 'Warning'
     const primaryText = row.title || row.message || row.reason
     const secondaryMessage = row.message && row.message !== primaryText ? row.message : ''
     const tooltipText = secondaryMessage ? `${primaryText} — ${secondaryMessage}` : primaryText
     const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
     const fragmentationNote = waitingFragmentationNote(row, data.classes)
-    const hasMetaChips =
-      (row.affectedCount !== undefined && row.affectedCount > 1) ||
-      (row.requestedByKey !== undefined && row.requestedByKey.length > 0) ||
-      (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
-      Boolean(waitingLabel)
+    const metaItems: { key: string; node: ReactNode }[] = []
+    if (row.affectedCount !== undefined && row.affectedCount > 1) {
+      metaItems.push({
+        key: 'pods',
+        node: <span>{row.affectedCount} pods</span>,
+      })
+    }
+    if (row.requestedByKey && row.requestedByKey.length > 0) {
+      metaItems.push({
+        key: 'req-by-key',
+        node: (
+          <span className="font-medium text-theme-text-secondary">
+            {row.requestedByKey
+              .slice(0, 2)
+              .map((req) => `${req.quantity.toLocaleString()} ${req.resourceKey}`)
+              .join(', ')}
+            {row.requestedByKey.length > 2 && (
+              <span className="font-normal text-theme-text-tertiary">
+                {' '}
+                +{row.requestedByKey.length - 2} more
+              </span>
+            )}
+          </span>
+        ),
+      })
+    } else if (row.requestedGpus !== undefined && row.requestedGpus > 0) {
+      metaItems.push({
+        key: 'req-gpus',
+        node: (
+          <span className="font-medium text-theme-text-secondary">
+            {row.requestedGpus.toLocaleString()}{' '}
+            {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
+          </span>
+        ),
+      })
+    }
+    if (waitingLabel) {
+      metaItems.push({
+        key: 'waiting',
+        node: (
+          <Tooltip content="Time since Kubernetes marked this Pod unschedulable.">
+            <span>waiting {waitingLabel}</span>
+          </Tooltip>
+        ),
+      })
+    }
     const isRedacted = row.id.startsWith('redacted:')
     const nodeReadOnlyRow =
       Boolean(data.nodeReadOnly) && row.kind === 'Node' && !row.group && !row.namespace
@@ -1179,10 +1220,18 @@ export function GPUOverview({
           className="min-w-0 flex-1 text-left"
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <IssueSeverityBadge severity={row.severity} />
-            <Badge kind={row.kind} size="sm">
+            <Tooltip content={severityLabel}>
+              <span className="inline-flex shrink-0 items-center">
+                <StatusDot
+                  tone={row.severity === 'critical' ? 'unhealthy' : 'degraded'}
+                  className="shrink-0"
+                />
+                <span className="sr-only">{severityLabel}</span>
+              </span>
+            </Tooltip>
+            <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
               {row.kind}
-            </Badge>
+            </span>
             <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
               {row.name}
             </span>
@@ -1190,37 +1239,6 @@ export function GPUOverview({
               <span className="text-xs text-theme-text-tertiary">{row.namespace}</span>
             )}
           </div>
-
-          {hasMetaChips && (
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-theme-text-tertiary">
-              {row.affectedCount && row.affectedCount > 1 ? (
-                <Badge tone="structural" size="sm">
-                  {row.affectedCount} pods
-                </Badge>
-              ) : null}
-              {row.requestedByKey && row.requestedByKey.length > 0 ? (
-                row.requestedByKey.slice(0, 2).map((req) => (
-                  <Badge key={req.resourceKey} tone="note" size="sm">
-                    {req.quantity.toLocaleString()} {req.resourceKey}
-                  </Badge>
-                ))
-              ) : row.requestedGpus && row.requestedGpus > 0 ? (
-                <Badge tone="note" size="sm">
-                  {row.requestedGpus} {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
-                </Badge>
-              ) : null}
-              {row.requestedByKey && row.requestedByKey.length > 2 ? (
-                <Badge tone="note" size="sm">
-                  +{row.requestedByKey.length - 2} more
-                </Badge>
-              ) : null}
-              {waitingLabel ? (
-                <Tooltip content="Time since Kubernetes marked this Pod unschedulable.">
-                  <span className="tabular-nums">waiting {waitingLabel}</span>
-                </Tooltip>
-              ) : null}
-            </div>
-          )}
 
           <Tooltip content={tooltipText}>
             <div className="mt-1 space-y-0.5">
@@ -1234,6 +1252,18 @@ export function GPUOverview({
               )}
             </div>
           </Tooltip>
+
+          {metaItems.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
+              {metaItems.map((item, idx) => (
+                <Fragment key={item.key}>
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  {item.node}
+                </Fragment>
+              ))}
+            </div>
+          )}
+
           {fragmentationNote && (
             <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
               {fragmentationNote}

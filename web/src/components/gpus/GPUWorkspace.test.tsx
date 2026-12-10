@@ -278,6 +278,20 @@ describe('GPUOverview', () => {
     expect(html).toContain('waiting ')
     expect(html).toContain('ReplicaSet 16Gi diagnosis')
     expect(html).toContain('0/4 nodes are available: 4 Insufficient nvidia.com/gpu.')
+    // Needs attention rows use StatusDot + accessible sr-only severity, monochrome kind tag,
+    // cause before inline dot-separated metadata, and zero colored badge pills inside the row.
+    const attentionListStart = html.indexOf('id="gpu-needs-attention-list"')
+    const attentionSectionEnd = html.indexOf('</section>', attentionListStart)
+    const attentionListHtml = html.slice(attentionListStart, attentionSectionEnd)
+    expect(attentionListHtml).toContain('<span class="sr-only">Critical</span>')
+    expect(attentionListHtml).toContain('bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">Deployment</span>')
+    expect(attentionListHtml.indexOf('ReplicaSet 16Gi diagnosis')).toBeLessThan(
+      attentionListHtml.indexOf('2 pods'),
+    )
+    expect(attentionListHtml).toContain('<span aria-hidden="true">·</span>')
+    expect(attentionListHtml).not.toContain('bg-purple')
+    expect(attentionListHtml).not.toContain('status-degraded')
+    expect(attentionListHtml).not.toContain('status-unhealthy')
   })
 
   it('shows pending demand on a zero-supply cluster and qualifies empty states under partial coverage', () => {
@@ -1078,8 +1092,10 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('req ·')
     expect(faultedHtml).toContain('alloc GPUs')
     expect(faultedHtml).not.toContain('>≥2</span><span class="text-theme-text-tertiary">/</span><span>4</span>')
-    expect(faultedHtml).toContain('+2 above node allocatable')
-    expect(faultedHtml).toContain('+≥2 above node allocatable')
+    expect(faultedHtml).toContain('>2 above node allocatable<')
+    expect(faultedHtml).toContain('>≥2 above node allocatable<')
+    expect(faultedHtml).not.toContain('+2 above node allocatable')
+    expect(faultedHtml).not.toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('(≥2 above node allocatable)')
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
