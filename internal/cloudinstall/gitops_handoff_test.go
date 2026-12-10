@@ -133,7 +133,7 @@ func TestBuildGitOpsHandoffCanExplicitlyEnableFeatureRBAC(t *testing.T) {
 	}
 	rbac := values["rbac"].(map[string]any)
 	want := map[string]bool{
-		"helm": true, "secrets": true, "podExec": true,
+		"helm": true, "secrets": true,
 		"portForward": true, "metrics": true, "selfUpgrade": false,
 	}
 	if len(rbac) != len(want) {

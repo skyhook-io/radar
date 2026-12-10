@@ -478,7 +478,7 @@ Some features require additional permissions. Most are disabled by default for s
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
 | Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list |
-| Terminal | `rbac.podExec: true` | `false` | Shell access to pods |
+| Terminal | `rbac.podExec: true` | `false` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
 | Port Forward | `rbac.portForward: true` | `false` | Port forwarding to pods/services. Also the traffic-source fallback (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so this is only needed when a NetworkPolicy or routing blocks that direct path |
 | Logs | `rbac.podLogs: true` | `true` | View pod logs |
 | Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; auto-enables secrets). When auth or cloud is on, also emits a split helm add-on: `radar-helm` (CRDs/storage/PDBs/namespaces, bound to owner+member) and `radar-helm-admin` (RBAC/webhooks/APIServices, owner-only) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
@@ -706,7 +706,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |
 | `persistence.size` | PVC size | `1Gi` |
 | `rbac.podLogs` | Enable log viewer | `true` |
-| `rbac.podExec` | Enable terminal feature | `false` |
+| `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; unused with auth or Radar Cloud) | `false` |
 | `rbac.portForward` | Enable port forwarding | `false` |
 | `rbac.secrets` | Show secrets in resource list | `false` |
 | `rbac.helm` | Enable Helm write operations | `false` |

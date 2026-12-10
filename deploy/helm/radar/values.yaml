@@ -176,7 +176,9 @@ rbac:
   # Authenticated users need this permission on their own Kubernetes identity.
   viewNodeRuntime: false
 
-  # Allow pod exec (enables terminal feature). disableExec overrides this.
+  # Allow Radar's ServiceAccount to exec into pods (the terminal without auth).
+  # Unused with auth or Radar Cloud: shells run as each signed-in person.
+  # disableExec overrides this.
   podExec: false
 
   # Allow pod logs (enables log viewer)
