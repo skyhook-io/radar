@@ -18,13 +18,16 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		nvsentinel      bool
 		staleLabel      bool
 		emptyQuarantine bool
+		dryRun          bool
+		quarantineTaint bool
 		wantCordon      bool
 		drainAllowed    bool
 	}{
 		{name: "schedulable", wantCordon: true, drainAllowed: true},
 		{name: "cordoned by someone else", cordoned: true, drainAllowed: true},
 		{name: "cordoned by NVSentinel", cordoned: true, nvsentinel: true},
-		{name: "schedulable with a leftover NVSentinel quarantine", nvsentinel: true, wantCordon: true, drainAllowed: true},
+		{name: "tainted, not cordoned, by an NVSentinel quarantine", nvsentinel: true, quarantineTaint: true, wantCordon: true},
+		{name: "cordoned by hand during an NVSentinel dry-run quarantine", cordoned: true, nvsentinel: true, dryRun: true, drainAllowed: true},
 		{name: "cordoned with only a leftover NVSentinel cordon label", cordoned: true, staleLabel: true, drainAllowed: true},
 		{name: "cordoned with an empty NVSentinel quarantine", cordoned: true, emptyQuarantine: true, drainAllowed: true},
 	}
@@ -33,6 +36,9 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 			var labels, annotations map[string]string
 			if state.nvsentinel {
 				annotations = map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}
+			}
+			if state.dryRun {
+				annotations["quarantineHealthEventDryRun"] = "True"
 			}
 			if state.emptyQuarantine {
 				annotations = map[string]string{"quarantineHealthEvent": "[]"}
@@ -47,6 +53,9 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
 					{Type: row.Type, Status: row.FaultStatus},
 				}},
+			}
+			if state.quarantineTaint {
+				node.Spec.Taints = []corev1.Taint{{Key: "nvidia.com/gpu-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}}
 			}
 			var want []resourceactions.ActionID
 			if row.Level == health.LevelUnhealthy {

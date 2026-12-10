@@ -312,7 +312,7 @@ An Issue can carry `reviewed_actions`: pointers to catalog actions its evidence 
 | Issue | Actions | Evidence |
 | --- | --- | --- |
 | `node_fault`, critical | `core/Node/cordon`, unless the node is already unschedulable | `node_condition:<Type>=<Status>` |
-| `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due. Omitted on a node NVSentinel has quarantined (unschedulable with a non-empty `quarantineHealthEvent` annotation, which its runbook uses to tell its cordon from anyone else's), since its quarantine owns the node's evacuation | same |
+| `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due. Omitted while NVSentinel holds an active quarantine on the node (a non-empty `quarantineHealthEvent` annotation, which its runbook uses to tell its quarantine from anyone else's, by cordon, taint or both), since its node-drainer owns the evacuation; a dry-run quarantine (`quarantineHealthEventDryRun: "True"`) evacuates nothing, so the pointer stays | same |
 
 A warning `node_fault` (AKS NVLink inactive) carries none. Neither does a fault on a node being removed (deleted, or tainted for removal by the Cluster Autoscaler or Karpenter): its remover already keeps new Pods off it (cordon's preview refuses a deleted node outright), and a drain would race the remover's own.
 
