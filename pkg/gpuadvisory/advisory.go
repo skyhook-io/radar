@@ -305,7 +305,11 @@ func sharingReason(s Sample) Reason {
 }
 
 func attributionReason(s Sample, livePodUID string) Reason {
+	// A reading attributed to no Pod (an idle GPU) has no pod_uid however the
+	// exporter is configured, so it must not read as a missing exporter flag.
 	switch {
+	case s.Provenance == ProvenanceDeviceOnly:
+		return ReasonDeviceOnly
 	case s.PodUID == "":
 		return ReasonNoPodUID
 	case s.Provenance == ProvenancePodLabelOnly:

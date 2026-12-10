@@ -530,6 +530,29 @@ func TestGPUAdvisory_NodeRead(t *testing.T) {
 	}
 }
 
+func TestGPUAdvisory_NodeReadIdleGPUIsNotMissingPodUID(t *testing.T) {
+	node := gpuNode("n1", "2", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+	cache := initGPUCache(t, node, gpuPod("ml", "train-0", "uid-t", "n1", nil, nil))
+	idle := prom.Series{
+		Labels:     map[string]string{"Hostname": "n1", "gpu": "1", "UUID": "GPU-n1-1"},
+		DataPoints: advisoryPoints(gpuadvisory.Window, 0, 0, nil),
+	}
+	q := advisoryQuerier(podGPUSeries("ml", "train-0", "uid-t", "0", 0.01), idle)
+	access := GPUAdvisoryNodeAccess{CanReadPod: func(string) bool { return true }, CanGet: func(string, string, string) bool { return false }}
+	resp, err := collectNodeGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"}, access, advisoryNow)
+	if err != nil || len(resp.Devices) != 2 {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	for _, d := range resp.Devices {
+		if d.Reason == gpuadvisory.ReasonNoPodUID {
+			t.Fatalf("GPU %s reads no_pod_uid although the exporter sends Pod UIDs: %+v", d.GPU, d)
+		}
+		if d.GPU == "1" && (d.Pod != nil || d.Reason != gpuadvisory.ReasonDeviceOnly) {
+			t.Fatalf("idle GPU = %+v, want device_only without a Pod", d)
+		}
+	}
+}
+
 func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)

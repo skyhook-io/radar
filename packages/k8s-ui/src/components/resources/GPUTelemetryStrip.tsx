@@ -298,7 +298,7 @@ export function NodeGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetry
       {input.refreshNotice}
       {advisory?.refreshNotice}
       <PartialNote reason={data.reason} />
-      {advisoryData?.devices.some((d) => d.reason === 'no_pod_uid') && <PodUIDSetupHint />}
+      {advisoryData?.devices.some((d) => d.reason === 'no_pod_uid' && d.pod) && <PodUIDSetupHint />}
       {devices.map((device) => {
         const decision = advisoryFor(device, advisory)
         return (
@@ -355,12 +355,12 @@ function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevic
     case 'sharing_unknown': return 'Radar could not confirm this GPU is unshared.'
     case 'sharing_changed': return `How this GPU is shared changed in the last ${window}.`
     case 'pod_label_only': return 'Readings are matched to this Pod by name only, not by its UID.'
-    case 'device_only': return 'Readings are not attributed to this Pod.'
+    case 'device_only': return device.pod ? 'Readings are not attributed to this Pod.' : 'Readings are not attributed to any Pod.'
     case 'device_unknown': return 'Readings do not name the physical GPU, so Radar cannot tell they all come from one device.'
     case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
     case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
     case 'access_denied': return 'Its Pod is outside your access.'
-    case 'no_pod_uid': return 'no Pod UID on readings.'
+    case 'no_pod_uid': return device.pod ? 'no Pod UID on readings.' : 'Readings are not attributed to any Pod.'
     default: return 'Radar could not judge this GPU.'
   }
 }
@@ -400,7 +400,7 @@ function GPUAdvisorySection({ advisory, devices }: { advisory: GPUAdvisoryInput;
   const window = `${hours}h`
   const threshold = data.thresholdPercent
   const current = data.devices.filter((d) => devices.some((device) => sameDevice(d, device)))
-  const needsPodUID = current.some((d) => d.reason === 'no_pod_uid')
+  const needsPodUID = current.some((d) => d.reason === 'no_pod_uid' && d.pod)
   const shown = current.filter((d) => d.fire || advisory.showReasons)
   if (!needsPodUID && shown.length === 0) return null
   const canScale = Boolean(data.reviewed_actions?.length) && !advisory.stale && current.length === data.devices.length

@@ -108,6 +108,7 @@ func TestEvaluate(t *testing.T) {
 		{name: "no pod_uid on samples", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenancePodLabelOnly }), want: ReasonNoPodUID},
 		{name: "pod-label-only attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenancePodLabelOnly }), want: ReasonPodLabelOnly},
 		{name: "device-only attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenanceDeviceOnly }), want: ReasonDeviceOnly},
+		{name: "idle GPU with no Pod on its readings", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenanceDeviceOnly }), want: ReasonDeviceOnly},
 		{name: "pod_uid missing earlier in the window", samples: editBefore(window(0), 2*time.Hour, func(s *Sample) { s.PodUID = "" }), want: ReasonNoPodUID},
 		{name: "latest pod_uid is not the live Pod", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = "uid-other" }), want: ReasonPodRecreated},
 

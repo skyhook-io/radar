@@ -342,6 +342,13 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(html).toContain('No advisory: no Pod UID on readings.')
   })
 
+  it('asks for Pod UIDs only about a GPU that has a Pod', () => {
+    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ pod: undefined, reason: 'no_pod_uid' })]), showReasons: true })
+    expect(html).not.toContain('--kubernetes-enable-pod-uid')
+    expect(html).not.toContain('no Pod UID on readings')
+    expect(html).toContain('No advisory: Readings are not attributed to any Pod.')
+  })
+
   it('shows only decisions about a GPU and Pod the current readings show', () => {
     const replaced = withAdvisory({ data: advisoryResponse([advisoryDevice({ fire: true, pod: { namespace: 'ml', name: 'trainer-0', uid: 'uid-old' } })]) })
     expect(replaced).not.toContain('Compute-quiet')
@@ -431,6 +438,13 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
       expect(html.split('--kubernetes-enable-pod-uid').length).toBe(2)
       expect(html.split('No advisory: no Pod UID on readings.').length).toBe(showReasons ? 3 : 1)
     }
+  })
+
+  it('asks for Pod UIDs only about a GPU that has a Pod', () => {
+    const idle = advisoryDevice({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, reason: 'no_pod_uid' })
+    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: [device(), device({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, provenance: 'device_only' })] }) }} advisory={{ data: nodeAdvisory([quiet, idle]), showReasons: true }} />)
+    expect(html).not.toContain('--kubernetes-enable-pod-uid')
+    expect(row(html, '1')).toContain('No advisory: Readings are not attributed to any Pod.')
   })
 
   it('says a refresh of the advisory failed', () => {
