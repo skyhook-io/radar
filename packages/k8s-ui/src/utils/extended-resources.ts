@@ -308,6 +308,41 @@ export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
 
+// Mirrors nodeHasGPUSignals in internal/prometheus/gpu.go, the GPU telemetry
+// engine's rule for a GPU node, so the page asks exactly when the engine
+// treats the node as one.
+export function isDcgmGpuKey(key: string): boolean {
+  return key === 'nvidia.com/gpu' || key === 'nvidia.com/gpu.shared' || key.startsWith('nvidia.com/mig-') ||
+    key === 'nvidia.com/gpumem' || key === 'nvidia.com/gpucores' || key === 'nvidia.com/vgpu'
+}
+
+export function nodeHasDcgmGpuSignals(node: any): boolean {
+  if (Object.entries(node?.status?.capacity || {}).some(([key, value]) => isDcgmGpuKey(key) && asCount(value) !== 0)) return true
+  return Object.keys(node?.metadata?.labels || {}).some((key) =>
+    key.startsWith('nvidia.com/gpu.') || key.startsWith('nvidia.com/mig.') || key.startsWith('hami.io/'))
+}
+
+const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {
+  Pod: '', Deployment: 'apps', StatefulSet: 'apps', DaemonSet: 'apps', ReplicaSet: 'apps', Job: 'batch', CronJob: 'batch',
+}
+
+// Whether a Pod or a workload's Pod template asks for a GPU DCGM Exporter
+// can measure, fractional and shared keys included. The telemetry route reads
+// only built-in kinds, so a CRD reusing one of their Kind names never qualifies.
+export function workloadRequestsDcgmGpu(resource: any): boolean {
+  const group = BUILTIN_WORKLOAD_GROUPS[resource?.kind]
+  if (group === undefined) return false
+  const apiVersion = resource?.apiVersion
+  if (typeof apiVersion === 'string' && (apiVersion.includes('/') ? apiVersion.slice(0, apiVersion.lastIndexOf('/')) : '') !== group) return false
+  const spec = resource?.kind === 'Pod'
+    ? resource.spec
+    : resource?.kind === 'CronJob'
+      ? resource.spec?.jobTemplate?.spec?.template?.spec
+      : resource?.spec?.template?.spec
+  const containers: any[] = [...(spec?.containers || []), ...(spec?.initContainers || [])]
+  return containers.some((c) => Object.entries(getEffectiveResources(c?.resources)).some(([key, value]) => isDcgmGpuKey(key) && asCount(value) > 0))
+}
+
 // NVIDIA node labels (GPU Feature Discovery / GPU Operator, GKE) that outlive
 // the advertised GPU count when the driver or device plugin breaks, and that
 // DRA-driver nodes carry without any extended resource. The product and count

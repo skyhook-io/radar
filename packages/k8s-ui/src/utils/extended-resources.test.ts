@@ -21,6 +21,8 @@ import {
   hasNodeGpuPresence,
   getExtendedCapacityRows,
   hasAcceleratorCapacity,
+  workloadRequestsDcgmGpu,
+  nodeHasDcgmGpuSignals,
 } from './extended-resources'
 
 describe('isGpuResourceKey', () => {
@@ -309,5 +311,47 @@ describe('accelerator classification and sharing evidence', () => {
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
     )).toBe(true)
+  })
+})
+
+describe('workloadRequestsDcgmGpu', () => {
+  const template = (resources: any) => ({ spec: { containers: [{ name: 'c', resources }] } })
+  it('reads the Pod spec, a template, and a CronJob job template', () => {
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpumem': '4000' } }) } })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'CronJob', spec: { jobTemplate: { spec: { template: template({ requests: { 'nvidia.com/mig-1g.5gb': '1' } }) } } } })).toBe(true)
+  })
+  it('ignores CPU-only, zero, non-NVIDIA GPU and non-GPU accelerator requests', () => {
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'amd.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'gpu.intel.com/i915': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Deployment', spec: { template: template({ requests: { cpu: '1' } }) } })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'aws.amazon.com/neuron': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'metax-tech.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'example.com/gpu.shared': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'volcano.sh/vgpu-number': '1' } }) })).toBe(false)
+  })
+  it('accepts built-in kinds only, so a CRD reusing a Kind name never qualifies', () => {
+    const gpu = { template: template({ limits: { 'nvidia.com/gpu': '1' } }) }
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'apps/v1', kind: 'Deployment', spec: gpu })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Deployment', spec: gpu })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'ray.io/v1', kind: 'RayJob', spec: gpu })).toBe(false)
+  })
+})
+
+describe('nodeHasDcgmGpuSignals', () => {
+  const node = (capacity: Record<string, string>, labels: Record<string, string> = {}) => ({ metadata: { labels }, status: { capacity } })
+  it('counts NVIDIA keys, NVIDIA labels and HAMi labels, as the telemetry engine does', () => {
+    expect(nodeHasDcgmGpuSignals(node({ 'nvidia.com/gpu': '2' }))).toBe(true)
+    expect(nodeHasDcgmGpuSignals(node({ 'nvidia.com/mig-1g.5gb': '7' }))).toBe(true)
+    expect(nodeHasDcgmGpuSignals(node({ cpu: '4' }, { 'nvidia.com/gpu.product': 'A100' }))).toBe(true)
+    expect(nodeHasDcgmGpuSignals(node({ cpu: '4' }, { 'hami.io/node-handshake': 'Reported' }))).toBe(true)
+  })
+  it('ignores Volcano vGPU, zero capacity and other vendors', () => {
+    expect(nodeHasDcgmGpuSignals(node({ 'volcano.sh/vgpu-number': '10', 'volcano.sh/vgpu-memory': '40000' }))).toBe(false)
+    expect(nodeHasDcgmGpuSignals(node({ 'nvidia.com/gpu': '0' }))).toBe(false)
+    expect(nodeHasDcgmGpuSignals(node({ 'amd.com/gpu': '1' }))).toBe(false)
   })
 })
