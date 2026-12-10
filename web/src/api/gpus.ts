@@ -118,6 +118,7 @@ export interface GPUAttentionItem {
 export interface GPUDeviceRow {
   id: string
   nodeName: string
+  nodeUid?: string
   poolName?: string
   sliceName?: string
   nodeAccessible: boolean
