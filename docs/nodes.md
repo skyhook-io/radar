@@ -6,7 +6,7 @@ This cross-surface contract is implemented in `pkg/health/node_lifecycle.go` and
 - Readiness loss is expected only after a trustworthy removal start; earlier failures and unknown timing remain actionable. CA records Unix seconds; deletion also dates removal. Karpenter's marker alone supplies no start.
 - Memory/disk/PID pressure remains critical independently. NetworkUnavailable warns after two minutes; missing/future transition times establish no grace. Known removals warn at 10 minutes and become critical at 30.
 - Plain cordon is amber, names no actor and raises no issue. Confirm maintenance finished before uncordoning. GKE host maintenance or upgrades do not establish removal.
-- A cordon by NVSentinel's fault quarantine (an unschedulable node with its `quarantineHealthEvent` annotation, which its runbook uses to tell its own cordon from anyone else's) is named on the Node page ("Cordoned by NVSentinel"); the status stays Cordoned.
+- A cordon NVSentinel's fault quarantine applied is named on the Node page ("Cordoned by NVSentinel"): an unschedulable node with a non-empty `quarantineHealthEvent`, `quarantineHealthEventIsCordoned: "True"` and no `quarantineHealthEventCordonPreExisting`. A cordon that was already there, which NVSentinel leaves in place on recovery, and a quarantine that only taints read as a plain Cordoned. The status stays Cordoned.
 
 ## Surfaces
 

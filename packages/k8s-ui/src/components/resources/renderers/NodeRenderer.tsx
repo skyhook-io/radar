@@ -55,10 +55,18 @@ interface NodeRendererProps {
   gpuTelemetry?: GPUTelemetryInput
 }
 
-// How NVSentinel's runbook tells its own cordon from anyone else's. Its
+// NVSentinel's fault quarantine records a cordon it applied with
+// quarantineHealthEventIsCordoned, and one that was already there with
+// quarantineHealthEventCordonPreExisting (which it leaves in place on
+// recovery). An empty or "[]" quarantineHealthEvent means no quarantine. Its
 // cordon-by label is not used: the prefix is configurable and the label may
 // outlive an uncordon.
-const NVSENTINEL_QUARANTINE_ANNOTATION = 'quarantineHealthEvent'
+function cordonedByNVSentinel(annotations: Record<string, string>): boolean {
+  const quarantine = (annotations.quarantineHealthEvent ?? '').trim()
+  return quarantine !== '' && quarantine !== '[]' &&
+    annotations.quarantineHealthEventIsCordoned === 'True' &&
+    annotations.quarantineHealthEventCordonPreExisting === undefined
+}
 
 const UNKNOWN_STRIPE_STYLE = {
   backgroundImage:
@@ -818,7 +826,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
-  const quarantinedByNVSentinel = annotations[NVSENTINEL_QUARANTINE_ANNOTATION] !== undefined
+  const quarantinedByNVSentinel = cordonedByNVSentinel(annotations)
   const currentPlan = !removalPlanError && removalPlan?.node === metadata.name ? removalPlan : undefined
   const possibleBlockers = currentPlan?.pods.filter(pod => pod.outcome === 'may-block') ?? []
   const terminatingPods = currentPlan?.pods.filter(pod => pod.terminating).length

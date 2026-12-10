@@ -1381,7 +1381,7 @@ describe('NodeRenderer health monitor faults', () => {
   })
 
   it('names NVSentinel when it cordoned the node', () => {
-    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}' } }, spec: { unschedulable: true } }} />)
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}', quarantineHealthEventIsCordoned: 'True' } }, spec: { unschedulable: true } }} />)
     expect(html).toContain('Cordoned by NVSentinel')
     expect(html).not.toContain('who cordoned it is not recorded')
   })
@@ -1389,6 +1389,16 @@ describe('NodeRenderer health monitor faults', () => {
   it('ignores a leftover NVSentinel quarantine on a schedulable node', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{}' } } }} />)
     expect(html).not.toContain('Cordoned')
+  })
+
+  it.each([
+    ['a cordon that was already there', { quarantineHealthEvent: '{}', quarantineHealthEventIsCordoned: 'True', quarantineHealthEventCordonPreExisting: 'True' }],
+    ['a quarantine that only taints', { quarantineHealthEvent: '{}' }],
+    ['an empty quarantine', { quarantineHealthEvent: '[]', quarantineHealthEventIsCordoned: 'True' }],
+  ])('does not credit NVSentinel for %s', (_name, annotations) => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations }, spec: { unschedulable: true } }} />)
+    expect(html).toContain('Cordoned')
+    expect(html).not.toContain('Cordoned by NVSentinel')
   })
 
   it('does not credit NVSentinel for a cordon with only its leftover cordon-by label', () => {
