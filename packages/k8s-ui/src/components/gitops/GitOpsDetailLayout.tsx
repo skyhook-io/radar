@@ -388,9 +388,10 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   // graphFullscreen hides everything chrome-side; the body region expands.
   // Mirrors the OSS GitOpsDetailView shell behavior so the visual chrome
   // class set carries through.
+  // Named like DetailShell's container: DetailTabStrip wraps against it.
   const bodyShellClass = fullscreen
-    ? 'fixed inset-0 z-[80] flex min-h-0 min-w-0 flex-col bg-theme-base'
-    : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+    ? '@container/detail-shell fixed inset-0 z-[80] flex min-h-0 min-w-0 flex-col bg-theme-base'
+    : '@container/detail-shell flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
@@ -677,6 +678,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
         <div className={bodyShellClass}>
           {fullscreen && coverageNotice}
           <DetailTabStrip
+            ariaLabel="GitOps detail view"
             tabs={DETAIL_TABS}
             activeTab={activeTab}
             onTabChange={onTabChange}
