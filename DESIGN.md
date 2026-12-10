@@ -125,7 +125,7 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
 
 ### Object actions (drawer and page action rows)
-An integration's actions on one object follow the regular resource actions, in the drawer and on the page:
+An integration's actions on one object follow the regular resource actions, in the drawer and on the page (where they sit at the end of the tab bar, see [Detail page headers](#detail-page-headers)):
 - `objectActionClass('write')` (filled `btn-brand`) for an action that changes something; `objectActionClass('open')` (`btn-brand-muted`) for one that opens or shows something. Always an icon and a label — no icon-only object actions.
 - At most about three buttons in a row; the rest go in a `RowActionMenu` with `variant="toolbar"` (vertical dots, an anchored dropdown — never a dialog behind a caret). Give each item a one-line `description` in plain words; name the operator's own term second (`Switch primary (switchover)…`).
 - A disabled action stays in place, dimmed, with the reason in its tooltip (in a described menu item, in place of the description). Never write a reason into the action row: it reflows the row.
@@ -237,12 +237,22 @@ Go text uses `pkg/timeutil.FormatAgeShort`, with the same tiers.
 
 ### Detail page headers
 
-Put breadcrumbs, the current object and its status on the first row. Align the
-view's freshness or last activity at the right when it is available. Put the
-source, destination and other essential context on the next row, with actions
-right-aligned. Move the action group to a third row if the pane is too narrow.
-Keep critical warnings visible below the header. Use a disclosure for optional
-metadata and complete diagnostics.
+A workspace page (`WorkloadView` with `workspaceHeader`) has two header rows
+above the tabs:
+1. The location (breadcrumb) and the object's name. The page controls sit at the
+   right: Investigate, copy link, refresh and collapse to drawer.
+2. What the object is: its status, namespace and other essential context.
+
+The object's own actions (Connect, Back up now, Pause…) sit at the end of the tab
+bar with compare and delete, as on a regular full view, never mixed into the page
+controls. When the tabs and actions don't fit on one line, the tabs drop their
+icons first, then the actions wrap to a line of their own. Keep critical warnings
+visible below the header.
+
+Investigate is the same on every detail page: labelled when the object has a
+problem, an icon otherwise. It reads the same status as the header's badge, so an
+integration that replaces the badge with its own reading (`renderStatusBadge`)
+also gives Investigate that reading, through its resource host's `diagnoseAction`. Use a disclosure for optional metadata and complete diagnostics.
 
 ### Spacing
 Standard Tailwind spacing scale. No custom base unit.
