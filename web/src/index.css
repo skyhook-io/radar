@@ -547,6 +547,53 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
   }
 }
 
+/* Still loading: one soft light travels the border, the launch card's ring
+   without its glow. It marks a state that clears on its own; nothing else on
+   the card moves. Browsers without @property show the light standing still. */
+@property --loading-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes loading-border-spin {
+  to {
+    --loading-angle: 360deg;
+  }
+}
+.loading-border {
+  --loading-light: 217, 119, 6;
+}
+.dark .loading-border {
+  --loading-light: 251, 191, 36;
+}
+.loading-border::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--loading-angle),
+    transparent 0deg,
+    rgba(var(--loading-light), 0) 20deg,
+    rgba(var(--loading-light), 0.6) 70deg,
+    rgba(var(--loading-light), 0) 120deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: loading-border-spin 4s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-border::before {
+    animation: none;
+    opacity: 0;
+  }
+}
+
 /* Gentle colorize when syntax-highlighted code swaps in over plain text — opacity
    only (no transform → no layout shift) and floored at 0.5 so it never blanks. */
 @keyframes code-colorize {

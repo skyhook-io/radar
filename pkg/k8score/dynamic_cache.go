@@ -1740,6 +1740,21 @@ func (d *DynamicResourceCache) WatchedGVRs() []schema.GroupVersionResource {
 	return d.distinctGVRsLocked()
 }
 
+// FirstSyncPending reports a watch still on its first list. A stalled watch
+// doesn't count: its observation reads sync_stalled, and readers report it as
+// not loaded rather than loading.
+func (d *DynamicResourceCache) FirstSyncPending() bool {
+	if d == nil {
+		return false
+	}
+	for _, gvr := range d.WatchedGVRs() {
+		if o := d.Observation(gvr); o.State == DynamicObservationSyncing && o.ReasonCode == "initial_sync" {
+			return true
+		}
+	}
+	return false
+}
+
 // distinctGVRsLocked returns the unique GVRs that have at least one informer,
 // collapsing the per-namespace keys. Caller must hold d.mu.
 func (d *DynamicResourceCache) distinctGVRsLocked() []schema.GroupVersionResource {
