@@ -223,6 +223,14 @@ func TestErrorConstructorsAndExecutionIDValidation(t *testing.T) {
 		t.Fatalf("ErrTargetReplaced = %+v, want 409 target_replaced none not_dispatched", replacedErr)
 	}
 
+	partial := &pkgactions.PartialOutcome{Remaining: []pkgactions.RemainingObject{{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Name: "p"}, State: pkgactions.RemainingPDBBlocked}}, RemainingTotal: 1}
+	partialErr := ErrPartiallyApplied("incomplete", partial).WithExecutionID("exec-1")
+	if wire := partialErr.Response(); partialErr.Status != http.StatusServiceUnavailable || partialErr.AuditOutcome != "partial" ||
+		wire.Code != pkgactions.ErrCodePartiallyApplied || wire.Retry != pkgactions.RetryReapprove ||
+		wire.Dispatch != pkgactions.DispatchPartial || wire.Partial != partial || wire.ExecutionID != "exec-1" {
+		t.Fatalf("ErrPartiallyApplied = %+v, wire %+v, want 503 partially_applied reapprove partial", partialErr, wire)
+	}
+
 	// WithExecutionID echoes only syntactically valid execution IDs.
 	for _, bad := range []string{"", "bad id", "bad/id", "bad\nid", "a" + string(make([]byte, 128))} {
 		if got := ErrIdentityRequired(http.StatusUnauthorized, "unauth").WithExecutionID(bad); got.ExecutionID != "" {

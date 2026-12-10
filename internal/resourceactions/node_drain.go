@@ -1,6 +1,7 @@
 package resourceactions
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -17,7 +18,7 @@ import (
 
 // The execute route runs under the API's 60-second request timeout, so the
 // drain (evictions plus the wait for the pods to leave) must finish well inside it.
-const nodeDrainTimeout = 45 * time.Second
+var nodeDrainTimeout = 45 * time.Second
 
 const maxDrainMessagePods = 10
 
@@ -167,7 +168,11 @@ func registerNodeDrainAction(e *Engine) error {
 		case k8score.DrainUnconfirmed:
 			return &ExecuteResult{Outcome: pkgactions.OutcomeAccepted}, nil
 		default:
-			return nil, ErrDispatchUnknown(drainIncompleteMessage(call.Target.Name, result), nil)
+			msg := drainIncompleteMessage(call.Target.Name, result)
+			if partial := drainPartialOutcome(result); partial != nil {
+				return nil, ErrPartiallyApplied(msg, partial)
+			}
+			return nil, ErrDispatchUnknown(msg, nil)
 		}
 	}
 
@@ -219,6 +224,51 @@ func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
 		parts = append(parts, "left in place: "+cappedList(left))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// drainPartialOutcome lists the pods an incomplete drain left on the node, or
+// returns nil when any of them may have been evicted without Radar knowing:
+// an eviction with an unknown result, pods the final check could not see, or
+// pods outside the approval.
+func drainPartialOutcome(r *k8score.DrainResult) *pkgactions.PartialOutcome {
+	if r.Outcome != k8score.DrainIncomplete || len(r.UnconfirmedPods) > 0 || r.VerificationError != "" || len(r.UnapprovedPods) > 0 {
+		return nil
+	}
+	pod := func(ns, name string, uid types.UID) pkgactions.ObjectRef {
+		return pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: ns, Name: name, UID: string(uid)}
+	}
+	var remaining []pkgactions.RemainingObject
+	for _, f := range r.EvictionFailures {
+		var state pkgactions.RemainingState
+		switch f.Reason {
+		case k8score.DrainEvictionPDBBlocked:
+			state = pkgactions.RemainingPDBBlocked
+		case k8score.DrainEvictionNotAttempted:
+			state = pkgactions.RemainingNotAttempted
+		default:
+			return nil
+		}
+		remaining = append(remaining, pkgactions.RemainingObject{Object: pod(f.Namespace, f.Name, f.UID), State: state})
+	}
+	for _, p := range r.PendingPodRefs {
+		remaining = append(remaining, pkgactions.RemainingObject{Object: pod(p.Namespace, p.Name, p.UID), State: pkgactions.RemainingTerminating})
+	}
+	for _, d := range r.SkippedPods {
+		if d.BlocksDrain() {
+			remaining = append(remaining, pkgactions.RemainingObject{Object: pod(d.Namespace, d.Name, d.UID), State: pkgactions.RemainingLeftInPlace, Reason: d.Reason})
+		}
+	}
+	if len(remaining) == 0 {
+		return nil
+	}
+	slices.SortFunc(remaining, func(a, b pkgactions.RemainingObject) int {
+		return cmp.Or(strings.Compare(a.Object.Namespace, b.Object.Namespace), strings.Compare(a.Object.Name, b.Object.Name))
+	})
+	out := &pkgactions.PartialOutcome{Remaining: remaining, RemainingTotal: len(remaining)}
+	if len(remaining) > pkgactions.MaxPartialRemaining {
+		out.Remaining = remaining[:pkgactions.MaxPartialRemaining]
+	}
+	return out
 }
 
 func podCount(n int) string {

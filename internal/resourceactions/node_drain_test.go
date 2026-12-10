@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -268,7 +270,7 @@ func TestNodeDrainStopsOnAPodOutsideTheApproval(t *testing.T) {
 		return false, nil, nil
 	})
 	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
-	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || !strings.Contains(actErr.Message, "shop/web-2") {
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || !strings.Contains(actErr.Message, "shop/web-2") || actErr.Partial != nil {
 		t.Fatalf("execute err = %+v, want dispatch_unknown naming shop/web-2", actErr)
 	}
 	if len(*evicted) != 0 || !nodeUnschedulable(t, client) {
@@ -371,8 +373,8 @@ func TestNodeDrainReportsAnIncompleteDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
-	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown {
-		t.Fatalf("execute err = %+v, want dispatch_unknown", actErr)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || actErr.Partial != nil {
+		t.Fatalf("execute err = %+v, want dispatch_unknown: an eviction whose result is unknown is not partial", actErr)
 	}
 	for _, want := range []string{"incomplete", "1 eviction was accepted", "evictions that failed: data/db-0", "shop/bare (not managed by a controller"} {
 		if !strings.Contains(actErr.Message, want) {
@@ -400,8 +402,9 @@ func TestNodeDrainCordonedNodeWithPodsLeftIsNotANoop(t *testing.T) {
 		t.Fatalf("changes = %+v, want none", prev.Changes)
 	}
 	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
-	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || !strings.Contains(actErr.Message, "left in place: shop/bare") {
-		t.Fatalf("execute err = %+v, want dispatch_unknown naming shop/bare", actErr)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodePartiallyApplied || !strings.Contains(actErr.Message, "left in place: shop/bare") ||
+		actErr.Partial == nil || actErr.Partial.RemainingTotal != 1 || actErr.Partial.Remaining[0].State != pkgactions.RemainingLeftInPlace {
+		t.Fatalf("execute err = %+v, want partially_applied naming shop/bare", actErr)
 	}
 	if len(*evicted) != 0 {
 		t.Fatalf("evicted = %v", *evicted)
@@ -498,5 +501,170 @@ func TestNodeDrainEvictionNamespaces(t *testing.T) {
 	}
 	if got := NodeDrainEvictionNamespaces(pods); !reflect.DeepEqual(got, []string{"data", "shop"}) {
 		t.Fatalf("namespaces = %v", got)
+	}
+}
+
+func shortenNodeDrainTimeout(t *testing.T) {
+	t.Helper()
+	restore := nodeDrainTimeout
+	nodeDrainTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { nodeDrainTimeout = restore })
+}
+
+func pdbRefusal() error {
+	err := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget: secret-pdb", 0)
+	err.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "secret-pdb needs 1 healthy pod"}}
+	return err
+}
+
+func TestNodeDrainReportsAPartialDrain(t *testing.T) {
+	shortenNodeDrainTimeout(t)
+	client, _ := newDrainTestClient(t)
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		if a.GetNamespace() == "data" {
+			return true, nil, pdbRefusal()
+		}
+		return true, nil, nil // accepted, but web-1 is still shutting down at the deadline
+	})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Status != 503 || actErr.Code != pkgactions.ErrCodePartiallyApplied ||
+		actErr.Dispatch != pkgactions.DispatchPartial || actErr.Retry != pkgactions.RetryReapprove ||
+		actErr.AuditOutcome != "partial" || actErr.ExecutionID != "drain-1" {
+		t.Fatalf("execute err = %+v, want 503 partially_applied/partial/reapprove", actErr)
+	}
+	bareReason := k8score.ClassifyPodForDrain(*drainTestPod("shop", "bare", "", nil), nodeDrainOptions(pkgactions.DrainParams{}), nil).Reason
+	want := &pkgactions.PartialOutcome{
+		Remaining: []pkgactions.RemainingObject{
+			{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "data", Name: "db-0", UID: "db-0-uid"}, State: pkgactions.RemainingPDBBlocked},
+			{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "bare", UID: "bare-uid"}, State: pkgactions.RemainingLeftInPlace, Reason: bareReason},
+			{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "web-1", UID: "web-1-uid"}, State: pkgactions.RemainingTerminating},
+		},
+		RemainingTotal: 3,
+	}
+	if !reflect.DeepEqual(actErr.Partial, want) {
+		t.Fatalf("partial = %+v, want %+v", actErr.Partial, want)
+	}
+	wantMsg := "drain of Node worker-1 is incomplete: the node is cordoned and 1 eviction was accepted; still on the node: shop/web-1; " +
+		"evictions that failed: data/db-0; left in place: shop/bare (" + bareReason + ")"
+	if actErr.Message != wantMsg {
+		t.Fatalf("message = %q, want %q", actErr.Message, wantMsg)
+	}
+	wire := actErr.Response()
+	if wire.Dispatch != pkgactions.DispatchPartial || wire.Retry != pkgactions.RetryReapprove || !reflect.DeepEqual(wire.Partial, want) {
+		t.Fatalf("wire envelope = %+v", wire)
+	}
+	encoded, _ := json.Marshal(wire)
+	if strings.Contains(string(encoded), "secret-pdb") {
+		t.Fatalf("envelope exposes the Kubernetes error: %s", encoded)
+	}
+	if !nodeUnschedulable(t, client) {
+		t.Fatal("node should stay cordoned after a partial drain")
+	}
+}
+
+func TestNodeDrainStaysUnknownWhenTheFinalCheckFails(t *testing.T) {
+	shortenNodeDrainTimeout(t)
+	client, _ := newDrainTestClient(t)
+	var mu sync.Mutex
+	accepted := false
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		if a.GetNamespace() == "data" {
+			return true, nil, pdbRefusal()
+		}
+		mu.Lock()
+		accepted = true
+		mu.Unlock()
+		return true, nil, nil
+	})
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if accepted {
+			return true, nil, apierrors.NewServiceUnavailable("pods unavailable")
+		}
+		return false, nil, nil
+	})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || actErr.Partial != nil {
+		t.Fatalf("execute err = %+v, want dispatch_unknown when the remaining pods could not be checked", actErr)
+	}
+}
+
+func TestNodeDrainCapsThePartialList(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	for i := 0; i < 104; i++ {
+		_ = client.Tracker().Add(drainTestPod("shop", fmt.Sprintf("bare-%03d", i), "", nil))
+	}
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodePartiallyApplied || actErr.Partial == nil {
+		t.Fatalf("execute err = %+v, want partially_applied", actErr)
+	}
+	p := actErr.Partial
+	if p.RemainingTotal != 105 || len(p.Remaining) != pkgactions.MaxPartialRemaining {
+		t.Fatalf("remaining = %d of %d, want %d of 105", len(p.Remaining), p.RemainingTotal, pkgactions.MaxPartialRemaining)
+	}
+	if p.Remaining[0].Object.Name != "bare" || p.Remaining[1].Object.Name != "bare-000" || p.Remaining[99].Object.Name != "bare-098" {
+		t.Fatalf("remaining is not sorted by name: first %q, %q, last %q", p.Remaining[0].Object.Name, p.Remaining[1].Object.Name, p.Remaining[99].Object.Name)
+	}
+}
+
+func TestDrainPartialOutcomeNeedsEveryRemainingPodAccountedFor(t *testing.T) {
+	ref := func(name string) k8score.DrainPodRef {
+		return k8score.DrainPodRef{Namespace: "shop", Name: name, UID: types.UID(name + "-uid")}
+	}
+	failure := func(name string, reason k8score.DrainEvictionFailureReason) k8score.DrainEvictionFailure {
+		return k8score.DrainEvictionFailure{DrainPodRef: ref(name), Reason: reason}
+	}
+	notAttempted := &k8score.DrainResult{
+		Outcome:          k8score.DrainIncomplete,
+		Errors:           []string{"shop/web-2: deadline"},
+		EvictionFailures: []k8score.DrainEvictionFailure{failure("web-2", k8score.DrainEvictionNotAttempted)},
+	}
+	if got := drainPartialOutcome(notAttempted); got == nil || got.Remaining[0].State != pkgactions.RemainingNotAttempted || got.Remaining[0].Object.UID != "web-2-uid" {
+		t.Fatalf("not attempted = %+v", got)
+	}
+
+	for name, r := range map[string]*k8score.DrainResult{
+		"an eviction with an unknown result": {
+			Outcome:          k8score.DrainIncomplete,
+			Errors:           []string{"a", "b"},
+			EvictionFailures: []k8score.DrainEvictionFailure{failure("web-1", k8score.DrainEvictionPDBBlocked), failure("web-2", k8score.DrainEvictionUnknown)},
+		},
+		"unconfirmed pods": {
+			Outcome:          k8score.DrainIncomplete,
+			Errors:           []string{"a"},
+			EvictionFailures: []k8score.DrainEvictionFailure{failure("web-1", k8score.DrainEvictionPDBBlocked)},
+			UnconfirmedPods:  []string{"shop/web-3"},
+		},
+		"a failed final check": {
+			Outcome:           k8score.DrainIncomplete,
+			Errors:            []string{"a"},
+			EvictionFailures:  []k8score.DrainEvictionFailure{failure("web-1", k8score.DrainEvictionPDBBlocked)},
+			VerificationError: "list failed",
+		},
+		"pods outside the approval": {Outcome: k8score.DrainIncomplete, UnapprovedPods: []string{"shop/web-9"}},
+		"nothing remaining":         {Outcome: k8score.DrainIncomplete},
+	} {
+		if got := drainPartialOutcome(r); got != nil {
+			t.Errorf("%s: partial = %+v, want none", name, got)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -594,4 +595,101 @@ func TestExecuteDispatchUntypedErrorClassification(t *testing.T) {
 		})
 		assertActionErr(t, obsErr.AuditOutcome, obsErr, http.StatusServiceUnavailable, pkgactions.ErrCodeTemporarilyUnavailable, pkgactions.RetryLater, pkgactions.DispatchNotDispatched, "no-write")
 	})
+}
+
+// A drain retries refused evictions until its deadline, so it is checked apart from
+// the single-write actions above. Only refusals proven by a PodDisruptionBudget
+// cause make the drain partial; every other eviction failure stays unknown.
+func TestExecuteNodeDrainEvictionFaultsOverRealHTTP(t *testing.T) {
+	shortenNodeDrainTimeout(t)
+	eng := NewDefaultEngine()
+	def, ok := eng.Lookup(pkgactions.ActionNodeDrain)
+	if !ok {
+		t.Fatalf("missing action %s", pkgactions.ActionNodeDrain)
+	}
+	retryHeaders := map[string]string{"Retry-After": "1"}
+	pdbCause := &metav1.StatusDetails{Causes: []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "secret-budget needs 2 healthy pods"}}}
+	for _, fault := range []struct {
+		name         string
+		status       int
+		headers      map[string]string
+		body         any
+		wantCode     pkgactions.ErrorCode
+		wantRetry    pkgactions.RetryPolicy
+		wantDispatch pkgactions.DispatchState
+		wantAudit    string
+	}{
+		{"503", http.StatusServiceUnavailable, retryHeaders, statusBody(503, metav1.StatusReasonServiceUnavailable, "unavailable", nil),
+			pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown"},
+		{"429_without_budget_cause", http.StatusTooManyRequests, retryHeaders, statusBody(429, metav1.StatusReasonTooManyRequests, "rate limited", nil),
+			pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown"},
+		{"403_with_budget_cause", http.StatusForbidden, nil, statusBody(403, metav1.StatusReasonForbidden, "denied", pdbCause),
+			pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown"},
+		{"307_redirect", http.StatusTemporaryRedirect, map[string]string{"Location": "http://apiserver.test/redirected"}, nil,
+			pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown"},
+		{"pdb_429", http.StatusTooManyRequests, retryHeaders, statusBody(429, metav1.StatusReasonTooManyRequests, "Cannot evict pod as it would violate the pod's disruption budget.", pdbCause),
+			pkgactions.ErrCodePartiallyApplied, pkgactions.RetryReapprove, pkgactions.DispatchPartial, "partial"},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			var evictions, redirects atomic.Int32
+			dyn, typed := newRealSingleAttemptClients(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/redirected":
+					redirects.Add(1)
+					writeJSONResponse(w, http.StatusOK, nil, statusBody(201, "", "", nil))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes/worker-1":
+					writeJSONResponse(w, http.StatusOK, nil, testNodeObj("31", false))
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/nodes/worker-1":
+					writeJSONResponse(w, http.StatusOK, nil, testNodeObj("32", true))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods":
+					writeJSONResponse(w, http.StatusOK, nil, corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{testEvictablePodObj()}})
+				case r.Method == http.MethodGet && r.URL.Path == "/apis/policy/v1/namespaces/shop/poddisruptionbudgets":
+					writeJSONResponse(w, http.StatusOK, nil, policyv1.PodDisruptionBudgetList{TypeMeta: metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudgetList"}})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/shop/pods/web-1/eviction":
+					evictions.Add(1)
+					_, _ = io.ReadAll(r.Body)
+					writeJSONResponse(w, fault.status, fault.headers, fault.body)
+				default:
+					t.Errorf("unexpected K8s request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			call := ActionCall{Client: dyn, TypedClient: typed, Caller: pkgactions.CallerIdentity{User: "alice"}}
+			target := pkgactions.TargetRef{Name: "worker-1"}
+			prev, prevErr := eng.Preview(context.Background(), def, call, pkgactions.PreviewRequest{Target: target})
+			if prevErr != nil {
+				t.Fatalf("Preview: %+v", prevErr)
+			}
+			resp, _, auditOutcome, execErr := eng.Execute(context.Background(), def, call, pkgactions.ExecuteRequest{
+				ExecutionID: "exec-12345678", Target: target, FromPreview: &prev.FromPreview,
+			})
+			if resp != nil {
+				t.Fatalf("Execute = %+v, want error", resp)
+			}
+			if evictions.Load() == 0 || redirects.Load() != 0 {
+				t.Fatalf("evictions=%d redirects=%d, want at least one eviction and no redirect", evictions.Load(), redirects.Load())
+			}
+			assertActionErr(t, auditOutcome, execErr, http.StatusServiceUnavailable, fault.wantCode, fault.wantRetry, fault.wantDispatch, fault.wantAudit)
+			wire := execErr.Response()
+			if wire.Retry != fault.wantRetry || wire.ExecutionID != "exec-12345678" {
+				t.Fatalf("wire envelope = %+v", wire)
+			}
+			if fault.wantDispatch != pkgactions.DispatchPartial {
+				if wire.Partial != nil {
+					t.Fatalf("an unknown result must not carry a partial block: %+v", wire.Partial)
+				}
+				return
+			}
+			want := &pkgactions.PartialOutcome{
+				Remaining:      []pkgactions.RemainingObject{{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "web-1", UID: "pod-uid-1"}, State: pkgactions.RemainingPDBBlocked}},
+				RemainingTotal: 1,
+			}
+			if !reflect.DeepEqual(wire.Partial, want) {
+				t.Fatalf("partial = %+v, want %+v", wire.Partial, want)
+			}
+			if encoded, _ := json.Marshal(wire); strings.Contains(string(encoded), "secret-budget") {
+				t.Fatalf("envelope exposes the Kubernetes error: %s", encoded)
+			}
+		})
+	}
 }

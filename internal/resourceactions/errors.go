@@ -22,6 +22,7 @@ type Error struct {
 	ExecutionID     string
 	AuditOutcome    string
 	Cause           error
+	Partial         *pkgactions.PartialOutcome
 	guardedConflict bool
 }
 
@@ -47,6 +48,7 @@ func (e *Error) Response() pkgactions.ErrorResponse {
 		Retry:       retry,
 		ExecutionID: e.ExecutionID,
 		Dispatch:    dispatch,
+		Partial:     e.Partial,
 	}
 }
 
@@ -138,6 +140,15 @@ func ErrTemporarilyUnavailable(status int, msg string, cause error) *Error {
 
 func ErrDispatchUnknown(msg string, cause error) *Error {
 	return newError(http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, msg, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown", cause)
+}
+
+// ErrPartiallyApplied reports dispatched writes that left some objects
+// unchanged, every one of them accounted for in partial. retry: reapprove means
+// a fresh preview and approval, never a resend.
+func ErrPartiallyApplied(msg string, partial *pkgactions.PartialOutcome) *Error {
+	e := newError(http.StatusServiceUnavailable, pkgactions.ErrCodePartiallyApplied, msg, pkgactions.RetryReapprove, pkgactions.DispatchPartial, "partial", nil)
+	e.Partial = partial
+	return e
 }
 
 // ClassifyReadError maps a Kubernetes read error (before any write is sent) to

@@ -330,9 +330,9 @@ type DispatchState string
 const (
 	DispatchNotDispatched DispatchState = "not_dispatched"
 	DispatchUnknown       DispatchState = "unknown"
-	// DispatchPartial: writes were dispatched and some landed, and the error's
-	// Partial block accounts for every object the action left unchanged. It is
-	// never safe to resend; a client that does not know it reads it as unknown.
+	// DispatchPartial: writes were dispatched, and the error's Partial block
+	// accounts for every object the action left unchanged. It is never safe to
+	// resend; a client that does not know it reads it as unknown.
 	DispatchPartial DispatchState = "partial"
 )
 
