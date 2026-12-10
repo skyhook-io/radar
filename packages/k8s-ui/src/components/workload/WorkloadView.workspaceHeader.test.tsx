@@ -48,14 +48,17 @@ describe('a workspace page header', () => {
     const title = lineOf(el.querySelector('h1')!)
     expect(title.textContent).toContain('Velero / Backups /')
     expect(title.textContent).not.toContain('Namespace')
-    const status = title.nextElementSibling!
+    const del = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Delete backup')!
+    const actions = del.parentElement!
+    const status = actions.previousElementSibling!
     expect(status.textContent).toContain('Namespace: velero')
-    const actions = status.nextElementSibling!
-    expect(actions.textContent).toBe('Delete backup')
-    // The page controls are not in that row.
+    expect(title.contains(status)).toBe(false)
+    // The page controls are not in the action row, and come before the status
+    // line, so on a narrow pane they wrap right under the name.
     expect(actions.querySelector('[aria-label="Refresh"]')).toBeNull()
     expect(actions.querySelector('[aria-label="Collapse to drawer"]')).toBeNull()
-    expect(el.querySelector('[aria-label="Refresh"]')).not.toBeNull()
+    const refresh = el.querySelector('[aria-label="Refresh"]')!
+    expect(refresh.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps a long name on one line when asked, rather than wrapping it under the location', () => {

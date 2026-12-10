@@ -1421,6 +1421,67 @@ export function WorkloadView({
       </Tooltip>
     </>
   )
+  const kindAndStatus = (
+    <>
+      {!hideKindBadge && (
+        <span className={clsx('badge whitespace-nowrap', getKindColorOutline(apiKind))}>
+          {displayKindName(apiKind, resource?.kind)}
+        </span>
+      )}
+      {renderStatusBadge && resource && !resourceGone ? renderStatusBadge(resource) : status && (
+        <span className={clsx('badge whitespace-nowrap', status.color)}>
+          {status.text}
+        </span>
+      )}
+      {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+      {deploymentPausedBadge}
+      {workflowShutdownBadge}
+      {!resourceGone && statusNote}
+    </>
+  )
+  const coreBadges = (
+    <>
+      {kindAndStatus}
+      {namespace && namespace !== '_' && (
+        <span className="whitespace-nowrap">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
+      )}
+      {namespace && namespace !== '_' && namespaceNote}
+    </>
+  )
+  const extraChips = [
+    headerImage && (
+      <Tooltip key="image" content={headerImage} delay={300} wrapperClassName="min-w-0 max-w-md">
+        <span className="truncate font-mono text-xs">
+          {midTruncate(headerImage, 72)}
+        </span>
+      </Tooltip>
+    ),
+    showGitOpsChip && (
+      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
+    ),
+    helmOwner && (
+      <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
+    ),
+    gitOpsResourcePath && onNavigateGitOpsPath && (
+      <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
+    ),
+    onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
+    relationships?.owner && !showOwnershipHeading && (
+      <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
+    ),
+  ].filter(Boolean)
+  // A workspace page's status line and action row span the header under the
+  // title line, so on a narrow pane the page controls wrap right below the name.
+  const workspaceSubheader = workspaceHeader ? (
+    <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+        {coreBadges}
+        {extraChips}
+      </div>
+      {headerActions && <div className="mt-2.5 flex flex-wrap items-center gap-1.5">{headerActions}</div>}
+      {!resourceGone && subheader && <div className="mt-2.5">{subheader}</div>}
+    </>
+  ) : null
   return (
     <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
     <DetailShell
@@ -1436,7 +1497,7 @@ export function WorkloadView({
           {namespace && namespace !== '_' && namespaceNote}
         </div>
       }
-      subheader={resourceGone ? undefined : subheader}
+      subheader={workspaceSubheader ?? (resourceGone ? undefined : subheader)}
       nav={
         breadcrumb || hideBackButton ? undefined : (
           <Tooltip content="Go back (Esc)" delay={150} position="bottom">
@@ -1451,68 +1512,12 @@ export function WorkloadView({
         )
       }
       identity={(() => {
-        const kindAndStatus = (
-          <>
-            {!hideKindBadge && (
-              <span className={clsx('badge whitespace-nowrap', getKindColorOutline(apiKind))}>
-                {displayKindName(apiKind, resource?.kind)}
-              </span>
-            )}
-            {renderStatusBadge && resource && !resourceGone ? renderStatusBadge(resource) : status && (
-              <span className={clsx('badge whitespace-nowrap', status.color)}>
-                {status.text}
-              </span>
-            )}
-            {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
-            {deploymentPausedBadge}
-            {workflowShutdownBadge}
-            {!resourceGone && statusNote}
-          </>
-        )
-        const coreBadges = (
-          <>
-            {kindAndStatus}
-            {namespace && namespace !== '_' && (
-              <span className="whitespace-nowrap">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
-            )}
-            {namespace && namespace !== '_' && namespaceNote}
-          </>
-        )
-        const extraChips = [
-          headerImage && (
-            <Tooltip key="image" content={headerImage} delay={300} wrapperClassName="min-w-0 max-w-md">
-              <span className="truncate font-mono text-xs">
-                {midTruncate(headerImage, 72)}
-              </span>
-            </Tooltip>
-          ),
-          showGitOpsChip && (
-            <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
-          ),
-          helmOwner && (
-            <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
-          ),
-          gitOpsResourcePath && onNavigateGitOpsPath && (
-            <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
-          ),
-          onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
-          relationships?.owner && !showOwnershipHeading && (
-            <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
-          ),
-        ].filter(Boolean)
         if (workspaceHeader) {
           return (
-            <>
-              <div className={clsx('flex items-center gap-x-3 gap-y-1', !truncateName && 'flex-wrap')}>
-                {titlePrefix}
-                <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
-                {coreBadges}
-                {extraChips}
-              </div>
-              {headerActions && <div className="mt-2.5 flex flex-wrap items-center gap-1.5">{headerActions}</div>}
-            </>
+            <div className={clsx('flex items-center gap-x-3 gap-y-1', !truncateName && 'flex-wrap')}>
+              {titlePrefix}
+              <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
+            </div>
           )
         }
         return (
