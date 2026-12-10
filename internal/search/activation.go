@@ -10,7 +10,6 @@ import (
 )
 
 func objectActivation(obj runtime.Object, kind string) (map[string]any, error) {
-	obj = obj.DeepCopyObject()
 	obj = k8s.WithTypeMeta(obj)
 	raw, err := json.Marshal(obj)
 	if err != nil {
