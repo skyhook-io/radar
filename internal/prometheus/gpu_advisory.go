@@ -32,6 +32,10 @@ const (
 	GPUAdvisoryValidation GPUAdvisoryMode = "validation"
 )
 
+// gpuAdvisoryQueryConcurrency bounds an advisory read's concurrent 24h
+// Prometheus queries, which all share one request timeout.
+const gpuAdvisoryQueryConcurrency = 4
+
 // GPUAdvisoryModeFromEnv reads RADAR_GPU_ADVISORY. The advisory is off unless
 // an operator turns it on. REST and MCP answer the same in both modes; only
 // what the UI shows differs.
@@ -437,6 +441,7 @@ func readGPUAdvisoryWindow(ctx context.Context, deps gpuDeps, target GPUTarget, 
 	step := gpuadvisory.ExpectedSampleInterval
 	end := now.Truncate(step)
 	opts.rangeName, opts.useRange, opts.perSample = "24h", true, true
+	opts.queryLimit = make(chan struct{}, gpuAdvisoryQueryConcurrency)
 	opts.start, opts.end, opts.step, opts.now = end.Add(-gpuadvisory.Window), end, step, now
 	tel, err := collectGPUTelemetry(ctx, deps, target, opts)
 	resp := newGPUAdvisoryResponse(target, now)

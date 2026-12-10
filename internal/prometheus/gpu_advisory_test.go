@@ -155,7 +155,6 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 			if presence == nil {
 				presence = []string{dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedBytes}
 			}
-			var rangeCalls []string
 			q := &fakeGPUQuerier{
 				onInstant: func(query string) (*prom.QueryResult, error) {
 					if strings.Contains(query, dcgmPresenceTagLabel) {
@@ -164,7 +163,6 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 					return &prom.QueryResult{ResultType: "vector"}, nil
 				},
 				onRange: func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
-					rangeCalls = append(rangeCalls, query)
 					if step != gpuadvisory.ExpectedSampleInterval || end.Sub(start) != gpuadvisory.Window || end.After(advisoryNow) {
 						t.Errorf("range = [%v, %v] step %v, want the advisory window at its sample interval", start, end, step)
 					}
@@ -183,7 +181,7 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("collectGPUAdvisory: %v", err)
 			}
-			for _, call := range rangeCalls {
+			for _, call := range q.rangeCalls {
 				// The co-residency read is by device, on purpose.
 				if strings.Contains(call, `UUID=~`) {
 					continue
@@ -833,5 +831,131 @@ func TestGPUAdvisory_NodeReadWorkloadFollowsOwnerUIDs(t *testing.T) {
 	}
 	if w := resp.Devices[0].Workload; w != nil {
 		t.Fatalf("workload = %+v, want none: the ReplicaSet by that name is a later one", w)
+	}
+}
+
+// largeAdvisoryWorkload is a 64-Pod workload, one quiet GPU each, with both
+// DCGM schemas present.
+func largeAdvisoryWorkload(t *testing.T) (*k8s.ResourceCache, *PodScope, []prom.Series) {
+	t.Helper()
+	objs := []runtime.Object{gpuNode("n1", "64", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)}
+	var pods []*corev1.Pod
+	var series []prom.Series
+	for i := range 64 {
+		p := gpuPod("ml", fmt.Sprintf("trainer-%d", i), fmt.Sprintf("uid-%d", i), "n1", nil, nil)
+		pods = append(pods, p)
+		objs = append(objs, p)
+		series = append(series, podGPUSeries("ml", p.Name, string(p.UID), fmt.Sprint(i), 0.01))
+	}
+	cache := initGPUCache(t, objs...)
+	scope := PodScopeFromPods("Deployment", "ml", "trainer", pods, 100)
+	return cache, &scope, series
+}
+
+func allDCGMPresent(query string) (*prom.QueryResult, error) {
+	if strings.Contains(query, dcgmPresenceTagLabel) {
+		names := make([]string, 0, len(dcgmMetrics))
+		for _, spec := range dcgmMetrics {
+			names = append(names, spec.name)
+		}
+		return gpuPresenceResult(names...), nil
+	}
+	return &prom.QueryResult{ResultType: "vector"}, nil
+}
+
+func isComputeQuery(query string) bool {
+	for _, spec := range dcgmMetrics {
+		if spec.kind == dcgmKindCompute && strings.Contains(query, spec.name) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestGPUAdvisory_ReadsOnlyWhatTheRulesUse(t *testing.T) {
+	cache, scope, series := largeAdvisoryWorkload(t)
+	q := &fakeGPUQuerier{
+		onInstant: allDCGMPresent,
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if isComputeQuery(query) {
+				return &prom.QueryResult{ResultType: "matrix", Series: series}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix"}, nil
+		},
+	}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "trainer"}
+	resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, target, scope, advisoryNow)
+	if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 64 {
+		t.Fatalf("status %q (%s), %d devices, err %v", resp.Status, resp.Reason, len(resp.Devices), err)
+	}
+	for _, call := range q.rangeCalls {
+		if strings.Contains(call, dcgmMetricFBFreeBytes) || strings.Contains(call, dcgmMetricFBFreeMiB) {
+			t.Fatalf("advisory read queried framebuffer free: %s", call)
+		}
+		if strings.HasPrefix(strings.TrimLeft(call, "("), "timestamp(") && !isComputeQuery(call) {
+			t.Fatalf("advisory read paired framebuffer readings with scrape times: %s", call)
+		}
+	}
+	// Per batch: value + scrape times for 4 compute metrics, value for 2
+	// framebuffer-used metrics; then the co-residency read of 4 compute metrics.
+	batches := (64 + gpuPodBatchSize - 1) / gpuPodBatchSize
+	if want := batches*(4*2+2) + batches*4; len(q.rangeCalls) != want {
+		t.Fatalf("%d range queries, want %d", len(q.rangeCalls), want)
+	}
+}
+
+func TestGPUAdvisory_QueriesRunFourAtATime(t *testing.T) {
+	cache, scope, series := largeAdvisoryWorkload(t)
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	q := &fakeGPUQuerier{
+		onInstant: allDCGMPresent,
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			mu.Lock()
+			inFlight++
+			maxInFlight = max(maxInFlight, inFlight)
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			if isComputeQuery(query) {
+				return &prom.QueryResult{ResultType: "matrix", Series: series}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix"}, nil
+		},
+	}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "trainer"}
+	resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, target, scope, advisoryNow)
+	if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 64 {
+		t.Fatalf("status %q (%s), %d devices, err %v", resp.Status, resp.Reason, len(resp.Devices), err)
+	}
+	if maxInFlight < 2 || maxInFlight > 4 {
+		t.Fatalf("at most %d queries in flight, want 2 to 4", maxInFlight)
+	}
+}
+
+func TestGPUAdvisory_MissingScrapeTimesIsAQueryFailure(t *testing.T) {
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))
+	q := &fakeGPUQuerier{
+		keepScrapeTimes: true,
+		onInstant: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, dcgmPresenceTagLabel) {
+				return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+			}
+			return &prom.QueryResult{ResultType: "vector"}, nil
+		},
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if strings.HasPrefix(strings.TrimLeft(query, "("), "timestamp(") {
+				return &prom.QueryResult{ResultType: "matrix"}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{podGPUSeries("ml", "train-0", "uid-train", "0", 0.01)}}, nil
+		},
+	}
+	scope := PodScopeFromPods("Pod", "ml", "train-0", []*corev1.Pod{gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)}, 10)
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "train-0"}
+	resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, target, &scope, advisoryNow)
+	if err != nil || resp.Status != GPUTelemetryQueryFailed || !strings.Contains(resp.Reason, "no scrape times") {
+		t.Fatalf("status %q (%s), err %v", resp.Status, resp.Reason, err)
 	}
 }

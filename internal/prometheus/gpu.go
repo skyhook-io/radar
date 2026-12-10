@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -373,7 +374,14 @@ type gpuTelemetryOptions struct {
 	skipWithoutGPU bool
 	// perSample keeps each sample's attribution on the device (attributed).
 	perSample bool
+	// queryLimit, when set, runs the read's Prometheus queries concurrently,
+	// at most cap(queryLimit) at a time; nil runs them one after another.
+	queryLimit chan struct{}
 }
+
+// errNoScrapeTimes means Prometheus answered the readings but not their scrape
+// times, so repeats cannot be told from fresh readings.
+var errNoScrapeTimes = errors.New("Prometheus returned no scrape times for these readings")
 
 type gpuQuerier interface {
 	QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error)
@@ -585,21 +593,49 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		return resp, nil
 	}
 
-	rawByMetric := make(map[string][]prom.Series, len(presentMetrics))
+	var querySpecs []dcgmMetricSpec
 	for _, spec := range presentMetrics {
+		// The advisory's rules never use framebuffer free.
+		if !opts.perSample || spec.kind != dcgmKindFBFree {
+			querySpecs = append(querySpecs, spec)
+		}
+	}
+	results := make([][]prom.Series, len(querySpecs))
+	errs := make([]error, len(querySpecs))
+	g, gctx := errgroup.WithContext(ctx)
+	if opts.queryLimit == nil {
+		g.SetLimit(1)
+	}
+	for i, spec := range querySpecs {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			results[i], errs[i] = queryTargetDCGMMetric(gctx, deps.q, spec, view.Filter(spec.name), target, opts)
+			return errs[i]
+		})
+	}
+	if werr := g.Wait(); werr != nil {
 		if ctx.Err() != nil {
 			return resp, ctx.Err()
 		}
-		series, qerr := queryTargetDCGMMetric(ctx, deps.q, spec.name, view.Filter(spec.name), target, opts)
-		if qerr != nil {
-			if ctx.Err() != nil || portforward.IsMemberClosed(ctx, qerr) || errors.Is(qerr, errDiscoverySuperseded) {
-				return resp, qerr
+		failed, qerr := "", werr
+		for i, err := range errs {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				failed, qerr = querySpecs[i].name, err
+				break
 			}
-			resp.Status = GPUTelemetryQueryFailed
-			resp.Reason = sanitizeGPUQueryError(spec.name, qerr)
-			return resp, nil
 		}
-		rawByMetric[spec.name] = series
+		if portforward.IsMemberClosed(ctx, qerr) || errors.Is(qerr, errDiscoverySuperseded) {
+			return resp, qerr
+		}
+		resp.Status = GPUTelemetryQueryFailed
+		resp.Reason = sanitizeGPUQueryError(failed, qerr)
+		return resp, nil
+	}
+	rawByMetric := make(map[string][]prom.Series, len(querySpecs))
+	for i, spec := range querySpecs {
+		rawByMetric[spec.name] = results[i]
 	}
 
 	devices, schema, computeWithheld, fbUsedWithheld := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
@@ -691,6 +727,8 @@ func sanitizeGPUQueryError(stage string, err error) string {
 		return "Prometheus returned query warnings for GPU telemetry."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "GPU telemetry query timed out."
+	case errors.Is(err, errNoScrapeTimes):
+		return errNoScrapeTimes.Error() + "."
 	}
 	var httpErr *prom.HTTPError
 	if errors.As(err, &httpErr) {
@@ -785,19 +823,27 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 	return nil, len(wildRes.Series) > 0, nil
 }
 
-func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, metric, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
-	all, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(vectorSelector, metric, scopeFilter, target, opts.podScope), opts)
-	if err != nil || !opts.perSample || !opts.useRange || len(all) == 0 {
+// queryTargetDCGMMetric drops repeated readings only from compute metrics on
+// advisory reads: framebuffer used is evidence there, never a rule input.
+func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, spec dcgmMetricSpec, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	all, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(vectorSelector, spec.name, scopeFilter, target, opts.podScope), opts)
+	if err != nil || !opts.perSample || !opts.useRange || spec.kind != dcgmKindCompute || len(all) == 0 {
 		return all, err
 	}
-	scraped, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(scrapeTimestampSelector, metric, scopeFilter, target, opts.podScope), opts)
+	scraped, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(scrapeTimestampSelector, spec.name, scopeFilter, target, opts.podScope), opts)
 	if err != nil {
 		return nil, err
+	}
+	if len(scraped) == 0 {
+		return nil, errNoScrapeTimes
 	}
 	return dropRepeatedSamples(all, scraped), nil
 }
 
 func queryDCGMSelectors(ctx context.Context, q gpuQuerier, queries []string, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	if opts.queryLimit != nil {
+		return queryDCGMSelectorsConcurrently(ctx, q, queries, opts)
+	}
 	var all []prom.Series
 	for _, expr := range queries {
 		if ctx.Err() != nil {
@@ -816,6 +862,45 @@ func queryDCGMSelectors(ctx context.Context, q gpuQuerier, queries []string, opt
 		if res != nil {
 			all = append(all, res.Series...)
 		}
+	}
+	return all, nil
+}
+
+// queryDCGMSelectorsConcurrently runs queries under opts.queryLimit, keeping
+// their results in query order and stopping at the first error.
+func queryDCGMSelectorsConcurrently(ctx context.Context, q gpuQuerier, queries []string, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	results := make([][]prom.Series, len(queries))
+	g, gctx := errgroup.WithContext(ctx)
+	for i, expr := range queries {
+		g.Go(func() error {
+			select {
+			case opts.queryLimit <- struct{}{}:
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+			defer func() { <-opts.queryLimit }()
+			var res *prom.QueryResult
+			var err error
+			if opts.useRange {
+				res, err = queryGPURange(gctx, q, expr, opts.start, opts.end, opts.step)
+			} else {
+				res, err = queryGPUInstant(gctx, q, expr, opts)
+			}
+			if err != nil {
+				return err
+			}
+			if res != nil {
+				results[i] = res.Series
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	var all []prom.Series
+	for _, r := range results {
+		all = append(all, r...)
 	}
 	return all, nil
 }
