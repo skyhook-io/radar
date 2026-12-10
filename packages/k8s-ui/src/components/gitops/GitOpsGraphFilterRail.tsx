@@ -213,8 +213,8 @@ function syncTone(value: string): 'neutral' | 'success' | 'warning' | 'error' | 
 function healthTone(value: string): 'neutral' | 'success' | 'warning' | 'error' | 'info' {
   if (value === 'Healthy') return 'success'
   if (value === 'Degraded' || value === 'Missing') return 'error'
-  if (value === 'Progressing') return 'info'
-  if (value === 'Suspended') return 'warning'
+  if (value === 'Progressing') return 'warning'
+  if (value === 'Suspended') return 'info'
   return 'neutral'
 }
 

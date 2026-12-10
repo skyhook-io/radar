@@ -85,7 +85,7 @@ func NewActivator() *Activator {
 			cp := c.Clone()
 			return &cp
 		},
-		inCluster:   k8s.IsInCluster,
+		inCluster:   k8s.RunsAsServer,
 		now:         time.Now,
 		resolve:     resolve,
 		saveIDMatch: saveIDMatch,

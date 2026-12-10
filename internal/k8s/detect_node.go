@@ -1,12 +1,18 @@
 package k8s
 
 import (
+	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 // NodeProblem describes a detected problem on a node.
@@ -16,6 +22,8 @@ type NodeProblem struct {
 	Reason   string `json:"reason,omitempty"`
 	Severity string `json:"severity"` // "critical", "high", or "medium"
 	Action   string `json:"action,omitempty"`
+	// Fault is set when the problem is a known health monitor's fault condition.
+	Fault *health.NodeFault `json:"-"`
 }
 
 // DetectNodeProblems separates intentional removal from readiness failures.
@@ -58,9 +66,32 @@ func DetectNodeProblems(nodes []*corev1.Node) []NodeProblem {
 			}
 			problems = append(problems, NodeProblem{NodeName: node.Name, Problem: problem, Reason: problem, Severity: severity})
 		}
+		for _, fault := range health.NodeFaults(node) {
+			problems = append(problems, nodeFaultProblem(node.Name, fault))
+		}
 	}
 
 	return problems
+}
+
+func nodeFaultProblem(nodeName string, fault health.NodeFault) NodeProblem {
+	reason := fmt.Sprintf("%s reports %s=%s", fault.Source, fault.Type, fault.FaultStatus)
+	if fault.Reason != "" {
+		reason += " (" + fault.Reason + ")"
+	}
+	if fault.Message != "" {
+		reason += ": " + fault.Message
+	}
+	severity := "critical"
+	if fault.Level != health.LevelUnhealthy {
+		severity = "high"
+	}
+	action := "Check the node's kernel log; recovering usually takes a reboot or a replacement node."
+	if fault.Accelerator {
+		action = "Move GPU workloads off this node and follow the monitor's remediation (GPU reset, reboot or replacement)."
+	}
+	f := fault
+	return NodeProblem{NodeName: nodeName, Problem: string(fault.Type), Reason: reason, Severity: severity, Action: action, Fault: &f}
 }
 
 // VersionSkew describes a detected minor version skew across cluster nodes.
@@ -117,4 +148,38 @@ func extractMinorVersion(version string) string {
 		return ""
 	}
 	return parts[0] + "." + parts[1]
+}
+
+// acceleratorPodsByNode maps each node to its non-terminal Pods that request
+// GPUs or other accelerators, built once per detection scope. Callers redact
+// the refs per user.
+func acceleratorPodsByNode(cache *ResourceCache, scope *DetectScope) map[string][]issuesapi.Ref {
+	return scope.get("acceleratorPodsByNode", func() any {
+		byNode := map[string][]issuesapi.Ref{}
+		lister := cache.Pods()
+		if lister == nil {
+			return byNode
+		}
+		pods, _ := lister.List(labels.Everything())
+		for _, pod := range pods {
+			if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			if accelerators.EffectivePodAcceleratorRequests(pod) == nil {
+				continue
+			}
+			byNode[pod.Spec.NodeName] = append(byNode[pod.Spec.NodeName], issuesapi.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name})
+		}
+		for node, refs := range byNode {
+			sort.Slice(refs, func(i, j int) bool {
+				if refs[i].Namespace != refs[j].Namespace {
+					return refs[i].Namespace < refs[j].Namespace
+				}
+				return refs[i].Name < refs[j].Name
+			})
+			// Detections share these slices; clipping makes any append copy.
+			byNode[node] = slices.Clip(refs)
+		}
+		return byNode
+	}).(map[string][]issuesapi.Ref)
 }

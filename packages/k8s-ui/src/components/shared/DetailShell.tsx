@@ -74,21 +74,26 @@ export function DetailShell<TId extends string = string>({
   const phoneCompact = isPhone && compactIdentity != null && !!tabs.find((t) => !t.hidden && t.id === activeTab)?.phoneCompactHeader
 
   return (
-    <div className="flex flex-col h-full w-full bg-theme-base">
+    <div className="@container/detail-shell flex flex-col h-full w-full bg-theme-base">
       {/* Header */}
       <div className="shrink-0 border-b border-theme-border bg-theme-base">
         {!compactHeader && (
           <>
             {breadcrumb && <div className="px-6 pt-2.5 phone:px-4">{breadcrumb}</div>}
-            {/* Phones always wrap: the identity takes the row beside the back
+            {/* Narrow detail panes wrap: the identity takes the row beside the back
                 button and the actions drop below it. */}
-            <div className={clsx('px-6 flex items-start gap-4 phone:px-4 phone:flex-wrap phone:gap-x-3 phone:gap-y-2', wrapHeader && 'flex-wrap gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
+            <div className={clsx('px-6 flex items-start gap-4 @max-[540px]/detail-shell:px-4 @max-[540px]/detail-shell:flex-wrap @max-[540px]/detail-shell:gap-x-3 @max-[540px]/detail-shell:gap-y-2', wrapHeader && 'flex-wrap gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
               {nav}
               {/* Wrapping on, the identity's basis is its one-line width, so the
                   actions move below whenever the whole title line would not fit
                   beside them — never squeezing the name to keep them up. */}
-              <div className={clsx('min-w-0 phone:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
-              {phoneCompact ? null : wrapHeader ? <div className="ml-auto flex shrink-0 items-center gap-4">{headerActions}</div> : headerActions}
+              <div className={clsx('min-w-0 @max-[540px]/detail-shell:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
+              {!phoneCompact && headerActions && (
+                <div className={clsx(
+                  'ml-auto items-center gap-4 @max-[540px]/detail-shell:flex @max-[540px]/detail-shell:flex-wrap',
+                  wrapHeader ? 'flex shrink-0 @max-[540px]/detail-shell:shrink' : 'contents',
+                )}>{headerActions}</div>
+              )}
             </div>
             {subheader && !phoneCompact && <div className="-mt-1 px-6 pb-3 phone:px-4">{subheader}</div>}
           </>
@@ -106,7 +111,7 @@ export function DetailShell<TId extends string = string>({
             </>
           ) : undefined}
           wrapEnd={wrapTabStripEnd}
-          className={compactHeader ? 'px-0' : 'border-t border-theme-border px-6 phone:px-4'}
+          className={compactHeader ? 'px-0' : 'border-t border-theme-border px-6 @max-[540px]/detail-shell:px-4'}
         />
       </div>
 
@@ -167,11 +172,11 @@ export function DetailTabStrip<TId extends string = string>({
   }, [activeTab, compact])
 
   return (
-    <div className={clsx('flex items-center phone:flex-wrap', wrapControls && 'flex-wrap', className)}>
+    <div className={clsx('flex items-center @max-[540px]/detail-shell:flex-wrap', wrapControls && 'flex-wrap', className)}>
       <div
         ref={stripRef}
         className={clsx(
-          'flex min-w-0 overflow-x-auto phone:basis-full',
+          'flex min-w-0 overflow-x-auto @max-[540px]/detail-shell:basis-full',
           !hasCenter && (wrapControls ? 'max-w-full flex-[1_0_max-content]' : 'flex-auto'),
           compact ? 'gap-0' : 'gap-1',
         )}
@@ -191,7 +196,7 @@ export function DetailTabStrip<TId extends string = string>({
         <div
           ref={endRef}
           className={clsx(
-            'ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pl-2 phone:py-2',
+            'ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pl-2 @max-[540px]/detail-shell:py-2',
             wrapControls && 'max-w-full flex-[0_0_max-content]',
           )}
         >

@@ -103,6 +103,7 @@ interface ResourceActionsBarProps {
   podDebugAction?: React.ReactNode
   renderPodDebug?: (pod: any) => React.ReactNode
   podEvictAction?: React.ReactNode
+  kueueWorkloadAction?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -266,7 +267,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction, podEvictAction,
+  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -908,6 +909,8 @@ export function ResourceActionsBar({
           Logs
         </button>
       )}
+
+      {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && kueueWorkloadAction}
 
       {kind === 'workflows' && (
         <WorkflowStopAction

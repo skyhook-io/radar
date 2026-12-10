@@ -186,29 +186,25 @@ it.each(['Cluster', 'Deployment'])('wraps compact scheduling causes aggregated u
   expect(regular).not.toContain('both nodes have reached their Pod limit')
 })
 
-it('keeps severity badge on row 1 and wraps the message to 2 lines with full title in narrow containers while preserving the wide row', () => {
-  const sveltosIssue: Issue = {
-    ...issue,
-    severity: 'warning',
-    category: 'gitops_operation_failed',
-    category_group: 'control_plane',
-    kind: 'ClusterProfile',
-    namespace: '',
-    name: 'canary-config',
-    reason: 'SveltosFeatureFailed',
-    message: 'ClusterProfile canary-config failed to deploy Helm release podinfo on spoke-a: chart version not found.',
-  }
-  const collapsed = renderToString(<ResourceIssuesSection issues={[sveltosIssue]} compact />)
-  const fullReason = 'SveltosFeatureFailed — ClusterProfile canary-config failed to deploy Helm release podinfo on spoke-a: chart version not found.'
-  // Wide row keeps the inline single-line truncated reason hidden below @2xl/issue.
-  expect(collapsed).toContain('hidden @2xl/issue:block min-w-0 flex-1 truncate')
-  // Narrow row puts severity badge on row 1 (before the wrapped row-2 message) and clamps the message to 2 lines with full title.
-  expect(collapsed).toContain('ml-auto shrink-0 self-center @2xl/issue:hidden phone:hidden')
-  expect(collapsed).toContain(`title="${fullReason}" class="line-clamp-2 break-words text-xs text-theme-text-tertiary"`)
-  expect(collapsed.indexOf('ml-auto shrink-0 self-center @2xl/issue:hidden phone:hidden')).toBeLessThan(
-    collapsed.indexOf('class="line-clamp-2 break-words text-xs text-theme-text-tertiary"'),
-  )
-  // Expanded card drops the narrow row-2 preview since the full cause is open below.
-  const expanded = renderToString(<IssueRow issue={sveltosIssue} compact open onToggle={() => {}} />)
-  expect(expanded).not.toContain('line-clamp-2')
+it('uses compact drawer geometry and subtle severity wash when collapsed, and keeps regular queue cards neutral', () => {
+  const critical: Issue = { ...issue, severity: 'critical', reason: 'BackoffLimitExceeded', message: 'Job has reached the specified backoff limit' }
+  const warning: Issue = { ...issue, severity: 'warning', reason: 'MissingService', message: 'Service does not exist' }
+
+  const compactCrit = renderToString(<IssueRow issue={critical} compact open={false} onToggle={() => {}} />)
+  expect(compactCrit).toContain('rounded-lg')
+  expect(compactCrit).toContain('bg-red-50/45')
+  expect(compactCrit).toContain('line-clamp-2')
+  expect(compactCrit).toContain('BackoffLimitExceeded')
+
+  const compactWarn = renderToString(<IssueRow issue={warning} compact open={false} onToggle={() => {}} />)
+  expect(compactWarn).toContain('bg-amber-50/50')
+
+  const compactOpen = renderToString(<IssueRow issue={critical} compact open onToggle={() => {}} />)
+  expect(compactOpen).toContain('bg-theme-surface')
+  expect(compactOpen).not.toContain('bg-red-50/45')
+
+  const regular = renderToString(<IssueRow issue={critical} open={false} onToggle={() => {}} />)
+  expect(regular).toContain('rounded-xl')
+  expect(regular).toContain('bg-theme-surface')
+  expect(regular).not.toContain('bg-red-50/45')
 })

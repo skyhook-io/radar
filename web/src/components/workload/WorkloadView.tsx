@@ -40,6 +40,7 @@ import {
   isRolloutKind,
   canSetWorkloadImages,
   canPauseDeployment,
+  canPatchWorkloadKind,
   canSubmitWorkflowTemplate,
   type WorkflowTemplateSubmission,
   canSuspendCronJob,
@@ -123,10 +124,13 @@ import {
 } from '../../api/client'
 import { TIME_RANGES, PrometheusCharts, isPrometheusSupported } from '../resource/PrometheusCharts'
 import { RightsizingStrip } from '../resource/RightsizingStrip'
+import { WorkloadGPUTelemetry } from '../resource/WorkloadGPUTelemetry'
+import { workloadRequestsDcgmGpu } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
+import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -141,6 +145,7 @@ import {
 } from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
+import { capacityActionForIssue } from '../issues/IssuesPane'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
 import {
   AuditAlerts,
@@ -395,7 +400,8 @@ function useActionsBarProps(
   cascadeEnabled: boolean,
   nodeUID: string,
   pod?: PodDebugTarget & PodEvictTarget,
-  podEvictEnabled = true,
+  reviewedActionsEnabled = true,
+  kueueWorkload?: KueueWorkloadTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -438,6 +444,11 @@ function useActionsBarProps(
   // answers — withholding while it loads would flicker the shared buttons.
   const rolloutAllows = (verb: 'restart' | 'rollback') =>
     !isRollout || !rolloutCapabilities || rolloutCapabilities[verb]
+  // Restart and Rollback patch the workload, the verb workloadWrites checks.
+  // A Rollout's probe checks the object each one really writes, which for a
+  // workloadRef rollback is the referenced workload, not the Rollout.
+  const canPatchWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: kind, group }, workloadWrites)
+  const canWrite = (verb: 'restart' | 'rollback') => (isRollout ? rolloutAllows(verb) : canPatchWorkload)
   const imageUpdatesSupported = features?.workloadImages === true
   const canSetImages = isRolloutShape
     ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && rolloutCapabilities?.setImage === true
@@ -515,7 +526,8 @@ function useActionsBarProps(
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
-    podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={podEvictEnabled} />,
+    podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
+    kueueWorkloadAction: kueueWorkload && <KueueWorkloadActiveAction workload={kueueWorkload} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -550,7 +562,7 @@ function useActionsBarProps(
     cascadeLoading,
     cascadeRootResolved: cascadePreview?.rootResolved,
     cascadePreviewFailed: Boolean(cascadeError),
-    onRestart: rolloutAllows('restart')
+    onRestart: canWrite('restart')
       ? (params: Parameters<typeof restartWorkloadMutation.mutate>[0]) =>
           restartWorkloadMutation.mutate(params)
       : undefined,
@@ -575,7 +587,7 @@ function useActionsBarProps(
     revisions: revisionsList,
     revisionsLoading,
     revisionsError: revisionsError ?? null,
-    onRollback: rolloutAllows('rollback')
+    onRollback: canWrite('rollback')
       ? (
           params: Parameters<typeof rollbackMutation.mutate>[0],
           callbacks?: { onSuccess?: () => void },
@@ -768,6 +780,7 @@ export function WorkloadView({
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
   const servesSubstrate = isNode && apiResources?.some(r => r.group === SUBSTRATE_GROUP && r.name === 'workerpools') === true
+  const { support: gpuTelemetrySupport } = useRadarFeature('gpuTelemetry')
   const batchKind = pluralToKind(apiKind)
   const batchExecution = supportsBatchExecution(batchKind, apiKind, effectiveGroup, resource?.apiVersion)
   const batchRunsQuery = useWorkloadRuns(apiKind, namespace, name, expanded && batchExecution, {
@@ -954,7 +967,8 @@ export function WorkloadView({
 
   // RBAC
   const canUpdateSecrets = useCanUpdateSecrets()
-  const { features, karpenter } = useCapabilitiesContext()
+  const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
+  const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
   const { canPortForward } = useNamespacedCapabilities(namespace)
   const isLocalDeployment = useIsLocalDeployment()
@@ -1039,6 +1053,7 @@ export function WorkloadView({
     apiKind === 'nodes' && !effectiveGroup ? resource?.metadata?.uid ?? '' : '',
     apiKind === 'pods' && !effectiveGroup && resource?.apiVersion === 'v1' && resource?.kind === 'Pod' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     rest.active !== false && !resourceLoading && !isNotFoundError(resourceError),
+    apiKind === 'workloads' && effectiveGroup === 'kueue.x-k8s.io' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
   )
   const desktopDownload = useDesktopDownload()
 
@@ -1637,13 +1652,14 @@ export function WorkloadView({
           </div>
         ) : (
           <>
+            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} />
             <MetricsTabContent
               kind={kind}
               namespace={ns}
               name={n}
               resource={resource}
               expanded={expanded}
-              fill={!(isNode && servesSubstrate)}
+              fill={!(isNode && servesSubstrate) && !(gpuTelemetrySupport === 'supported' && workloadRequestsDcgmGpu(resource))}
             />
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>
@@ -1754,6 +1770,19 @@ export function WorkloadView({
               if (schedulingEvidence?.state === 'reported' && issue.kind === 'CronJob' && issue.reason === schedulingEvidence.reason) return <CronJobSchedulingDetails evidence={schedulingEvidence} onViewTimeline={viewSchedulingReport} />
               if (certificateEvidence && issue.kind === 'Node' && issue.reason === 'NodeCertificateExpiry') return <NodeCertificateDetails evidence={certificateEvidence} onViewTimeline={viewCertificateReport} includeOriginalReport={false} />
               return resourceIssueDetail({ kind: apiKind, group: resource?.apiVersion ? resourceGroup : effectiveGroup, namespace, name }, { issue, resource })
+            }}
+            renderActions={({ issue }) => {
+              const capacityAction = capacityActionForIssue(issue, !capacityDisabled && canListNodes && karpenter?.state === 'available')
+              if (!capacityAction || !capacityAction.href.startsWith('/capacity/activity')) return null
+              return (
+                <button
+                  type="button"
+                  onClick={() => navigateRouter(capacityAction.href)}
+                  className="rounded-md border border-theme-border px-2 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-theme-hover"
+                >
+                  {capacityAction.label}
+                </button>
+              )
             }}
             compact={!expanded}
             subjectResource={{ kind: apiKind, namespace, name, group: identityGroup }}
@@ -2642,7 +2671,7 @@ export function MetricsTabContent({
       </div>
     )
   }
-  if (!fill) return <PrometheusChartsGrid {...workload} resource={resource} fill={false} />
+  if (!fill) return <>{setupHint}<PrometheusChartsGrid {...workload} resource={resource} fill={false} /></>
   return (
     <div className="flex flex-col h-full">
       {setupHint}

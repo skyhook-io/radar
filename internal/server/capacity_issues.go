@@ -116,6 +116,70 @@ func (s *Server) capacityIssuesForRequest(r *http.Request) capacityIssueProjecti
 	return newCapacityIssueProjection(capacityVisibleIssues(flat, namespaces, s.issueClusterScopedAccess(r), s.issueSubjectAccess(r), s.issueRelatedResourceAccess(r), s.issueEvidenceAccess(r)), true)
 }
 
+// memoizedVisibleIssuesForSubjects loads the cached flat issue list for the
+// bound cluster, narrows it to the caller-provided subject keys, and authorizes
+// every returned issue through capacityVisibleIssues before leaving this file.
+// Keeping unfiltered memo composition confined to capacity_issues.go preserves
+// TestUserIssueProjectionsSupplyAuthorizers without exposing raw issues.
+func (s *Server) memoizedVisibleIssuesForSubjects(
+	r *http.Request,
+	conn *k8s.Connection,
+	contextName string,
+	expectedResource *k8s.ResourceCache,
+	expectedDynamic *k8s.DynamicResourceCache,
+	expectedDiscovery *k8s.ResourceDiscovery,
+	subjectKey func(group, kind, namespace, name string) string,
+	relevantSubjects map[string]bool,
+	allowedNamespaces []string,
+	stillCurrent func() bool,
+) ([]issues.Issue, bool) {
+	if len(relevantSubjects) == 0 {
+		return nil, true
+	}
+	provider := issues.NewCacheProviderFor(conn)
+	if provider == nil {
+		return nil, true
+	}
+	resource, dynamic, discovery := provider.CacheIdentity()
+	if resource != expectedResource || dynamic != expectedDynamic || discovery != expectedDiscovery {
+		return nil, false
+	}
+	flat, available := s.gpuIssueMemo.load(
+		contextName,
+		resource,
+		dynamic,
+		discovery,
+		func() []issues.Issue {
+			return issues.Compose(provider, issues.Filters{
+				SkipPodTemplateContext:  true,
+				Limit:                   issues.NoLimit,
+				AllowUnfilteredEvidence: true,
+			})
+		},
+		stillCurrent,
+	)
+	if !available {
+		return nil, false
+	}
+	candidates := make([]issues.Issue, 0, len(relevantSubjects))
+	for _, iss := range flat {
+		if relevantSubjects[subjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)] {
+			candidates = append(candidates, iss)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, true
+	}
+	return capacityVisibleIssues(
+		candidates,
+		allowedNamespaces,
+		s.issueClusterScopedAccess(r),
+		s.issueSubjectAccess(r),
+		s.issueRelatedResourceAccess(r),
+		s.issueEvidenceAccess(r),
+	), true
+}
+
 func capacityVisibleIssues(
 	in []issues.Issue,
 	namespaces []string,

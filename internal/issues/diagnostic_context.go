@@ -12,24 +12,27 @@ import (
 )
 
 const (
-	maxDiagnosticRefs            = 5
-	maxDiagnosticIssueRefs       = 5
-	maxDiagnosticFacts           = 4
-	factExplicitReference        = "explicit_reference"
-	factOwnerRollup              = "owner_rollup"
-	factNodeStartupCorroboration = "node_startup_corroboration"
-	factSelectedBackend          = "selected_backend_issue"
-	factServiceConfig            = "service_config_mismatch"
-	factServiceEnvReference      = "service_env_reference"
-	factProbeTarget              = "probe_target_mismatch"
-	factBlockedInit              = "blocked_init_container"
-	factRestartCause             = "restart_cause"
-	factNodeBlastRadius          = "node_blast_radius"
-	factPVCBlastRadius           = "pvc_blast_radius"
-	factAPIServiceHPA            = "apiservice_hpa"
-	factSecretNotReady           = "secret_not_ready"
-	factAdmissionWebhook         = "admission_webhook_backend"
-	factEvictedFromNode          = "evicted_from_node"
+	maxDiagnosticRefs             = 5
+	maxDiagnosticIssueRefs        = 5
+	maxDiagnosticFacts            = 4
+	factExplicitReference         = "explicit_reference"
+	factOwnerRollup               = "owner_rollup"
+	factNodeStartupCorroboration  = "node_startup_corroboration"
+	factSelectedBackend           = "selected_backend_issue"
+	factServiceConfig             = "service_config_mismatch"
+	factServiceEnvReference       = "service_env_reference"
+	factProbeTarget               = "probe_target_mismatch"
+	factBlockedInit               = "blocked_init_container"
+	factRestartCause              = "restart_cause"
+	factNodeBlastRadius           = "node_blast_radius"
+	factPVCBlastRadius            = "pvc_blast_radius"
+	factAPIServiceHPA             = "apiservice_hpa"
+	factSecretNotReady            = "secret_not_ready"
+	factAdmissionWebhook          = "admission_webhook_backend"
+	factEvictedFromNode           = "evicted_from_node"
+	factDeviceNode                = "device_node"
+	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"
+	factKarpenterPinnedPool       = "karpenter_pinned_pool"
 )
 
 type serviceBackendIssueProvider interface {
@@ -202,16 +205,16 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 
 	flatByResource := make(map[string][]Issue, len(flat))
 	flatRowsByID := make(map[string]int, len(flat))
-	var evictedByID map[string][]Issue
+	var podNodeRowsByID map[string][]Issue
 	for _, f := range flat {
 		key := resourceKey(f.Group, f.Kind, f.Namespace, f.Name)
 		flatByResource[key] = append(flatByResource[key], f)
 		flatRowsByID[f.ID]++
-		if f.Category == issuesapi.CategoryPodEvicted {
-			if evictedByID == nil {
-				evictedByID = map[string][]Issue{}
+		if f.Category == issuesapi.CategoryPodEvicted || f.Category == issuesapi.CategoryDeviceUnhealthy {
+			if podNodeRowsByID == nil {
+				podNodeRowsByID = map[string][]Issue{}
 			}
-			evictedByID[f.ID] = append(evictedByID[f.ID], f)
+			podNodeRowsByID[f.ID] = append(podNodeRowsByID[f.ID], f)
 		}
 	}
 
@@ -255,9 +258,9 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueQueue:
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
-				case factKueueAffectedRuns:
+				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factSveltosAffectedClusters:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factSveltosAffectedClusters:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}
@@ -266,8 +269,11 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 			i.ChangeContext = changeProvider.ChangeContextForIssue(*i)
 		}
 
-		if i.Category == issuesapi.CategoryPodEvicted {
-			addEvictedFromNodeContext(&b, *i, evictedByID, len(grouped) > 0)
+		switch i.Category {
+		case issuesapi.CategoryPodEvicted:
+			addPodNodeContext(&b, *i, podNodeRowsByID, len(grouped) > 0, factEvictedFromNode, evictedFromNodeFact)
+		case issuesapi.CategoryDeviceUnhealthy:
+			addPodNodeContext(&b, *i, podNodeRowsByID, len(grouped) > 0, factDeviceNode, deviceNodeFact)
 		}
 
 		if i.Source == SourceMissingRef {
@@ -940,12 +946,12 @@ func evictionMatchesNodePressure(symptom Issue, node Issue) bool {
 	return !symptom.FirstSeen.IsZero() && !symptom.FirstSeen.Before(node.FirstSeen.Add(-evictionPressureLag))
 }
 
-// addEvictedFromNodeContext names the node(s) whose kubelet evicted the pods
-// behind a pod_evicted row. In grouped mode a row gathers the nodes of every
-// member, since the representative's node alone would hide evictions
-// elsewhere. A flat row keeps its own pod's node: flat siblings share the
+// addPodNodeContext names the node(s) behind a pod row whose kubelet recorded
+// the fact (an eviction, an unhealthy device). In grouped mode a row gathers
+// the nodes of every member, since the representative's node alone would hide
+// the others. A flat row keeps its own pod's node: flat siblings share the
 // grouped ID, and regrouping later reads these per-pod facts.
-func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID map[string][]Issue, grouped bool) {
+func addPodNodeContext(b *diagnosticContextBuilder, i Issue, flatByID map[string][]Issue, grouped bool, factType string, build func([]string, bool) issuesapi.DiagnosticFact) {
 	seen := map[string]bool{}
 	var nodes []string
 	collect := func(row Issue) {
@@ -953,7 +959,7 @@ func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID ma
 			return
 		}
 		for _, fact := range row.DiagnosticContext.Facts {
-			if fact.Type != factEvictedFromNode {
+			if fact.Type != factType {
 				continue
 			}
 			for _, ref := range fact.Refs {
@@ -976,7 +982,7 @@ func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID ma
 		return
 	}
 	sort.Strings(nodes)
-	b.add(issuesapi.DiagnosticRoleContext, evictedFromNodeFact(nodes, grouped && len(flatByID[i.ID]) > 1))
+	b.add(issuesapi.DiagnosticRoleContext, build(nodes, grouped && len(flatByID[i.ID]) > 1))
 }
 
 // evictedFromNodeFact names the node that performed an eviction. The node
@@ -994,14 +1000,37 @@ func evictedFromNodeFact(nodes []string, plural bool) issuesapi.DiagnosticFact {
 	} else {
 		msg = fmt.Sprintf("The kubelet evicted %s on %d nodes.", subject, len(nodes))
 	}
+	return issuesapi.DiagnosticFact{Type: factEvictedFromNode, Message: msg + nodeRefsNote(nodes), Refs: nodeRefs(nodes)}
+}
+
+func nodeRefs(nodes []string) []Ref {
 	refs := make([]Ref, 0, min(len(nodes), maxDiagnosticRefs))
 	for _, n := range nodes[:min(len(nodes), maxDiagnosticRefs)] {
 		refs = append(refs, Ref{Kind: "Node", Name: n})
 	}
-	if len(refs) < len(nodes) {
-		msg += fmt.Sprintf(" Showing %d of %d nodes.", len(refs), len(nodes))
+	return refs
+}
+
+func nodeRefsNote(nodes []string) string {
+	if len(nodes) > maxDiagnosticRefs {
+		return fmt.Sprintf(" Showing %d of %d nodes.", maxDiagnosticRefs, len(nodes))
 	}
-	return issuesapi.DiagnosticFact{Type: factEvictedFromNode, Message: msg, Refs: refs}
+	return ""
+}
+
+// deviceNodeFact names the node whose kubelet reports the unhealthy device,
+// from the pod's own spec.nodeName.
+func deviceNodeFact(nodes []string, plural bool) issuesapi.DiagnosticFact {
+	var msg string
+	switch {
+	case len(nodes) > 1:
+		msg = fmt.Sprintf("The kubelets on %d nodes report these pods' devices Unhealthy.", len(nodes))
+	case plural:
+		msg = fmt.Sprintf("The kubelet on node %s reports these pods' devices Unhealthy.", nodes[0])
+	default:
+		msg = fmt.Sprintf("The kubelet on node %s reports this pod's device Unhealthy.", nodes[0])
+	}
+	return issuesapi.DiagnosticFact{Type: factDeviceNode, Message: msg + nodeRefsNote(nodes), Refs: nodeRefs(nodes)}
 }
 
 // addPVCBlastRadiusContext links a broken PVC (pending / lost / resize-failed) to

@@ -39,6 +39,15 @@ entries:
     source: "internal/server/workflow_template_submit.go"
     actions:
       - "POST /api/workflowtemplates/{namespace}/{name}/submit"
+  - group: "kueue.x-k8s.io"
+    resources: ["workloads"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "Kueue's workload-editor-role aggregates into its kueue-batch-admin role, not into stock admin or edit. Stop and Resume patch only spec.active, as kueuectl stop/resume workload do."
+    source: "internal/resourceactions/scalar.go; https://github.com/kubernetes-sigs/kueue/blob/v0.19.2/config/components/rbac/workload_editor_role.yaml; https://github.com/kubernetes-sigs/kueue/blob/v0.19.2/cmd/kueuectl/app/options/update_workload_activation_options.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=kueue.x-k8s.io/Workload/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=kueue.x-k8s.io/Workload/stop"
   - group: "source.toolkit.fluxcd.io"
     resources: ["gitrepositories", "helmrepositories", "ocirepositories", "helmcharts", "buckets"]
     verbs: ["get", "patch"]

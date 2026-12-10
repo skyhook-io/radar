@@ -265,8 +265,10 @@ func TestArgoAndFluxHandlerErrorStatuses(t *testing.T) {
 		wantCode   string
 	}{
 		{
-			name:       "unclassified invalid",
-			errFor:     func(gr schema.GroupResource, kind, name string) error { return apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: kind}, name, nil) },
+			name: "unclassified invalid",
+			errFor: func(gr schema.GroupResource, kind, name string) error {
+				return apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: kind}, name, nil)
+			},
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
@@ -276,8 +278,10 @@ func TestArgoAndFluxHandlerErrorStatuses(t *testing.T) {
 			wantCode:   "admission_denied",
 		},
 		{
-			name:       "throttling 429",
-			errFor:     func(_ schema.GroupResource, _, _ string) error { return apierrors.NewTooManyRequests("rate limited", 1) },
+			name: "throttling 429",
+			errFor: func(_ schema.GroupResource, _, _ string) error {
+				return apierrors.NewTooManyRequests("rate limited", 1)
+			},
 			wantStatus: http.StatusInternalServerError,
 		},
 		{

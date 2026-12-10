@@ -23,13 +23,14 @@ var (
 )
 
 // PodPlacement is the family of the Node a Pod runs on. A Pod that has
-// finished runs nowhere. A Node's Pods are found by reading every Pod the
-// caller may read: an index of Pods by Node would cost each Pod relist more
-// than the rare question costs (docs/loadtest.md).
+// finished runs nowhere. A Node's Pods are read through the caller-scoped Pod
+// list: PodPlacement excludes terminal Pods and answers rare Node relationship
+// reads, separate from k8score.PodNodeNameIndex which indexes all bound Pods
+// for /api/nodes/{name}/allocated polling (docs/loadtest.md).
 var PodPlacement = &Family{
 	Name:          "podPlacement",
 	Projection:    Disposition{DirectRead: "getRelationshipsWithObject reads Pod.Node and Node.Pods through the access-aware relationDirectProvider"},
-	ScanRationale: "An index of Pods by Node costs every Pod relist more than the rare Node question costs (docs/loadtest.md#relationship-cost-baselines).",
+	ScanRationale: "PodPlacement excludes terminal Pods and answers rare Node relationship reads, separate from k8score.PodNodeNameIndex which indexes all bound Pods for /api/nodes/{name}/allocated polling (docs/loadtest.md#relationship-cost-baselines).",
 	Sources:       []Source{{Kind: kindPod}},
 	Targets:       []resourceid.GroupKind{kindNode},
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {

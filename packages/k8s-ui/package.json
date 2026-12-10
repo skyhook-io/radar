@@ -28,6 +28,7 @@
       "./src/components/kueue/*.tsx"
     ],
     "./components/resources/KueuePendingPosition": "./src/components/resources/KueuePendingPosition.tsx",
+    "./components/resources/GPUTelemetryStrip": "./src/components/resources/GPUTelemetryStrip.tsx",
     "./components/resources/renderers/*": [
       "./src/components/resources/renderers/*.tsx",
       "./src/components/resources/renderers/*.ts"
@@ -97,13 +98,13 @@
     "diff": ">=5.0.0",
     "elkjs": ">=0.9.0",
     "lucide-react": ">=0.400.0",
-    "monaco-editor": "0.57.0",
+    "monaco-editor": "0.58.0",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0",
     "yaml": ">=2.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@xterm/addon-fit": "^0.11.0",
@@ -116,7 +117,7 @@
     "elkjs": "^0.12.1",
     "jsdom": "^31.0.1",
     "lucide-react": "^1.48.0",
-    "monaco-editor": "0.57.0",
+    "monaco-editor": "0.58.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.2",

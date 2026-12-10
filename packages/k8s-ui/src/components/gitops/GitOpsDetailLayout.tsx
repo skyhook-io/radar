@@ -388,9 +388,32 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   // graphFullscreen hides everything chrome-side; the body region expands.
   // Mirrors the OSS GitOpsDetailView shell behavior so the visual chrome
   // class set carries through.
+  // Named like DetailShell's container: DetailTabStrip wraps against it.
   const bodyShellClass = fullscreen
-    ? 'fixed inset-0 z-[80] flex min-h-0 min-w-0 flex-col bg-theme-base'
-    : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+    ? '@container/detail-shell fixed inset-0 z-[80] flex min-h-0 min-w-0 flex-col bg-theme-base'
+    : '@container/detail-shell flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+
+  const attentionNote = !fullscreen && activeTab !== 'changes' && parts?.attention ? (
+    <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
+  ) : null
+  const tabBarAccessory = renderTabBarAccessory?.({ tab: activeTab, fullscreen }) ?? null
+  const fullscreenButton = activeTab === 'topology' ? (
+    <button
+      type="button"
+      onClick={onToggleFullscreen}
+      className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+    >
+      {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+    </button>
+  ) : null
+  // An empty trailing group would still take a wrapped row on a narrow pane.
+  const tabBarEnd = attentionNote || tabBarAccessory || fullscreenButton ? (
+    <>
+      {attentionNote}
+      {tabBarAccessory}
+      {fullscreenButton}
+    </>
+  ) : undefined
 
   const breadcrumbs: GitOpsDetailCrumb[] | undefined = parent && onNavigateParent
     ? [{
@@ -683,6 +706,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
         <div className={bodyShellClass}>
           {fullscreen && coverageNotice}
           <GitOpsDetailTabBar
+            ariaLabel="GitOps detail view"
             tabs={DETAIL_TABS}
             activeTab={activeTab}
             onTabChange={onTabChange}
@@ -693,23 +717,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            right={(
-              <>
-                {!fullscreen && activeTab !== 'changes' && parts?.attention && (
-                  <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
-                )}
-                {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
-                {activeTab === 'topology' && (
-                  <button
-                    type="button"
-                    onClick={onToggleFullscreen}
-                    className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-                  >
-                    {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                  </button>
-                )}
-              </>
-            )}
+            right={tabBarEnd}
           />
 
           {renderTabBody({ tab: activeTab, fullscreen })}
@@ -722,8 +730,8 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 
 // ---------------------------------------------------------------------------
 // Small subcomponents kept private to keep the public surface narrow.
-// AppFact, ActionButton, ViewButton are tightly coupled to the layout's
-// visual language; if a caller needs them standalone we can export later.
+// ActionButton is tightly coupled to the layout's visual language; if a
+// caller needs it standalone we can export it later.
 // ---------------------------------------------------------------------------
 
 function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revision?: ReactNode }) {

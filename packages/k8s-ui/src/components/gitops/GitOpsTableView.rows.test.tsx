@@ -1,10 +1,10 @@
-import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import {
-  GitOpsTableView,
   buildFluxSourceUrlMap,
   buildRowActionItems,
   computeGitOpsModeCounts,
+  GitOpsTableView,
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
@@ -12,7 +12,7 @@ import {
 } from './GitOpsTableView'
 import { SVELTOS_CLUSTER_GROUP, sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
 
-describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
+describe('GitOps board rows for Argo CD and Flux', () => {
   it('resolves Flux Kustomization and HelmRelease source URLs using sourceRef.namespace', () => {
     const fluxSourceUrls = buildFluxSourceUrlMap([
       {
@@ -55,9 +55,18 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
     )
     expect(hr.repository).toBe('https://charts.example.com')
     expect(hr.chart).toBe('api')
+
+    const sameNamespace = normalizeFluxKustomization(
+      {
+        metadata: { namespace: 'flux-system', name: 'infra' },
+        spec: { sourceRef: { kind: 'GitRepository', name: 'infra' } },
+      },
+      fluxSourceUrls,
+    )
+    expect(sameNamespace.repository).toBe('https://github.com/org/infra.git')
   })
 
-  it('resolves Flux HelmRelease spec.chartRef across namespaces and preserves pre-resolved _sourceUrl', () => {
+  it('resolves a Flux HelmRelease spec.chartRef across namespaces', () => {
     const fluxSourceUrls = buildFluxSourceUrlMap([
       {
         kind: 'OCIRepository',
@@ -80,38 +89,9 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
 
     const unresolvedChartRef = normalizeFluxHelmRelease({
       metadata: { namespace: 'apps', name: 'local-chart' },
-      spec: {
-        chartRef: { kind: 'HelmChart', name: 'team-chart' },
-      },
+      spec: { chartRef: { kind: 'HelmChart', name: 'team-chart' } },
     })
     expect(unresolvedChartRef.repository).toBe('team-chart')
-
-    const hubResolved = normalizeFluxHelmRelease({
-      metadata: { namespace: 'apps', name: 'hub-chart' },
-      spec: {
-        chartRef: { kind: 'ExternalArtifact', name: 'rendered' },
-      },
-      _sourceUrl: 'oci://registry.internal/org/rendered',
-    })
-    expect(hubResolved.repository).toBe('oci://registry.internal/org/rendered')
-
-    const explicitUnresolvedHr = normalizeFluxHelmRelease({
-      metadata: { namespace: 'apps', name: 'team-release' },
-      spec: {
-        chartRef: { kind: 'HelmChart', namespace: 'shared', name: 'team-chart' },
-      },
-      _sourceUnresolved: 'HelmChart/shared/team-chart',
-    })
-    expect(explicitUnresolvedHr.repository).toBe('HelmChart/shared/team-chart')
-
-    const explicitUnresolvedKs = normalizeFluxKustomization({
-      metadata: { namespace: 'apps', name: 'team-ks' },
-      spec: {
-        sourceRef: { kind: 'GitRepository', namespace: 'shared', name: 'team-repo' },
-      },
-      _sourceUnresolved: 'GitRepository/shared/team-repo',
-    })
-    expect(explicitUnresolvedKs.repository).toBe('GitRepository/shared/team-repo')
   })
 
   it('marks Flux Kustomization and HelmRelease with spec.kubeConfig as remote destinations', () => {
@@ -146,7 +126,7 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
     expect(ksLocal.destination).toBe('in-cluster')
   })
 
-  it('falls back to Argo CD spec.destination.name when spec.destination.server is empty string', () => {
+  it('falls back to Argo CD spec.destination.name when spec.destination.server is an empty string', () => {
     const app = normalizeArgoApplication({
       metadata: { namespace: 'argocd', name: 'payments' },
       spec: {
@@ -156,6 +136,82 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
       },
     })
     expect(app.destination).toBe('prod-eu-west')
+  })
+})
+
+describe('Flux sources on a fleet board', () => {
+  it('resolves a reference only against sources from its own cluster', () => {
+    const urls = buildFluxSourceUrlMap([
+      { kind: 'OCIRepository', metadata: { namespace: 'flux-system', name: 'payments' }, spec: { url: 'oci://staging.example/payments' }, _cluster: { id: 'staging', name: 'staging' } },
+    ])
+    const release = (clusterId: string) => normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease',
+      metadata: { name: 'payments', namespace: 'apps' },
+      spec: { chartRef: { kind: 'OCIRepository', name: 'payments', namespace: 'flux-system' } },
+      _cluster: { id: clusterId, name: clusterId },
+    }, urls)
+    expect(release('staging').repository).toBe('oci://staging.example/payments')
+    expect(release('prod').repository).toBe('payments')
+  })
+})
+
+describe('GitOpsTableView Destination column', () => {
+  const argo = (name: string, destination: Record<string, string>) => normalizeArgoApplication({
+    apiVersion: 'argoproj.io/v1alpha1', kind: 'Application',
+    metadata: { name, namespace: 'argocd' },
+    spec: { destination: { namespace: 'default', ...destination }, source: { repoURL: 'https://example.com/r.git', path: 'p' } },
+  })
+  const flux = (kubeConfig?: object) => normalizeFluxKustomization({
+    apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization',
+    metadata: { name: 'ks', namespace: 'flux-system' },
+    spec: { sourceRef: { kind: 'GitRepository', name: 'repo' }, path: './', ...(kubeConfig ? { kubeConfig } : {}) },
+  })
+  const hasColumn = (rows: ReturnType<typeof flux>[]) =>
+    renderToString(<GitOpsTableView rows={rows} counts={{ 'argoproj.io/Application': rows.length }} onRowClick={() => {}} />).includes('>Destination</th>')
+
+  it('stays hidden while every row deploys to the local cluster, however it is spelled', () => {
+    expect(hasColumn([argo('by-url', { server: 'https://kubernetes.default.svc' }), argo('by-name', { name: 'in-cluster' }), flux()])).toBe(false)
+    expect(hasColumn([argo('fqdn', { server: 'https://kubernetes.default.svc.cluster.local:443' })])).toBe(false)
+  })
+  it('shows when any row deploys elsewhere', () => {
+    expect(hasColumn([argo('local', { server: 'https://kubernetes.default.svc' }), flux({ secretRef: { name: 'kubernetes.default.svc-spoke' } })])).toBe(true)
+    expect(hasColumn([argo('remote', { server: 'https://10.0.0.1' })])).toBe(true)
+  })
+  it('spells the local cluster the same way for Argo CD and Flux rows', () => {
+    const html = renderToString(<GitOpsTableView rows={[argo('local', { server: 'https://kubernetes.default.svc' }), argo('remote', { server: 'https://10.0.0.1' })]} counts={{ 'argoproj.io/Application': 2 }} onRowClick={() => {}} />)
+    expect(html).toContain('>in-cluster</div>')
+    expect(html).toContain('>10.0.0.1</div>')
+  })
+})
+
+describe('Flux sources from the Hub and mode counts', () => {
+  it('uses a source the Hub resolved or named as unresolved', () => {
+    const hubResolved = normalizeFluxHelmRelease({
+      metadata: { namespace: 'apps', name: 'hub-chart' },
+      spec: {
+        chartRef: { kind: 'ExternalArtifact', name: 'rendered' },
+      },
+      _sourceUrl: 'oci://registry.internal/org/rendered',
+    })
+    expect(hubResolved.repository).toBe('oci://registry.internal/org/rendered')
+
+    const explicitUnresolvedHr = normalizeFluxHelmRelease({
+      metadata: { namespace: 'apps', name: 'team-release' },
+      spec: {
+        chartRef: { kind: 'HelmChart', namespace: 'shared', name: 'team-chart' },
+      },
+      _sourceUnresolved: 'HelmChart/shared/team-chart',
+    })
+    expect(explicitUnresolvedHr.repository).toBe('HelmChart/shared/team-chart')
+
+    const explicitUnresolvedKs = normalizeFluxKustomization({
+      metadata: { namespace: 'apps', name: 'team-ks' },
+      spec: {
+        sourceRef: { kind: 'GitRepository', namespace: 'shared', name: 'team-repo' },
+      },
+      _sourceUnresolved: 'GitRepository/shared/team-repo',
+    })
+    expect(explicitUnresolvedKs.repository).toBe('GitRepository/shared/team-repo')
   })
 
   it('includes Flux Bucket in source mode counts', () => {

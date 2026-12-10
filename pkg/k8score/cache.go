@@ -542,6 +542,11 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 				return fmt.Errorf("failed to index %s by owner: %w", s.kind, err)
 			}
 		}
+		if s.key == Pods {
+			if err := inf.AddIndexers(podNodeNameIndexers); err != nil {
+				return fmt.Errorf("failed to index %s by node: %w", s.kind, err)
+			}
+		}
 		if indexers := typedRelationIndexers(s.kind); indexers != nil {
 			if err := inf.AddIndexers(indexers); err != nil {
 				return fmt.Errorf("failed to index %s by what it names: %w", s.kind, err)

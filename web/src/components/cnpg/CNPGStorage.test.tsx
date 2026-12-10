@@ -108,7 +108,7 @@ it('prescribes restore only with a verified source and uses intrinsic sibling vo
   expect(html).not.toContain('Restore into a new Cluster')
   expect(html).toContain('Set up backups before moving to a new Cluster')
   expect(html).toContain('Backups →')
-  expect(html).toContain('xl:grid-rows-subgrid')
+  expect(html).toContain('@[1100px]/cnpg-storage:grid-rows-subgrid')
   expect(html.match(/--cnpg-instance-rows:5/g)).toHaveLength(2)
   expect(renderToStaticMarkup(<MemoryRouter><CNPGStorage namespace="db" name="pg" restoreState="available" /></MemoryRouter>)).toContain('Restore into a new Cluster')
   state.instances = []

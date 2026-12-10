@@ -129,8 +129,12 @@ func (p *CacheProvider) DetectMissingRefs(namespaces []string) []k8s.Detection {
 // admission, post-bind) across namespaces. All rows are namespaced, so the
 // flattenNamespacedProblems convention applies unchanged.
 func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
+	scope := p.detectScope
+	if scope == nil {
+		scope = k8s.NewDetectScope()
+	}
 	detect := func(ns string) []k8s.Detection {
-		out := k8s.DetectSchedulingProblemsWithNodes(p.cache, ns, p.schedulingNodes)
+		out := k8s.DetectSchedulingProblemsInScope(p.cache, ns, p.schedulingNodes, scope)
 		out = append(out, k8s.DetectAdmissionProblems(p.cache, ns)...)
 		return out
 	}

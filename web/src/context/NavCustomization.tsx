@@ -10,7 +10,7 @@ import type { ReactNode } from 'react';
 export type FleetTakeoverTarget = 'issues' | 'gitops' | 'checks' | 'certs' | 'rightsizing';
 
 /** Feature IDs an embedding host can turn off for the current user. */
-export type DisabledFeature = 'cost' | 'capacity' | 'checks' | 'traffic';
+export type DisabledFeature = 'cost' | 'capacity' | 'checks' | 'traffic' | 'gpus';
 
 export interface CrossClusterManagerRef {
   kind: string;

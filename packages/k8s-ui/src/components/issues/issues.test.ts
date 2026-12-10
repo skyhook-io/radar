@@ -474,6 +474,23 @@ describe('issueTiming', () => {
     expect(`${display?.chip} ${display?.meta} ${display?.tooltip}`).not.toMatch(/baseline|safe|ignore/i)
   })
 
+  it('names when the monitor reported a node fault instead of a bare after-healthy chip', () => {
+    const display = issueTiming(mk({
+      category: 'node_fault',
+      kind: 'Node',
+      reason: 'GpuXidError',
+      issue_timing: 'started_after_resource_was_healthy',
+      issue_timing_basis: 'condition',
+    }))
+
+    expect(display).toMatchObject({
+      kind: 'regression',
+      chip: 'fault reported',
+      meta: 'fault reported well after the node was registered',
+      tooltip: 'The health monitor has reported this condition as a fault since this time.',
+    })
+  })
+
   it('presents owner-condition timing as workload-level rather than cause-specific', () => {
     const display = issueTiming(mk({
       first_seen: '2026-06-30T10:00:00Z',

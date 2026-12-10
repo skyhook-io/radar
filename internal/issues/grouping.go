@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -184,9 +185,18 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 			}
 		}
 	}
+	var directPodMembers map[string]Issue
+	if wantGroup == "" && strings.EqualFold(kind, "Pod") {
+		directPodMembers = make(map[string]Issue)
+	}
 	for _, f := range flat { // as ANY evidence row (uncapped)
 		if match(f.Group, f.Kind, f.Namespace, f.Name) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
 			matched[f.ID] = true
+			if directPodMembers != nil {
+				if existing, ok := directPodMembers[f.ID]; !ok || betterRepresentative(f, existing) {
+					directPodMembers[f.ID] = f
+				}
+			}
 		}
 	}
 	var out []Issue
@@ -194,7 +204,65 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		if !matched[g.ID] || !canReadSubject(g) {
 			continue
 		}
-		if shown, ok := forEvidence(g); ok {
+		target := g
+		// Refold degraded precomposed Karpenter scheduling groups from flat
+		// members so denied callers see exact absent-pool parity without
+		// leaking mixed headlines or stale owner-rollup member refs.
+		isKarpenterGroup := g.MixedSchedulingGroup || g.SuppressSchedulingBlockerWhenVerified || karpenterSchedulingFact(g) != nil
+		if isKarpenterGroup && len(flat) > 0 && len(g.RequiredReads) > 0 &&
+			ViewEvidence(g.RequiredReads, g.Degraded, g.ExpectedWhenVerified, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
+			var members []Issue
+			for _, f := range flat {
+				if f.ID == g.ID && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) {
+					if shown, ok := ForEvidence(f, opts.CanReadEvidence, opts.AllowUnfilteredEvidence); ok {
+						members = append(members, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
+					}
+				}
+			}
+			if len(members) > 0 {
+				rebuilt := foldGroup(members)
+				if g.IncidentParent != nil && rebuilt.IncidentParent == nil {
+					rebuilt.IncidentParent = g.IncidentParent
+				}
+				hasOwnerRollup := false
+				if g.DiagnosticContext != nil {
+					for _, fact := range g.DiagnosticContext.Facts {
+						if fact.Type == factOwnerRollup {
+							hasOwnerRollup = true
+							break
+						}
+					}
+				}
+				if hasOwnerRollup && rebuilt.GroupingScope == issuesapi.ScopeWorkload && len(rebuilt.Members) > 0 {
+					msg := fmt.Sprintf("Grouped from %d affected resource(s) under this %s.", rebuilt.Count, rebuilt.Kind)
+					if rebuilt.MembersTruncated {
+						msg += " Member refs are truncated."
+					}
+					rollup := issuesapi.DiagnosticFact{Type: factOwnerRollup, Message: msg, Refs: limitRefs(rebuilt.Members, maxDiagnosticRefs)}
+					if rebuilt.DiagnosticContext == nil {
+						rebuilt.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleRollup, Facts: []issuesapi.DiagnosticFact{rollup}}
+					} else {
+						ctxCopy := *rebuilt.DiagnosticContext
+						ctxCopy.Facts = append(append([]issuesapi.DiagnosticFact(nil), ctxCopy.Facts...), rollup)
+						rebuilt.DiagnosticContext = &ctxCopy
+					}
+				}
+				target = rebuilt
+			}
+		}
+		// When a workload scheduling rollup was neutralized because sibling
+		// pods disagree ("inspect individual pods for details"), drilling into
+		// a specific Pod returns that Pod's own authorized diagnosis rather
+		// than repeating the neutral workload summary.
+		if directPodMembers != nil && target.MixedSchedulingGroup {
+			if member, ok := directPodMembers[g.ID]; ok {
+				if g.IncidentParent != nil && member.IncidentParent == nil {
+					member.IncidentParent = g.IncidentParent
+				}
+				target = member
+			}
+		}
+		if shown, ok := forEvidence(target); ok {
 			// The pair may be user-agnostic (a shared memo), so drop the
 			// links this caller can't read before returning the row.
 			out = append(out, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
@@ -288,11 +356,13 @@ func foldGroup(members []Issue) Issue {
 	reads := map[EvidenceRead]bool{}
 	g.SchedulingBlocker = rep.SchedulingBlocker
 	g.ExpectedWhenVerified = true
+	g.SuppressSchedulingBlockerWhenVerified = true
 	for _, member := range members {
 		if g.SchedulingBlocker != nil && (member.SchedulingBlocker == nil || *member.SchedulingBlocker != *g.SchedulingBlocker) {
 			g.SchedulingBlocker = nil
 		}
 		g.ExpectedWhenVerified = g.ExpectedWhenVerified && member.ExpectedWhenVerified
+		g.SuppressSchedulingBlockerWhenVerified = g.SuppressSchedulingBlockerWhenVerified && member.SuppressSchedulingBlockerWhenVerified
 		for _, read := range member.RequiredReads {
 			if !reads[read] {
 				reads[read] = true
@@ -300,23 +370,72 @@ func foldGroup(members []Issue) Issue {
 			}
 		}
 	}
+	// Keep Karpenter scheduling facts/headlines only when every folded member
+	// agrees; otherwise neutralize so mixed rolling-update pods stay honest.
+	if karpenterSchedulingDisagrees(members) {
+		if g.DiagnosticContext != nil {
+			kept := make([]issuesapi.DiagnosticFact, 0, len(g.DiagnosticContext.Facts))
+			for _, fact := range g.DiagnosticContext.Facts {
+				if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
+					continue
+				}
+				kept = append(kept, fact)
+			}
+			if len(kept) == 0 {
+				g.DiagnosticContext = nil
+			} else {
+				copyCtx := *g.DiagnosticContext
+				copyCtx.Facts = kept
+				g.DiagnosticContext = &copyCtx
+			}
+		}
+		neutralHeadline := fmt.Sprintf("%d unschedulable pods have mixed scheduling blockers — inspect individual pods for details", len(members))
+		g.Message = neutralHeadline
+		g.RawMessage = ""
+		g.MixedSchedulingGroup = true
+		if g.Degraded != nil {
+			d := *g.Degraded
+			d.Message = neutralHeadline
+			d.Cause = ""
+			d.Action = ""
+			d.ClearRawMessage = true
+			g.Degraded = &d
+		} else if len(g.RequiredReads) > 0 {
+			allDegraded := true
+			for _, m := range members {
+				if len(m.RequiredReads) > 0 && m.Degraded == nil {
+					allDegraded = false
+					break
+				}
+			}
+			if allDegraded {
+				g.Degraded = &issuesapi.DegradedFinding{
+					Message:          neutralHeadline,
+					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
+				}
+			}
+		}
+	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
 	// failure. Carry it onto the grouped row only when it is true for the
-	// entire group: a single-member group carries its own diagnosis, but a
-	// workload rollup omits diagnosis unless every folded member has the same
-	// tuple.
-	if dg, ok := agreedDiagnosis(members); ok {
-		g.Cause = dg.Cause
-		g.Action = dg.Action
-		g.Hazard = dg.Hazard
-		g.ConditionalCleanup = dg.ConditionalCleanup
-		g.ActionPrimary = dg.ActionPrimary
-		g.ActionSecondaryTitle = dg.ActionSecondaryTitle
-		g.ActionSecondary = dg.ActionSecondary
-		g.RemediationKind = dg.RemediationKind
-		g.RemediationTarget = dg.RemediationTarget
-		g.OperationRetryCount = dg.OperationRetryCount
-		g.Stuck = dg.Stuck
+	// entire group and the group was not neutralized as mixed: a single-member
+	// group carries its own diagnosis, but a workload rollup omits diagnosis
+	// unless every folded member agrees on the exact underlying diagnosis.
+	if !g.MixedSchedulingGroup {
+		if dg, ok := agreedDiagnosis(members); ok {
+			g.Cause = dg.Cause
+			g.Action = dg.Action
+			g.Hazard = dg.Hazard
+			g.ConditionalCleanup = dg.ConditionalCleanup
+			g.ActionPrimary = dg.ActionPrimary
+			g.ActionSecondaryTitle = dg.ActionSecondaryTitle
+			g.ActionSecondary = dg.ActionSecondary
+			g.RemediationKind = dg.RemediationKind
+			g.RemediationTarget = dg.RemediationTarget
+			g.OperationRetryCount = dg.OperationRetryCount
+			g.Stuck = dg.Stuck
+		}
 	}
 
 	var refs []Ref
@@ -396,6 +515,43 @@ func foldGroup(members []Issue) Issue {
 	g.Members = refs
 	foldSveltosGroupedIssue(&g, members)
 	return g
+}
+
+func karpenterSchedulingFact(issue Issue) *issuesapi.DiagnosticFact {
+	if issue.DiagnosticContext == nil {
+		return nil
+	}
+	for i := range issue.DiagnosticContext.Facts {
+		t := issue.DiagnosticContext.Facts[i].Type
+		if t == factKarpenterPoolProvisioning || t == factKarpenterPinnedPool {
+			return &issue.DiagnosticContext.Facts[i]
+		}
+	}
+	return nil
+}
+
+func karpenterSchedulingDisagrees(members []Issue) bool {
+	if len(members) <= 1 {
+		return false
+	}
+	firstFact := karpenterSchedulingFact(members[0])
+	firstHas := firstFact != nil || members[0].SuppressSchedulingBlockerWhenVerified
+	for _, m := range members[1:] {
+		fact := karpenterSchedulingFact(m)
+		has := fact != nil || m.SuppressSchedulingBlockerWhenVerified
+		if has != firstHas {
+			return true
+		}
+		if !firstHas {
+			continue
+		}
+		if (firstFact == nil) != (fact == nil) ||
+			(firstFact != nil && (firstFact.Type != fact.Type || firstFact.Message != fact.Message || !slices.Equal(firstFact.Refs, fact.Refs))) ||
+			m.KarpenterSchedulingKey != members[0].KarpenterSchedulingKey || m.Cause != members[0].Cause || m.Action != members[0].Action {
+			return true
+		}
+	}
+	return false
 }
 
 func foldIssueOnset(members []Issue) (time.Time, bool, *issuesapi.OnsetCoverage, time.Time) {

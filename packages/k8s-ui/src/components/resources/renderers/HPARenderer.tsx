@@ -47,7 +47,7 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
   return (
     <>
       {hpaDiagnosis && (
-        <Section title="Diagnosis" icon={Activity}>
+        <Section title="Diagnosis" icon={Activity} contentClassName="">
           <HPADiagnosisSummary diagnosis={hpaDiagnosis} variant="detail" />
         </Section>
       )}
@@ -68,7 +68,7 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
       </Section>
 
       {hpaDiagnosis?.metrics && hpaDiagnosis.metrics.length > 0 && (
-        <Section title="Metrics" defaultExpanded>
+        <Section title="Metrics" defaultExpanded contentClassName="">
           <div className="space-y-2">
             {hpaDiagnosis.metrics.map((metric, index) => (
               <div key={`${metric.type}-${metric.name}-${index}`} className="card-inner">
@@ -97,7 +97,7 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
       )}
 
       {!hpaDiagnosis?.metrics?.length && metrics.length > 0 && (
-        <Section title="Metrics" defaultExpanded>
+        <Section title="Metrics" defaultExpanded contentClassName="">
           <div className="space-y-3">
             {metrics.map((metric: any, i: number) => {
               const current = metric.resource?.current?.averageUtilization || metric.resource?.current?.averageValue
@@ -127,7 +127,7 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
       )}
 
       {!hasDiagnosisMetrics && objectMetrics.length > 0 && (
-        <Section title="Object metric sources" defaultExpanded>
+        <Section title="Object metric sources" defaultExpanded contentClassName="">
           <div className="space-y-3">
             {objectMetrics.map((metric: any, i: number) => (
               <div key={`${metric.object.metric.name}-${i}`} className="card-inner">

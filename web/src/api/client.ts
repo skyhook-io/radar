@@ -32,6 +32,7 @@ import type {
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
   NamespaceCollection,
+  NodeAllocatedResources,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -1055,6 +1056,15 @@ export function useResourceIssues(
     return () => window.clearTimeout(timer);
   }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
+}
+
+// The Node's own issues read refuses a caller who can't get the Node, so a
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a failed read, which may be a refusal, so any
+// failure drops it until a read succeeds again.
+export function useNodeFaults(nodeName: string | undefined): Issue[] {
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  return useMemo(() => (error ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, error]);
 }
 
 // The Issues page narrowed to one subject: the same per-resource lookup with
@@ -6738,6 +6748,53 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
     refetchInterval: (query) => query.state.error instanceof RadarFeatureUnsupportedError ? false : ISSUES_REFRESH_INTERVAL_MS,
     retry: shouldRetryRadarQuery,
   })
+}
+
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+) {
+  const apiBase = getApiBase()
+  const capabilities = useCapabilities()
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
+  const query = useQuery<NodeAllocatedResources>({
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<NodeAllocatedResources>(
+          `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
+          signal,
+          apiBase,
+        ),
+      ),
+    enabled: Boolean(nodeName) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  const capabilitiesUnavailable = !unsupported && support === 'unknown' && capabilities.isError
+  const checking = !unsupported && Boolean(nodeName) && (
+    (support === 'unknown' && capabilities.isPending) ||
+    (support === 'supported' && query.isPending)
+  )
+  const unavailable = !unsupported && (query.isError || capabilitiesUnavailable)
+  const errorMessage = !unsupported
+    ? (query.isError
+      ? query.error?.message
+      : capabilitiesUnavailable
+        ? (capabilities.error instanceof Error ? capabilities.error.message : 'Failed to check server capabilities')
+        : undefined)
+    : undefined
+  return {
+    ...query,
+    unsupported,
+    upgrade: unsupported ? upgrade : null,
+    checking,
+    unavailable,
+    errorMessage,
+  }
 }
 
 export type NodeDrainActivity = {

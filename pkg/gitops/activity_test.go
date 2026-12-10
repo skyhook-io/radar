@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -159,6 +160,12 @@ func TestArgoActivity(t *testing.T) {
 	}
 	if requested, ok := ArgoActivity(app(true, map[string]any{"phase": "Succeeded"})); ok {
 		t.Errorf("an operation Argo hasn't started can't be bounded, got %+v", requested)
+	}
+	deleting := app(true, map[string]any{"phase": "Running", "startedAt": "2026-11-18T00:58:00Z"})
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	if _, ok := ArgoActivity(deleting); ok {
+		t.Error("an Application being deleted is no sync in flight")
 	}
 	if _, ok := ArgoActivity(app(false, map[string]any{"phase": "Succeeded"})); ok {
 		t.Error("a finished operation is no activity")

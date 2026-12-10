@@ -332,6 +332,13 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	if canRead == nil {
 		return issue
 	}
+	if issue.DiagnosisSource != nil {
+		if !canRead(*issue.DiagnosisSource) {
+			issue.Cause, issue.Action, issue.Hazard = "", "", ""
+			issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
+		}
+		issue.DiagnosisSource = nil
+	}
 	if len(issue.AffectedRefs) > 0 {
 		readable := make([]Ref, 0, len(issue.AffectedRefs))
 		for _, ref := range issue.AffectedRefs {
@@ -348,11 +355,11 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	kept := make([]issuesapi.DiagnosticFact, 0, len(facts))
 	changed := false
 	for _, fact := range facts {
-		if (fact.Type == karpenterFactReferencedByNodePools || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
+		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
 			changed = true
 			continue
 		}
-		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents || fact.Type == factSveltosAffectedClusters {
+		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factNodeFaultAcceleratorPods || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents || fact.Type == factSveltosAffectedClusters {
 			// issue.AffectedRefs now holds only the readable ones.
 			redacted, keep := redactAffectedRefsFact(fact, issue.AffectedRefs)
 			changed = true

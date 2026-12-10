@@ -34,6 +34,14 @@ func TestDedupePodSchedulingOverProblem(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps an unhealthy device row on the same pod", func(t *testing.T) {
+		device := Issue{Source: SourceProblem, Kind: "Pod", Namespace: "ns", Name: "web-abc", Category: issuesapi.CategoryDeviceUnhealthy}
+		out := dedupePodSchedulingOverProblem([]Issue{sched, problemSamePod, device})
+		if len(out) != 2 || out[1].Category != issuesapi.CategoryDeviceUnhealthy {
+			t.Fatalf("expected the scheduling and device rows to survive, got %+v", out)
+		}
+	})
+
 	t.Run("no scheduling rows is a no-op", func(t *testing.T) {
 		in := []Issue{problemSamePod, problemOtherPod}
 		out := dedupePodSchedulingOverProblem(in)

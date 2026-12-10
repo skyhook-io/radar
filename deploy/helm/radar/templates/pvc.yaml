@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if and .Values.persistence.enabled (eq .Values.timeline.storage "sqlite") -}}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -14,4 +15,5 @@ spec:
   resources:
     requests:
       storage: {{ .Values.persistence.size }}
+{{- end }}
 {{- end }}

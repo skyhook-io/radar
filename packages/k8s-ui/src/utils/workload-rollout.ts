@@ -184,9 +184,10 @@ function statefulSetActivity(resource: any): WorkloadRolloutActivity {
   const target = Math.max(0, desired - partition)
   if (updated >= target) {
     const pendingRevision = Boolean(status.currentRevision && status.updateRevision && status.currentRevision !== status.updateRevision)
-    return partition > 0 && pendingRevision
-      ? merge(base, 'partition-reached', false, 'Partition reached', `${partition}/${desired} Pods intentionally retained`)
-      : merge(base, 'idle', false, 'Stable', `${ready}/${desired} ready`)
+    if (partition > 0 && pendingRevision) return merge(base, 'partition-reached', false, 'Partition reached', `${partition}/${desired} Pods intentionally retained`)
+    // Mirrors pkg/health: all updated, the update revision not yet current.
+    if (pendingRevision) return merge(base, 'progressing', true, 'Rolling out', `${updated}/${target} target Pods updated · ${ready}/${desired} ready`)
+    return merge(base, 'idle', false, 'Stable', `${ready}/${desired} ready`)
   }
   const detail = `${updated}/${target} target Pods updated · ${ready}/${desired} ready`
   return updated === 0
@@ -298,11 +299,15 @@ function withUpdatedRevisionFailure(
   pods?: WorkloadPodInfo[],
 ): WorkloadRolloutActivity {
   if ((!rollout.active && rollout.phase !== 'stalled') || rollout.phase === 'applying' || !pods) return rollout
+  // A Pod being deleted or finished (one evicted and already replaced) is no
+  // replica of anything, as in pkg/health's UpdatedRevisionFailure.
   const failed = pods
-    .filter((pod) => pod.updatedRevision === true && pod.healthLevel === 'unhealthy')
+    .filter((pod) => pod.updatedRevision === true && (pod.healthLevel === 'unhealthy' || pod.cannotSchedule) && !pod.terminating && pod.phase !== 'Failed' && pod.phase !== 'Succeeded')
     .sort((a, b) => a.name.localeCompare(b.name))[0]
   if (!failed) return rollout
-  const reason = failed.reason || failed.lastTerminationReason || failed.phase || 'Pod failed'
+  const reason = failed.healthLevel !== 'unhealthy' && failed.cannotSchedule
+    ? 'Unschedulable'
+    : failed.reason || failed.lastTerminationReason || failed.phase || 'Pod failed'
   return merge(rollout, 'stalled', false, 'New revision cannot start', `${reason} · Pod ${failed.name}`)
 }
 

@@ -588,20 +588,16 @@ export function GitOpsTableView<ClusterRow = unknown>({
     Application: allRows.filter(row => row.tool === 'argo' && row.kind === 'Application').length,
     ApplicationSet: allRows.filter(row => row.tool === 'argo' && row.kind === 'ApplicationSet').length,
   }), [allRows])
-  // The Destination column earns its width only when destinations actually vary
-  // — in single-cluster OSS every row is the same in-cluster API server, so the
-  // column is dead weight. Show it when any row is cross-cluster (Hub) or when
-  // destinations differ; hide when they all collapse to the in-cluster default.
+  // The Destination column earns its width only when some row deploys elsewhere
+  // — in single-cluster OSS every row is the local cluster, however it is
+  // spelled, so the column is dead weight.
   const showDestination = useMemo(() => {
     // Fleet/Hub mode owns the Destination column outright (it's the multi-cluster
     // product surface — the destination filter + cross-cluster matching live here).
     if (onDestinationFilterChange) return true
     if (allRows.some((r) => r.capabilities?.hasTargets || Boolean(r.delivery))) return true
     if (allRows.some((r) => r._destination && r._destination.match !== 'in_cluster')) return true
-    const dests = new Set(allRows.map((r) => r.destination).filter(Boolean))
-    if (dests.size > 1) return true
-    const only = [...dests][0] ?? ''
-    return !!only && !/kubernetes\.default\.svc/i.test(only)
+    return allRows.some((r) => r.destination && compactClusterURL(r.destination.trim()) !== 'in-cluster')
   }, [allRows, onDestinationFilterChange])
   const labels = useMemo(() => countLabels(allRows), [allRows])
   const filteredRows = useMemo(() => {
@@ -1253,7 +1249,7 @@ function GitOpsFilterSidebar({
           <GitOpsFacetButton label="Healthy" count={healthCounts.get('Healthy') ?? 0} active={healthFilters.has('Healthy')} tone="success" onClick={() => onToggleHealth('Healthy')} />
           <GitOpsFacetButton label="Progressing" count={healthCounts.get('Progressing') ?? 0} active={healthFilters.has('Progressing')} tone="info" onClick={() => onToggleHealth('Progressing')} />
           <GitOpsFacetButton label="Degraded" count={healthCounts.get('Degraded') ?? 0} active={healthFilters.has('Degraded')} tone="error" onClick={() => onToggleHealth('Degraded')} />
-          <GitOpsFacetButton label="Suspended" count={healthCounts.get('Suspended') ?? 0} active={healthFilters.has('Suspended')} tone="warning" onClick={() => onToggleHealth('Suspended')} />
+          <GitOpsFacetButton label="Suspended" count={healthCounts.get('Suspended') ?? 0} active={healthFilters.has('Suspended')} tone="info" onClick={() => onToggleHealth('Suspended')} />
           <GitOpsFacetButton label="Unknown" count={healthCounts.get('Unknown') ?? 0} active={healthFilters.has('Unknown')} onClick={() => onToggleHealth('Unknown')} />
         </GitOpsFilterSection>}
 
@@ -2123,9 +2119,9 @@ function GitOpsTile({
 }
 
 // DestinationCell renders line 1 of the Destination column. Three modes:
-//   - No fleet stamp (single-cluster OSS): show the raw `row.destination`
-//     string from the Argo/Flux spec (typically `https://kubernetes.default.svc`
-//     for in-cluster, or a public LB URL for hub-spoke).
+//   - No fleet stamp (single-cluster OSS): the `row.destination` from the
+//     Argo/Flux spec, compacted like the card view (the local API server
+//     reads "in-cluster", others lose their scheme), raw in the tooltip.
 //   - Fleet stamp with `in_cluster` or no destination match (Flux rows):
 //     show muted "same cluster" — the workload lives where the controller
 //     lives.
@@ -2146,9 +2142,8 @@ function DestinationCell({
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
 }) {
   const dest = row._destination
-  // Non-fleet (OSS) path — show the raw destination string.
   if (!dest || row.capabilities?.hasTargets) {
-    return <div className="block truncate text-theme-text-primary">{row.destination || '-'}</div>
+    return <div className="block truncate text-theme-text-primary" title={row.destination || undefined}>{row.destination ? compactClusterURL(row.destination) : '-'}</div>
   }
   if (dest.match === 'in_cluster') {
     return <span className="block truncate text-theme-text-tertiary">same cluster</span>
@@ -2455,7 +2450,7 @@ function compactRepoSource(repo: string, path: string): string {
 function compactClusterURL(dest: string): string {
   return dest
     .replace(/^https?:\/\//, '')
-    .replace(/^kubernetes\.default\.svc(:\d+)?\/?$/, 'in-cluster')
+    .replace(/^kubernetes\.default\.svc(\.cluster\.local)?(:\d+)?\/?$/, 'in-cluster')
 }
 
 // How long deletion has been pending, not when it started.
@@ -2630,7 +2625,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
   const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
-    || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName))
     || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
     || sourceName
   return {
@@ -2671,6 +2666,8 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const status = getGitOpsResourceStatus('helmreleases', resource)
   const deployedRelease = getFluxDeployedRelease(resource)
   const lastDeployed = deployedRelease?.chartVersion ? deployedRelease.lastDeployed : undefined
+  // spec.chartRef points straight at an OCIRepository or HelmChart and
+  // replaces spec.chart; either one may name a source in another namespace.
   const chartRef = resource.spec?.chartRef
   const chartSpec = resource.spec?.chart?.spec ?? {}
   const sourceRef = chartRef?.name ? chartRef : chartSpec.sourceRef
@@ -2678,7 +2675,7 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
   const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
-    || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName))
     || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
     || sourceName
   return {
@@ -2727,9 +2724,15 @@ export function buildFluxSourceUrlMap(sources: any[]): Map<string, string> {
     const name = src.metadata?.name ?? ''
     const url = src.spec?.url ?? src.spec?.endpoint ?? ''
     if (!kind || !name || !url) continue
-    out.set(`${kind}/${ns}/${name}`, url)
+    out.set(fluxSourceKey(src._cluster?.id, kind, ns, name), url)
   }
   return out
+}
+
+// Hub feeds every cluster's sources into one index, so a reference resolves
+// only against sources from its own cluster.
+function fluxSourceKey(clusterId: string | undefined, kind: string, namespace: string, name: string): string {
+  return `${clusterId ?? ''}|${kind}/${namespace}/${name}`
 }
 
 function isTerminating(resource: any): boolean {
