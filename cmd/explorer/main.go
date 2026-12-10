@@ -644,7 +644,18 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
-		tunnelConn := k8s.Current()
+		// Everything the tunnel reports about the cluster (enrollment identity,
+		// CA fingerprints) must come from one cluster. A switchable kubeconfig
+		// stays on the connection the tunnel started on; in-cluster and fixed
+		// remote targets cannot switch, so they read the current connection and
+		// pick up a reloaded CA bundle.
+		startConn := k8s.Current()
+		tunnelConn := func() *k8s.Connection {
+			if k8s.IsInCluster() || k8s.FixedTarget() {
+				return k8s.Current()
+			}
+			return startConn
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -668,12 +679,9 @@ func main() {
 				Namespace:    namespace,
 				Release:      helmRelease,
 				APIServerURL: apiServerURL,
-				// The connection the tunnel started on, like the API server URL
-				// above: a later context switch must not report another
-				// cluster's CA under this cluster's identity.
 				ClusterCAFingerprints: func() []string {
-					if tunnelConn != nil {
-						return cloud.DiscoverClusterCAFingerprints(tunnelConn.Config())
+					if c := tunnelConn(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
 					}
 					return nil
 				},
@@ -703,12 +711,7 @@ func main() {
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
-					Client: func() kubernetes.Interface {
-						if c := k8s.GetClient(); c != nil {
-							return c
-						}
-						return nil
-					},
+					Client: func() kubernetes.Interface { return tunnelConn().ClientInterface() },
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,
