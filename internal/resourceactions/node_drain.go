@@ -88,6 +88,7 @@ func registerNodeDrainAction(e *Engine) error {
 		// Only skipped Pods that block completion are bound: DaemonSet, mirror and
 		// terminal Pods may come and go between preview and execute.
 		blocking := []string{}
+		approved := []types.UID{}
 		var mayBlock int
 		for _, pod := range plan.Pods {
 			if pod.Outcome == k8score.DrainOutcomeSkip {
@@ -99,8 +100,14 @@ func registerNodeDrainAction(e *Engine) error {
 			if pod.Outcome == k8score.DrainOutcomeMayBlock {
 				mayBlock++
 			}
+			// A terminating Pod is leaving anyway and may be gone by execute, so it is
+			// not bound; the drain still waits for it.
+			if pod.Terminating {
+				continue
+			}
+			approved = append(approved, pod.UID)
 			changes = append(changes, pkgactions.Change{
-				Object:     pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
+				Object:     pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)},
 				ChangeType: pkgactions.ChangeTypeEvict,
 				Deltas:     []pkgactions.Delta{},
 			})
@@ -112,6 +119,8 @@ func registerNodeDrainAction(e *Engine) error {
 			"blockingPods":  blocking,
 		}
 		digestParams := map[string]any{"force": p.Force, "deleteEmptyDirData": p.DeleteEmptyDirData}
+		opts := nodeDrainOptions(p)
+		opts.ApprovedPodUIDs = approved
 
 		return &PreparedAction{
 			Target:        target,
@@ -123,7 +132,7 @@ func registerNodeDrainAction(e *Engine) error {
 			DigestInput:   buildDigestInput(def, target, digestParams, changes, inputs),
 			Noop:          noop,
 			TargetObject:  node,
-			State:         nodeDrainOptions(p),
+			State:         opts,
 		}, nil
 	}
 
@@ -145,6 +154,9 @@ func registerNodeDrainAction(e *Engine) error {
 		result, err := k8score.DrainNode(ctx, call.TypedClient, call.Target.Name, opts)
 		if err != nil {
 			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but the drain failed before evicting its pods; inspect them before retrying", err)
+		}
+		if len(result.UnapprovedPods) > 0 {
+			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but no pods were evicted: pods not in the approved drain are on it now: "+cappedList(result.UnapprovedPods)+"; preview the drain again", nil)
 		}
 		switch result.Outcome {
 		case k8score.DrainComplete:

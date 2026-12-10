@@ -382,3 +382,63 @@ func TestCordonAndUncordonNodeStrategicMergePatchOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainNodeEvictionsCarryThePodUID(t *testing.T) {
+	pod := drainTestPod("web-1")
+	pod.UID = "uid-web-1"
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
+	var got *metav1.Preconditions
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		if opts := a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction).DeleteOptions; opts != nil {
+			got = opts.Preconditions
+		}
+		return true, nil, nil
+	})
+
+	if _, err := DrainNode(context.Background(), client, "worker-1", DrainOptions{IgnoreDaemonSets: true, Timeout: time.Second}); err != nil {
+		t.Fatalf("DrainNode: %v", err)
+	}
+	if got == nil || got.UID == nil || *got.UID != "uid-web-1" {
+		t.Fatalf("eviction preconditions = %+v, want UID uid-web-1", got)
+	}
+}
+
+func TestDrainNodeEvictsOnlyApprovedPods(t *testing.T) {
+	web := drainTestPod("web-1")
+	web.UID = "uid-web-1"
+	other := drainTestPod("web-2")
+	other.UID = "uid-web-2"
+
+	t.Run("an unapproved pod stops the drain", func(t *testing.T) {
+		client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &web, &other)
+		evictions := 0
+		acceptEvictions(client, func() { evictions++ })
+		res, err := DrainNode(context.Background(), client, "worker-1",
+			DrainOptions{IgnoreDaemonSets: true, Timeout: time.Second, ApprovedPodUIDs: []types.UID{"uid-web-1", "uid-gone"}})
+		if err != nil {
+			t.Fatalf("DrainNode: %v", err)
+		}
+		if evictions != 0 || len(res.UnapprovedPods) != 1 || res.UnapprovedPods[0] != "shop/web-2" || res.Outcome != DrainIncomplete {
+			t.Fatalf("evictions=%d result=%+v, want none evicted and shop/web-2 unapproved", evictions, res)
+		}
+	})
+
+	t.Run("approved and terminating pods are evicted, missing ones ignored", func(t *testing.T) {
+		terminating := drainTestPod("web-old")
+		terminating.UID = "uid-web-old"
+		terminating.DeletionTimestamp = &metav1.Time{}
+		client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &web, &terminating)
+		acceptEvictions(client, nil)
+		res, err := DrainNode(context.Background(), client, "worker-1",
+			DrainOptions{IgnoreDaemonSets: true, Timeout: time.Second, ApprovedPodUIDs: []types.UID{"uid-web-1", "uid-gone"}})
+		if err != nil {
+			t.Fatalf("DrainNode: %v", err)
+		}
+		if len(res.UnapprovedPods) != 0 || len(res.EvictedPods) != 2 {
+			t.Fatalf("result = %+v, want shop/web-1 and the terminating shop/web-old evicted", res)
+		}
+	})
+}

@@ -209,6 +209,12 @@ func TestNodeDrainRefusesAChangedPlan(t *testing.T) {
 		"pod left": func(c *fake.Clientset) {
 			_ = c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-1")
 		},
+		"pod replaced under the same name": func(c *fake.Clientset) {
+			_ = c.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "data", "db-0")
+			replacement := drainTestPod("data", "db-0", "StatefulSet", map[string]string{"app": "db"})
+			replacement.UID = "db-0-uid-2"
+			_ = c.Tracker().Add(replacement)
+		},
 		"blocking pod appeared": func(c *fake.Clientset) {
 			_ = c.Tracker().Add(drainTestPod("shop", "bare-2", "", nil))
 		},
@@ -246,6 +252,64 @@ func TestNodeDrainRefusesAChangedPlan(t *testing.T) {
 		_, _, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
 		if actErr == nil || actErr.Code != pkgactions.ErrCodePreviewMismatch || len(*evicted) != 0 {
 			t.Fatalf("execute err = %+v evicted=%v, want preview_mismatch", actErr, *evicted)
+		}
+	})
+}
+
+func TestNodeDrainStopsOnAPodOutsideTheApproval(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pod lands between the execute-time plan check and the drain's own pod list.
+	client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		_ = client.Tracker().Add(drainTestPod("shop", "web-2", "ReplicaSet", map[string]string{"app": "web"}))
+		return false, nil, nil
+	})
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || !strings.Contains(actErr.Message, "shop/web-2") {
+		t.Fatalf("execute err = %+v, want dispatch_unknown naming shop/web-2", actErr)
+	}
+	if len(*evicted) != 0 || !nodeUnschedulable(t, client) {
+		t.Fatalf("evicted=%v cordoned=%v, want nothing evicted on a cordoned node", *evicted, nodeUnschedulable(t, client))
+	}
+}
+
+func terminatingDrainTestPod(ns, name string) *corev1.Pod {
+	pod := drainTestPod(ns, name, "ReplicaSet", map[string]string{"app": "web"})
+	pod.DeletionTimestamp = &metav1.Time{}
+	return pod
+}
+
+func TestNodeDrainDoesNotBindTerminatingPods(t *testing.T) {
+	t.Run("one that leaves before execute", func(t *testing.T) {
+		client, evicted := newDrainTestClient(t)
+		_ = client.Tracker().Add(terminatingDrainTestPod("shop", "web-old"))
+		prev, err := previewDrain(t, client, `{"force":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-old")
+		resp, status, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) != 3 {
+			t.Fatalf("execute = %d %+v %v evicted=%v, want applied", status, resp, actErr, *evicted)
+		}
+	})
+
+	t.Run("one that arrives after the cordon", func(t *testing.T) {
+		client, evicted := newDrainTestClient(t)
+		prev, err := previewDrain(t, client, `{"force":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			_ = client.Tracker().Add(terminatingDrainTestPod("shop", "web-old"))
+			return false, nil, nil
+		})
+		resp, status, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) != 4 {
+			t.Fatalf("execute = %d %+v %v evicted=%v, want applied with web-old evicted too", status, resp, actErr, *evicted)
 		}
 	})
 }

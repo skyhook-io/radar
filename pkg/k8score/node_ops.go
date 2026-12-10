@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -45,6 +46,10 @@ type DrainOptions struct {
 	// returning, matching kubectl drain. Without it, DrainNode returns as soon as the Eviction
 	// API has accepted every eviction, which does not mean the pods have finished terminating.
 	WaitForDeletion bool
+	// ApprovedPodUIDs, when non-nil, restricts the drain to these pods: if any other pod on
+	// the node would be evicted, DrainNode evicts nothing and lists it in UnapprovedPods.
+	// A non-nil empty slice approves no evictions. Terminating pods need no approval.
+	ApprovedPodUIDs []types.UID
 }
 
 // DrainResult reports what happened during a drain operation.
@@ -62,6 +67,9 @@ type DrainResult struct {
 	// UnconfirmedPods could not be checked in the final verification.
 	UnconfirmedPods   []string `json:"unconfirmedPods,omitempty"`
 	VerificationError string   `json:"verificationError,omitempty"`
+	// UnapprovedPods would have been evicted but are not in DrainOptions.ApprovedPodUIDs;
+	// when set, no pod was evicted.
+	UnapprovedPods []string `json:"unapprovedPods,omitempty"`
 }
 
 // drainedPod identifies a pod whose eviction was accepted, so the wait phase can tell an
@@ -144,6 +152,18 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		toEvict = append(toEvict, pod)
 	}
 	logSkippedPods(nodeName, result.SkippedPods)
+
+	if opts.ApprovedPodUIDs != nil {
+		for _, pod := range toEvict {
+			if pod.DeletionTimestamp == nil && !slices.Contains(opts.ApprovedPodUIDs, pod.UID) {
+				result.UnapprovedPods = append(result.UnapprovedPods, pod.Namespace+"/"+pod.Name)
+			}
+		}
+		if len(result.UnapprovedPods) > 0 {
+			result.Outcome = result.CompletionOutcome()
+			return result, nil
+		}
+	}
 
 	if len(toEvict) == 0 {
 		result.Outcome = result.CompletionOutcome()
@@ -323,16 +343,16 @@ func hasLocalStorage(pod corev1.Pod) bool {
 // otherwise occupy every slot until the shared deadline, and pods with no budget at
 // all would time out without a single eviction attempt.
 func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, gracePeriod *int64, sem chan struct{}) error {
+	// The UID precondition keeps a namesake recreated after the list from being evicted.
 	eviction := &policyv1.Eviction{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pod.Name,
 			Namespace: pod.Namespace,
 		},
-	}
-	if gracePeriod != nil {
-		eviction.DeleteOptions = &metav1.DeleteOptions{
+		DeleteOptions: &metav1.DeleteOptions{
 			GracePeriodSeconds: gracePeriod,
-		}
+			Preconditions:      &metav1.Preconditions{UID: &pod.UID},
+		},
 	}
 
 	backoff := 500 * time.Millisecond
