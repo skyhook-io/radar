@@ -7,6 +7,7 @@ import { toneTextClass } from '../ui/status-tone'
 import { Tooltip } from '../ui/Tooltip'
 import { AlertBanner } from '../ui/drawer-components'
 import { FoldSection } from '../ui/FoldSection'
+import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { RefLink, type NavigateToRef } from '../ui/RefLink'
 
 /** Where a problem's evidence comes from, in user terms. */
@@ -152,6 +153,15 @@ export function ProblemMeta({
   )
 }
 
+/** A problem's original evidence, folded inside its callout; it keeps the compact fold in a drawer summary too. */
+function RawDetailFold({ label, children }: { label?: string; children: ReactNode }) {
+  return (
+    <SummaryDrawerContext.Provider value={false}>
+      <FoldSection title={label ?? 'Original evidence'} summary="" attention={false}>{children}</FoldSection>
+    </SummaryDrawerContext.Provider>
+  )
+}
+
 export function WorkspaceProblemCallout({
   problem,
   rootKind,
@@ -191,7 +201,7 @@ export function WorkspaceProblemCallout({
           {problem.nextStep}
         </div>
       )}
-      {problem.rawDetail && <FoldSection title={problem.rawDetailLabel ?? "Original evidence"} summary="" attention={false}><div className={clsx("break-words text-xs text-theme-text-secondary", preserveRawDetailLineBreaks && "whitespace-pre-line")}>{problem.rawDetail}</div></FoldSection>}
+      {problem.rawDetail && <RawDetailFold label={problem.rawDetailLabel}><div className={clsx("break-words text-xs text-theme-text-secondary", preserveRawDetailLineBreaks && "whitespace-pre-line")}>{problem.rawDetail}</div></RawDetailFold>}
       {!subjectFirst && <ProblemMeta problem={problem} rootKind={rootKind} onNavigate={onNavigate} subjectIsSelf={subjectIsSelf} hideOrigin={hideOrigin}>
         {action || more ? <>{action}{more}</> : undefined}
       </ProblemMeta>}
@@ -223,7 +233,7 @@ export function ProblemList({ problems, rootKind, onNavigate, hideOrigin, subjec
                 {p.nextStep}
               </div>
             )}
-            {p.rawDetail && <FoldSection title={p.rawDetailLabel ?? "Original evidence"} summary="" attention={false}><div className="break-words text-xs text-theme-text-secondary">{p.rawDetail}</div></FoldSection>}
+            {p.rawDetail && <RawDetailFold label={p.rawDetailLabel}><div className="break-words text-xs text-theme-text-secondary">{p.rawDetail}</div></RawDetailFold>}
             {!subjectFirst && meta}
           </li>
         )

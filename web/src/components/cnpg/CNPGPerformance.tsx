@@ -88,7 +88,7 @@ export function CNPGPerformance({
         <select
           value={picked.pod}
           onChange={(e) => setPicked(e.target.value)}
-          className="rounded border border-theme-border bg-theme-base px-1.5 py-0.5 font-mono text-xs text-theme-text-primary"
+          className="rounded border border-theme-border bg-theme-field px-1.5 py-0.5 font-mono text-xs text-theme-text-primary"
         >
           {data.instances.map((i) => (
             <option key={i.pod} value={i.pod}>

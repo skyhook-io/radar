@@ -22,8 +22,12 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | Token | CSS Variable | Light | Dark | Use for |
 |-------|-------------|-------|------|---------|
 | `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#0B0F1E` | Page background, header, toolbar chrome |
-| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#14192A` | Sidebars, cards, panels, drawers |
-| `bg-theme-elevated` | `--bg-elevated` | `#E6ECF5` | `#1E2338` | Inputs, count badges, dropdowns |
+| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#14192A` | Panels: cards, tables, side panes, graph nodes |
+| `bg-theme-raised` | `--bg-raised` | = surface | = surface | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= base) is a drawer opened to full page |
+| `bg-theme-well` | `--bg-well` | = base | = base | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
+| `bg-theme-field` | `--bg-field` | = base | = base | Text inputs, selects and checkboxes drawn as wells |
+| `bg-theme-elevated` | `--bg-elevated` | `#E6ECF5` | `#1E2338` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
 | `bg-theme-hover` | `--bg-hover` | `#DDE5F2` | `#282E48` | Hover states on interactive elements |
 | `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#1C2840` | Active/pressed states |
 
@@ -51,7 +55,22 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-accent-muted` | `--accent-muted` | `rgba(74,124,201,0.12)` | `rgba(106,159,224,0.18)` | Subtle accent backgrounds |
 | `text-accent-text` | `--accent-text` | `#3B66A8` | `#8BB5EA` | Accent-colored text |
 
-Full Skyhook brand scale: `--color-skyhook-50` (`#EBF2FA`) through `--color-skyhook-900` (`#1F365C`), centered on `--color-skyhook` (`#5088CC`). Available as `bg-skyhook-*` / `text-skyhook-*` utilities.
+Full brand scale: `--brand-50` (`#EBF2FA`) through `--brand-900` (`#1F365C`) in `variables.css`, available as `bg-skyhook-*` / `text-skyhook-*` utilities. It is the only place the hue is set: `--color-brand`, `--color-brand-light`, the accent, selection and glow tokens, the `skyhook-*` utilities and the topology focus ring all read from it. Never write a brand hex or `rgba(74, 124, 201, …)` elsewhere; mix from the scale (`color-mix(in srgb, var(--brand-600) 12%, transparent)`).
+
+### Where each part of the look is set
+One place each, so a change of look is a change there, not at every use:
+
+| Part | Set in | Used by |
+|---|---|---|
+| Brand hue | `--brand-*` in `packages/k8s-ui/src/theme/variables.css` | Everything brand-coloured (above) |
+| Text on a brand fill | `--on-brand` (`text-on-brand`) in `variables.css` | `.btn-brand`, current-step and count chips on `bg-accent` / `bg-skyhook-*` |
+| Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
+| Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
+| Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's rings and counts) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
+
+New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
 
 ### Semantic Status
 | Color | Variable | Hex | Use for |
@@ -104,6 +123,13 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
+
+### Object actions (drawer and page action rows)
+An integration's actions on one object follow the regular resource actions, in the drawer and on the page:
+- `objectActionClass('write')` (filled `btn-brand`) for an action that changes something; `objectActionClass('open')` (`btn-brand-muted`) for one that opens or shows something. Always an icon and a label — no icon-only object actions.
+- At most about three buttons in a row; the rest go in a `RowActionMenu` with `variant="toolbar"` (vertical dots, an anchored dropdown — never a dialog behind a caret). Give each item a one-line `description` in plain words; name the operator's own term second (`Switch primary (switchover)…`).
+- A disabled action stays in place, dimmed, with the reason in its tooltip (in a described menu item, in place of the description). Never write a reason into the action row: it reflows the row.
+- Don't repeat the header's expand as an "Open …" button.
 
 ### Badges
 Use the `<Badge>` component from `@skyhook-io/k8s-ui` — **never hand-write badge
@@ -245,9 +271,11 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 |-------|-----------|---------|
 | Base | `bg-theme-base`, no shadow | Page background |
 | Surface | `bg-theme-surface`, optional `shadow-theme-sm` | Panels, sidebars, cards |
-| Elevated | `bg-theme-elevated`, `shadow-theme-md` | Dropdowns, popovers, inputs |
-| Floating | `bg-theme-surface`, `shadow-theme-lg` | Modals, command palette |
-| Drawer | `bg-theme-surface`, `shadow-drawer` | Slide-out resource drawers |
+| Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
+| Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
+| Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
+| Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
+| Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
 Dark mode adds heavier shadows with subtle white inset borders for edge definition.
 
@@ -325,7 +353,10 @@ Desktop-first tool. Most views assume 1100px+ viewport. Key patterns:
 ```
 Page background:     bg-theme-base
 Panel/card bg:       bg-theme-surface
-Input/dropdown bg:   bg-theme-elevated
+Input/chip bg:       bg-theme-elevated
+Menu/popover:        bg-theme-raised
+Drawer:              bg-theme-sheet
+Inner card/code:     .card-inner or bg-theme-well
 Hover state:         bg-theme-hover
 
 Primary text:        text-theme-text-primary

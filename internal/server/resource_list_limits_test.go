@@ -168,3 +168,30 @@ func TestDynamicSizeFailureKeepsOtherNamespaceGaps(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleEventsEnforcesListSizeLimit(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}},
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "ev-1", Namespace: "alpha"}, Type: corev1.EventTypeNormal},
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "ev-2", Namespace: "alpha"}, Type: corev1.EventTypeNormal},
+	))
+
+	resp := get(t, "/api/events?maxItems=1")
+	defer resp.Body.Close()
+	var body struct {
+		resourceapi.ReadError
+		Count, Limit int
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest || body.ErrorCode != readreason.ListTooLarge || body.Count != 2 || body.Limit != 1 {
+		t.Fatalf("unexpected error response (status %d): %+v", resp.StatusCode, body)
+	}
+
+	okResp := get(t, "/api/events?maxItems=2")
+	defer okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 within limit, got %d", okResp.StatusCode)
+	}
+}

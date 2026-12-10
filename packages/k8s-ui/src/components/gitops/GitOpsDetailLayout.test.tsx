@@ -57,6 +57,37 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Limited resource view')
   })
 
+  it.each([false, true])('keeps the Argo CD parent crumb, status and fleet destination in order when terminating=%s', (terminating) => {
+    const html = renderToString(
+      <GitOpsDetailLayout
+        {...shell}
+        identity={{ kind: 'applications', group: 'argoproj.io', namespace: 'shop', name: 'wordpress', toolLabel: 'ArgoCD', kindLabel: 'Application' }}
+        parent={{ kind: 'applications', group: 'argoproj.io', namespace: 'argocd', name: 'bootstrap' }}
+        onNavigateParent={noop}
+        status={{ sync: 'Synced', health: 'Healthy', suspended: false }}
+        isArgoApp
+        isFleetContext
+        destinationCluster={{ id: 'production', name: 'Production' }}
+        terminating={terminating}
+        terminatingChipTooltip="Deletion requested"
+      />,
+    ).replace(/<!-- -->/g, '')
+
+    expect(html).toMatch(/<button[^>]*title="Open parent: argocd\/bootstrap"[^>]*>argocd\/bootstrap<\/button>/)
+    const status = terminating ? ['Terminating'] : ['Synced', 'Healthy']
+    const texts = ['argocd/bootstrap</button>', 'shop/wordpress</h1>', ...status, 'ArgoCD · Application', 'Deployed to: Production']
+    let previous = -1
+    for (const text of texts) {
+      const position = html.indexOf(text, previous + 1)
+      expect(position).toBeGreaterThan(previous)
+      previous = position
+    }
+    if (terminating) {
+      expect(html).not.toContain('Synced')
+      expect(html).not.toContain('Healthy')
+    }
+  })
+
   it('calls out resources needing attention without treating unknown health as healthy', () => {
     const html = renderToString(
       <GitOpsDetailLayout

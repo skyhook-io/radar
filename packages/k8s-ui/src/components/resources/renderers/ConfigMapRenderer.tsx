@@ -102,7 +102,7 @@ export function ConfigMapRenderer({ data, relationships, onNavigate }: ConfigMap
                 const isLarge = value.length > 500
                 return (
                   <ExpandableSection key={key} title={`${key} (${formatBytes(value.length)})`} defaultExpanded={!isLarge}>
-                    <pre className="bg-theme-base rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-60 whitespace-pre-wrap">
+                    <pre className="bg-theme-well rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-60 whitespace-pre-wrap">
                       {value}
                     </pre>
                   </ExpandableSection>

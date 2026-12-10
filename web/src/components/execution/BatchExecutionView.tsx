@@ -844,7 +844,7 @@ export function CommandFact({ command }: { command: string }) {
         </button>
       </div>
       {/* Padding sits on the wrapper: inside the clamped box it would expose the top of the next line. */}
-      <div className="mt-1 rounded bg-theme-base px-2 py-1.5">
+      <div className="mt-1 rounded bg-theme-well px-2 py-1.5">
         <code
           ref={ref}
           data-testid="definition-command"

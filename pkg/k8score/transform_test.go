@@ -667,3 +667,120 @@ func TestDropUnstructuredManagedFields_TrivyVulnerabilityReportKeptKeys(t *testi
 		}
 	}
 }
+
+func TestDropManagedFields_NodeImagesTLSKeyAndHistoricalReplicaSet(t *testing.T) {
+	// Node strips Status.Images while preserving VolumesAttached and VolumesInUse.
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+		Status: corev1.NodeStatus{
+			Images:          []corev1.ContainerImage{{Names: []string{"nginx:latest"}}},
+			VolumesInUse:    []corev1.UniqueVolumeName{"vol-1"},
+			VolumesAttached: []corev1.AttachedVolume{{Name: "vol-1"}},
+		},
+	}
+	out, err := DropManagedFields(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNode := out.(*corev1.Node)
+	if len(gotNode.Status.Images) != 0 {
+		t.Fatalf("expected node images stripped, got %+v", gotNode.Status.Images)
+	}
+	if len(gotNode.Status.VolumesInUse) != 1 || len(gotNode.Status.VolumesAttached) != 1 {
+		t.Fatalf("expected node volume status preserved, got %+v", gotNode.Status)
+	}
+
+	// TLS Secret digests large tls.key (>256B) while keeping tls.crt intact.
+	bigKey := make([]byte, 512)
+	for i := range bigKey {
+		bigKey[i] = 'k'
+	}
+	tlsSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT-DATA"), "tls.key": bigKey},
+	}
+	out, _ = DropManagedFields(tlsSec)
+	gotTLS := out.(*corev1.Secret)
+	if string(gotTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("tls.crt modified: %q", gotTLS.Data["tls.crt"])
+	}
+	if !HasDigestedSecretValues(gotTLS) || string(gotTLS.Data["tls.key"]) == string(bigKey) {
+		t.Fatalf("large tls.key should be digested")
+	}
+	servedTLS := WithoutHelmReleaseValues(gotTLS)
+	if servedTLS.Data["tls.key"] != nil || string(servedTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("WithoutHelmReleaseValues should blank tls.key and preserve tls.crt")
+	}
+
+	// Small TLS key (<=256B) stays inline.
+	smallTLS := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "small-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT"), "tls.key": []byte("short")},
+	}
+	out, _ = DropManagedFields(smallTLS)
+	if HasDigestedSecretValues(out.(*corev1.Secret)) {
+		t.Fatal("small tls.key should not be digested")
+	}
+
+	// Scaled-to-zero Deployment-owned ReplicaSet trims heavy runtime fields.
+	zero := int32(0)
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "app-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "app"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					ServiceAccountName: "app-sa",
+					Containers: []corev1.Container{{
+						Name:  "app",
+						Image: "app:v1",
+						Args:  []string{"--verbose"},
+						Env: []corev1.EnvVar{
+							{Name: "PLAIN", Value: "plain-val"},
+							{Name: "FROM_CM", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "k"}}},
+						},
+						LivenessProbe: &corev1.Probe{InitialDelaySeconds: 10},
+					}},
+					Volumes: []corev1.Volume{
+						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}}}},
+					},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rs)
+	gotRS := out.(*appsv1.ReplicaSet)
+	c := gotRS.Spec.Template.Spec.Containers[0]
+	if c.Name != "app" || c.Image != "app:v1" || c.LivenessProbe != nil || len(c.Args) != 0 || len(c.Env) != 1 || c.Env[0].Name != "FROM_CM" {
+		t.Fatalf("unexpected trimmed RS container: %+v", c)
+	}
+	if len(gotRS.Spec.Template.Spec.Volumes) != 1 || gotRS.Spec.Template.Spec.Volumes[0].Name != "cfg" {
+		t.Fatalf("expected only ConfigMap volume kept, got %+v", gotRS.Spec.Template.Spec.Volumes)
+	}
+
+	// Argo Rollout-owned scaled-to-zero ReplicaSet must stay intact.
+	rolloutRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ro-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Rollout", Name: "ro"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: "app:v1", Args: []string{"--keep"}}},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rolloutRS)
+	if len(out.(*appsv1.ReplicaSet).Spec.Template.Spec.Containers[0].Args) != 1 {
+		t.Fatal("Rollout-owned ReplicaSet should not be trimmed")
+	}
+}

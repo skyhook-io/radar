@@ -705,6 +705,7 @@ export function GitOpsTableView({
       {/* Full-width header on top; the filter facet + content sit below it. */}
       <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-4">
         <PageHeader
+          page="gitops"
           icon={GitBranch}
           title="GitOps"
           description="Applications, reconciliations and delivery profiles."
@@ -792,7 +793,7 @@ export function GitOpsTableView({
                 value={search}
                 onChange={(e) => filters.setString('q', e.target.value)}
                 placeholder="Search applications, repos, paths..."
-                className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+                className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
               />
             </div>
             {filteredRows.length !== allRows.length && (
@@ -1032,7 +1033,7 @@ function GitOpsFilterSidebar({
                 onClick={() => onModeChange(item)}
                 className={`rounded-md px-2 py-1.5 text-left text-[11px] transition-colors ${
                   mode === item
-                    ? 'bg-skyhook-500 text-white'
+                    ? 'bg-skyhook-500 text-on-brand'
                     : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
                 }`}
               >
@@ -1103,7 +1104,7 @@ function GitOpsFilterSidebar({
                     lifecycleFilter === value
                       ? value === 'terminating'
                         ? 'bg-orange-500 text-white'
-                        : 'bg-skyhook-500 text-white'
+                        : 'bg-skyhook-500 text-on-brand'
                       : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
                   }`}
                 >
@@ -1159,7 +1160,7 @@ export function GitOpsIconToggle({ active, label, icon: Icon, onClick }: { activ
         type="button"
         onClick={onClick}
         className={`inline-flex h-8 w-8 items-center justify-center transition-colors ${
-          active ? 'bg-skyhook-500 text-white' : 'bg-theme-base text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
+          active ? 'bg-skyhook-500 text-on-brand' : 'bg-theme-base text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
         }`}
       >
         <Icon className="h-3.5 w-3.5" />
@@ -1201,7 +1202,7 @@ function GitOpsSortMenu({ sortKey, onChange }: { sortKey: SortKey; onChange: (ke
         <ChevronDown className="h-3 w-3 opacity-60" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl">
           {SORT_OPTIONS.map(([key, label]) => (
             <button
               key={key}
@@ -1271,7 +1272,7 @@ function LabelsDropdown({
         )}
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-surface shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-raised shadow-xl">
           <div className="border-b border-theme-border p-2">
             <div className="mb-2 text-xs text-theme-text-secondary">
               Selected labels are combined with <span className="font-semibold text-theme-text-primary">AND</span>.
