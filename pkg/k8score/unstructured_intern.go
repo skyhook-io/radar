@@ -25,6 +25,13 @@ const internerShardCount = 16 // must be a power of two
 const (
 	unstructuredKeyMaxPerShard = 512  // 16 * 512   =  8,192 keys (freeze-on-full so hot schema keys are never evicted)
 	unstructuredValMaxPerShard = 4096 // 16 * 4,096 = 65,536 values (reset-on-full so rolling-deploy strings can be reclaimed)
+
+	// internerSeenBuckets is the per-shard 2-way associative hash filter used
+	// by second-hit admission on the value interner: 16 * 1024 * 2 * 8B = 256 KiB
+	// max (lazily allocated, pointer-free so the GC never scans it). Strings seen
+	// only once (e.g., unique status messages) record only their 64-bit hash and
+	// are never pinned in the value table.
+	internerSeenBuckets = 1024 // must be a power of two
 )
 
 // unstructuredInterners pairs separate bounded key and value tables so
@@ -52,8 +59,8 @@ type unstructuredInterners struct {
 
 func newUnstructuredInterners() *unstructuredInterners {
 	return &unstructuredInterners{
-		keys: newBoundedStringInterner(unstructuredKeyMaxPerShard, false),
-		vals: newBoundedStringInterner(unstructuredValMaxPerShard, true),
+		keys: newBoundedStringInterner(unstructuredKeyMaxPerShard, false, false),
+		vals: newBoundedStringInterner(unstructuredValMaxPerShard, true, true),
 	}
 }
 
@@ -66,23 +73,26 @@ func (u *unstructuredInterners) close() {
 }
 
 type internerShard struct {
-	mu sync.RWMutex
-	m  map[string]any
+	mu   sync.RWMutex
+	m    map[string]any
+	seen [][2]uint64 // lazily allocated when admitOnSecondHit is true
 }
 
 type boundedStringInterner struct {
-	seed            maphash.Seed
-	maxPerShard     int
-	resetOnOverflow bool
-	closed          atomic.Bool
-	shards          [internerShardCount]internerShard
+	seed             maphash.Seed
+	maxPerShard      int
+	resetOnOverflow  bool
+	admitOnSecondHit bool
+	closed           atomic.Bool
+	shards           [internerShardCount]internerShard
 }
 
-func newBoundedStringInterner(maxPerShard int, resetOnOverflow bool) *boundedStringInterner {
+func newBoundedStringInterner(maxPerShard int, resetOnOverflow, admitOnSecondHit bool) *boundedStringInterner {
 	return &boundedStringInterner{
-		seed:            maphash.MakeSeed(),
-		maxPerShard:     maxPerShard,
-		resetOnOverflow: resetOnOverflow,
+		seed:             maphash.MakeSeed(),
+		maxPerShard:      maxPerShard,
+		resetOnOverflow:  resetOnOverflow,
+		admitOnSecondHit: admitOnSecondHit,
 	}
 }
 
@@ -90,7 +100,8 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 	if s == "" || len(s) > maxInternedUnstructuredStringLen || in.closed.Load() {
 		return nil, false
 	}
-	sh := &in.shards[maphash.String(in.seed, s)&(internerShardCount-1)]
+	h := maphash.String(in.seed, s)
+	sh := &in.shards[h&(internerShardCount-1)]
 	sh.mu.RLock()
 	if in.closed.Load() {
 		sh.mu.RUnlock()
@@ -115,6 +126,22 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 		sh.mu.Unlock()
 		return canonical, true
 	}
+	if in.admitOnSecondHit {
+		sig := h
+		if sig == 0 {
+			sig = 1
+		}
+		if sh.seen == nil {
+			sh.seen = make([][2]uint64, internerSeenBuckets)
+		}
+		bucket := &sh.seen[(h>>4)&(internerSeenBuckets-1)]
+		if bucket[0] != sig && bucket[1] != sig {
+			bucket[1] = bucket[0]
+			bucket[0] = sig
+			sh.mu.Unlock()
+			return nil, false
+		}
+	}
 	if sh.m == nil {
 		sh.m = make(map[string]any)
 	} else if len(sh.m) >= in.maxPerShard {
@@ -123,6 +150,7 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 			return nil, false
 		}
 		sh.m = make(map[string]any)
+		clear(sh.seen)
 	}
 	c := strings.Clone(s)
 	boxed := any(c)
@@ -144,6 +172,7 @@ func (in *boundedStringInterner) close() {
 		sh := &in.shards[i]
 		sh.mu.Lock()
 		sh.m = nil
+		sh.seen = nil
 		sh.mu.Unlock()
 	}
 }

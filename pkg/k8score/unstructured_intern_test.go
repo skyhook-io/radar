@@ -57,27 +57,43 @@ func TestDropUnstructuredManagedFields_InternsKeysAndRepeatedValuesAcrossGC(t *t
 
 	raw1 := makeJSON("widget-same", "11111111-1111-1111-1111-111111111111", "10001", "2026-01-01T00:00:01Z")
 	raw2 := makeJSON("widget-same", "11111111-1111-1111-1111-111111111111", "10001", "2026-01-01T00:00:01Z")
+	raw3 := makeJSON("widget-same", "11111111-1111-1111-1111-111111111111", "10001", "2026-01-01T00:00:01Z")
 
 	want1 := decode(raw1)
 	u1 := decode(raw1)
 	u2 := decode(raw2)
+	u3 := decode(raw3)
 
-	if _, err := dropUnstructuredManagedFields(u1, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(u1, in, false); err != nil {
 		t.Fatalf("transform u1: %v", err)
+	}
+	// Values use second-hit admission: after the first object, unique values
+	// have only recorded their hash and are not yet pinned in the table.
+	for i := range in.vals.shards {
+		if n := len(in.vals.shards[i].m); n != 0 {
+			t.Fatalf("expected 0 admitted values after single object, shard %d has %d", i, n)
+		}
+	}
+	// Second sight admits repeated values; third sight after GC reuses them.
+	if _, err := dropUnstructuredManagedFields(u2, in, false); err != nil {
+		t.Fatalf("transform u2: %v", err)
 	}
 	// Force GC between transforms to verify sharing survives across GC cycles
 	// (e.g. steady-state watch updates hours after initial sync).
 	runtime.GC()
 	runtime.GC()
-	if _, err := dropUnstructuredManagedFields(u2, in); err != nil {
-		t.Fatalf("transform u2: %v", err)
+	if _, err := dropUnstructuredManagedFields(u3, in, false); err != nil {
+		t.Fatalf("transform u3: %v", err)
 	}
 
 	if !equality.Semantic.DeepEqual(want1.Object, u1.Object) {
 		t.Fatalf("interning changed object semantics:\ngot:  %#v\nwant: %#v", u1.Object, want1.Object)
 	}
+	if !equality.Semantic.DeepEqual(want1.Object, u3.Object) {
+		t.Fatalf("interning changed u3 semantics:\ngot:  %#v\nwant: %#v", u3.Object, want1.Object)
+	}
 
-	// Verify map keys share backing memory across separately decoded objects.
+	// Verify map keys share backing memory immediately from the first object.
 	mapKey := func(m map[string]any, target string) string {
 		for k := range m {
 			if k == target {
@@ -92,40 +108,42 @@ func TestDropUnstructuredManagedFields_InternsKeysAndRepeatedValuesAcrossGC(t *t
 	}
 	spec1 := u1.Object["spec"].(map[string]any)
 	spec2 := u2.Object["spec"].(map[string]any)
+	spec3 := u3.Object["spec"].(map[string]any)
 	if unsafe.StringData(mapKey(spec1, "nested")) != unsafe.StringData(mapKey(spec2, "nested")) {
 		t.Error("nested map key \"nested\" was not interned across objects")
 	}
 
-	// Verify repeated short string values (nested maps, nested "name", and slices) share backing memory.
-	meta1 := u1.Object["metadata"].(map[string]any)
+	// Verify repeated short string values (nested maps, nested "name", and slices)
+	// share backing memory across objects once admitted on second sight.
 	meta2 := u2.Object["metadata"].(map[string]any)
-	if unsafe.StringData(meta1["namespace"].(string)) != unsafe.StringData(meta2["namespace"].(string)) {
+	meta3 := u3.Object["metadata"].(map[string]any)
+	if unsafe.StringData(meta2["namespace"].(string)) != unsafe.StringData(meta3["namespace"].(string)) {
 		t.Error("metadata.namespace value was not interned")
 	}
-	tags1 := spec1["tags"].([]any)
 	tags2 := spec2["tags"].([]any)
-	if unsafe.StringData(tags1[0].(string)) != unsafe.StringData(tags2[0].(string)) {
+	tags3 := spec3["tags"].([]any)
+	if unsafe.StringData(tags2[0].(string)) != unsafe.StringData(tags3[0].(string)) {
 		t.Error("slice string element was not interned")
 	}
-	item1 := spec1["nested"].([]any)[0].(map[string]any)
 	item2 := spec2["nested"].([]any)[0].(map[string]any)
-	if unsafe.StringData(item1["severity"].(string)) != unsafe.StringData(item2["severity"].(string)) {
+	item3 := spec3["nested"].([]any)[0].(map[string]any)
+	if unsafe.StringData(item2["severity"].(string)) != unsafe.StringData(item3["severity"].(string)) {
 		t.Error("slice-of-map string value was not interned")
 	}
-	if unsafe.StringData(item1["name"].(string)) != unsafe.StringData(item2["name"].(string)) {
+	if unsafe.StringData(item2["name"].(string)) != unsafe.StringData(item3["name"].(string)) {
 		t.Error("nested \"name\" value should be interned")
 	}
 
 	// Verify high-cardinality metadata fields (including top-level metadata.name)
 	// and >256-byte blobs skip interning.
 	for _, field := range []string{"name", "uid", "resourceVersion", "creationTimestamp"} {
-		s1 := meta1[field].(string)
 		s2 := meta2[field].(string)
-		if unsafe.StringData(s1) == unsafe.StringData(s2) {
+		s3 := meta3[field].(string)
+		if unsafe.StringData(s2) == unsafe.StringData(s3) {
 			t.Errorf("high-cardinality metadata.%s should skip interning", field)
 		}
 	}
-	if unsafe.StringData(spec1["blob"].(string)) == unsafe.StringData(spec2["blob"].(string)) {
+	if unsafe.StringData(spec2["blob"].(string)) == unsafe.StringData(spec3["blob"].(string)) {
 		t.Error("string exceeding maxInternedUnstructuredStringLen should skip interning")
 	}
 }
@@ -135,7 +153,7 @@ func TestDropUnstructuredManagedFields_InterningEdgeCasesAndIdempotency(t *testi
 
 	// Nil and empty Object maps must not panic.
 	nilObj := &unstructured.Unstructured{}
-	if _, err := dropUnstructuredManagedFields(nilObj, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(nilObj, in, false); err != nil {
 		t.Fatalf("nil Object: %v", err)
 	}
 	if nilObj.Object != nil {
@@ -143,7 +161,7 @@ func TestDropUnstructuredManagedFields_InterningEdgeCasesAndIdempotency(t *testi
 	}
 
 	emptyObj := &unstructured.Unstructured{Object: map[string]any{}}
-	if _, err := dropUnstructuredManagedFields(emptyObj, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(emptyObj, in, false); err != nil {
 		t.Fatalf("empty Object: %v", err)
 	}
 	if emptyObj.Object == nil || len(emptyObj.Object) != 0 {
@@ -170,34 +188,36 @@ func TestDropUnstructuredManagedFields_InterningEdgeCasesAndIdempotency(t *testi
 			},
 		},
 	}
-	if _, err := dropUnstructuredManagedFields(u, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(u, in, false); err != nil {
 		t.Fatalf("pass 1: %v", err)
 	}
 	afterPass1 := u.DeepCopy()
-	if _, err := dropUnstructuredManagedFields(u, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(u, in, false); err != nil {
 		t.Fatalf("pass 2: %v", err)
 	}
 	if !equality.Semantic.DeepEqual(afterPass1.Object, u.Object) {
 		t.Fatalf("second transform pass altered object:\npass1: %#v\npass2: %#v", afterPass1.Object, u.Object)
 	}
 
-	// A warm second pass on a generic object must allocate nothing.
+	// A warm third pass on a generic object must allocate nothing.
 	allocs := testing.AllocsPerRun(50, func() {
-		if _, err := dropUnstructuredManagedFields(u, in); err != nil {
+		if _, err := dropUnstructuredManagedFields(u, in, false); err != nil {
 			t.Fatalf("pass: %v", err)
 		}
 	})
 	if allocs != 0 {
-		t.Fatalf("warm second dropUnstructuredManagedFields pass allocated %.1f times, want 0", allocs)
+		t.Fatalf("warm dropUnstructuredManagedFields pass allocated %.1f times, want 0", allocs)
 	}
 
 	// Even a freshly decoded object (distinct string backing arrays for every
 	// key and value) must allocate nothing during dropUnstructuredManagedFields
 	// once keys/values are in the interner tables (reuses pre-boxed any values).
 	raw := []byte(`{"apiVersion":"example.io/v1","kind":"Widget","metadata":{"name":"w2","namespace":"prod"},"spec":{"tags":["alpha","beta"],"nested":[{"k":"v"}]}}`)
-	warm := &unstructured.Unstructured{}
-	_ = warm.UnmarshalJSON(raw)
-	_, _ = dropUnstructuredManagedFields(warm, in)
+	for range 2 {
+		warm := &unstructured.Unstructured{}
+		_ = warm.UnmarshalJSON(raw)
+		_, _ = dropUnstructuredManagedFields(warm, in, false)
+	}
 
 	const batch = 20
 	// AllocsPerRun executes fn once as a warmup before measuring `batch` runs.
@@ -211,7 +231,7 @@ func TestDropUnstructuredManagedFields_InterningEdgeCasesAndIdempotency(t *testi
 	}
 	idx := 0
 	freshAllocs := testing.AllocsPerRun(batch, func() {
-		if _, err := dropUnstructuredManagedFields(fresh[idx], in); err != nil {
+		if _, err := dropUnstructuredManagedFields(fresh[idx], in, false); err != nil {
 			t.Fatalf("fresh pass: %v", err)
 		}
 		idx++
@@ -223,7 +243,7 @@ func TestDropUnstructuredManagedFields_InterningEdgeCasesAndIdempotency(t *testi
 
 func TestBoundedStringInterner_BoundsAndFreezeOnOverflow(t *testing.T) {
 	// Reset-on-overflow mode (values): bounded and race-safe under concurrency.
-	resetIn := newBoundedStringInterner(16, true)
+	resetIn := newBoundedStringInterner(16, true, false)
 	var wg sync.WaitGroup
 	for g := range 8 {
 		wg.Add(1)
@@ -251,7 +271,7 @@ func TestBoundedStringInterner_BoundsAndFreezeOnOverflow(t *testing.T) {
 	}
 
 	// Freeze-on-overflow mode (keys): once full, hot initial entries stay resident.
-	freezeIn := newBoundedStringInterner(4, false)
+	freezeIn := newBoundedStringInterner(4, false, false)
 	hot := freezeIn.intern("metadata")
 	for i := range 500 {
 		_ = freezeIn.intern(fmt.Sprintf("10.0.%d.%d", i/256, i%256))
@@ -263,6 +283,29 @@ func TestBoundedStringInterner_BoundsAndFreezeOnOverflow(t *testing.T) {
 		if n := len(freezeIn.shards[i].m); n > 4 {
 			t.Errorf("freeze shard %d grew to %d entries, want <= 4", i, n)
 		}
+	}
+
+	// Second-hit admission (values): 40,000 one-shot unique status messages must
+	// not accumulate in the value table while repeated strings are admitted.
+	twoHit := newBoundedStringInterner(unstructuredValMaxPerShard, true, true)
+	for i := range 40000 {
+		_ = twoHit.intern(fmt.Sprintf("reconcile failed for resource-%06d: upstream timeout after %dms", i, i%997))
+	}
+	admitted := 0
+	for i := range twoHit.shards {
+		admitted += len(twoHit.shards[i].m)
+	}
+	if admitted != 0 {
+		t.Fatalf("second-hit interner admitted %d unique one-shot strings, want 0", admitted)
+	}
+	s1 := strings.Clone("Ready")
+	s2 := strings.Clone("Ready")
+	s3 := strings.Clone("Ready")
+	_ = twoHit.intern(s1)
+	r2 := twoHit.intern(s2)
+	r3 := twoHit.intern(s3)
+	if unsafe.StringData(r2) != unsafe.StringData(r3) {
+		t.Fatal("second-hit interner failed to share repeated string after second sight")
 	}
 }
 
@@ -286,7 +329,7 @@ func TestUnstructuredInterners_LargeDictionaryMapSkipsKeyInterning(t *testing.T)
 		},
 	}
 
-	if _, err := dropUnstructuredManagedFields(u, in); err != nil {
+	if _, err := dropUnstructuredManagedFields(u, in, false); err != nil {
 		t.Fatalf("transform: %v", err)
 	}
 
@@ -299,12 +342,22 @@ func TestUnstructuredInterners_LargeDictionaryMapSkipsKeyInterning(t *testing.T)
 		}
 	}
 
-	// Nested struct keys/values inside each pool entry should still be interned.
+	// Nested struct values repeated across pool entries should still be interned
+	// once admitted on second sight (entries 1 and 2 share the canonical value).
 	used := u.Object["status"].(map[string]any)["ipam"].(map[string]any)["used"].(map[string]any)
-	e0 := used["10.1.0.0"].(map[string]any)
-	e1 := used["10.1.0.1"].(map[string]any)
-	if unsafe.StringData(e0["resource"].(string)) != unsafe.StringData(e1["resource"].(string)) {
-		t.Error("nested value inside large dictionary map was not interned")
+	seenPtrs := map[*byte]int{}
+	for _, rawEntry := range used {
+		e := rawEntry.(map[string]any)
+		seenPtrs[unsafe.StringData(e["resource"].(string))]++
+	}
+	maxShared := 0
+	for _, cnt := range seenPtrs {
+		if cnt > maxShared {
+			maxShared = cnt
+		}
+	}
+	if maxShared < maxInternedKeyMapLen {
+		t.Errorf("nested value inside large dictionary map was not shared across entries (max shared=%d, distinct ptrs=%d)", maxShared, len(seenPtrs))
 	}
 }
 
@@ -335,10 +388,10 @@ func TestDropUnstructuredManagedFields_SecretBearingKindsSkipValueInterning(t *t
 			t.Fatalf("%s decode u2: %v", kind, err)
 		}
 
-		if _, err := dropUnstructuredManagedFields(u1, in); err != nil {
+		if _, err := dropUnstructuredManagedFields(u1, in, false); err != nil {
 			t.Fatalf("%s transform u1: %v", kind, err)
 		}
-		if _, err := dropUnstructuredManagedFields(u2, in); err != nil {
+		if _, err := dropUnstructuredManagedFields(u2, in, false); err != nil {
 			t.Fatalf("%s transform u2: %v", kind, err)
 		}
 
@@ -391,14 +444,16 @@ func TestUnstructuredInterners_PerCacheIsolationAndReset(t *testing.T) {
 		return u
 	}
 
-	u1 := decode()
-	u2 := decode()
-	_, _ = dropUnstructuredManagedFields(u1, in1)
-	_, _ = dropUnstructuredManagedFields(u2, in2)
+	u1a, u1b := decode(), decode()
+	u2a, u2b := decode(), decode()
+	_, _ = dropUnstructuredManagedFields(u1a, in1, false)
+	_, _ = dropUnstructuredManagedFields(u1b, in1, false)
+	_, _ = dropUnstructuredManagedFields(u2a, in2, false)
+	_, _ = dropUnstructuredManagedFields(u2b, in2, false)
 
 	// Separate caches must not share value interner backing strings.
-	ns1 := u1.Object["metadata"].(map[string]any)["namespace"].(string)
-	ns2 := u2.Object["metadata"].(map[string]any)["namespace"].(string)
+	ns1 := u1b.Object["metadata"].(map[string]any)["namespace"].(string)
+	ns2 := u2b.Object["metadata"].(map[string]any)["namespace"].(string)
 	if unsafe.StringData(ns1) == unsafe.StringData(ns2) {
 		t.Fatal("separate cache interners unexpectedly shared string pointers")
 	}
@@ -415,16 +470,16 @@ func TestUnstructuredInterners_PerCacheIsolationAndReset(t *testing.T) {
 
 	in1.close()
 	for i := range in1.keys.shards {
-		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 {
-			t.Fatalf("close() left entries in shard %d", i)
+		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 || in1.vals.shards[i].seen != nil {
+			t.Fatalf("close() left entries or seen filter in shard %d", i)
 		}
 	}
 
 	// Late transforms after close() must not repopulate the interner tables.
 	uLate := decode()
-	_, _ = dropUnstructuredManagedFields(uLate, in1)
+	_, _ = dropUnstructuredManagedFields(uLate, in1, false)
 	for i := range in1.keys.shards {
-		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 {
+		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 || in1.vals.shards[i].seen != nil {
 			t.Fatalf("late transform after close() repopulated shard %d", i)
 		}
 	}
@@ -490,9 +545,9 @@ func TestDynamicResourceCache_InternsAndClearsOnStop(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !dc.interners.keys.closed.Load() || countEntries(dc.interners.keys) != 0 || countEntries(dc.interners.vals) != 0 {
-		t.Fatalf("Stop() did not close and clear interners: closed=%v keys=%d vals=%d",
-			dc.interners.keys.closed.Load(), countEntries(dc.interners.keys), countEntries(dc.interners.vals))
+	if !dc.interners.keys.closed.Load() || !dc.interners.vals.closed.Load() || countEntries(dc.interners.keys) != 0 || countEntries(dc.interners.vals) != 0 {
+		t.Fatalf("Stop() did not close and clear interners: keysClosed=%v valsClosed=%v keys=%d vals=%d",
+			dc.interners.keys.closed.Load(), dc.interners.vals.closed.Load(), countEntries(dc.interners.keys), countEntries(dc.interners.vals))
 	}
 
 	// Any late transform invocation after Stop() must leave tables empty.
@@ -501,5 +556,70 @@ func TestDynamicResourceCache_InternsAndClearsOnStop(t *testing.T) {
 	})
 	if gotKeys, gotVals := countEntries(dc.interners.keys), countEntries(dc.interners.vals); gotKeys != 0 || gotVals != 0 {
 		t.Fatalf("late transform after Stop() repopulated interners: keys=%d vals=%d", gotKeys, gotVals)
+	}
+}
+
+func TestDynamicResourceCache_SkipValueInterningCallback(t *testing.T) {
+	credGVR := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "remotemcpservers"}
+	scheme := k8sruntime.NewScheme()
+	makeObj := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "api.kagent.dev/v1alpha3",
+				"kind":       "RemoteMCPServer",
+				"metadata":   map[string]any{"name": name, "namespace": "agents"},
+				"spec": map[string]any{
+					"headers": []any{map[string]any{"name": "Authorization", "value": "Bearer super-secret-token"}},
+				},
+			},
+		}
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		scheme,
+		map[schema.GroupVersionResource]string{credGVR: "RemoteMCPServerList"},
+		makeObj("srv-1"), makeObj("srv-2"), makeObj("srv-3"),
+	)
+
+	dc, err := NewDynamicResourceCache(DynamicCacheConfig{
+		DynamicClient: client,
+		SkipValueInterning: func(gvr schema.GroupVersionResource) bool {
+			return gvr.Group == "api.kagent.dev" && gvr.Resource == "remotemcpservers"
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicResourceCache: %v", err)
+	}
+	defer dc.Stop()
+
+	if err := dc.EnsureWatching(credGVR); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	if !dc.WaitForSync(credGVR, 5*time.Second) {
+		t.Fatal("WaitForSync timed out")
+	}
+
+	// Keys should be interned, while values (including repeated bearer tokens)
+	// must never enter the value interner or seen filter.
+	keysCount, valsCount, seenCount := 0, 0, 0
+	for i := range dc.interners.keys.shards {
+		sh := &dc.interners.keys.shards[i]
+		sh.mu.RLock()
+		keysCount += len(sh.m)
+		sh.mu.RUnlock()
+	}
+	for i := range dc.interners.vals.shards {
+		sh := &dc.interners.vals.shards[i]
+		sh.mu.RLock()
+		valsCount += len(sh.m)
+		if sh.seen != nil {
+			seenCount++
+		}
+		sh.mu.RUnlock()
+	}
+	if keysCount == 0 {
+		t.Fatal("expected map keys to still be interned for SkipValueInterning GVR")
+	}
+	if valsCount != 0 || seenCount != 0 {
+		t.Fatalf("expected SkipValueInterning GVR to bypass value interner completely, got vals=%d seenShards=%d", valsCount, seenCount)
 	}
 }

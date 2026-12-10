@@ -691,7 +691,11 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 }
 
 func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
-	return dropUnstructuredManagedFields(obj, d.interners)
+	return dropUnstructuredManagedFields(obj, d.interners, false)
+}
+
+func (d *DynamicResourceCache) transformUnstructuredKeysOnly(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners, true)
 }
 
 // startInformerLocked starts the informer for key (gvr, scopeNS), replacing
@@ -710,7 +714,11 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	if err := informer.SetTransform(d.transformUnstructured); err != nil {
+	transform := d.transformUnstructured
+	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
+		transform = d.transformUnstructuredKeysOnly
+	}
+	if err := informer.SetTransform(transform); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}
 	// The factory makes one informer per GVR and Radar never drops a

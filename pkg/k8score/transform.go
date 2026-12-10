@@ -302,10 +302,10 @@ func isHelmReleaseValueDigest(value []byte) bool {
 var longhornEngineUnreadStatus = []string{"snapshots", "backupStatus", "restoreStatus", "purgeStatus", "cloneStatus", "replicaTransitionTimeMap"}
 
 func DropUnstructuredManagedFields(obj any) (any, error) {
-	return dropUnstructuredManagedFields(obj, nil)
+	return dropUnstructuredManagedFields(obj, nil, false)
 }
 
-func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners) (any, error) {
+func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, skipValues bool) (any, error) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		// Dynamic informer should never hand us anything else, but be
@@ -401,7 +401,7 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners) (a
 		unstructured.RemoveNestedField(u.Object, "spec", "conversion")
 	}
 
-	interners.internObject(u.Object, !isSecretBearingUnstructuredKind(u.GetKind()))
+	interners.internObject(u.Object, !skipValues && !isSecretBearingUnstructuredKind(u.GetKind()))
 
 	return u, nil
 }
