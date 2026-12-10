@@ -257,7 +257,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueQueue:
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
-				case factKueueAffectedRuns:
+				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
 				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool:
 					b.add(issuesapi.DiagnosticRoleContext, fact)

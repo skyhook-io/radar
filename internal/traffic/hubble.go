@@ -462,7 +462,10 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 	directAddr := h.directAddressLocked(namespace)
 	var directErr error
 	skippedDirect := h.probedAddr == directAddr && !h.probeReachable
-	if skippedDirect {
+	if !k8s.MayDialServiceAddresses() {
+		directErr = errDirectNotAllowed
+		skippedDirect = false
+	} else if skippedDirect {
 		directErr = errDirectUnreachable
 		// Re-probe off the request path so a network change (a VPN coming up)
 		// can restore the direct lane on a later connect.
@@ -560,6 +563,9 @@ func (h *HubbleSource) connectForwardLocked(ctx context.Context, forward *portfo
 // gRPC/TLS sequence. Records the reachability observation either way. Caller
 // must hold h.mu.
 func (h *HubbleSource) tryDirectLocked(ctx context.Context, directAddr string) error {
+	if !k8s.MayDialServiceAddresses() {
+		return errDirectNotAllowed
+	}
 	if !tcpReachable(ctx, directAddr, directDialTimeout) {
 		h.recordProbeLocked(directAddr, false)
 		return errDirectUnreachable
@@ -627,6 +633,9 @@ func tcpReachable(ctx context.Context, addr string, timeout time.Duration) bool 
 // the generation check keeps a slow older probe from overwriting a newer
 // verdict (including Connect's own inline observations).
 func (h *HubbleSource) probeDirectAsync(addr string) {
+	if !k8s.MayDialServiceAddresses() {
+		return
+	}
 	h.mu.Lock()
 	if h.closed || h.forwards.Closed() {
 		h.mu.Unlock()
@@ -680,10 +689,17 @@ func (h *HubbleSource) recordProbeLocked(addr string, reachable bool) {
 // mode makes "open the network path" valid remediation.
 var errDirectUnreachable = errors.New("tcp dial failed (unreachable or blocked)")
 
+// errDirectNotAllowed marks a direct lane Radar did not try: in remote
+// cluster mode the relay's address resolves on another cluster's network.
+var errDirectNotAllowed = errors.New("not tried in remote cluster mode")
+
 // composeConnectError reports both failed lanes so the user sees the whole
 // picture; an RBAC-denied port-forward additionally names the real fixes.
 func composeConnectError(directAddr string, directErr, pfErr error) string {
 	if errors.Is(pfErr, portforward.ErrAutoDisabled) {
+		if errors.Is(directErr, errDirectNotAllowed) {
+			return "Radar reads this cluster from a pod on another cluster, so it can reach hubble-relay only by port-forward, and automatic port-forwarding is turned off."
+		}
 		if errors.Is(directErr, errDirectUnreachable) {
 			return "Radar can't reach hubble-relay directly from this machine, and automatic port-forwarding is turned off. Live traffic needs a network route to the hubble-relay Service."
 		}

@@ -227,8 +227,8 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 	// the feature can't work — refuse rather than create a session that proxies
 	// to nowhere. The capability is reported false here too, so the UI never
 	// offers this; this guards direct/stale callers.
-	if k8s.IsInCluster() {
-		s.writeError(w, http.StatusBadRequest, "Port forwarding is unavailable when Radar runs in-cluster")
+	if k8s.RunsAsServer() {
+		s.writeError(w, http.StatusBadRequest, "Port forwarding is unavailable when Radar runs in a pod")
 		return
 	}
 

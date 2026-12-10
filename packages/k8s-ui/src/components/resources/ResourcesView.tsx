@@ -182,7 +182,14 @@ import {
 } from './printer-columns'
 import { SEVERITY_BADGE, SEVERITY_TEXT, healthToSeverity, EVENT_TYPE_COLORS } from '../../utils/badge-colors'
 import { englishPlural, isEnglishPlural, pluralize } from '../../utils/pluralize'
-import { getPodGpuCount, getNodeGpuCount } from '../../utils/extended-resources'
+import {
+  getPodGpuCount,
+  getNodeGpuCount,
+  getPodSharedGpuLabel,
+  getNodeSharedGpuLabel,
+  hasPodGpuPresence,
+  hasNodeGpuPresence,
+} from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
@@ -783,7 +790,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request)' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
-    { key: 'gpu', label: 'GPU', width: 'w-20', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
+    { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
     { key: 'node', label: 'Node', width: 'w-44', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -863,7 +870,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
-    { key: 'gpu', label: 'GPUs', width: 'w-20', tooltip: 'Allocatable GPUs', defaultVisible: false },
+    { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
@@ -5689,8 +5696,8 @@ export function ResourcesView({
   const gpuInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    if (kindLower === 'pods') return rows.some(r => getPodGpuCount(r) > 0)
-    if (kindLower === 'nodes') return rows.some(r => getNodeGpuCount(r) > 0)
+    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
+    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
 
@@ -6081,8 +6088,8 @@ export function ResourcesView({
         return 0
       }
       case 'gpu': {
-        if (kindLower === 'pods') return getPodGpuCount(resource)
-        if (kindLower === 'nodes') return getNodeGpuCount(resource)
+        if (kindLower === 'pods') return getPodGpuCount(resource) || (getPodSharedGpuLabel(resource) ? 0.5 : 0)
+        if (kindLower === 'nodes') return getNodeGpuCount(resource) || (getNodeSharedGpuLabel(resource) ? 0.5 : 0)
         return 0
       }
       case 'artifacts':
@@ -9463,11 +9470,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
         </Tooltip>
       )
     }
-    case 'gpu': {
-      const count = getPodGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getPodGpuCount(resource)} shared={getPodSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
@@ -10294,14 +10298,24 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       const pct = (podCount / max) * 100
       return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
     }
-    case 'gpu': {
-      const count = getNodeGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
+}
+
+function GpuResourceCell({ count, shared }: { count: number; shared: string | undefined }) {
+  if (count && shared) {
+    return (
+      <TruncatedText text={`${count} + ${shared}`} className="text-sm text-theme-text-secondary font-mono">
+        {count} <span className="font-sans text-xs">+ {shared}</span>
+      </TruncatedText>
+    )
+  }
+  if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+  if (shared) return <TruncatedText text={shared} className="text-xs text-theme-text-secondary" />
+  return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
 function PVCCell({ resource, column }: { resource: any; column: string }) {

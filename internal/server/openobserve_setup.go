@@ -72,7 +72,7 @@ type openObserveClusterState struct {
 }
 
 func (s *Server) openObserveLocal() bool {
-	return s.configManagement() == "local" && !k8s.IsInCluster() && s.integrationRuntime != nil && s.integrationRuntime.Resolver != nil
+	return s.configManagement() == "local" && !k8s.RunsAsServer() && s.integrationRuntime != nil && s.integrationRuntime.Resolver != nil
 }
 
 // hubOffersOpenObserve is cloud.HubOffersOpenObserve; a variable for tests.

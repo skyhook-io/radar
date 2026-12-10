@@ -150,7 +150,7 @@ type KueueReasonBucket struct {
 	State     resourcecontext.KueueAdmissionCode `json:"state"`
 	Attention resourcecontext.KueueAttention     `json:"attention"`
 	// Stale is true when the bucket's controller verdict came from an earlier
-	// Workload generation than spec.generation (last observed before a spec
+	// Workload generation than metadata.generation (last observed before a spec
 	// edit). Stale unreserved buckets omit newly-edited spec queues from Queues.
 	Stale bool `json:"stale,omitempty"`
 	Count int  `json:"count"`

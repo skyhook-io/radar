@@ -865,7 +865,7 @@ export function NodeRenderer({
   ].filter((item): item is { label: string; value: string } => item !== null)
 
   return (
-    <>
+    <div className="@container/node-detail min-w-0 space-y-4">
       {/* Problems alert - shown at top when there are genuine issues */}
       {hasProblems && (
         <AlertBanner variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'} title="Issues Detected" items={problems} />
@@ -914,7 +914,7 @@ export function NodeRenderer({
       ) : null}
 
       <Section title="Capacity" icon={HardDrive} defaultExpanded contentClassName="">
-        <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-2')}>
+        <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-1 @[380px]/node-detail:grid-cols-2 @[720px]/node-detail:grid-cols-4' : 'grid-cols-2')}>
           {/* CPU */}
           <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
             <div className="space-y-1.5">
@@ -1066,7 +1066,7 @@ export function NodeRenderer({
             <div className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">
               Accelerators
             </div>
-            <div className={clsx('grid gap-2.5', expanded && acceleratorRows.length > 1 ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1')}>
+            <div className={clsx('grid gap-2.5', expanded && acceleratorRows.length > 1 ? 'grid-cols-1 @[640px]/node-detail:grid-cols-2' : 'grid-cols-1')}>
               {acceleratorRows.map((row) => (
                 <AcceleratorCapacityCard
                   key={row.key}
@@ -1105,7 +1105,7 @@ export function NodeRenderer({
 
       {/* Compact combined Node & Platform Info */}
       <Section title="Node & Platform" icon={Server} defaultExpanded>
-        <div className={clsx('grid gap-x-6 gap-y-2 text-sm', expanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+        <div className={clsx('grid gap-x-6 gap-y-2 text-sm', expanded ? 'grid-cols-1 @[580px]/node-detail:grid-cols-2' : 'grid-cols-1')}>
           {infoItems.map((item) => (
             <div key={item.label} className="flex items-baseline gap-2 min-w-0">
               <span className="w-24 shrink-0 text-xs text-theme-text-tertiary">{item.label}</span>
@@ -1231,6 +1231,6 @@ export function NodeRenderer({
 
       {/* Conditions */}
       <ConditionsSection conditions={status.conditions} getConditionTone={condition => condition.type === 'Ready' && lifecycle.removing && !lifecycle.readinessFailed && condition.status !== 'True' ? 'unknown' : undefined} />
-    </>
+    </div>
   )
 }

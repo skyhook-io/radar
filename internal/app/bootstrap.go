@@ -62,6 +62,7 @@ type AppConfig struct {
 	HistoryLimit                int
 	DebugEvents                 bool
 	FakeInCluster               bool
+	RemoteCluster               bool // --remote-cluster: Kubeconfig names a cluster this pod is not part of
 	DisableHelmWrite            bool
 	DisableExec                 bool
 	DisableSelfUpgrade          bool
@@ -127,7 +128,9 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
-	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade
+	// In remote cluster mode Radar's own Deployment is not in the cluster it
+	// reads, so an upgrade would patch the wrong cluster.
+	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
 	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
 	if k8s.ForceDisableSecretCollection {
 		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")
@@ -215,9 +218,13 @@ func InitializeK8s(cfg AppConfig) error {
 		KubeconfigPath:   cfg.Kubeconfig,
 		KubeconfigDirs:   cfg.KubeconfigDirs,
 		PreferredContext: preferredContext,
+		RemoteCluster:    cfg.RemoteCluster,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to initialize K8s client: %w", err)
+	}
+	if cfg.RemoteCluster {
+		log.Printf("[k8s] Remote cluster mode: reading %q only through its API server. Service addresses, the local terminal, port-forward listeners and context switching are off", k8s.GetContextName())
 	}
 
 	if len(cfg.RBACNamespaces) > 0 {
@@ -361,7 +368,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 		log.Fatalf("Invalid startup configuration: %v", err)
 	}
 	helm.Initialize(connectionruntime.HelmMemoFor)
-	if k8s.IsInCluster() && config.Load().OpenObserve != nil {
+	if k8s.RunsAsServer() && config.Load().OpenObserve != nil {
 		log.Print(openobserve.IgnoredInClusterMessage)
 	}
 

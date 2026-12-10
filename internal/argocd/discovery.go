@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 )
 
@@ -115,7 +116,8 @@ func resolveTargetPort(p *corev1.ServicePort) int {
 
 // discover finds a reachable Argo CD API server:
 //  1. Every candidate at its in-cluster Service address (works in-cluster, or
-//     when the user's machine can route to cluster DNS).
+//     when the user's machine can route to cluster DNS). Skipped in remote
+//     cluster mode, where that address names another cluster's Service.
 //  2. Out-of-cluster only: port-forward candidates in priority order, probing
 //     https then http on the forwarded port (argocd-server serves both on one
 //     port via cmux).
@@ -139,11 +141,13 @@ func (m *Manager) discover(ctx context.Context, snap probeSnapshot) (string, act
 		return "", nil, fmt.Errorf("%w: %w: no Service labeled %s found in cluster — set an explicit Argo CD URL", ErrUnreachable, errNoArgoServer, serverLabelSelector)
 	}
 
-	for _, cand := range cands {
-		addr := cand.clusterURL()
-		if m.probeEndpoint(ctx, addr, snap) == nil {
-			log.Printf("[argocd] Discovered Argo CD at %s (service %s/%s)", addr, cand.namespace, cand.name)
-			return addr, nil, nil
+	if k8s.MayDialServiceAddresses() {
+		for _, cand := range cands {
+			addr := cand.clusterURL()
+			if m.probeEndpoint(ctx, addr, snap) == nil {
+				log.Printf("[argocd] Discovered Argo CD at %s (service %s/%s)", addr, cand.namespace, cand.name)
+				return addr, nil, nil
+			}
 		}
 	}
 
