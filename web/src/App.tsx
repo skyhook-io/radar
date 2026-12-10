@@ -50,7 +50,7 @@ import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
 import { workspaceContextSwitchSearch, workspaceForPath, workspaceForView, workspaceLabels } from './integrations/workspaceRoutes'
 import { WorkspaceScreen } from './integrations/workspaceScreens'
-import { currentPageLabel } from './utils/page-links'
+import { currentPageLabel, fromDrawerState } from './utils/page-links'
 import { navigateFromPrimaryRail } from './components/nav/navigation'
 import { useNavRailPinned } from './hooks/useNavRailPinned'
 import { useMediaQuery } from './hooks/useMediaQuery'
@@ -2711,7 +2711,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             if (detailPath) {
               navigate(
                 detailPath,
-                { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } },
+                // Collapse returns only to a drawer the URL can reopen: a list's
+                // ?resource or a workspace's ?drawer, not a Topology or GitOps peek.
+                { state: mainView === 'resources' || searchParams.has('drawer')
+                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined)
+                  : { returnLabel: currentPageLabel(), returnCtx: connection.context } },
               )
               return
             }

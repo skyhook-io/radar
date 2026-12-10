@@ -2,7 +2,8 @@ import type { ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { Unlink, Server } from 'lucide-react'
-import { AlertBanner, Badge, CertaintyGlyph, DimensionValue, FactGrid, FactRow, FactSource, FactValue, Tooltip, WorkspaceCard, WorkspaceProblemCallout, formatDuration, toneFillClass, toneTextClass, type NavigateToResource, type StatusTone } from '@skyhook-io/k8s-ui'
+import { AlertBanner, Badge, CertaintyGlyph, DimensionValue, FactGrid, FactRow, FactSource, FactValue, Tooltip, WorkspaceCard, WorkspaceProblemCallout, formatDuration, objectActionClass, toneFillClass, toneTextClass, type NavigateToResource, type StatusTone } from '@skyhook-io/k8s-ui'
+import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { getWorkerPoolStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { substrateErrorCode, useSubstratePool, type SubstratePool, type SubstrateRef, type SubstrateWorkerRow } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
@@ -370,6 +371,7 @@ export function SubstratePoolSummary({
   const query = useSubstratePool({ namespace, name })
   const [params, setParams] = useSearchParams()
   const navigate = useWorkspaceNavigate()
+  const drawerState = useFromDrawerState()
   const { connection } = useConnection()
   const openActor = useOpenActor()
   const code = substrateErrorCode(query.error)
@@ -403,7 +405,7 @@ export function SubstratePoolSummary({
   // In the drawer an unread Substrate API is said once, above the facts, not on every row.
   const unreadOnce = drawer && !query.isLoading && (!data || data.apiTier.state !== 'connected')
   const rowReadState = unreadOnce ? undefined : readState
-  const openPoolTab = (tab: string) => navigate(substratePoolPath({ namespace, name }, connection.context || undefined, tab))
+  const openPoolTab = (tab: string) => navigate(substratePoolPath({ namespace, name }, connection.context || undefined, tab), { state: drawerState(connection.context || undefined) })
   const openTabHere = drawer ? openPoolTab : openTab
   return (
     <div className="space-y-4 p-4">
@@ -489,10 +491,10 @@ export function PoolHeaderBadge({ resource }: { resource: any }) {
 /** The drawer's way to the pool's workers; the header's expand icon already opens the pool page. */
 export function PoolDrawerActions({ resource }: { resource: any }) {
   const navigate = useWorkspaceNavigate()
+  const drawerState = useFromDrawerState()
   const { connection } = useConnection()
   const ref = { namespace: resource?.metadata?.namespace ?? '', name: resource?.metadata?.name ?? '' }
-  const cls = 'flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg'
   return (
-    <button type="button" className={cls} onClick={() => navigate(substratePoolPath(ref, connection.context || undefined, 'workers'))}><Server className="h-3.5 w-3.5" />Workers</button>
+    <button type="button" className={objectActionClass('open')} onClick={() => navigate(substratePoolPath(ref, connection.context || undefined, 'workers'), { state: drawerState(connection.context || undefined) })}><Server className="h-3.5 w-3.5" />Workers</button>
   )
 }

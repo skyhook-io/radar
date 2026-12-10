@@ -43,7 +43,7 @@ it('still opens the original Spec & status in a drawer when a page replacement i
   const root = createRoot(host)
   act(() => root.render(<WorkloadView {...props} expanded={false} specTab={{ label: 'Configuration', render: replacement }} />))
   const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-  expect(tabs.map((b) => b.textContent)).toEqual(['Summary', 'Spec & status'])
+  expect(tabs.map((b) => b.textContent)).toEqual(['Overview', 'Spec & status'])
   const tab = tabs.find((b) => b.textContent === 'Spec & status')!
   act(() => tab.click())
   expect(tab.getAttribute('aria-selected')).toBe('true')
@@ -54,7 +54,7 @@ it('still opens the original Spec & status in a drawer when a page replacement i
   const yaml = [...host.querySelectorAll<HTMLButtonElement>('[data-action-group=utility] button')].find((b) => b.textContent?.includes('YAML'))!
   act(() => yaml.click())
   const tabsOnYaml = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-  expect(tabsOnYaml.map((b) => b.textContent)).toEqual(['Summary', 'Spec & status'])
+  expect(tabsOnYaml.map((b) => b.textContent)).toEqual(['Overview', 'Spec & status'])
   expect(tabsOnYaml.some((b) => b.getAttribute('aria-selected') === 'true')).toBe(false)
   expect(yaml.getAttribute('aria-pressed')).toBe('true')
   act(() => root.unmount())
@@ -167,7 +167,7 @@ it.each(['Deployment', 'Pod', 'Pooler', 'ScheduledBackup'])('groups %s drawer ac
   // YAML stays among the utilities for every kind; a summary adds its view switch to the same row.
   expect(utility.textContent).toContain('YAML')
   const tabs = [...host.querySelectorAll('[role="tab"]')]
-  expect(tabs.map((t) => t.textContent)).toEqual(hasSummary ? ['Summary', 'Spec & status'] : [])
+  expect(tabs.map((t) => t.textContent)).toEqual(hasSummary ? ['Overview', 'Spec & status'] : [])
   if (hasSummary) expect(tabs[0].closest('[role="tablist"]')!.parentElement).toBe(object.parentElement)
   if (kind === 'Pod') expect(object.textContent).toContain('Terminal')
   if (kind === 'Deployment') expect(object.textContent).toContain('Restart')

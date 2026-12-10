@@ -1,3 +1,4 @@
+import { Box, Boxes, Layers, ScrollText, Ticket, type LucideIcon } from 'lucide-react'
 import { Fragment, useMemo, type ReactNode } from 'react'
 import { clsx } from 'clsx'
 import { useSearchParams } from 'react-router-dom'
@@ -19,6 +20,7 @@ import {
   type ResourceRef,
   type StatusBadge,
   type WorkspaceProblem,
+  objectActionClass,
 } from '@skyhook-io/k8s-ui'
 import { genericConditionTone } from '@skyhook-io/k8s-ui/components/resources/renderers/GenericRenderer'
 import { FATAL_WAITING_REASONS } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
@@ -306,6 +308,7 @@ function CreatedValue({ timestamp }: { timestamp?: string }) {
 
 interface SummaryAction {
   label: string
+  icon: LucideIcon
   onClick: () => void
 }
 
@@ -337,18 +340,18 @@ function useAgentSandboxDrawerActions({ kind, apiKind, group, namespace, name, r
     const suspensionBlocked = own.some((a) => a.rule === 'suspensionBlocked') || (own.length === 0 && statusOf(kind, resource).text === 'Suspension blocked')
     const conflictingPodName = suspensionBlocked ? sandboxPodName(resource) : ''
     if (conflictingPodName) {
-      actions.push({ label: 'Open conflicting Pod', onClick: () => navigate({ kind: 'Pod', group: '', namespace, name: conflictingPodName }) })
+      actions.push({ label: 'Open conflicting Pod', icon: Box, onClick: () => navigate({ kind: 'Pod', group: '', namespace, name: conflictingPodName }) })
     } else if (onePod) {
-      if (canViewLogs) actions.push({ label: 'Pod logs', onClick: () => navigateTo(buildWorkloadPath({ kind: 'pods', namespace: onePod.namespace || namespace, name: onePod.name, tab: 'logs' })) })
-      actions.push({ label: 'Open Pod', onClick: () => navigate(onePod) })
+      if (canViewLogs) actions.push({ label: 'Pod logs', icon: ScrollText, onClick: () => navigateTo(buildWorkloadPath({ kind: 'pods', namespace: onePod.namespace || namespace, name: onePod.name, tab: 'logs' })) })
+      actions.push({ label: 'Open Pod', icon: Box, onClick: () => navigate(onePod) })
     }
   } else if (kind === 'SandboxClaim') {
     const boundSb = claimSandboxName(resource)
-    if (boundSb) actions.push({ label: 'Open Sandbox', onClick: () => navigate({ kind: 'Sandbox', group: AGENT_SANDBOX_GROUP, namespace, name: boundSb }) })
-    actions.push({ label: 'Browse warm pools', onClick: () => navigateTo(`${SANDBOX_WARM_POOLS_PATH}&namespaces=${encodeURIComponent(namespace)}`) })
+    if (boundSb) actions.push({ label: 'Open Sandbox', icon: Box, onClick: () => navigate({ kind: 'Sandbox', group: AGENT_SANDBOX_GROUP, namespace, name: boundSb }) })
+    actions.push({ label: 'Browse warm pools', icon: Layers, onClick: () => navigateTo(`${SANDBOX_WARM_POOLS_PATH}&namespaces=${encodeURIComponent(namespace)}`) })
   } else {
-    actions.push({ label: 'View sandboxes', onClick: () => navigateTo(`${SANDBOXES_PATH}&pool=${encodeURIComponent(`${namespace}/${name}`)}`) })
-    actions.push({ label: 'View claims', onClick: () => navigateTo(poolClaimsPath(namespace, name)) })
+    actions.push({ label: 'View sandboxes', icon: Boxes, onClick: () => navigateTo(`${SANDBOXES_PATH}&pool=${encodeURIComponent(`${namespace}/${name}`)}`) })
+    actions.push({ label: 'View claims', icon: Ticket, onClick: () => navigateTo(poolClaimsPath(namespace, name)) })
   }
   return actions
 }
@@ -359,7 +362,8 @@ export function AgentSandboxDrawerActions(props: Parameters<typeof useAgentSandb
   return (
     <>
       {actions.map((a) => (
-        <button key={a.label} type="button" onClick={a.onClick} className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg">
+        <button key={a.label} type="button" onClick={a.onClick} className={objectActionClass('open')}>
+          <a.icon className="h-3.5 w-3.5" />
           {a.label}
         </button>
       ))}

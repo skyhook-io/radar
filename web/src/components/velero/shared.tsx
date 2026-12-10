@@ -16,6 +16,7 @@ import {
   type VeleroWorkspaceKey,
   type VeleroWorkspaceResponse,
   type WorkspaceProblem,
+  objectActionClass,
 } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { useConnection } from '../../context/ConnectionContext'
@@ -278,8 +279,7 @@ export const VELERO_CHECK_SERVER = 'Check that the Velero server is running, and
 export const VELERO_SHORTEN_NAME = 'Recreate the schedule with a name of 63 characters or fewer'
 export const VELERO_WRITABLE_LOCATION = 'Point the schedule at a writable storage location, or set its location back to ReadWrite'
 /** A Velero header delete (Delete backup, Delete object): the generic Delete's hover treatment, on a labelled button like the other header actions. */
-export const VELERO_DELETE_BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50'
+export const VELERO_DELETE_BUTTON = objectActionClass('open', 'hover:text-red-400 hover:bg-red-500/10')
 
 /** The name of the action offered for a Backup Velero never stored (backupDelete.tsx), wherever it is named. */
 export const VELERO_DELETE_OBJECT = 'Delete object'

@@ -1176,7 +1176,7 @@ export function WorkloadView({
     }
     const viewToggle = drawerSummary && resource ? (
       <div className="inline-flex rounded-lg border border-theme-border-light p-0.5 text-[11px]" role="tablist" aria-label="Detail view">
-        {([['overview', 'Summary'], ['spec', 'Spec & status']] as const).map(([id, label]) => {
+        {([['overview', 'Overview'], ['spec', 'Spec & status']] as const).map(([id, label]) => {
           const on = !showYaml && (id === 'spec' ? drawerSpec : !drawerSpec)
           return (
             <button key={id} type="button" role="tab" aria-selected={on} onClick={() => selectDrawerView(id)}
