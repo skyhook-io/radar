@@ -22,7 +22,6 @@ import {
   isAcceleratorCountKey,
   type ExtendedCapacityRow,
 } from '../../../utils/extended-resources'
-import { getNodeFaultConditionTone } from '../../../utils/node-faults'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
 import { pluralize } from '../../../utils/pluralize'
 import { primaryCoverageGapCode } from '../../../utils/resource-coverage'
@@ -1255,7 +1254,7 @@ export function NodeRenderer({
       )}
 
       {/* Conditions */}
-      <ConditionsSection conditions={status.conditions} getConditionTone={condition => condition.type === 'Ready' && lifecycle.removing && !lifecycle.readinessFailed && condition.status !== 'True' ? 'unknown' : getNodeFaultConditionTone(condition)} />
+      <ConditionsSection conditions={status.conditions} getConditionTone={condition => condition.type === 'Ready' && lifecycle.removing && !lifecycle.readinessFailed && condition.status !== 'True' ? 'unknown' : undefined} />
     </div>
   )
 }
