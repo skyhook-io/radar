@@ -160,7 +160,7 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		// NodePool controller text never alters reason/category/ID before RBAC.
 		forbiddenMsg = p.Degraded.Message
 	}
-	if isForbiddenMessage(forbiddenMsg) && !isBatchFailureProblem(p.Kind, p.Reason) {
+	if isForbiddenMessage(forbiddenMsg) && forbiddenMessageOverridesReason(p.Kind, p.Reason) {
 		if reason != "RBACForbidden" {
 			// Detector diagnoses describe the original reason and would mislead
 			// after the message promotes the issue to an RBAC failure.
@@ -253,6 +253,9 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 	}
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
+	}
+	if p.DeviceNode != "" && reason == p.Reason {
+		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{deviceNodeFact([]string{p.DeviceNode}, false)}}
 	}
 	if reason == p.Reason {
 		if ctx := networkPolicyIsolationContext(p); ctx != nil {

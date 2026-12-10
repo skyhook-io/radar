@@ -57,6 +57,7 @@ const (
 	CategoryWorkloadDegraded  Category = "workload_degraded"
 	CategoryHighRestart       Category = "high_restart"
 	CategoryPodEvicted        Category = "pod_evicted"
+	CategoryDeviceUnhealthy   Category = "device_unhealthy"
 	CategoryJobFailed         Category = "job_failed"
 	CategoryCronJobFailed     Category = "cronjob_failed"
 	// CategoryBatchRunStopped is a batch run its queueing controller stopped
@@ -153,6 +154,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryWorkloadDegraded:         GroupRuntime,
 	CategoryHighRestart:              GroupRuntime,
 	CategoryPodEvicted:               GroupRuntime,
+	CategoryDeviceUnhealthy:          GroupRuntime,
 	CategoryJobFailed:                GroupRuntime,
 	CategoryCronJobFailed:            GroupRuntime,
 	CategoryBatchRunStopped:          GroupRuntime,

@@ -131,6 +131,9 @@ type Detection struct {
 	// EvictedFromNode is spec.nodeName of an Evicted pod: the node whose
 	// kubelet evicted it. The pod's own field, so it needs no node read.
 	EvictedFromNode string `json:"-"`
+	// DeviceNode is spec.nodeName of a Pod whose kubelet reports an allocated
+	// device Unhealthy.
+	DeviceNode string `json:"-"`
 	// AffectedRefs names resources a detection on another subject affects
 	// (the Services, workloads and Pods a NetworkPolicy isolates), so the issue
 	// also shows up on those resources. Ordered most to least important; the
@@ -527,6 +530,9 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 	// even when a controller-level problem also exists.
 	for _, pods := range podsByNamespace {
 		for _, pod := range pods {
+			if det, ok := podDeviceProblem(cache, pod, now); ok {
+				problems = append(problems, det)
+			}
 			if det, ok := terminatingProblem("Pod", "", pod, now); ok {
 				problems = append(problems, det)
 				continue

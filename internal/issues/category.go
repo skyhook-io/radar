@@ -265,7 +265,7 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 	case "Service port mismatch":
 		return issuesapi.CategoryMissingConfigRef
 	}
-	if isForbiddenMessage(in.Message) && !isBatchFailureProblem(in.Kind, in.Reason) {
+	if isForbiddenMessage(in.Message) && forbiddenMessageOverridesReason(in.Kind, in.Reason) {
 		return issuesapi.CategoryRBACForbidden
 	}
 	switch in.Kind {
@@ -275,6 +275,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		}
 		if in.Reason == health.PodEvictedReason {
 			return issuesapi.CategoryPodEvicted
+		}
+		if in.Reason == k8s.PodDeviceUnhealthyReason {
+			return issuesapi.CategoryDeviceUnhealthy
 		}
 		switch in.Reason {
 		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError":
@@ -442,6 +445,14 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 func isForbiddenMessage(message string) bool {
 	m := strings.ToLower(message)
 	return strings.Contains(m, " is forbidden: user ") && strings.Contains(m, " cannot ")
+}
+
+// forbiddenMessageOverridesReason reports whether a forbidden error quoted in a
+// message names the problem better than the detector's reason. A batch failure
+// or an unhealthy device (whose message carries the DRA driver's text) keeps
+// its own reason.
+func forbiddenMessageOverridesReason(kind, reason string) bool {
+	return !isBatchFailureProblem(kind, reason) && reason != k8s.PodDeviceUnhealthyReason
 }
 
 func isBatchFailureProblem(kind, reason string) bool {
