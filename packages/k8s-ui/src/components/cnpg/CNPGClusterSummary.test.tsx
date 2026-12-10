@@ -169,10 +169,10 @@ describe('CNPGClusterSummary', () => {
     const root = render(<CNPGClusterSummary row={row()} dimensions={dims} onSelectDimension={onSelect} />)
     expect(document.body.textContent).toContain('WAL held by an inactive slot')
     const open = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Storage →')!
-    expect(open.className).toBe('text-xs text-accent-text hover:underline')
-    expect(open.parentElement!.className).toBe('inline-flex flex-wrap items-center gap-x-2')
+    expect(open.className).toBe('ml-2 whitespace-nowrap text-xs text-accent-text hover:underline')
+    // Value and link share one line in a column beside the dot, so a short value never wraps mid-word.
     const value = open.parentElement!.parentElement!
-    expect(value.tagName).toBe('DIV')
+    expect(value.className).toBe('min-w-0 flex-1')
     expect(value.lastElementChild!.textContent).toBe('slot')
     expect(value.lastElementChild!.className).toBe('text-[11.5px] text-theme-text-tertiary')
     act(() => open.click())

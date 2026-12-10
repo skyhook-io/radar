@@ -179,7 +179,8 @@ describe('WorkerPool Overview', () => {
     expect(html).toContain('Sandbox configuration missing')
     expect(html).toContain('SandboxConfig gvisor-v2 is missing.')
     expect(html).toContain('Restore the SandboxConfig.')
-    expect(html).toContain('Open pool')
+    // The header's expand icon opens the pool; Workers is an action-row button, not a row in the body.
+    expect(html).not.toContain('Open pool')
     expect(html).not.toContain('aria-label="Legend"')
     expect(html).not.toContain('shadow-theme-sm')
   })

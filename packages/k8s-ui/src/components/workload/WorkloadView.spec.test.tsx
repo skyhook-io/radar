@@ -43,19 +43,20 @@ it('still opens the original Spec & status in a drawer when a page replacement i
   const root = createRoot(host)
   act(() => root.render(<WorkloadView {...props} expanded={false} specTab={{ label: 'Configuration', render: replacement }} />))
   const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-  expect(tabs.map((b) => b.textContent)).toEqual(['Overview', 'Spec & status', 'YAML'])
+  expect(tabs.map((b) => b.textContent)).toEqual(['Summary', 'Spec & status'])
   const tab = tabs.find((b) => b.textContent === 'Spec & status')!
   act(() => tab.click())
   expect(tab.getAttribute('aria-selected')).toBe('true')
   expect(host.textContent).toContain('Generic renderer and Conditions')
   expect(host.textContent).toContain('Audit Findings')
   expect(replacement).not.toHaveBeenCalled()
-  // Switching to YAML keeps the same three-tab switcher in place.
-  const yamlTab = tabs.find((b) => b.textContent === 'YAML')!
-  act(() => yamlTab.click())
+  // YAML is the action row's toggle; the switch stays, with neither view selected.
+  const yaml = [...host.querySelectorAll<HTMLButtonElement>('[data-action-group=utility] button')].find((b) => b.textContent?.includes('YAML'))!
+  act(() => yaml.click())
   const tabsOnYaml = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-  expect(tabsOnYaml.map((b) => b.textContent)).toEqual(['Overview', 'Spec & status', 'YAML'])
-  expect(tabsOnYaml[2].getAttribute('aria-selected')).toBe('true')
+  expect(tabsOnYaml.map((b) => b.textContent)).toEqual(['Summary', 'Spec & status'])
+  expect(tabsOnYaml.some((b) => b.getAttribute('aria-selected') === 'true')).toBe(false)
+  expect(yaml.getAttribute('aria-pressed')).toBe('true')
   act(() => root.unmount())
 })
 
@@ -163,13 +164,11 @@ it.each(['Deployment', 'Pod', 'Pooler', 'ScheduledBackup'])('groups %s drawer ac
   expect(object.parentElement!.classList.contains('flex-wrap')).toBe(true)
   expect(utility.classList.contains('ml-auto')).toBe(true)
   expect(object.querySelector('button')).not.toBeNull()
-  if (hasSummary) {
-    // YAML moves into the stable Overview / Spec & status / YAML view switcher.
-    expect(utility.textContent).not.toContain('YAML')
-    expect([...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(['Overview', 'Spec & status', 'YAML'])
-  } else {
-    expect(utility.textContent).toContain('YAML')
-  }
+  // YAML stays among the utilities for every kind; a summary adds its view switch to the same row.
+  expect(utility.textContent).toContain('YAML')
+  const tabs = [...host.querySelectorAll('[role="tab"]')]
+  expect(tabs.map((t) => t.textContent)).toEqual(hasSummary ? ['Summary', 'Spec & status'] : [])
+  if (hasSummary) expect(tabs[0].closest('[role="tablist"]')!.parentElement).toBe(object.parentElement)
   if (kind === 'Pod') expect(object.textContent).toContain('Terminal')
   if (kind === 'Deployment') expect(object.textContent).toContain('Restart')
   if (kind === 'ScheduledBackup') { expect(object.querySelectorAll('button')).toHaveLength(3); expect(object.textContent).toContain('Run blocked: no backup destination') }

@@ -307,7 +307,64 @@ function CreatedValue({ timestamp }: { timestamp?: string }) {
 interface SummaryAction {
   label: string
   onClick: () => void
-  primary?: boolean
+}
+
+/**
+ * Where a drawer goes next from this object, for its action row. The header's
+ * expand icon opens the object's own page, so it is not repeated here.
+ */
+function useAgentSandboxDrawerActions({ kind, apiKind, group, namespace, name, resource, onNavigate }: {
+  kind: AgentSandboxSummaryKind
+  apiKind: string
+  group?: string
+  namespace: string
+  name: string
+  resource: any
+  onNavigate?: NavigateToResource
+}): SummaryAction[] {
+  const { support } = useRadarFeature('agentSandboxWorkspace')
+  const query = useAgentSandboxWorkspace([namespace], { enabled: support !== 'unsupported' && kind === 'Sandbox' })
+  const detail = useResourceWithRelationships<any>(apiKind, namespace, name, group)
+  const podAnswer = sandboxPod(detail.data?.relationships, detail.isLoading)
+  const onePod = kind === 'Sandbox' && podAnswer.state === 'found' && podAnswer.pods.length === 1 ? podAnswer.pods[0] : undefined
+  const logs = useNamespacedCapabilities(onePod?.namespace)
+  const canViewLogs = logs.canViewLogs && !logs.logsUnknown
+  const navigateTo = useWorkspaceNavigate()
+  const navigate = (ref: ResourceRef) => onNavigate?.(refToSelectedResource(ref))
+  const own = useMemo(() => (query.data ? objectReadings(query.data, { kind, namespace, name }).own : []), [query.data, kind, namespace, name])
+  const actions: SummaryAction[] = []
+  if (kind === 'Sandbox') {
+    const suspensionBlocked = own.some((a) => a.rule === 'suspensionBlocked') || (own.length === 0 && statusOf(kind, resource).text === 'Suspension blocked')
+    const conflictingPodName = suspensionBlocked ? sandboxPodName(resource) : ''
+    if (conflictingPodName) {
+      actions.push({ label: 'Open conflicting Pod', onClick: () => navigate({ kind: 'Pod', group: '', namespace, name: conflictingPodName }) })
+    } else if (onePod) {
+      if (canViewLogs) actions.push({ label: 'Pod logs', onClick: () => navigateTo(buildWorkloadPath({ kind: 'pods', namespace: onePod.namespace || namespace, name: onePod.name, tab: 'logs' })) })
+      actions.push({ label: 'Open Pod', onClick: () => navigate(onePod) })
+    }
+  } else if (kind === 'SandboxClaim') {
+    const boundSb = claimSandboxName(resource)
+    if (boundSb) actions.push({ label: 'Open Sandbox', onClick: () => navigate({ kind: 'Sandbox', group: AGENT_SANDBOX_GROUP, namespace, name: boundSb }) })
+    actions.push({ label: 'Browse warm pools', onClick: () => navigateTo(`${SANDBOX_WARM_POOLS_PATH}&namespaces=${encodeURIComponent(namespace)}`) })
+  } else {
+    actions.push({ label: 'View sandboxes', onClick: () => navigateTo(`${SANDBOXES_PATH}&pool=${encodeURIComponent(`${namespace}/${name}`)}`) })
+    actions.push({ label: 'View claims', onClick: () => navigateTo(poolClaimsPath(namespace, name)) })
+  }
+  return actions
+}
+
+/** The drawer's action-row buttons for a Sandbox, SandboxClaim or SandboxWarmPool. */
+export function AgentSandboxDrawerActions(props: Parameters<typeof useAgentSandboxDrawerActions>[0]) {
+  const actions = useAgentSandboxDrawerActions(props)
+  return (
+    <>
+      {actions.map((a) => (
+        <button key={a.label} type="button" onClick={a.onClick} className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg">
+          {a.label}
+        </button>
+      ))}
+    </>
+  )
 }
 
 export function AgentSandboxSummary({
@@ -440,52 +497,6 @@ export function AgentSandboxSummary({
     return events.k8sEvents.find((e) => e.reason === 'WarmPoolNotProgressing' || e.eventType === 'Warning')
   }, [kind, events.k8sEvents])
 
-  // Explicit action bar in drawer mode (matches CNPG's cluster drawer actions).
-  const drawerActions: SummaryAction[] = useMemo(() => {
-    if (framed) return []
-    const openLabel = kind === 'Sandbox' ? 'Open sandbox' : kind === 'SandboxClaim' ? 'Open claim' : 'Open warm pool'
-    const actions: SummaryAction[] = [
-      {
-        label: openLabel,
-        primary: true,
-        onClick: () => navigateTo(buildWorkloadPath({ kind: apiKind, group, namespace, name })),
-      },
-    ]
-    if (kind === 'Sandbox') {
-      if (suspensionBlocked && conflictingPodName) {
-        actions.push({
-          label: 'Open conflicting Pod',
-          onClick: () => navigate({ kind: 'Pod', group: '', namespace, name: conflictingPodName }),
-        })
-      } else if (onePod) {
-        if (canViewLogs) {
-          actions.push({ label: 'Pod logs', onClick: () => openPodLogs(onePod) })
-        }
-        actions.push({ label: 'Open Pod', onClick: () => navigate(onePod) })
-      }
-    } else if (kind === 'SandboxClaim') {
-      const boundSb = claimSandboxName(resource)
-      if (boundSb) {
-        actions.push({ label: 'Open Sandbox', onClick: () => navigate({ kind: 'Sandbox', group: AGENT_SANDBOX_GROUP, namespace, name: boundSb }) })
-      }
-      actions.push({
-        label: 'Browse warm pools',
-        onClick: () => navigateTo(`${SANDBOX_WARM_POOLS_PATH}&namespaces=${encodeURIComponent(namespace)}`),
-      })
-    } else if (kind === 'SandboxWarmPool') {
-      actions.push({
-        label: 'View sandboxes',
-        onClick: () => navigateTo(`${SANDBOXES_PATH}&pool=${encodeURIComponent(`${namespace}/${name}`)}`),
-      })
-      actions.push({
-        label: 'View claims',
-        onClick: () => navigateTo(poolClaimsPath(namespace, name)),
-      })
-    }
-    return actions
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [framed, kind, apiKind, group, namespace, name, suspensionBlocked, conflictingPodName, onePod, canViewLogs, resource])
-
   const Frame = framed ? WorkspaceCard : FlatSection
 
   const claimPoolInfo = useMemo(() => {
@@ -515,24 +526,6 @@ export function AgentSandboxSummary({
       <div className="space-y-4 p-4">
         {own.length + folded.length > 0 && <div className="space-y-3">{[...own, ...folded].map(callout)}</div>}
         {showIssues && leadContent}
-
-        {drawerActions.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {drawerActions.map((a) => (
-              <button
-                key={a.label}
-                type="button"
-                onClick={a.onClick}
-                className={clsx(
-                  a.primary ? 'btn-brand' : 'btn-secondary',
-                  'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs font-medium',
-                )}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
-        )}
 
         <Frame title="At a glance">
           <FactGrid>
