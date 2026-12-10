@@ -19,22 +19,24 @@ const (
 	maxSharedKeyBytes = 2048
 )
 
-// contentSharer makes cached objects point at one canonical copy of values
-// that repeat across Pods: resource lists, tolerations, node selectors and
-// projected volume sources. Replicas of a workload carry identical copies of these, and
-// each small Go map costs hundreds of bytes however few entries it holds.
+// contentSharer makes cached Pods point at one canonical copy of values that
+// repeat across them: resource lists, tolerations, node selectors and
+// projected volume sources. Replicas of a workload carry identical copies of
+// these, and each small Go map costs hundreds of bytes however few entries it
+// holds.
 //
-// A value is replaced only by an identical one: the key is its serialized
-// content and a hit is checked for equality, so every read returns what it did
-// before. Resource lists holding a decimal-backed quantity never match another
-// list, because the quantity's decimal is a pointer that callers of
-// Quantity.Add on a copied value write through. Cached objects must never be mutated (the
-// informer contract); with sharing, an in-place edit of one of these values
-// would change every object holding it.
+// A value is replaced only by an identical one: the table is keyed by its
+// serialized content and every hit is checked for equality, so every read
+// returns what it did before. A resource list holding a decimal-backed
+// quantity never matches another list, because that quantity's decimal is a
+// pointer that Quantity.Add on a copied value writes through.
+//
+// Cached objects must never be mutated (the informer contract); with sharing,
+// an in-place edit of one of these values would change every Pod holding it.
 //
 // Canonical values live in two generations. A lookup checks the current one,
 // then the previous one, promoting a hit. When the current generation fills,
-// it becomes the previous one, so a value no object uses any more is dropped
+// it becomes the previous one, so a value no Pod uses any more is dropped
 // after at most two rotations.
 type contentSharer struct {
 	mu         sync.RWMutex
@@ -48,8 +50,7 @@ func newContentSharer() *contentSharer {
 }
 
 // canonical returns the shared value equal to v, making v the shared value if
-// there is none. equal confirms a hit where the key could match values that
-// differ. Lookups convert key without copying it; only an insert does.
+// there is none. Lookups convert key without copying it; only an insert does.
 func canonical[T any](s *contentSharer, key []byte, v T, equal func(a, b T) bool) T {
 	if len(key) > maxSharedKeyBytes {
 		return v
@@ -71,7 +72,7 @@ func canonical[T any](s *contentSharer, key []byte, v T, equal func(a, b T) bool
 			}
 		}
 	}
-	if shared := c.(T); equal == nil || equal(shared, v) {
+	if shared := c.(T); equal(shared, v) {
 		return shared
 	}
 	return v
@@ -170,7 +171,7 @@ func (s *contentSharer) stringMap(tag byte, m map[string]string) map[string]stri
 		key = append(key, m[k]...)
 		key = append(key, 0)
 	}
-	return canonical(s, key, m, nil)
+	return canonical(s, key, m, maps.Equal)
 }
 
 func (s *contentSharer) tolerations(ts []corev1.Toleration) []corev1.Toleration {
@@ -189,12 +190,12 @@ func (s *contentSharer) tolerations(ts []corev1.Toleration) []corev1.Toleration 
 	}
 	// Clipped, so an append by a reader copies instead of writing into the
 	// shared array.
-	return canonical(s, key, slices.Clip(ts), nil)
+	return canonical(s, key, slices.Clip(ts), deepEqual)
 }
 
 // projected shares a projected volume source, typically the service account
 // token volume every Pod gets. Its key is the protobuf encoding, which encodes
-// a nil and an empty slice alike, so hits are confirmed with DeepEqual.
+// a nil and an empty slice alike; the equality check tells them apart.
 func (s *contentSharer) projected(p *corev1.ProjectedVolumeSource) *corev1.ProjectedVolumeSource {
 	if p == nil || hasResourceFieldRef(p) {
 		return p
@@ -203,10 +204,10 @@ func (s *contentSharer) projected(p *corev1.ProjectedVolumeSource) *corev1.Proje
 	if err != nil {
 		return p
 	}
-	return canonical(s, append([]byte{'p'}, data...), p, func(a, b *corev1.ProjectedVolumeSource) bool {
-		return reflect.DeepEqual(a, b)
-	})
+	return canonical(s, append([]byte{'p'}, data...), p, deepEqual)
 }
+
+func deepEqual[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
 
 // hasResourceFieldRef reports a downward API divisor: a Quantity whose
 // conversion methods write to it, which a shared copy must not hold.
