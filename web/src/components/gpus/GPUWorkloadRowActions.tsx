@@ -108,8 +108,9 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const resource = useResource<{ apiVersion?: string; metadata?: { uid?: string }; spec?: { replicas?: number } }>(
     spec?.plural ?? '', namespace, name, 'apps', { enabled: active },
   )
-  const replaced = isReplaced(row.uid, resource.data?.metadata?.uid)
-  const uid = replaced ? '' : resource.data?.metadata?.uid ?? ''
+  const currentUid = resource.data?.metadata?.uid ?? ''
+  const replaced = isReplaced(row.uid, currentUid)
+  const uid = replaced ? '' : currentUid
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
@@ -133,7 +134,9 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     access,
     currentReplicas: resource.data?.spec?.replicas ?? 1,
     locator,
-    identity: locator && uid ? `${locator}/${uid}` : null,
+    // The session follows whatever object now has the name, so a refusal
+    // because it was replaced stays on screen; the run itself binds `uid`.
+    identity: locator && currentUid ? `${locator}/${currentUid}` : null,
     recheck: () => {
       if (!active) return
       if (resource.isError || replaced) void resource.refetch()
@@ -158,7 +161,7 @@ function ScaleDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: R
   const session = useReviewedActionSession(adapter, t.identity, t.locator)
   const [target, setTarget] = useState(t.currentReplicas)
   const [baseline, setBaseline] = useState(t.currentReplicas)
-  useDialogLifetime(!!t.identity, !!session.draft, onDone, () => {
+  useDialogLifetime(!!t.identity && !t.replaced, !!session.draft, onDone, () => {
     if (!t.spec || !t.identity) return
     const replicas = t.currentReplicas
     setBaseline(replicas)
@@ -211,8 +214,8 @@ function useKueueTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     !!name && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadStop) && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadResume)
   const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && enabled })
   const replaced = isReplaced(row.kueueWorkloadUid, resource.data?.metadata?.uid)
-  const workload = (!replaced && resource.data) || { metadata: { namespace, name } }
-  const action = useKueueWorkloadActiveAction(workload, adapter, supported && enabled, stopSuccessMessage)
+  const workload = resource.data || { metadata: { namespace, name } }
+  const action = useKueueWorkloadActiveAction(workload, adapter, supported && enabled, stopSuccessMessage, row.kueueWorkloadUid)
   const recheck = () => {
     if (!supported || !enabled) return
     if (resource.isError || replaced) void resource.refetch()

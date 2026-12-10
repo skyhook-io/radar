@@ -43,18 +43,23 @@ export function useKueueWorkloadActiveAction(
   adapter: ResourceActionClientAdapter,
   enabled = true,
   stopSuccessMessage?: string,
+  /** The UID the user reviewed. The run binds it, while the session follows
+   *  the current object so a refusal because it was replaced stays on screen. */
+  boundUid?: string,
 ) {
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const namespace = workload.metadata?.namespace?.trim() ?? ''
   const name = workload.metadata?.name?.trim() ?? ''
-  const uid = workload.metadata?.uid?.trim() ?? ''
+  const currentUid = workload.metadata?.uid?.trim() ?? ''
+  const replaced = !!boundUid && !!currentUid && currentUid !== boundUid
+  const uid = boundUid || currentUid
   // Kueue defaults an omitted spec.active to true.
   const stopping = workload.spec?.active !== false
   const actionId = stopping ? RESOURCE_ACTION_IDS.kueueWorkloadStop : RESOURCE_ACTION_IDS.kueueWorkloadResume
   const supported = adapter.support === 'supported' && adapter.supportsAction(actionId)
-  const queryEnabled = enabled && supported && isKueueWorkloadActionEligible(workload)
+  const queryEnabled = enabled && supported && !replaced && isKueueWorkloadActionEligible(workload)
 
   const access = useQuery({
     queryKey: kueueWorkloadAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
@@ -66,12 +71,12 @@ export function useKueueWorkloadActiveAction(
   const canOffer = queryEnabled && access.data === 'allowed'
 
   const locator = enabled && namespace && name ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name]) : null
-  const identity = locator && uid ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, uid]) : null
+  const identity = locator && currentUid ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, currentUid]) : null
   const session = useReviewedActionSession(adapter, identity, locator)
   const slot = stopping ? 'stop' : 'resume'
 
   const openDialog = () => {
-    if (!identity) return
+    if (!identity || replaced) return
     session.start({
       slot,
       identity,

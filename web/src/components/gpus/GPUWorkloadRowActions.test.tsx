@@ -63,6 +63,9 @@ const objects: Record<string, unknown> = {
   },
 }
 
+// Objects recreated under the same name, served in place of `objects`.
+const replacements: Record<string, unknown> = {}
+
 function List({ rows, onRowClick }: { rows: GPUWorkloadRow[]; onRowClick?: () => void }) {
   const actions = useGPUWorkloadActionDialog()
   return (
@@ -80,12 +83,14 @@ describe('GPUWorkloadRowActions', () => {
   let calls: Array<{ url: string; body?: Record<string, unknown> }>
   let originalApiBase: string
   let access: string
+  let onExecute: (() => Response) | undefined
 
   beforeEach(() => {
     originalApiBase = getApiBase()
     setApiBase('/api')
     calls = []
     access = 'allowed'
+    onExecute = undefined
     resetConnectionBindingForTest()
     observeConnectionStatus({ connectionId: 'conn-1' })
     host = document.createElement('div')
@@ -109,8 +114,8 @@ describe('GPUWorkloadRowActions', () => {
       if (url.endsWith('/resume/preview')) {
         return Response.json(preview(RESOURCE_ACTION_IDS.kueueWorkloadResume, 'wl-uid', 'job-train-abc', 'kueue.x-k8s.io/v1beta1', '/spec/active', false, true))
       }
-      if (url.endsWith('/execute')) return Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'applied' })
-      const obj = objects[url]
+      if (url.endsWith('/execute')) return onExecute?.() ?? Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'applied' })
+      const obj = replacements[url] ?? objects[url]
       return obj ? Response.json(obj) : Response.json({ error: 'not found' }, { status: 404 })
     }))
   })
@@ -122,6 +127,7 @@ describe('GPUWorkloadRowActions', () => {
     client.clear()
     setApiBase(originalApiBase)
     resetConnectionBindingForTest()
+    for (const url of Object.keys(replacements)) delete replacements[url]
     vi.unstubAllGlobals()
     vi.clearAllMocks()
     vi.restoreAllMocks()
@@ -331,5 +337,49 @@ describe('GPUWorkloadRowActions', () => {
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
     await act(async () => button('Resume')!.click())
     await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/resume/execute'))).toHaveLength(1))
+  })
+
+  // The server refuses the run because the object was recreated; the refetch
+  // that follows loads the replacement, and the dialog must keep showing why.
+  const replaceOnExecute = (url: string, uid: string) => {
+    onExecute = () => {
+      const current = objects[url] as { resource: { metadata: Record<string, unknown> } }
+      replacements[url] = { resource: { ...current.resource, metadata: { ...current.resource.metadata, uid } } }
+      return Response.json({ code: 'target_replaced', message: 'The object was replaced.', retry: 'none', dispatch: 'not_dispatched' }, { status: 409 })
+    }
+  }
+
+  it('keeps the scale dialog open with the reason when the target was replaced', async () => {
+    replaceOnExecute('/api/resources/deployments/ml/infer?group=apps', 'dep-uid-new')
+    await render({ ...deployment, uid: 'dep-uid' })
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('button[aria-label="Increase replicas"]')).not.toBeNull())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(button('Apply')?.disabled).toBe(false))
+    await act(async () => button('Apply')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/deployments/ml/infer?group=apps')).length).toBeGreaterThan(1))
+    await act(async () => {})
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Target changed'))
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(calls.filter((c) => c.url.endsWith('/execute')).map((c) => JSON.stringify(c.body))).toEqual([expect.not.stringContaining('dep-uid-new')])
+    expect(showApiSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Kueue stop dialog open with the reason when the Workload was replaced', async () => {
+    replaceOnExecute('/api/resources/workloads/ml/job-serve-abc?group=kueue.x-k8s.io', 'wl-uid-new')
+    await render({ ...activeKueueJob, kueueWorkloadUid: 'wl-uid-2' })
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Stop in Kueue')).toBe(true))
+    await act(async () => item('Stop in Kueue')!.click())
+    await vi.waitFor(() => expect(button('Stop')?.disabled).toBe(false))
+    await act(async () => button('Stop')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/workloads/ml/job-serve-abc?group=kueue.x-k8s.io')).length).toBeGreaterThan(1))
+    await act(async () => {})
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Target changed'))
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(calls.filter((c) => c.url.endsWith('/execute')).map((c) => JSON.stringify(c.body))).toEqual([expect.not.stringContaining('wl-uid-new')])
+    expect(showApiSuccess).not.toHaveBeenCalled()
   })
 })
