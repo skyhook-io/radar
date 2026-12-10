@@ -32,7 +32,7 @@ type WorkerActor = NonNullable<SubstrateWorkerRow['actors']>[number]
  * workspace, its page from anywhere else (the Resources list's drawer).
  */
 export function useOpenActor() {
-  const { pathname } = useLocation()
+  const { pathname, state } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
@@ -41,7 +41,7 @@ export function useOpenActor() {
       const p = new URLSearchParams(params)
       p.set(ACTOR_DRAWER_PARAM, encodeActorParam(ref))
       p.delete('drawer')
-      setParams(p, { replace: true })
+      setParams(p, { replace: true, state })
     } else {
       navigate(substrateActorPath(ref, connection.context || undefined))
     }
@@ -369,6 +369,7 @@ export function SubstratePoolSummary({
   onNavigate?: NavigateToResource
 }) {
   const query = useSubstratePool({ namespace, name })
+  const { state: pageState } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useWorkspaceNavigate()
   const drawerState = useFromDrawerState()
@@ -388,7 +389,7 @@ export function SubstratePoolSummary({
     const p = new URLSearchParams(params)
     if (tab === 'overview') p.delete('tab')
     else p.set('tab', tab)
-    setParams(p, { replace: true })
+    setParams(p, { replace: true, state: pageState })
   }
   const drawer = context === 'drawer'
   const desired = resource.spec?.replicas

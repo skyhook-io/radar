@@ -3,10 +3,17 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useConnection } from '../../context/ConnectionContext'
 import { drawerReturnPath, fromDrawerState } from '../../utils/page-links'
 
-/** History state for a link that leaves the drawer showing now for an object's page. */
+/**
+ * History state for a link that leaves the drawer showing now for an object's
+ * page. It records the drawer for Collapse only when the URL can reopen it (a
+ * workspace's ?drawer or a list's ?resource), not for a Topology or GitOps peek.
+ */
 export function useFromDrawerState(): (returnCtx?: string) => ReturnType<typeof fromDrawerState> {
   const { pathname, search } = useLocation()
-  return useCallback((returnCtx?: string) => fromDrawerState(pathname + search, returnCtx), [pathname, search])
+  return useCallback((returnCtx?: string) => {
+    const params = new URLSearchParams(search)
+    return fromDrawerState(params.has('drawer') || params.has('resource') ? pathname + search : undefined, returnCtx)
+  }, [pathname, search])
 }
 
 /**
@@ -19,5 +26,7 @@ export function useCollapseToDrawer(): (() => void) | undefined {
   const navigate = useNavigate()
   const { connection } = useConnection()
   const path = drawerReturnPath(location.state, connection.context || undefined)
-  return path ? () => navigate(path) : undefined
+  // Replaces the page's entry, as the regular drawer's collapse does, so Back
+  // doesn't reopen the page.
+  return path ? () => navigate(path, { replace: true }) : undefined
 }

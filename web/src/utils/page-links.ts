@@ -14,8 +14,8 @@ export function currentPageLabel(): string {
  * drawer open, as the router knows it (no basename). It rides along when
  * the page rewrites its own URL, so Collapse never lands on an earlier tab.
  */
-export function fromDrawerState(drawerPath: string, returnCtx?: string): { returnLabel: string; returnCtx?: string; drawerPath: string } {
-  return { returnLabel: currentPageLabel(), returnCtx, drawerPath }
+export function fromDrawerState(drawerPath: string | undefined, returnCtx?: string): { returnLabel: string; returnCtx?: string; drawerPath?: string } {
+  return { returnLabel: currentPageLabel(), returnCtx, ...(drawerPath ? { drawerPath } : {}) }
 }
 
 /** The drawer this page was opened from, in the same cluster context; undefined otherwise. */

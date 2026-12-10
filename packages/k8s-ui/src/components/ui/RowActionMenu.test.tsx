@@ -123,4 +123,16 @@ describe('keyboard', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(trigger)
   })
+
+  it('leaves the arrow keys alone once focus has moved out of an open menu', () => {
+    act(() => root.render(<RowActionMenu ariaLabel="More actions" items={[{ key: 'a', label: 'First', onClick: () => {} }]} />))
+    const outside = document.createElement('input'); document.body.append(outside)
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!.click())
+    outside.focus()
+    const ev = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    act(() => { outside.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
+  })
 })

@@ -99,7 +99,10 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     // Capture phase, consumed: Escape that closes the menu must not also run
     // the page's own Escape (close the drawer, leave the full view).
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      // Only while focus is on the trigger or in the menu: a user who tabbed
+      // away keeps their keys.
+      const focusInside = !!ref.current?.contains(document.activeElement)
+      if (focusInside && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
         const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^=menuitem]:not(:disabled)') ?? [])]
         if (items.length === 0) return
         e.preventDefault()
