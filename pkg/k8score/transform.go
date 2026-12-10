@@ -238,11 +238,11 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // typed-cache transform's intent: shrink cached objects before they hit
 // the store.
 //
-// Mutates in-place. This is correct here: SharedInformer transforms run
-// exactly once per object before the cache stores it, and the object is
-// not visible to any other reader until after the transform returns. Do
-// NOT call this from places that hand you an object off the cache —
-// those need StripUnstructuredFields which deep-copies.
+// Mutates in-place. SharedInformer transforms run before the object becomes
+// visible to cache readers (Watch-List informers can run the transform twice
+// on startup objects, so all operations here must be idempotent). Do NOT call
+// this from places that hand you an object off the cache — those need
+// StripUnstructuredFields which deep-copies.
 //
 // Always strips:
 //   - metadata.managedFields
@@ -255,6 +255,11 @@ func isHelmReleaseValueDigest(value []byte) bool {
 //     status.resources, where retaining last-applied across every object
 //     cluster-wide would be a meaningful memory regression to power a
 //     per-page diagnostic.
+//
+// Also interns repeated map keys and short string values (<=256 bytes,
+// excluding high-cardinality metadata/timestamp fields) in place via bounded
+// sharded tables so identical decoded strings share backing memory across
+// objects and GC cycles without unbounded growth.
 //
 // For Longhorn Engines, also strips the status maps in
 // longhornEngineUnreadStatus.
@@ -317,10 +322,20 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		unstructured.RemoveNestedField(u.Object, "report", "components", "dependencies")
 		components, _, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "components", "components")
 		list, _ := components.([]any)
-		for _, c := range list {
-			if m, ok := c.(map[string]any); ok {
-				delete(m, "properties")
-				delete(m, "bom-ref")
+		for i, c := range list {
+			m, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			origLen := len(m)
+			delete(m, "properties")
+			delete(m, "bom-ref")
+			if origLen > 8 && len(m) <= 8 {
+				compact := make(map[string]any, len(m))
+				for k, v := range m {
+					compact[k] = v
+				}
+				list[i] = compact
 			}
 		}
 	}
@@ -390,6 +405,8 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		// for conversion webhooks. Not rendered by Radar.
 		unstructured.RemoveNestedField(u.Object, "spec", "conversion")
 	}
+
+	internUnstructuredObject(u.Object)
 
 	return u, nil
 }
