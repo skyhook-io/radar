@@ -64,14 +64,14 @@ func redactCredentialCRDs(obj map[string]any) {
 }
 
 func redactFakeSpec(node any) {
-	if spec, ok := node.(map[string]any); ok {
+	if spec, ok := node.(map[string]any); ok && spec != nil {
 		spec["data"] = redactAllStrings(spec["data"])
 	}
 }
 
 func redactWebhookSpec(node any) {
 	spec, ok := node.(map[string]any)
-	if !ok {
+	if !ok || spec == nil {
 		return
 	}
 	spec["headers"] = redactAllStrings(spec["headers"])

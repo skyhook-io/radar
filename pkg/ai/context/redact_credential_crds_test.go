@@ -108,3 +108,20 @@ func TestCredentialCRDRedactionIgnoresOtherGroups(t *testing.T) {
 		t.Errorf("a foreign Fake is not this redaction's to touch: %s", raw)
 	}
 }
+
+func TestCredentialCRDRedactionToleratesMissingSpec(t *testing.T) {
+	for _, kind := range []string{"Fake", "Webhook", "ClusterGenerator", "GeneratorState"} {
+		for _, spec := range []any{nil, "absent"} {
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "generators.external-secrets.io/v1alpha1", "kind": kind,
+				"metadata": map[string]any{"name": "x", "namespace": "ns"},
+			}}
+			if spec == nil {
+				obj.Object["spec"] = nil
+			}
+			for _, level := range []VerbosityLevel{LevelDetail, LevelCompact} {
+				MinifyUnstructured(obj.DeepCopy(), level)
+			}
+		}
+	}
+}
