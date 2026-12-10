@@ -18,7 +18,6 @@ import {
   HelpCircle,
 } from "lucide-react";
 import { stringify as toYaml } from "yaml";
-import { codeToHtml } from "shiki";
 import { DialogPortal } from "@skyhook-io/k8s-ui/components/ui/DialogPortal";
 import { useTheme } from "../../context/ThemeContext";
 import type {
@@ -28,7 +27,7 @@ import type {
   DiagnoseStreamEvent,
   MCPServerStatus,
 } from "../../api/diagnose";
-import { Collapse, CollapseChevron } from "@skyhook-io/k8s-ui";
+import { Collapse, CollapseChevron, highlightCode } from "@skyhook-io/k8s-ui";
 import { Tooltip } from "../ui/Tooltip";
 import type { InvestigationSourceExcerpt } from "./investigationSourceFocus";
 import {
@@ -1140,7 +1139,7 @@ function ToolResultDialog({
     if (!open) return;
     setHtml(null);
     let alive = true;
-    codeToHtml(display, {
+    highlightCode(display, {
       lang: language,
       theme: theme === "light" ? "github-light" : "github-dark",
     })
