@@ -85,7 +85,10 @@ func EvaluateOriginalIssue(id string, target Ref, snapshot *IssueSnapshot, read 
 	for _, issue := range read.Issues {
 		if issue.ID == id && IssueMatchesRef(issue, target) {
 			reason := "detected"
-			if anchored && !snapshot.FirstSeen.IsZero() && issue.FirstSeen.After(snapshot.FirstSeen) {
+			// A grouped issue's onset is the earliest among the members present
+			// now, so it advances when an older member leaves while the symptom
+			// continues. Only an issue about its subject alone dates a new occurrence.
+			if anchored && !snapshot.FirstSeen.IsZero() && len(issue.Members) == 0 && issue.FirstSeen.After(snapshot.FirstSeen) {
 				reason = "detected_again"
 			}
 			return OriginalIssueObservation{Status: "active", Reason: reason, Category: issue.Category}
@@ -114,6 +117,12 @@ func EvaluateOriginalIssue(id string, target Ref, snapshot *IssueSnapshot, read 
 	createdAt := evidence.CreatedAt.Truncate(time.Second)
 	if createdAt.After(snapshot.AffectedCreatedAt.Truncate(time.Second)) || !createdAt.Before(snapshot.ObservedAt.Truncate(time.Second)) {
 		return OriginalIssueObservation{Status: "unknown", Reason: "target_changed", Category: category}
+	}
+	// Readiness and a brief quiet period after a restart are compatible with
+	// a recurring failure. Keep the stability evidence without retiring a fix.
+	switch category {
+	case CategoryCrashLoop, CategoryOOMKilled, CategoryHighRestart, CategoryLivenessProbeFail:
+		return OriginalIssueObservation{Status: "unknown", Reason: "recently_stable", Category: category, Evidence: evidence.Summary}
 	}
 	return OriginalIssueObservation{Status: "cleared", Reason: "healthy_target", Category: category, Evidence: evidence.Summary}
 }
