@@ -2253,8 +2253,7 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return nil, nil, errNotConnected()
 	}
 
-	eventLister := cache.Events()
-	if eventLister == nil {
+	if cache.Events() == nil {
 		return nil, nil, fmt.Errorf("insufficient permissions to list events")
 	}
 
@@ -2275,28 +2274,6 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return toJSONResult(getEventsResponseMCP{Events: []aicontext.DeduplicatedEvent{}, AccessDenied: true})
 	}
 
-	var events []*corev1.Event
-	var err error
-	switch {
-	case input.Namespace != "":
-		events, err = eventLister.Events(input.Namespace).List(labels.Everything())
-	case allowed != nil:
-		// Namespace-restricted user, no explicit pick: aggregate across allowed.
-		for _, ns := range allowed {
-			items, listErr := eventLister.Events(ns).List(labels.Everything())
-			if listErr != nil {
-				err = listErr
-				break
-			}
-			events = append(events, items...)
-		}
-	default:
-		events, err = eventLister.List(labels.Everything())
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to list events: %w", err)
-	}
-
 	// Filter by event type. Default keeps all types (empty eventType); dedup
 	// sorts Warning groups ahead of Normal, so the default leads with
 	// warnings while still surfacing lifecycle timeline for a healthy
@@ -2305,29 +2282,39 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 	if err != nil {
 		return nil, nil, err
 	}
-	if eventType != "" {
-		filtered := events[:0]
-		for _, e := range events {
-			if e.Type == eventType {
-				filtered = append(filtered, e)
-			}
+
+	matchEvent := func(ev k8score.EventView) bool {
+		if eventType != "" && ev.Type() != eventType {
+			return false
 		}
-		events = filtered
+		if input.Kind != "" && !strings.EqualFold(ev.InvolvedKind(), input.Kind) {
+			return false
+		}
+		if input.Name != "" && ev.InvolvedName() != input.Name {
+			return false
+		}
+		return true
 	}
 
-	// Filter by InvolvedObject kind/name if specified
-	if input.Kind != "" || input.Name != "" {
-		filtered := events[:0]
-		for _, e := range events {
-			if input.Kind != "" && !strings.EqualFold(e.InvolvedObject.Kind, input.Kind) {
-				continue
+	var events []*corev1.Event
+	switch {
+	case input.Namespace != "":
+		events, err = cache.FilterEvents(input.Namespace, matchEvent)
+	case allowed != nil:
+		// Namespace-restricted user, no explicit pick: aggregate across allowed.
+		for _, ns := range allowed {
+			items, listErr := cache.FilterEvents(ns, matchEvent)
+			if listErr != nil {
+				err = listErr
+				break
 			}
-			if input.Name != "" && e.InvolvedObject.Name != input.Name {
-				continue
-			}
-			filtered = append(filtered, e)
+			events = append(events, items...)
 		}
-		events = filtered
+	default:
+		events, err = cache.FilterEvents("", matchEvent)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to list events: %w", err)
 	}
 
 	// Convert to non-pointer slice for DeduplicateEvents

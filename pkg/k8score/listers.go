@@ -396,6 +396,15 @@ func listCountInNamespace(lister any, ns string) int {
 	case listerscorev1.SecretLister:
 		items, _ := l.Secrets(ns).List(labels.Everything())
 		return len(items)
+	case compactEventLister:
+		if l.indexer == nil {
+			return 0
+		}
+		if ns == "" {
+			return len(l.indexer.ListKeys())
+		}
+		keys, _ := l.indexer.IndexKeys(cache.NamespaceIndex, ns)
+		return len(keys)
 	case listerscorev1.EventLister:
 		items, _ := l.Events(ns).List(labels.Everything())
 		return len(items)
@@ -480,6 +489,11 @@ func listCount(lister any) int {
 	case listerscorev1.SecretLister:
 		items, _ := l.List(labels.Everything())
 		return len(items)
+	case compactEventLister:
+		if l.indexer == nil {
+			return 0
+		}
+		return len(l.indexer.ListKeys())
 	case listerscorev1.EventLister:
 		items, _ := l.List(labels.Everything())
 		return len(items)

@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	"fmt"
 	"reflect"
 	"sort"
 	"testing"
@@ -371,5 +372,54 @@ func TestResourceCacheForEachAndFilterEvents(t *testing.T) {
 	defer noEventsRC.Stop()
 	if got, err := noEventsRC.FilterEvents("", func(EventView) bool { return true }); err != nil || len(got) != 0 {
 		t.Fatalf("FilterEvents with no events informer = (%v, %v), want (nil, nil)", got, err)
+	}
+}
+
+func TestCompactEventListCountDoesNotMaterializeEvents(t *testing.T) {
+	idx := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
+		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
+	})
+	const total = 500
+	for i := range total {
+		ns := fmt.Sprintf("ns-%d", i%2)
+		ev := &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ev-%d", i), Namespace: ns},
+			Type:       corev1.EventTypeNormal,
+			Reason:     "Started",
+		}
+		if err := idx.Add(newCompactEvent(ev)); err != nil {
+			t.Fatalf("idx.Add: %v", err)
+		}
+	}
+	lister := newCompactEventLister(idx)
+
+	if got := ListCountNamespaced(lister, nil); got != total {
+		t.Fatalf("ListCountNamespaced(nil) = %d, want %d", got, total)
+	}
+	if got := ListCountNamespaced(lister, []string{""}); got != total {
+		t.Fatalf("ListCountNamespaced([\"\"]) = %d, want %d", got, total)
+	}
+	if got := ListCountNamespaced(lister, []string{"ns-0"}); got != total/2 {
+		t.Fatalf("ListCountNamespaced([ns-0]) = %d, want %d", got, total/2)
+	}
+	if got := ListCountNamespaced(lister, []string{"ns-0", "ns-1"}); got != total {
+		t.Fatalf("ListCountNamespaced([ns-0, ns-1]) = %d, want %d", got, total)
+	}
+
+	allAllocs := testing.AllocsPerRun(20, func() {
+		if n := ListCountNamespaced(lister, nil); n != total {
+			t.Fatalf("count = %d, want %d", n, total)
+		}
+	})
+	nsAllocs := testing.AllocsPerRun(20, func() {
+		if n := ListCountNamespaced(lister, []string{"ns-0"}); n != total/2 {
+			t.Fatalf("ns count = %d, want %d", n, total/2)
+		}
+	})
+	if allAllocs >= 20 {
+		t.Fatalf("ListCountNamespaced(nil) allocated %.1f times for %d events (expected O(1) without materializing Events)", allAllocs, total)
+	}
+	if nsAllocs >= 20 {
+		t.Fatalf("ListCountNamespaced([ns-0]) allocated %.1f times for %d events (expected O(1) without materializing Events)", nsAllocs, total/2)
 	}
 }
