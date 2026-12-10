@@ -79,6 +79,7 @@ export function useKueueWorkloadActiveAction(
       namespace,
       name,
       uid,
+      successMessage: stopping && stopSuccessMessage ? () => stopSuccessMessage : undefined,
       title: stopping ? `Stop Workload ${name}` : `Resume Workload ${name}`,
       fallbackEffect: stopping
         ? 'Deactivates this Kueue Workload. If it is admitted, Kueue evicts it and its pods stop; it stays out of the queue until resumed.'
@@ -86,8 +87,6 @@ export function useKueueWorkloadActiveAction(
       confirmLabel: stopping ? 'Stop' : 'Resume',
       pendingLabel: stopping ? 'Stopping…' : 'Resuming…',
       disruptive: stopping,
-      autoExecuteIfClean: !stopping,
-      successMessage: stopping && stopSuccessMessage ? () => stopSuccessMessage : undefined,
     })
   }
 

@@ -96,6 +96,9 @@ describe('GPUWorkloadRowActions', () => {
       if (url.endsWith('/stop/preview')) {
         return Response.json(preview(RESOURCE_ACTION_IDS.kueueWorkloadStop, 'wl-uid-2', 'job-serve-abc', 'kueue.x-k8s.io/v1beta1', '/spec/active', true, false))
       }
+      if (url.endsWith('/resume/preview')) {
+        return Response.json(preview(RESOURCE_ACTION_IDS.kueueWorkloadResume, 'wl-uid', 'job-train-abc', 'kueue.x-k8s.io/v1beta1', '/spec/active', false, true))
+      }
       if (url.endsWith('/execute')) return Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'applied' })
       const obj = objects[url]
       return obj ? Response.json(obj) : Response.json({ error: 'not found' }, { status: 404 })
@@ -220,5 +223,16 @@ describe('GPUWorkloadRowActions', () => {
     await vi.waitFor(() => expect(button('Stop')?.disabled).toBe(false))
     await act(async () => button('Stop')!.click())
     await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Stopped in Kueue. It no longer uses GPUs, so it leaves this list.'))
+  })
+
+  it('asks before resuming in Kueue, even with a clean preview', async () => {
+    await render(kueueJob)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Resume in Kueue')).toBe(true))
+    await act(async () => item('Resume in Kueue')!.click())
+    await vi.waitFor(() => expect(button('Resume')?.disabled).toBe(false))
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
+    await act(async () => button('Resume')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/resume/execute'))).toHaveLength(1))
   })
 })
