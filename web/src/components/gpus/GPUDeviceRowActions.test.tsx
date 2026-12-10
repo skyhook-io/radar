@@ -246,6 +246,17 @@ function nodePreview(actionId: string, uid: string, summary: string, before: unk
   }
 }
 
+function drainPlan(options: { force: boolean; deleteEmptyDirData: boolean }) {
+  const outcome = options.force ? 'evict' : 'skip'
+  return {
+    node: 'gpu-1', generatedAt: '2026-12-10T10:00:00Z', estimate: true,
+    options: { ignoreDaemonSets: true, ...options },
+    summary: { evict: options.force ? 1 : 0, skip: options.force ? 0 : 1, mayBlock: 0 },
+    pods: [{ namespace: 'ml', name: 'train-0', outcome, reason: options.force ? 'Unmanaged pod, evicted with force' : 'Not managed by a controller', emptyDir: false, pdbChecked: true }],
+    pdbsEvaluated: true,
+  }
+}
+
 function DeviceList({ rows }: { rows: GPUDeviceRow[] }) {
   const actions = useGPUDeviceActionDialog()
   return (
@@ -265,6 +276,16 @@ describe('GPU Devices node action dialogs', () => {
   let nodeObject: ReturnType<typeof node>
   let onExecute: (() => Response) | undefined
   let devicesResponse: Record<string, unknown>
+  let drainPreviewDelay: Promise<void> | undefined
+  let drainDetail: (parameters: { force: boolean; deleteEmptyDirData: boolean }) => unknown
+
+  const onDrainPreview = async (parameters: { force: boolean; deleteEmptyDirData: boolean }) => {
+    await drainPreviewDelay
+    return Response.json(nodePreview(RESOURCE_ACTION_IDS.nodeDrain, 'node-uid', 'Drain Node gpu-1.', false, true, {
+      detail: drainDetail(parameters) as Record<string, unknown>,
+      warnings: parameters.force ? [] : [{ code: 'pods_left_on_node', severity: 'warn', message: 'The drain would leave pods on the node.' }],
+    }))
+  }
 
   beforeEach(() => {
     originalApiBase = getApiBase()
@@ -272,6 +293,8 @@ describe('GPU Devices node action dialogs', () => {
     calls = []
     nodeObject = node()
     onExecute = undefined
+    drainPreviewDelay = undefined
+    drainDetail = (parameters) => drainPlan(parameters)
     devicesResponse = {
       context: 'kind-gpu', generatedAt: new Date().toISOString(), discovered: true, items: [deviceRow()], total: 1, limit: 50, offset: 0,
       hasMore: false, classes: [], coverage: { nodes: { state: 'full' } },
@@ -294,6 +317,7 @@ describe('GPU Devices node action dialogs', () => {
       calls.push({ url, body })
       if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
       if (url.endsWith('/cordon/preview')) return Response.json(nodePreview(RESOURCE_ACTION_IDS.nodeCordon, 'node-uid', 'Cordon Node gpu-1.', false, true))
+      if (url.endsWith('/drain/preview')) return onDrainPreview(body.parameters)
       if (url.endsWith('/uncordon/preview')) return Response.json(nodePreview(RESOURCE_ACTION_IDS.nodeUncordon, 'node-uid', 'Uncordon Node gpu-1.', true, false))
       if (url.endsWith('/execute')) return onExecute?.() ?? Response.json({ executionId: body.executionId, outcome: 'applied' })
       if (url === '/api/resources/nodes/_/gpu-1') return Response.json({ resource: nodeObject })
@@ -406,5 +430,83 @@ describe('GPU Devices node action dialogs', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('No GPUs detected'))
     expect(dialog()).not.toBeNull()
     expect(button('Cordon')?.disabled).toBe(false)
+  })
+
+  const checkbox = (text: string) =>
+    [...(dialog()?.querySelectorAll('label') ?? [])].find((l) => l.textContent?.startsWith(text))!.querySelector('input')!
+
+  async function openDrain() {
+    await renderRows([deviceRow()])
+    await choose('Drain')
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('ml/train-0'))
+  }
+
+  it('shows the plan from the preview with its options off, and drains as a disruptive action', async () => {
+    await openDrain()
+    expect(dialog()?.textContent).toContain('0 pods to evict')
+    expect(dialog()?.textContent).toContain('The drain would leave pods on the node.')
+    expect(checkbox('Force').checked).toBe(false)
+    expect(checkbox('Delete emptyDir data').checked).toBe(false)
+    expect(calls.find((c) => c.url.endsWith('/drain/preview'))?.body?.parameters).toEqual({ force: false, deleteEmptyDirData: false })
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    await act(async () => button('Drain')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Node drained'))
+    expect(calls.find((c) => c.url.endsWith('/drain/execute'))?.body?.parameters).toEqual({ force: false, deleteEmptyDirData: false })
+  })
+
+  it('previews again when force changes and keeps Drain disabled until the new plan arrives', async () => {
+    await openDrain()
+    let release!: () => void
+    drainPreviewDelay = new Promise((resolve) => { release = resolve })
+    await act(async () => checkbox('Force').click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/drain/preview')).at(-1)?.body?.parameters).toEqual({ force: true, deleteEmptyDirData: false }))
+    expect(button('Drain')?.disabled).toBe(true)
+    await act(async () => release())
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('1 pod to evict'))
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+  })
+
+  it('says when the evictions were accepted but their deletion is not confirmed', async () => {
+    onExecute = () => Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'accepted' }, { status: 202 })
+    await openDrain()
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    await act(async () => button('Drain')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Evictions accepted', "Deletion not yet confirmed. Check the node's pods."))
+  })
+
+  it('locks an uncertain drain in the dialog with the server\'s message', async () => {
+    onExecute = () =>
+      Response.json({ code: 'dispatch_unknown', message: 'Pods still on the node: ml/train-0. The node stays cordoned.', retry: 'none', dispatch: 'unknown' }, { status: 503 })
+    await openDrain()
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    await act(async () => button('Drain')!.click())
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Pods still on the node: ml/train-0. The node stays cordoned.'))
+    expect(button('Drain')?.disabled ?? true).toBe(true)
+    expect(showApiSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the drain dialog open with the reason when the node was replaced', async () => {
+    onExecute = () => {
+      nodeObject = node({ uid: 'node-uid-new' })
+      return Response.json({ code: 'target_replaced', message: 'The object was replaced.', retry: 'none', dispatch: 'not_dispatched' }, { status: 409 })
+    }
+    await openDrain()
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    await act(async () => button('Drain')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url === '/api/resources/nodes/_/gpu-1').length).toBeGreaterThan(1))
+    await act(async () => {})
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Target changed'))
+    expect(dialog()).not.toBeNull()
+  })
+
+  it.each([
+    ['missing', () => undefined],
+    ['malformed', () => ({ node: 'gpu-1', pods: 'nope' })],
+  ])('says it could not read a %s drain plan and keeps Drain disabled', async (_name, detail) => {
+    drainDetail = detail
+    await renderRows([deviceRow()])
+    await choose('Drain')
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Could not read the drain plan'))
+    expect(button('Drain')?.disabled).toBe(true)
   })
 })

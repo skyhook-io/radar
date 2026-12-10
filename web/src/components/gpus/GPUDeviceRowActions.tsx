@@ -2,10 +2,15 @@ import { useCallback, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Ban, Play } from 'lucide-react'
 import {
+  DEFAULT_DRAIN_DIALOG_OPTIONS,
+  DrainPlanContent,
   RESOURCE_ACTION_IDS,
   ReviewedActionDialog,
   RowActionMenu,
+  planMatches,
   useReviewedActionSession,
+  type DrainDialogOptions,
+  type DrainPlan,
   type ResourceActionClientAdapter,
   type RowActionItem,
 } from '@skyhook-io/k8s-ui'
@@ -157,9 +162,10 @@ export function useGPUDeviceActionDialog() {
   const [active, setActive] = useState<{ action: NodeAction; row: GPUDeviceRow; seq: number } | null>(null)
   const start = useCallback<StartDeviceAction>((action, row) => setActive((prev) => ({ action, row, seq: (prev?.seq ?? 0) + 1 })), [])
   const done = useCallback(() => setActive(null), [])
+  const Dialog = active?.action === 'drain' ? DrainDialog : CordonDialog
   return {
     start,
-    dialog: active && <CordonDialog key={active.seq} action={active.action} row={active.row} adapter={adapter} onDone={done} />,
+    dialog: active && <Dialog key={active.seq} action={active.action} row={active.row} adapter={adapter} onDone={done} />,
   }
 }
 
@@ -218,5 +224,78 @@ export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDe
         setOpened(true)
       }}
     />
+  )
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** The drain plan in a drain preview's `detail`, or null when it is missing or not shaped like one. */
+export function readDrainPlan(detail: unknown): DrainPlan | null {
+  if (!isRecord(detail) || !isRecord(detail.options) || !isRecord(detail.summary)) return null
+  const { options, summary } = detail
+  const ok =
+    typeof detail.node === 'string' &&
+    typeof detail.generatedAt === 'string' &&
+    typeof detail.pdbsEvaluated === 'boolean' &&
+    typeof options.force === 'boolean' &&
+    typeof options.deleteEmptyDirData === 'boolean' &&
+    ['evict', 'skip', 'mayBlock'].every((k) => typeof summary[k] === 'number') &&
+    Array.isArray(detail.pods) &&
+    detail.pods.every((p) => isRecord(p) && typeof p.namespace === 'string' && typeof p.name === 'string' && typeof p.outcome === 'string')
+  return ok ? (detail as unknown as DrainPlan) : null
+}
+
+function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: ResourceActionClientAdapter; onDone: () => void }) {
+  const t = useNodeTarget(row, false, adapter, true)
+  const session = useReviewedActionSession(adapter, t.identity, t.locator)
+  const [options, setOptions] = useState<DrainDialogOptions>(DEFAULT_DRAIN_DIALOG_OPTIONS)
+  useDialogLifetime(!!t.identity && !!t.uid, !!session.draft, onDone, () => {
+    if (!t.identity) return
+    session.start({
+      identity: t.identity,
+      actionId: NODE_ACTION_IDS.drain,
+      kind: 'nodes',
+      subjectKind: 'Node',
+      namespace: '',
+      name: t.name,
+      uid: t.uid,
+      parameters: { ...DEFAULT_DRAIN_DIALOG_OPTIONS },
+      title: `Drain ${t.name}`,
+      fallbackEffect: 'Cordon the node and evict the pods in the plan below.',
+      confirmLabel: 'Drain',
+      pendingLabel: 'Draining…',
+      disruptive: true,
+    })
+  })
+
+  const draft = session.draft
+  const plan = readDrainPlan(draft?.preview?.detail)
+  const unreadable = !!draft?.preview && !plan
+  const incompleteReason = !draft?.preview
+    ? undefined
+    : unreadable
+      ? 'Could not read the drain plan'
+      : !planMatches(plan, t.name, options)
+        ? 'Waiting for a plan with these options'
+        : undefined
+  const changeOptions = (next: DrainDialogOptions) => {
+    if (session.isExecuting) return
+    setOptions(next)
+    session.repreview({ ...next })
+  }
+
+  return (
+    <ReviewedActionDialog session={session} adapter={adapter} incompleteReason={incompleteReason}>
+      <DrainPlanContent
+        nodeName={t.name}
+        plan={plan}
+        loading={!!draft?.isPreviewing}
+        error={unreadable ? 'Could not read the drain plan in the preview.' : null}
+        options={options}
+        onOptionsChange={changeOptions}
+        planSupported
+        onRefreshPlan={() => session.repreview({ ...options })}
+      />
+    </ReviewedActionDialog>
   )
 }
