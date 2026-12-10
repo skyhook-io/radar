@@ -403,7 +403,8 @@ function GPUAdvisorySection({ advisory, devices }: { advisory: GPUAdvisoryInput;
   const needsPodUID = current.some((d) => d.reason === 'no_pod_uid' && d.pod)
   const shown = current.filter((d) => d.fire || advisory.showReasons)
   if (!needsPodUID && shown.length === 0) return null
-  const canScale = Boolean(data.reviewedActions?.length) && !advisory.stale && current.length === data.devices.length
+  const canScale = Boolean(data.reviewedActions?.length) && !advisory.stale && current.length === data.devices.length &&
+    devices.every((device) => data.devices.some((d) => sameDevice(d, device)))
   return (
     <section aria-label="GPU efficiency advisory" className="space-y-2">
       <h4 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Efficiency advisory</h4>

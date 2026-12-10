@@ -364,6 +364,16 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(html).not.toContain('Scale on Overview')
   })
 
+  it('drops the scale pointer when the readings show a GPU the advice did not judge', () => {
+    const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
+    const busy = device({ gpu: '1', uuid: 'GPU-bbbb', pod: { namespace: 'ml', name: 'trainer-1', uid: 'uid-2' } })
+    const html = renderToStaticMarkup(
+      <WorkloadGPUTelemetryStrip input={{ data: response({ devices: [device(), busy] }) }} advisory={{ data: advisoryResponse([fired], { reviewedActions: pointer }), scaleKind: 'Deployment', onOpenScale: () => {} }} />,
+    )
+    expect(html).toContain('Compute-quiet')
+    expect(html).not.toContain('Scale on Overview')
+  })
+
   it('says a refresh failed and drops the scale pointer while the advice is stale', () => {
     const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
     const html = withAdvisory({ data: advisoryResponse([fired], { reviewedActions: pointer }), stale: true, refreshNotice: <p>Last refresh failed</p>, scaleKind: 'Deployment', onOpenScale: () => {} })
