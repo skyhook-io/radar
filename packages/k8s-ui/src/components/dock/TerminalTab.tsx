@@ -14,6 +14,7 @@ import { useTerminalSearch } from './useTerminalSearch'
 import { TerminalSearchBar, TerminalSearchButton } from './TerminalSearchBar'
 import { toneTextClass } from '../ui/status-tone'
 import { useTerminalCopyOnSelect } from './terminalPreferences'
+import { useTerminalFont } from './useTerminalFont'
 
 export interface TerminalTabProps {
   namespace: string
@@ -86,11 +87,23 @@ export function TerminalTab({
   const { confirmPaste, pasteDialog } = useMultilinePasteConfirm()
   const search = useTerminalSearch(isActive)
   const { getState: copyOnSelect } = useTerminalCopyOnSelect()
+  const terminalFont = useTerminalFont()
+  const terminalFontRef = useRef(terminalFont)
+  useLayoutEffect(() => { terminalFontRef.current = terminalFont }, [terminalFont])
   const { attach: attachSearch, open: openSearch, restoreFocus } = search
 
   const handleCopy = useCallback(() => {
     if (xtermRef.current) copyTerminalSelection(xtermRef.current)
   }, [])
+
+  useEffect(() => {
+    const xterm = xtermRef.current
+    if (!xterm) return
+    xterm.options.fontFamily = terminalFont.fontFamily
+    xterm.options.fontSize = terminalFont.fontSize
+    const dimensions = fitAddonRef.current?.proposeDimensions()
+    if (dimensions) xterm.resize(dimensions.cols, dimensions.rows)
+  }, [terminalFont.fontFamily, terminalFont.fontSize])
 
   const connect = useCallback(() => {
     if (!terminalRef.current) return
@@ -111,8 +124,8 @@ export function TerminalTab({
 
     const xterm = new XTerm({
       cursorBlink: true,
-      fontFamily: 'JetBrains Mono, Menlo, Monaco, monospace',
-      fontSize: 13,
+      fontFamily: terminalFontRef.current.fontFamily,
+      fontSize: terminalFontRef.current.fontSize,
       lineHeight: 1.2,
       // Search highlights use xterm's decoration API, which is still marked proposed.
       allowProposedApi: true,
