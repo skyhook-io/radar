@@ -686,3 +686,30 @@ func TestParseSubjectKey(t *testing.T) {
 		}
 	}
 }
+
+func TestOutcomesForPolicyGroupsDefensiveCopy(t *testing.T) {
+	rep := makeReport(t, "PolicyReport", "default", "polr-1", nil, time.Now(), []map[string]any{
+		{
+			"policy":   "require-labels",
+			"rule":     "check-team",
+			"result":   "fail",
+			"severity": "medium",
+			"resources": []any{
+				map[string]any{"apiVersion": "v1", "kind": "Pod", "namespace": "default", "name": "web-1"},
+			},
+		},
+	})
+	idx1 := BuildIndex([]*unstructured.Unstructured{rep})
+	outcomes := idx1.OutcomesForPolicy("require-labels")
+	if len(outcomes) != 1 || len(outcomes[0].Groups) != 1 || outcomes[0].Groups[0] != "wgpolicyk8s.io" {
+		t.Fatalf("unexpected outcomes: %+v", outcomes)
+	}
+	// Mutating the returned Groups slice must not corrupt shared singletons or subsequent indexes.
+	outcomes[0].Groups[0] = "corrupted.example.io"
+
+	idx2 := BuildIndex([]*unstructured.Unstructured{rep})
+	outcomes2 := idx2.OutcomesForPolicy("require-labels")
+	if len(outcomes2) != 1 || len(outcomes2[0].Groups) != 1 || outcomes2[0].Groups[0] != "wgpolicyk8s.io" {
+		t.Fatalf("shared group singleton was corrupted: %+v", outcomes2)
+	}
+}
