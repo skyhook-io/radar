@@ -711,7 +711,7 @@ func main() {
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
-					Client: func() kubernetes.Interface { return tunnelConn().ClientInterface() },
+					Client:    func() kubernetes.Interface { return tunnelConn().ClientInterface() },
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,
