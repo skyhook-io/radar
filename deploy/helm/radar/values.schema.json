@@ -122,7 +122,7 @@
         "secrets": { "type": "boolean", "description": "Allow reading Secret contents. Also granted by rbac.helm, by auth (auth.mode != none), and in cloud mode, where reads are re-checked per user. Does not control Radar's own Secret reads under auth or cloud mode; see rbac.secretAccess." },
         "secretAccess": { "type": "string", "enum": ["auto", "manual", "none"], "description": "Radar's own access to Secrets. none and manual remove every Secret grant this chart gives Radar's ServiceAccount and radar:system, plus VictoriaMetrics VMAgent/VMCluster/VMSingle and MetalLB BGPPeer reads. none also makes Radar refuse to read Secrets; manual lets it read them wherever a cluster admin grants access outside the chart." },
         "viewAdmissionPolicies": { "type": "boolean", "description": "Allow reading native validating and mutating admission policies and bindings. Auto-enabled under auth or cloud mode." },
-        "podExec": { "type": "boolean", "description": "Allow Radar's ServiceAccount to exec into pods (the terminal without auth). Radar doesn't use it with auth or Radar Cloud, where shells run as each signed-in person, but setting it still grants the ServiceAccount exec." },
+        "podExec": { "type": "boolean", "description": "Allow Radar's ServiceAccount to exec into pods (the terminal without auth). Radar doesn't use it with auth or Radar Cloud, where shells run as each signed-in person, but setting it still grants the ServiceAccount exec (except with disableExec or auth.kubernetesCredentials: user-token)." },
         "podLogs": { "type": "boolean" },
         "portForward": { "type": "boolean" },
         "selfUpgrade": { "type": "boolean", "description": "Allow Radar Cloud organization owners to trigger in-app upgrades." },

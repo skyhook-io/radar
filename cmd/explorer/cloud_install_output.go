@@ -42,7 +42,7 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 		} else {
 			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/Secrets/port-forward/metrics settings")
 		}
-		if line := retainedExecPlan(current.RBAC); line != "" {
+		if line := retainedExecPlan(cloudinstall.RetainsServiceAccountExec(current)); line != "" {
 			fmt.Fprintln(w, "  "+line)
 		}
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
@@ -54,8 +54,8 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 // retainedExecPlan is the plan's line for a release that already grants
 // Radar's ServiceAccount pods/exec: adoption keeps the release's values, and
 // once connected nothing uses that grant.
-func retainedExecPlan(rbac map[string]bool) string {
-	if !rbac["podExec"] {
+func retainedExecPlan(retained bool) string {
+	if !retained {
 		return ""
 	}
 	return "Radar's own pod exec: the release's rbac.podExec: true is kept. Once connected, shells run as each signed-in person, so set rbac.podExec=false to drop the chart's exec rule for Radar"

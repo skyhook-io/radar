@@ -223,6 +223,14 @@ func (p *PreparedProvision) CurrentValues() helm.CloudUpgradeValuesSummary {
 	return p.upgrade.CurrentValues()
 }
 
+// RetainsServiceAccountExec reports whether adopting a release with these
+// values keeps the chart's pods/exec rule for Radar's ServiceAccount, mirroring
+// the chart's gate on it. Adoption reuses the release's values, so a stored
+// rbac.podExec: true survives it.
+func RetainsServiceAccountExec(v helm.CloudUpgradeValuesSummary) bool {
+	return v.RBAC["podExec"] && v.RBAC["create"] && !v.DisableExec && v.KubernetesCredentials != "user-token"
+}
+
 func (p *PreparedProvision) CurrentManifest() string {
 	if p == nil || p.upgrade == nil {
 		return ""

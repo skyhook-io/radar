@@ -53,6 +53,25 @@ func TestCloudInstallValuesCanDisableSelfUpgrade(t *testing.T) {
 
 // Under Radar Cloud people's shells run as themselves, so no install path
 // asks for the ServiceAccount's own pods/exec grant.
+func TestRetainsServiceAccountExecMirrorsTheChartGate(t *testing.T) {
+	kept := helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"podExec": true, "create": true}, KubernetesCredentials: "impersonate"}
+	if !RetainsServiceAccountExec(kept) {
+		t.Fatal("rbac.podExec: true with RBAC on should keep the exec rule")
+	}
+	for name, change := range map[string]func(*helm.CloudUpgradeValuesSummary){
+		"podExec off":     func(v *helm.CloudUpgradeValuesSummary) { v.RBAC = map[string]bool{"podExec": false, "create": true} },
+		"rbac.create off": func(v *helm.CloudUpgradeValuesSummary) { v.RBAC = map[string]bool{"podExec": true, "create": false} },
+		"disableExec":     func(v *helm.CloudUpgradeValuesSummary) { v.DisableExec = true },
+		"user-token":      func(v *helm.CloudUpgradeValuesSummary) { v.KubernetesCredentials = "user-token" },
+	} {
+		v := kept
+		change(&v)
+		if RetainsServiceAccountExec(v) {
+			t.Errorf("%s: reported a retained exec rule the chart doesn't render", name)
+		}
+	}
+}
+
 func TestCloudInstallValuesLeaveRBACPodExecUnset(t *testing.T) {
 	for name, values := range map[string]map[string]any{
 		"fresh":                    cloudInstallValues("wss://api.radarhq.io/agent", "cluster", false),
