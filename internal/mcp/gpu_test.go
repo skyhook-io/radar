@@ -291,6 +291,7 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 	gpu := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}}
 	hamiMem := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpumem": resource.MustParse("4000")}}}}}
 	hamiCores := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpucores": resource.MustParse("30")}}}}}
+	hamiPct := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpumem-percentage": resource.MustParse("50")}}}}}
 	claim := *cpu.DeepCopy()
 	claim.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu"}}
 	rs := func(name, uid string, template corev1.PodSpec) *appsv1.ReplicaSet {
@@ -305,6 +306,7 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "hami-node", Annotations: map[string]string{"hami.io/node-nvidia-register": "GPU-0,10,24576,100,NVIDIA-L4,0,true"}}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-mem-0", UID: "uid-hami-mem-0"}, Spec: hamiMem, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-cores-0", UID: "uid-hami-cores-0"}, Spec: hamiCores, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-pct-0", UID: "uid-hami-pct-0"}, Spec: hamiPct, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "web-0", UID: "uid-web-0"}, Spec: cpu, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "claim-0", UID: "uid-claim-0"}, Spec: claim, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		rs("web-rs", "uid-web-rs", cpu), owned("web-rs-a", "web-rs", "uid-web-rs", cpu), owned("web-rs-b", "web-rs", "uid-web-rs", cpu),
@@ -359,6 +361,7 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 		{"Pod", "", "ml", "claim-0"},
 		{"Pod", "", "ml", "hami-mem-0"},
 		{"Pod", "", "ml", "hami-cores-0"},
+		{"Pod", "", "ml", "hami-pct-0"},
 		{"Node", "", "", "plugin-down"},
 		{"Node", "", "", "gke-l4"},
 		{"Node", "", "", "hami-node"},

@@ -275,7 +275,7 @@ func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget
 	}
 	for _, name := range scope.CurrentPods {
 		pod, err := cache.Pods().Pods(target.Namespace).Get(name)
-		if err != nil || len(pod.Spec.ResourceClaims) > 0 || podRequestsAnyGPU(pod) {
+		if err != nil || len(pod.Spec.ResourceClaims) > 0 || podRequestsAnyGPU(pod) || podHasHAMi(pod) {
 			return ""
 		}
 		for key := range accelerators.EffectivePodAcceleratorRequests(pod) {
