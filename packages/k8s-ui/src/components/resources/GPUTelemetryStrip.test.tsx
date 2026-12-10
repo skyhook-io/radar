@@ -206,6 +206,20 @@ describe('WorkloadGPUTelemetryStrip', () => {
     expect(html).not.toContain('30%')
   })
 
+  it('does not call a GPU shared when its sharing is unknown', () => {
+    const html = workload(response({
+      target, pods: 1,
+      devices: [device({
+        sharing: 'unknown', readingScope: 'device', provenance: 'device_only', pod: undefined,
+        coResidentPods: [{ namespace: 'ml', name: 'trainer-0' }],
+      })],
+    }))
+    expect(html).toContain('Radar could not confirm whether this GPU is shared, so its reading covers the whole device.')
+    expect(html).toContain('Pods on this GPU')
+    expect(html).not.toContain('This GPU is shared')
+    expect(html).not.toContain('Shared by')
+  })
+
   it('says whole slice, not whole device, on a shared MIG slice', () => {
     const html = workload(response({
       target, pods: 2,

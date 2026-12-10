@@ -177,9 +177,11 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
   } else if (device.readingScope === 'device' && device.sharing !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
     const pods = device.coResidentPods ?? []
     const hidden = device.coResidentWithheld ?? 0
-    who = pods.length === 0 ? `Shared by ${hidden} hidden ${hidden === 1 ? 'Pod' : 'Pods'}` : (
+    // Unknown sharing reads device-wide without proof that anything shares it.
+    const lead = device.sharing === 'unknown' ? 'Pods on this GPU:' : 'Shared by'
+    who = pods.length === 0 ? `${lead} ${hidden} hidden ${hidden === 1 ? 'Pod' : 'Pods'}` : (
       <>
-        Shared by <span className="font-mono text-theme-text-primary">{pods.map(podLabel).join(', ')}</span>
+        {lead} <span className="font-mono text-theme-text-primary">{pods.map(podLabel).join(', ')}</span>
         {device.coResidentWithheld ? ` +${device.coResidentWithheld} hidden` : ''}
       </>
     )
@@ -294,6 +296,8 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
       ))}
       {sharedDevices.map((device) => {
         const slice = !!(device.migInstanceId || device.migProfile)
+        const unit = slice ? 'MIG slice' : 'GPU'
+        const whole = slice ? 'whole slice' : 'whole device'
         return (
           <div key={deviceKey(device)} className="card-inner" data-reading-scope="device">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -302,12 +306,12 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
               <Freshness device={device} />
             </div>
             <p className="mt-1 text-xs text-theme-text-secondary">
-              {slice
-                ? 'This MIG slice is shared, so its reading covers the whole slice. Radar does not split it between the Pods that use it.'
-                : 'This GPU is shared, so its reading covers the whole device. Radar does not split it between the Pods that use it.'}
+              {device.sharing === 'unknown'
+                ? `Radar could not confirm whether this ${unit} is shared, so its reading covers the ${whole}.`
+                : `This ${unit} is shared, so its reading covers the ${whole}. Radar does not split it between the Pods that use it.`}
             </p>
             <Attribution device={device} />
-            <Readings device={device} scopeLabel={slice ? ' · whole slice' : ' · whole device'} />
+            <Readings device={device} scopeLabel={` · ${whole}`} />
           </div>
         )
       })}
