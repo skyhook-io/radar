@@ -13,6 +13,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
 // NodeProblem describes a detected problem on a node.
@@ -23,7 +24,8 @@ type NodeProblem struct {
 	Severity string `json:"severity"` // "critical", "high", or "medium"
 	Action   string `json:"action,omitempty"`
 	// Fault is set when the problem is a known health monitor's fault condition.
-	Fault *health.NodeFault `json:"-"`
+	Fault           *health.NodeFault          `json:"-"`
+	ReviewedActions []issuesapi.ReviewedAction `json:"-"`
 }
 
 // DetectNodeProblems separates intentional removal from readiness failures.
@@ -67,14 +69,14 @@ func DetectNodeProblems(nodes []*corev1.Node) []NodeProblem {
 			problems = append(problems, NodeProblem{NodeName: node.Name, Problem: problem, Reason: problem, Severity: severity})
 		}
 		for _, fault := range health.NodeFaults(node) {
-			problems = append(problems, nodeFaultProblem(node.Name, fault))
+			problems = append(problems, nodeFaultProblem(node, fault))
 		}
 	}
 
 	return problems
 }
 
-func nodeFaultProblem(nodeName string, fault health.NodeFault) NodeProblem {
+func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 	reason := fmt.Sprintf("%s reports %s=%s", fault.Source, fault.Type, fault.FaultStatus)
 	if fault.Reason != "" {
 		reason += " (" + fault.Reason + ")"
@@ -91,7 +93,50 @@ func nodeFaultProblem(nodeName string, fault health.NodeFault) NodeProblem {
 		action = "Move GPU workloads off this node and follow the monitor's remediation (GPU reset, reboot or replacement)."
 	}
 	f := fault
-	return NodeProblem{NodeName: nodeName, Problem: string(fault.Type), Reason: reason, Severity: severity, Action: action, Fault: &f}
+	return NodeProblem{NodeName: node.Name, Problem: string(fault.Type), Reason: reason, Severity: severity, Action: action, Fault: &f, ReviewedActions: nodeFaultActions(node, fault)}
+}
+
+// nodeFaultActions points a critical fault at the reviewed Node actions.
+// Cordon keeps new Pods off the node, unless it is already unschedulable.
+// Drain is added only where the monitor documents the fault as needing the
+// node reset, rebooted or replaced: NVSentinel raises conditions only for
+// fatal events and its own pipeline quarantines then drains, and EKS sets
+// AcceleratedHardwareReady=False only when a reboot or replacement is due.
+// A node NVSentinel holds in quarantine gets no drain, whatever the fault:
+// its node-drainer owns the node's evacuation. A node being removed gets
+// neither: its remover already keeps new Pods off it (cordon's preview
+// refuses a deleted node outright), and a drain would race the remover's own.
+func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
+	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).Removing {
+		return nil
+	}
+	target := resourceactions.TargetRef{Name: node.Name}
+	evidence := []string{fmt.Sprintf("node_condition:%s=%s", fault.Type, fault.FaultStatus)}
+	var actions []issuesapi.ReviewedAction
+	if !node.Spec.Unschedulable {
+		actions = append(actions, issuesapi.ReviewedAction{ActionID: resourceactions.ActionNodeCordon, Target: target, Evidence: evidence})
+	}
+	if (fault.Source == health.NodeFaultSourceNVSentinel || fault.Source == health.NodeFaultSourceEKS) && !quarantinedByNVSentinel(node) {
+		actions = append(actions, issuesapi.ReviewedAction{ActionID: resourceactions.ActionNodeDrain, Target: target, Evidence: evidence})
+	}
+	return actions
+}
+
+// nvsentinelQuarantineAnnotation is how NVSentinel's runbook tells its own
+// quarantine from anyone else's cordon or taint. Its cordon-by label is not
+// used: the prefix is configurable and the label may outlive an uncordon.
+const nvsentinelQuarantineAnnotation = "quarantineHealthEvent"
+
+// nvsentinelDryRunAnnotation marks a quarantine NVSentinel only recorded: in
+// dry-run it neither cordons nor drains.
+const nvsentinelDryRunAnnotation = "quarantineHealthEventDryRun"
+
+// The node need not be unschedulable: NVSentinel may quarantine by taint
+// alone, and its node-drainer drains either way. It treats an empty or "[]"
+// value as no quarantine.
+func quarantinedByNVSentinel(node *corev1.Node) bool {
+	v := strings.TrimSpace(node.Annotations[nvsentinelQuarantineAnnotation])
+	return v != "" && v != "[]" && node.Annotations[nvsentinelDryRunAnnotation] != "True"
 }
 
 // VersionSkew describes a detected minor version skew across cluster nodes.

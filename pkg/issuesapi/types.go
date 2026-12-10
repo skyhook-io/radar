@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -269,6 +270,15 @@ type DiagnosticFact struct {
 	Confidence    Confidence `json:"confidence,omitempty"`
 	Refs          []Ref      `json:"refs,omitempty"`
 	RelatedIssues []IssueRef `json:"related_issues,omitempty"`
+}
+
+// ReviewedAction names a catalog action, the exact target its preview takes,
+// and the evidence codes that justify it. A code is "<source>:<detail>", e.g.
+// "node_condition:GpuMemWatch=True" for a node condition in its fault status.
+type ReviewedAction struct {
+	ActionID resourceactions.ActionID  `json:"action_id"`
+	Target   resourceactions.TargetRef `json:"target"`
+	Evidence []string                  `json:"evidence"`
 }
 
 // Confidence tiers a causal link by how deterministic the edge is:
@@ -666,6 +676,11 @@ type Issue struct {
 	// ConditionalCleanup is a cleanup that applies only under its stated
 	// condition; it is never part of Action.
 	ConditionalCleanup *ConditionalCleanup `json:"conditional_cleanup,omitempty"`
+	// ReviewedActions point at reviewed resource actions (GET
+	// /api/resource-actions) the evidence supports for this Issue. A pointer
+	// is not an approval: running it still takes that action's preview and
+	// execute.
+	ReviewedActions []ReviewedAction `json:"reviewed_actions,omitempty"`
 	// OperationRetryCount is the controller-operation retry count (e.g. Argo's
 	// "(retried N times)") — distinct from RestartCount, which is pod/container
 	// restarts. Stuck means the issue is not expected to self-recover (retries

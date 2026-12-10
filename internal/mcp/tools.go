@@ -1210,7 +1210,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 				delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
 				obj = live
 			}
-			k8s.SetTypeMeta(obj)
+			obj = k8s.WithTypeMeta(obj)
 			minified, minErr := aicontext.Minify(obj, aicontext.LevelDetail)
 			if minErr != nil {
 				return nil, nil, fmt.Errorf("failed to minify: %w", minErr)

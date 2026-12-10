@@ -137,7 +137,12 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # client-go panics with a diff when a test changes an object held in an
+      # informer cache. Cached objects are shared (cached Pods also share
+      # values with each other), so code must copy before modifying one.
       - name: Run tests
+        env:
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: go test -ldflags=-w ./...
 
       - name: Evaluate workload PromQL in Prometheus
@@ -197,6 +202,7 @@ jobs:
           # it, losing the service or the env block above would leave the whole
           # PostgreSQL backend untested while this job still reported green.
           RADAR_REQUIRE_POSTGRES_TESTS: "1"
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: |
           pkgs=$(go list ./...)
           go test -ldflags=-w $(grep -vx 'github.com/skyhook-io/radar/internal/server' <<<"$pkgs")
@@ -274,6 +280,8 @@ jobs:
         run: go mod download
 
       - name: Run tests
+        env:
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: go test -ldflags=-w ./internal/server
 
   # TestNoEffortNotesReferencedFromSource scans the whole repo (.ts, .md, .sh,
@@ -306,8 +314,35 @@ jobs:
         if: env.GO_CACHE_SAVE == 'true'
         uses: ./.github/actions/go-cache-save
 
+  # Tests and the checks below run as two jobs so they finish in parallel:
+  # the unit tests alone take as long as everything else here combined.
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm run test
+        working-directory: web
+
+      - name: Test metrics evidence capture
+        run: node --test scripts/workload-metrics-demo/capture.test.mjs
+
+  frontend-checks:
+    name: Frontend (types, lint, build)
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
@@ -327,13 +362,6 @@ jobs:
       - name: Type check
         run: npm run tsc
         working-directory: web
-
-      - name: Test
-        run: npm run test
-        working-directory: web
-
-      - name: Test metrics evidence capture
-        run: node --test scripts/workload-metrics-demo/capture.test.mjs
 
       - name: Lint
         run: npm run lint
