@@ -406,6 +406,31 @@ func TestDrainNodeEvictionsCarryThePodUID(t *testing.T) {
 	}
 }
 
+// A namesake that replaced the pod fails the UID precondition with a 409: the
+// pod the drain listed has left, so that is not a failed eviction.
+func TestDrainNodeCountsAReplacedPodAsGone(t *testing.T) {
+	pod := drainTestPod("web-1")
+	pod.UID = "uid-web-1"
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		if err := client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), pod.Namespace, pod.Name); err != nil {
+			t.Errorf("delete: %v", err)
+		}
+		return true, nil, apierrors.NewConflict(corev1.Resource("pods"), pod.Name, fmt.Errorf("precondition failed: UID in precondition: uid-web-1, UID in object meta: uid-web-1b"))
+	})
+
+	res, err := DrainNode(context.Background(), client, "worker-1", DrainOptions{IgnoreDaemonSets: true, Timeout: 2 * time.Second, WaitForDeletion: true})
+	if err != nil {
+		t.Fatalf("DrainNode: %v", err)
+	}
+	if len(res.Errors) != 0 || res.Outcome != DrainComplete {
+		t.Fatalf("result = %+v, want the replaced pod counted as gone and the drain complete", res)
+	}
+}
+
 func TestDrainNodeEvictsOnlyApprovedPods(t *testing.T) {
 	web := drainTestPod("web-1")
 	web.UID = "uid-web-1"

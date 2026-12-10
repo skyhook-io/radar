@@ -385,8 +385,9 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 			return nil
 		}
 
-		// Pod already gone
-		if apierrors.IsNotFound(err) {
+		// Pod already gone. A conflict can only be the UID precondition: the
+		// listed pod left and a namesake took its name.
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 			return nil
 		}
 
