@@ -296,7 +296,7 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
   it('points to the scale action only when the server sent a reviewed scale action', () => {
     const onOpenScale = () => {}
     const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
-    expect(withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), scaleKind: 'Deployment', onOpenScale })).toContain('If this Deployment is no longer needed, scaling it to 0 releases its GPUs.')
+    expect(withAdvisory({ data: advisoryResponse([fired], { reviewedActions: pointer }), scaleKind: 'Deployment', onOpenScale })).toContain('If this Deployment is no longer needed, scaling it to 0 releases its GPUs.')
     expect(withAdvisory({ data: advisoryResponse([fired]), scaleKind: 'Deployment', onOpenScale })).not.toContain('Scale on Overview')
   })
 
@@ -359,14 +359,14 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
   it('drops the scale pointer when part of the advice no longer matches the readings', () => {
     const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
     const gone = advisoryDevice({ fire: true, gpu: '1', uuid: 'GPU-gone', pod: { namespace: 'ml', name: 'trainer-1', uid: 'uid-2' } })
-    const html = withAdvisory({ data: advisoryResponse([fired, gone], { reviewed_actions: pointer }), scaleKind: 'Deployment', onOpenScale: () => {} })
+    const html = withAdvisory({ data: advisoryResponse([fired, gone], { reviewedActions: pointer }), scaleKind: 'Deployment', onOpenScale: () => {} })
     expect(html).toContain('Compute-quiet')
     expect(html).not.toContain('Scale on Overview')
   })
 
   it('says a refresh failed and drops the scale pointer while the advice is stale', () => {
     const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
-    const html = withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), stale: true, refreshNotice: <p>Last refresh failed</p>, scaleKind: 'Deployment', onOpenScale: () => {} })
+    const html = withAdvisory({ data: advisoryResponse([fired], { reviewedActions: pointer }), stale: true, refreshNotice: <p>Last refresh failed</p>, scaleKind: 'Deployment', onOpenScale: () => {} })
     expect(html).toContain('Last refresh failed')
     expect(html).toContain('Compute-quiet')
     expect(html).not.toContain('Scale on Overview')
@@ -374,7 +374,7 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
 
   it('has no scale control for a caller who cannot scale', () => {
     const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
-    expect(withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), scaleKind: 'Deployment' })).not.toContain('Scale on Overview')
+    expect(withAdvisory({ data: advisoryResponse([fired], { reviewedActions: pointer }), scaleKind: 'Deployment' })).not.toContain('Scale on Overview')
   })
 
   it('adds nothing when the advisory read is not available', () => {

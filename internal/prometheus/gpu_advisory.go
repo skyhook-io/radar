@@ -80,7 +80,7 @@ type GPUAdvisoryResponse struct {
 	httpStatus int
 	// ReviewedActions is set only when every GPU of a Deployment or
 	// StatefulSet fires: its reviewed scale action and the evidence for it.
-	ReviewedActions []GPUAdvisoryReviewedAction `json:"reviewed_actions,omitempty"`
+	ReviewedActions []GPUAdvisoryReviewedAction `json:"reviewedActions,omitempty"`
 }
 
 // GPUAdvisoryReviewedAction points at a reviewed resource action (GET
@@ -214,9 +214,15 @@ func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
 		return
 	}
-	target, refusalStatus, refusal := gpuWorkloadTarget(r, chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
-	if refusal != nil {
-		writeGPUTelemetry(w, refusalStatus, refusal)
+	target, refusal := GPUWorkloadGate(chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), func(group, resource, namespace, verb string) bool {
+		return canRead(r, group, resource, namespace, verb)
+	})
+	switch {
+	case target.Kind == "":
+		writeError(w, http.StatusBadRequest, refusal)
+		return
+	case refusal != "":
+		writeJSON(w, http.StatusForbidden, GPUAdvisoryStatusResponse(target, GPUTelemetryAccessDenied, refusal))
 		return
 	}
 	h.serveGPUAdvisory(w, r, target, func(client *Client) (GPUAdvisoryResponse, error) {

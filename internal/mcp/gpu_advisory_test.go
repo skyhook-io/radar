@@ -343,7 +343,7 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 		t.Fatalf("REST: %d", code)
 	}
 	body := sameAdvisory(t, got["gpuAdvisory"], rest)
-	if !strings.Contains(body, `"reviewed_actions":[{"action_id":"apps/Deployment/scale","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-0"]}]`) {
+	if !strings.Contains(body, `"reviewedActions":[{"action_id":"apps/Deployment/scale","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-0"]}]`) {
 		t.Fatalf("advisory = %s", body)
 	}
 }
@@ -484,7 +484,7 @@ func TestGPUAdvisoryForModel_BoundsDevicesFiringFirst(t *testing.T) {
 		t.Fatalf("note = %q", got.Note)
 	}
 	if len(got.ReviewedActions) != 1 {
-		t.Fatalf("reviewed_actions dropped: %+v", got.ReviewedActions)
+		t.Fatalf("reviewedActions dropped: %+v", got.ReviewedActions)
 	}
 	if len(resp.Devices) != 70 || resp.Devices[0].GPU != "0" {
 		t.Fatal("the route's response was modified")

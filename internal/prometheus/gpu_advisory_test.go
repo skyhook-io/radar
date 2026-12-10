@@ -345,8 +345,12 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 	recordingGate(t, func(gateCall) bool { return false })
 	rec := getMetrics(t, h, path)
 	var denied GPUAdvisoryResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &denied); err != nil || rec.Code != http.StatusForbidden || denied.Status != GPUTelemetryAccessDenied || denied.Error == "" {
-		t.Fatalf("denied: status = %d body = %s", rec.Code, rec.Body.String())
+	if err := json.Unmarshal(rec.Body.Bytes(), &denied); err != nil || rec.Code != http.StatusForbidden || denied.Status != GPUTelemetryAccessDenied || denied.Error == "" ||
+		!strings.Contains(rec.Body.String(), `"windowSeconds":86400`) || !strings.Contains(rec.Body.String(), `"thresholdPercent":5`) {
+		t.Fatalf("denied: status = %d body = %s, want the advisory shape", rec.Code, rec.Body.String())
+	}
+	if rec := getMetrics(t, h, "/prometheus/gpu/workloads/Service/ml/web/advisory"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"error":`) {
+		t.Fatalf("unsupported kind: status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	if q := seen(); len(q) != 0 {
 		t.Fatalf("toggle-off and denied requests sent %d Prometheus queries", len(q))
@@ -430,14 +434,14 @@ func TestGPUAdvisory_ScalePointerOnlyWhenEveryGPUFires(t *testing.T) {
 			}
 			if tt.wantAction == "" {
 				if resp.ReviewedActions != nil {
-					t.Fatalf("reviewed_actions = %+v, want none", resp.ReviewedActions)
+					t.Fatalf("reviewedActions = %+v, want none", resp.ReviewedActions)
 				}
 				return
 			}
 			got, _ := json.Marshal(resp.ReviewedActions)
 			want := `[{"action_id":"` + string(tt.wantAction) + `","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-n1-0","gpu_device:n1/GPU-n1-1"]}]`
 			if string(got) != want {
-				t.Fatalf("reviewed_actions =\n%s\nwant\n%s", got, want)
+				t.Fatalf("reviewedActions =\n%s\nwant\n%s", got, want)
 			}
 		})
 	}
@@ -466,7 +470,7 @@ func TestGPUAdvisory_NoScalePointerWithoutEveryGPUObserved(t *testing.T) {
 				t.Fatalf("resp = %+v err = %v", resp, err)
 			}
 			if resp.ReviewedActions != nil {
-				t.Fatalf("reviewed_actions = %+v, want none", resp.ReviewedActions)
+				t.Fatalf("reviewedActions = %+v, want none", resp.ReviewedActions)
 			}
 		})
 	}

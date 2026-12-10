@@ -101,5 +101,5 @@ export interface GPUAdvisoryResponse {
   podsTotal?: number
   devices: GPUAdvisoryDevice[]
   /** Set only when every GPU of a Deployment or StatefulSet fired: its reviewed scale action. */
-  reviewed_actions?: { action_id: string; target: { namespace?: string; name: string }; evidence: string[] }[]
+  reviewedActions?: { action_id: string; target: { namespace?: string; name: string }; evidence: string[] }[]
 }

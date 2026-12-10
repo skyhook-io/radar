@@ -262,7 +262,7 @@ it('reads and shows the advisory once the operator turns it on', async () => {
 
 it.each([200, 502])('a failed advisory refresh (HTTP %i) keeps the last decision under a notice and drops the scale pointer', async (status) => {
   let fail = false
-  const pointer = { ...firedAdvisory, reviewed_actions: [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }] }
+  const pointer = { ...firedAdvisory, reviewedActions: [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }] }
   const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
     caps: { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } },
     advisory: () => (fail ? json({ ...queryFailedBody, windowSeconds: 86400, thresholdPercent: 5 }, status) : json(pointer)),

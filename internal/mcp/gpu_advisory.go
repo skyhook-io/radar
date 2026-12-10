@@ -99,7 +99,7 @@ type gpuAdvisoryModelAnswer struct {
 
 // gpuAdvisoryForModel returns the route's response as is up to gpuDeviceLimit
 // devices; past it, keeps that many, firing ones first, with a summary of
-// every device. reviewed_actions stays as judged over every device.
+// every device. reviewedActions stays as judged over every device.
 func gpuAdvisoryForModel(resp prometheuspkg.GPUAdvisoryResponse) any {
 	all := resp.Devices
 	if len(all) <= gpuDeviceLimit {
