@@ -677,6 +677,30 @@ cloud:
     # while owner=false this renders nothing, but it stays latent — re-enabling
     # owner later activates it. See templates/cloud-rbac-node-ops.yaml.
     nodeOps: false
+    # Which Cloud tiers get the Helm add-on roles. Takes effect only when
+    # rbac.helm is true (which creates the roles) and disableHelmWrite is false.
+    # Each person still installs as themselves, so their tier's base role
+    # (ownerClusterRole, memberClusterRole) also applies.
+    #   owner, member: radar-helm, create/update/patch/delete cluster-wide on
+    #     CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments,
+    #     PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Deleting a
+    #     CRD deletes every object of its kind. Charts that ship CRDs or use
+    #     --create-namespace need it.
+    #   ownerAdmin: radar-helm-admin, write on Roles, ClusterRoles and their
+    #     bindings (bounded by Kubernetes' escalation checks), admission
+    #     webhooks and policies, and APIServices. A mutating webhook can change
+    #     any Pod the cluster admits, so this makes owners cluster
+    #     administrators in effect. Charts that ship ClusterRoles, webhooks or
+    #     APIServices need it.
+    # Turning one off deletes its binding at the next helm upgrade; releases
+    # already installed stay, but upgrading them as that tier fails where the
+    # chart touches those kinds. To give Helm to particular people instead,
+    # turn a tier off and bind radar:user:<id> to the role yourself.
+    # Missing values (an older --reuse-values install) count as true.
+    helm:
+      owner: true
+      member: true
+      ownerAdmin: true
     # Permissions this cluster authorizes Hub to activate for Cloud owners.
     # Each grant has a dedicated group. Turn a grant off here to remove its
     # cluster binding. Hub controls which approved grants are active.

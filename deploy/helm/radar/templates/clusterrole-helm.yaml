@@ -4,7 +4,7 @@ runtime/priority classes, PDBs, namespaces. Cluster-admin-equivalent verbs
 (RBAC writes, webhooks, APIServices) live in radar-helm-admin; see that
 template for the owner-only rationale.
 */}}
-{{- if and .Values.rbac.create .Values.rbac.helm (not .Values.disableHelmWrite) (or (ne .Values.auth.mode "none") .Values.cloud.enabled) -}}
+{{- if and .Values.rbac.create (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) (or (ne .Values.auth.mode "none") .Values.cloud.enabled) -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

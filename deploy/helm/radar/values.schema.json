@@ -442,6 +442,15 @@
               }
             },
             "nodeOps": { "type": "boolean" },
+            "helm": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "owner": { "type": "boolean" },
+                "member": { "type": "boolean" },
+                "ownerAdmin": { "type": "boolean" }
+              }
+            },
             "integrationWrite": {
               "type": "object",
               "additionalProperties": false,

@@ -141,6 +141,14 @@ false
 {{- end -}}
 
 {{/*
+Whether rbac.helm is on. Only the boolean true counts: a string "false" that
+skipped schema validation is truthy to Go templates and would grant writes.
+*/}}
+{{- define "radar.helmEnabled" -}}
+{{- and (kindIs "bool" .Values.rbac.helm) .Values.rbac.helm -}}
+{{- end -}}
+
+{{/*
 Whether Radar calls Kubernetes with each person's own token instead of
 impersonating them (auth.kubernetesCredentials=user-token).
 */}}

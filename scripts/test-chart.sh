@@ -446,6 +446,24 @@ render "string 'false' via schema bypass must NOT enable node-ops" $CLOUD   --se
 assert_not_contains 'name: radar-node-ops$'                     "string-false stays off"
 echo
 
+render "string 'false' for an rbac.helm tier toggle must NOT bind it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm.ownerAdmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "string-false ownerAdmin stays off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "other Helm bindings unaffected"
+echo
+
+render "malformed cloud.defaultRbac.helm binds no Helm role" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "malformed block binds nothing"
+echo
+
+render "string 'false' tier switch must NOT bind Helm roles to it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.member=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-member-helm$'            "string-false member tier gets no Helm binding"
+echo
+
+render "string 'false' rbac.helm must NOT grant the no-auth wildcard write" --set-string rbac.helm=false --skip-schema-validation
+assert_not_contains 'apiGroups: \["\*"\]$'                    "no wildcard write rule"
+assert_not_contains 'name: radar-helm$'                         "no Helm add-on role"
+echo
+
 render "OSS mode (cloud disabled): no cloud RBAC at all"
 assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read outside cloud mode"
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"
