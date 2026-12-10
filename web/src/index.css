@@ -58,21 +58,15 @@
   .nav-rail-item:not([aria-current="page"]) {
     @apply text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary;
   }
+  /* The current page is a neutral pill; only its icon takes the brand colour. */
   .nav-rail-item[aria-current="page"] {
-    @apply bg-skyhook-600/10 text-skyhook-700 dark:bg-skyhook-500/15 dark:text-skyhook-300;
-  }
-  /* The left-edge bar: shown on the current item, so it reads even when the row tint is soft. */
-  .nav-rail-item-bar {
-    @apply bg-skyhook-600 opacity-0 dark:bg-skyhook-400;
-  }
-  .nav-rail-item[aria-current="page"] .nav-rail-item-bar {
-    @apply opacity-100;
+    @apply bg-theme-active text-theme-text-primary;
   }
   .nav-rail-item-icon {
     @apply text-theme-text-tertiary group-hover/item:text-theme-text-secondary;
   }
   .nav-rail-item[aria-current="page"] .nav-rail-item-icon {
-    @apply text-skyhook-700 dark:text-skyhook-300;
+    @apply text-accent-text;
   }
 }
 

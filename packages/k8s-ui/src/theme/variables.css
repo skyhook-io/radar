@@ -13,29 +13,31 @@
 :root {
   color-scheme: light;
 
-  /* ── Brand (refined blue — more life than slate, less generic than tech blue) ──
+  /* ── Brand (emerald, as Radar Cloud) ──
      The one place the product's hue is set. Everything brand-coloured reads
      from this scale: the `skyhook-*` utilities (tailwind-theme.css), the
      brand/accent roles below, selection tints, glows and the topology focus
      ring. To try another hue, change the scale and the two role picks under
      it; nothing else hardcodes it. */
-  --brand-50: #EBF2FA;
-  --brand-100: #D2E2F4;
-  --brand-200: #A8C7E8;
-  --brand-300: #7EACDC;
-  --brand-400: #6A9FE0;
-  --brand-500: #5088CC;
-  --brand-600: #4A7CC9;
-  --brand-700: #3B66A8;
-  --brand-800: #2D4E82;
-  --brand-900: #1F365C;
-  /* Brand-coloured text on dark surfaces sits between 200 and 300. */
-  --brand-text-on-dark: #8BB5EA;
+  --brand-50: #ECFDF5;
+  --brand-100: #D1FAE5;
+  --brand-200: #A7F3D0;
+  --brand-300: #6EE7B7;
+  --brand-400: #34D399;
+  --brand-500: #10B981;
+  --brand-600: #059669;
+  --brand-700: #047857;
+  --brand-800: #065F46;
+  --brand-900: #064E3B;
+  /* Brand-coloured text on dark surfaces. */
+  --brand-text-on-dark: #6EE7B7;
 
-  --color-brand: light-dark(var(--brand-600), var(--brand-400));
-  --color-brand-light: light-dark(var(--brand-700), var(--brand-text-on-dark));
+  /* White on #10B981 is 2.5:1, so light mode fills one step darker and dark
+     mode puts dark ink on the bright emerald. */
+  --color-brand: light-dark(var(--brand-700), var(--brand-500));
+  --color-brand-light: light-dark(var(--brand-800), var(--brand-400));
   /* Text and icons on a brand-coloured fill (brand buttons, current-step chips, count pills). */
-  --on-brand: white;
+  --on-brand: light-dark(#FFFFFF, #04120C);
 
   /* ── Semantic status (theme-independent) ── */
   --color-success: #22C55E;
@@ -61,28 +63,31 @@
      base     = content floor, page bg, header/toolbar chrome (barely-blue gray)
      surface  = panels: cards, tables, side panes, graph nodes (near-white)
      raised   = small things that float over the page: menus, popovers,
-                dialogs, chart tooltips, canvas controls. = surface for now
-     sheet    = drawers and side sheets that slide over the page. = surface
-                for now; sheet-expanded is a drawer opened to full page
-                (= base for now)
+                dialogs, chart tooltips, canvas controls. A step lighter than
+                surface in both themes
+     sheet    = drawers and side sheets that slide over the page. = surface;
+                sheet-expanded is a drawer opened to full page (= sheet)
      well     = a recessed area inside a panel or sheet: inner cards
-                (.card-inner), code and log blocks, inline code chips.
-                = base for now
-     field    = text inputs, selects, checkboxes painted as wells. = base
+                (.card-inner), code and log blocks, inline code chips. A small
+                step below the panel, not the page colour, so inner cards read
+                the same in a drawer and in the expanded view
+     field    = text inputs, selects, checkboxes painted as wells. = well
      elevated = fills inside a panel: inputs, chips, count badges, table header
                 strips, subtle hover fills. Not for floating surfaces, despite
                 the name: lighter than surface in dark, darker in light */
-  --bg-sidebar: light-dark(#E7ECF5, #080B16);
-  --bg-base: light-dark(#F0F3F9, #0B0F1E);
-  --bg-surface: light-dark(#F8FBFE, #14192A);
-  --bg-elevated: light-dark(#E6ECF5, #1E2338);
-  --bg-raised: var(--bg-surface);
+  /* Dark is Radar Cloud's inks: the rail sits at the canvas colour, panels
+     above it, floating surfaces a step above the panels. */
+  --bg-sidebar: light-dark(#E7ECF5, #050B14);
+  --bg-base: light-dark(#F0F3F9, #050B14);
+  --bg-surface: light-dark(#F8FBFE, #0E1A2C);
+  --bg-elevated: light-dark(#EBEFF6, #142238);
+  --bg-raised: light-dark(#FFFFFF, #17253D);
   --bg-sheet: var(--bg-surface);
-  --bg-sheet-expanded: var(--bg-base);
-  --bg-well: var(--bg-base);
-  --bg-field: var(--bg-base);
-  --bg-hover: light-dark(#DDE5F2, #282E48);
-  --bg-active: light-dark(#D3DCEC, #1C2840);
+  --bg-sheet-expanded: var(--bg-sheet);
+  --bg-well: light-dark(#F1F4F9, #0A1626);
+  --bg-field: var(--bg-well);
+  --bg-hover: light-dark(#E1E7F2, #1F2F4A);
+  --bg-active: light-dark(#D3DCEC, color-mix(in srgb, #283B59 94%, var(--brand-500)));
   /* Painted over --bg-base on the app shell (.app-canvas): a background-image
      such as a gradient, or none for the plain floor. */
   --canvas-decoration: none;
@@ -95,8 +100,8 @@
   --warning-text: light-dark(#92400E, #FBBF24);
 
   /* ── Borders (lightly blue-tinted in light mode) ── */
-  --border-default: light-dark(#D8E0EE, #222840);
-  --border-light: light-dark(#CDD6E8, #2C324A);
+  --border-default: light-dark(#D8E0EE, #22304A);
+  --border-light: light-dark(#CDD6E8, #2A3853);
   --border-subtle: light-dark(rgba(74, 100, 180, 0.07), rgba(255, 255, 255, 0.04));
   /* Emphasis edge for the focused/expanded card in a queue — must read clearly
      against sibling cards' --border-default, unlike --border-light's one-notch

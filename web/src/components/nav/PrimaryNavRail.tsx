@@ -410,10 +410,6 @@ function NavRailItem({
           !pinned && "max-w-10 overflow-hidden",
         )}
       >
-        <span
-          aria-hidden
-          className="nav-rail-item-bar absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full transition-opacity"
-        />
         <span className="flex w-10 shrink-0 items-center justify-center">
           <Icon className="nav-rail-item-icon w-[18px] h-[18px]" />
         </span>
