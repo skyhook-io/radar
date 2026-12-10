@@ -145,8 +145,9 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
       toggleAccess: { pending: !!uid && toggleAccess.isPending, value: toggleAccess.data },
       drainAccess: { pending: !!uid && drainAccess.isPending, value: drainAccess.data },
     }),
+    // Called as the menu opens, before its queries are enabled.
     recheck: () => {
-      if (!active) return
+      if (!available || nodeReadOnly) return
       if (resource.isError || replaced) void resource.refetch()
       for (const [action, access] of [[toggle, toggleAccess], ['drain', drainAccess]] as const) {
         if (uid && supported[action] && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
@@ -208,9 +209,10 @@ function CordonDialog({ action, row, adapter, onDone }: { action: NodeAction; ro
 /** Per-row node actions on the GPU Devices table. Entries the connected Radar does not offer are left out. */
 export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDeviceRow; nodeReadOnly: boolean; onStart: StartDeviceAction }) {
   const adapter = useResourceActionAdapter()
-  // The node and access are read on first open, not for every row on the page.
+  // The node and access are read while the menu is open, not for every row on the page.
+  const [open, setOpen] = useState(false)
   const [opened, setOpened] = useState(false)
-  const target = useNodeTarget(row, nodeReadOnly, adapter, opened)
+  const target = useNodeTarget(row, nodeReadOnly, adapter, open)
   if (!target.available) return null
   const items: RowActionItem[] = target.entries.map(({ action, ...entry }) => ({
     ...entry,
@@ -224,8 +226,9 @@ export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDe
       portal
       ariaLabel={`Actions for ${row.nodeName}`}
       items={items}
-      onOpenChange={(open) => {
-        if (!open) return
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) return
         if (opened) target.recheck()
         setOpened(true)
       }}

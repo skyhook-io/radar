@@ -235,6 +235,18 @@ describe('GPUDeviceRowActions', () => {
     expect(calls.filter((u) => u.endsWith('/drain/access'))).toHaveLength(0)
   })
 
+  it('stops following the node once its menu closes', async () => {
+    await render(deviceRow())
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Cordon')).toBe(true))
+    await openMenu()
+    const reads = () => calls.filter((u) => u === '/api/resources/nodes/_/gpu-1').length
+    const before = reads()
+    await act(async () => client.invalidateQueries({ queryKey: ['resource', 'nodes'] }))
+    await act(async () => {})
+    expect(reads()).toBe(before)
+  })
+
   it('disables the entries without any read when the node cannot be opened', async () => {
     await render(deviceRow(), true)
     await openMenu()
