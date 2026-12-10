@@ -583,3 +583,17 @@ func TestGPUAdvisory_HTTPRouteKeepsPodScopeFailureStatus(t *testing.T) {
 		t.Fatalf("cache not ready: advisory %d, telemetry %d (%s)", advisory.Code, telemetry.Code, advisory.Body.String())
 	}
 }
+
+// evaluateGPUDevice converts provenance by name, so the engine's strings must
+// be the rules' own.
+func TestGPUAdvisory_ProvenanceNamesMatchRules(t *testing.T) {
+	for engine, rule := range map[GPUAttributionProvenance]gpuadvisory.Provenance{
+		GPUProvenanceUIDVerified:  gpuadvisory.ProvenanceUIDVerified,
+		GPUProvenancePodLabelOnly: gpuadvisory.ProvenancePodLabelOnly,
+		GPUProvenanceDeviceOnly:   gpuadvisory.ProvenanceDeviceOnly,
+	} {
+		if gpuadvisory.Provenance(engine) != rule {
+			t.Errorf("engine provenance %q, rules %q", engine, rule)
+		}
+	}
+}

@@ -309,7 +309,7 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     ['window_incomplete', 'does not have 24h of readings'],
     ['sample_gap', 'stopped for more than ten minutes'],
     ['stale', 'older than five minutes'],
-    ['name_matched', 'by name only'],
+    ['pod_label_only', 'by name only'],
     ['device_only', 'not attributed to this Pod'],
     ['device_unknown', 'do not name the physical GPU'],
     ['pod_recreated', 'recreated in the last 24h'],
