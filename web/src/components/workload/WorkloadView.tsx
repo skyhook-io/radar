@@ -915,7 +915,9 @@ export function WorkloadView({
   const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
   const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
-  const { canPortForward } = useNamespacedCapabilities(namespace)
+  const { canPortForward, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
+  // The Overview's scale control checks the same permission.
+  const canScaleWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: apiKind, group: effectiveGroup }, workloadWrites)
   const isLocalDeployment = useIsLocalDeployment()
   const showServingPortForward = canPortForward || !isLocalDeployment
   const showServingCurl = !isLocalDeployment
@@ -1563,7 +1565,7 @@ export function WorkloadView({
           </div>
         ) : (
           <>
-            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={() => handleTabChange('overview')} />
+            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={canScaleWorkload ? () => handleTabChange('overview') : undefined} />
             <MetricsTabContent
               kind={kind}
               namespace={ns}
