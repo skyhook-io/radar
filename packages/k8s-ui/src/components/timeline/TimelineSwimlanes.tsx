@@ -1852,7 +1852,7 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
         {showLegend && (
           <>
             <div className="fixed inset-0 z-40" onClick={() => setShowLegend(false)} aria-hidden />
-            <div className="absolute right-4 top-full z-50 mt-1 w-[280px] rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-lg">
+            <div className="absolute right-4 top-full z-50 mt-1 w-[280px] rounded-xl border border-theme-border bg-theme-raised p-4 shadow-theme-lg">
               <div className="text-[10px] font-bold uppercase leading-none tracking-[0.07em] text-theme-text-tertiary">Events</div>
               <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-theme-text-secondary">
                 {/* One activity hue: shape carries the event class. */}
@@ -3100,7 +3100,7 @@ export function EventDetailPanel({ events, selectedId, onSelectId, onClose, onRe
 
   return (
     <div
-      className="fixed bottom-0 left-0 right-0 z-50 flex flex-col border-t border-theme-border bg-theme-surface shadow-theme-lg"
+      className="fixed bottom-0 left-0 right-0 z-50 flex flex-col border-t border-theme-border bg-theme-raised shadow-theme-lg"
       style={{ height: heightPx }}
     >
       {/* Resize handle — drag the top edge. */}

@@ -465,7 +465,7 @@ describe('The Backups list', () => {
     expect(html).toContain('>Started<')
     expect(html).not.toContain('>Expires<')
     expect(html).not.toContain('>Errors · warnings<')
-    expect(html).toContain('Create Backup')
+    expect(html).toContain('Create backup')
     expect(html).toContain('Search backups')
   })
 

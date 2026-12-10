@@ -1,14 +1,11 @@
 import { useState } from 'react'
 import { Pause, Play } from 'lucide-react'
-import { ActionConfirmDialog, Tooltip } from '@skyhook-io/k8s-ui'
+import { ActionConfirmDialog, Tooltip, objectActionClass } from '@skyhook-io/k8s-ui'
 import { useCNPGAction } from '../../../api/cnpg'
 import { actionDialogResult, capabilityReason } from '../../../api/actions'
 import { useCNPGPoolerCapabilities, type CNPGPoolerCapabilities } from '../../../api/cnpg-sessions'
 import { useToast } from '../../ui/Toast'
 import { useCNPGWriteGuard } from './useCNPGWriteGuard'
-
-const BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed'
 
 /** Pause or resume a Pooler's PgBouncers (spec.pgbouncer.paused). */
 export function CNPGPoolerActions({ namespace, name }: { namespace: string; name: string }) {
@@ -21,7 +18,7 @@ export function CNPGPoolerActions({ namespace, name }: { namespace: string; name
   return (
     <>
       <Tooltip content={capabilityReason(cap)} position="bottom">
-        <button type="button" className={BUTTON} disabled={!cap.allowed} onClick={() => setOpen(kind)}>
+        <button type="button" className={objectActionClass('write')} disabled={!cap.allowed} onClick={() => setOpen(kind)}>
           {kind === 'pause' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
           {kind === 'pause' ? 'Pause' : 'Resume'}
         </button>

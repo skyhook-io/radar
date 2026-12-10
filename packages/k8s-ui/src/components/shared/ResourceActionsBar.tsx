@@ -68,6 +68,8 @@ interface ResourceActionsBarProps {
   gitOpsActionDisabledReasons?: Record<string, string | undefined>
   resource: SelectedResource
   leadingActions?: React.ReactNode
+  /** A control that switches what the drawer body shows, ahead of the object's actions. */
+  viewSwitch?: React.ReactNode
   data: any
   onClose?: () => void
   hideLogs?: boolean
@@ -235,7 +237,7 @@ interface ResourceActionsBarProps {
 }
 
 export function ResourceActionsBar({
-  resource, data, leadingActions, onClose, hideLogs, compact, showYaml, onToggleYaml,
+  resource, data, leadingActions, viewSwitch, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
   canExec, canViewLogs, canPortForward,
@@ -492,6 +494,7 @@ export function ResourceActionsBar({
         ? 'gap-1 px-4 py-1.5 [&>[data-action-group]>button]:!px-2 [&>[data-action-group]>button]:!py-1 [&>[data-action-group]>button]:!text-[11px] [&>[data-action-group]>button]:!rounded-md [&>[data-action-group]>span>button]:!px-2 [&>[data-action-group]>span>button]:!py-1 [&>[data-action-group]>span>button]:!text-[11px] [&>[data-action-group]>span>button]:!rounded-md [&>[data-action-group]>div>button]:!px-2 [&>[data-action-group]>div>button]:!py-1 [&>[data-action-group]>div>button]:!text-[11px] [&>[data-action-group]>div>button]:!rounded-md [&>[data-action-group]>div>span>button]:!px-2 [&>[data-action-group]>div>span>button]:!py-1 [&>[data-action-group]>div>span>button]:!text-[11px] [&>[data-action-group]>div>span>button]:!rounded-md'
         : 'gap-1.5 px-4 py-2',
     )}>
+      {viewSwitch}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" data-action-group="object">
       {leadingActions}
       {/* Kind-specific actions (left) */}
@@ -522,7 +525,7 @@ export function ResourceActionsBar({
                 {logContainers.length > 1 && <ChevronDown className="w-3 h-3 ml-0.5" />}
               </button>
               {showLogsMenu && logContainers.length > 1 && (
-                <div className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50">
+                <div className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50">
                   {logContainers.map((container: string) => (
                     <button
                       key={container}
@@ -947,6 +950,7 @@ export function ResourceActionsBar({
         <Tooltip content="Toggle YAML view" delay={150}>
           <button
             onClick={onToggleYaml}
+            aria-pressed={showYaml}
             className={clsx(
               'flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors',
               showYaml
@@ -993,7 +997,7 @@ export function ResourceActionsBar({
             </button>
           </Tooltip>
           {showCompareMenu && onCompareTo && onCompareAcrossClusters && (
-            <div className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg z-50">
+            <div className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg z-50">
               <button
                 onClick={() => { onCompareTo(); setShowCompareMenu(false) }}
                 className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover transition-colors text-left"
@@ -1104,7 +1108,7 @@ export function ResourceActionsBar({
               spellCheck={false}
               aria-invalid={triggerJobNameError !== null}
               aria-describedby={triggerJobNameError ? triggerJobNameId : undefined}
-              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-base px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
+              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-field px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             />
           </label>
           {triggerJobNameError && <p id={triggerJobNameId} className="text-xs text-warning-text">{triggerJobNameError}</p>}

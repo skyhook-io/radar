@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,18 +19,29 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 // releases, one Secret per revision.
 const HelmReleaseSecretType corev1.SecretType = "helm.sh/release.v1"
 
+// tlsKeyDigestThreshold is the minimum byte size at which a TLS Secret's
+// tls.key value is replaced by a SHA-256 cache digest. Real RSA/ECDSA PEM
+// private keys are 227-3,300+ bytes; tiny synthetic keys stay inline.
+const tlsKeyDigestThreshold = 256
+
 // DropManagedFields is a SharedInformer transform that reduces memory usage
 // by removing managedFields and kubectl last-applied from cached objects.
 // This is the union of transforms used by both Radar and skyhook-connector.
 //
-// It also replaces each value of a Helm release Secret (see
-// IsHelmReleaseSecret) with a digest of it. Each value is a full encoded
-// release, typically 30-400KB, and Helm keeps up to 10 revisions per release
-// by default, so on a Helm-heavy cluster they are most of the cache. Keys stay,
-// so key counts and key names are unchanged, and a changed value still
-// compares as changed. The digests are not Secret data: anything that serves
-// a cached Helm release Secret must use WithoutHelmReleaseValues, and
-// anything that needs a value must read the Secret from the API server.
+// It also:
+//   - Replaces each value of a Helm release Secret (see IsHelmReleaseSecret)
+//     and large tls.key values (>256B) in kubernetes.io/tls Secrets with a
+//     SHA-256 digest. Keys stay so counts and change diffs are preserved;
+//     anything serving a cached Secret must use WithoutHelmReleaseValues, and
+//     single-object reads must fetch Secrets where HasDigestedSecretValues is
+//     true live from the API server.
+//   - Drops Node.Status.Images (often 30-100 cached container images per node),
+//     which Radar never reads. Status.VolumesAttached and VolumesInUse stay.
+//   - Trims heavy runtime-only PodSpec fields from scaled-to-zero
+//     Deployment-owned ReplicaSets (see IsHistoricalReplicaSet), keeping
+//     container names/images, ValueFrom env refs, EnvFrom, ConfigMap/Secret/
+//     PVC/Projected volumes, ServiceAccountName, NodeName, and ImagePullSecrets.
+//     Single-object reads fetch such ReplicaSets live from the API server.
 func DropManagedFields(obj any) (any, error) {
 	if meta, ok := obj.(metav1.Object); ok {
 		meta.SetManagedFields(nil)
@@ -38,7 +50,113 @@ func DropManagedFields(obj any) (any, error) {
 		delete(meta.GetAnnotations(), lastAppliedAnnotation)
 	}
 
-	if secret, ok := obj.(*corev1.Secret); ok && IsHelmReleaseSecret(secret) {
+	switch o := obj.(type) {
+	case *corev1.Secret:
+		digestSecretValuesInPlace(o)
+
+	case *corev1.Node:
+		o.Status.Images = nil
+
+	case *appsv1.ReplicaSet:
+		if IsHistoricalReplicaSet(o) {
+			trimHistoricalPodSpec(&o.Spec.Template.Spec)
+		}
+
+	case *corev1.Event:
+		// Special handling for Events — aggressively strip to essentials
+		return &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              o.Name,
+				Namespace:         o.Namespace,
+				UID:               o.UID,
+				ResourceVersion:   o.ResourceVersion,
+				CreationTimestamp: o.CreationTimestamp,
+			},
+			InvolvedObject: o.InvolvedObject,
+			Related:        o.Related,
+			Reason:         o.Reason,
+			Message:        o.Message,
+			Type:           o.Type,
+			Count:          o.Count,
+			FirstTimestamp: o.FirstTimestamp,
+			LastTimestamp:  o.LastTimestamp,
+			// Events recorded through events.k8s.io carry their times here
+			// instead of in First/LastTimestamp.
+			EventTime: o.EventTime,
+			Series:    o.Series,
+		}, nil
+	}
+
+	return obj, nil
+}
+
+// IsHistoricalReplicaSet reports whether rs is a scaled-to-zero ReplicaSet
+// owned by a Deployment. Rollout-owned ReplicaSets are intentionally excluded
+// because upgrade scans inspect them directly.
+func IsHistoricalReplicaSet(rs *appsv1.ReplicaSet) bool {
+	if rs == nil || rs.Spec.Replicas == nil || *rs.Spec.Replicas != 0 || rs.Status.Replicas != 0 {
+		return false
+	}
+	for _, ref := range rs.OwnerReferences {
+		if ref.Kind == "Deployment" {
+			return true
+		}
+	}
+	return false
+}
+
+func trimHistoricalPodSpec(spec *corev1.PodSpec) {
+	trimHistoricalContainers(spec.Containers)
+	trimHistoricalContainers(spec.InitContainers)
+	spec.EphemeralContainers = nil
+	spec.Tolerations = nil
+	spec.Affinity = nil
+	spec.TopologySpreadConstraints = nil
+	spec.SecurityContext = nil
+	spec.DNSConfig = nil
+	spec.HostAliases = nil
+	spec.Overhead = nil
+	spec.ReadinessGates = nil
+	spec.NodeSelector = nil
+
+	if len(spec.Volumes) > 0 {
+		kept := spec.Volumes[:0]
+		for _, v := range spec.Volumes {
+			if v.ConfigMap != nil || v.Secret != nil || v.PersistentVolumeClaim != nil || v.Projected != nil {
+				kept = append(kept, v)
+			}
+		}
+		if len(kept) == 0 {
+			spec.Volumes = nil
+		} else {
+			spec.Volumes = kept[:len(kept):len(kept)]
+		}
+	}
+}
+
+func trimHistoricalContainers(containers []corev1.Container) {
+	for i := range containers {
+		c := &containers[i]
+		var keptEnv []corev1.EnvVar
+		for _, e := range c.Env {
+			if e.ValueFrom != nil {
+				keptEnv = append(keptEnv, e)
+			}
+		}
+		*c = corev1.Container{
+			Name:    c.Name,
+			Image:   c.Image,
+			Env:     keptEnv,
+			EnvFrom: c.EnvFrom,
+		}
+	}
+}
+
+func digestSecretValuesInPlace(secret *corev1.Secret) {
+	if secret == nil || len(secret.Data) == 0 {
+		return
+	}
+	if IsHelmReleaseSecret(secret) {
 		for key, value := range secret.Data {
 			// Watch-list informers run the transform twice on objects present
 			// at startup, so a value may already be a digest.
@@ -46,34 +164,32 @@ func DropManagedFields(obj any) (any, error) {
 				secret.Data[key] = helmReleaseValueDigest(value)
 			}
 		}
+		return
 	}
-
-	// Special handling for Events — aggressively strip to essentials
-	if event, ok := obj.(*corev1.Event); ok {
-		return &corev1.Event{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              event.Name,
-				Namespace:         event.Namespace,
-				UID:               event.UID,
-				ResourceVersion:   event.ResourceVersion,
-				CreationTimestamp: event.CreationTimestamp,
-			},
-			InvolvedObject: event.InvolvedObject,
-			Related:        event.Related,
-			Reason:         event.Reason,
-			Message:        event.Message,
-			Type:           event.Type,
-			Count:          event.Count,
-			FirstTimestamp: event.FirstTimestamp,
-			LastTimestamp:  event.LastTimestamp,
-			// Events recorded through events.k8s.io carry their times here
-			// instead of in First/LastTimestamp.
-			EventTime: event.EventTime,
-			Series:    event.Series,
-		}, nil
+	if secret.Type == corev1.SecretTypeTLS {
+		if value, ok := secret.Data["tls.key"]; ok && len(value) > tlsKeyDigestThreshold && !isHelmReleaseValueDigest(value) {
+			secret.Data["tls.key"] = helmReleaseValueDigest(value)
+		}
 	}
+}
 
-	return obj, nil
+// HasDigestedSecretValues reports whether any key in secret.Data holds a cache
+// digest in place of its raw value (Helm release Secrets and TLS Secrets with
+// a digested tls.key). Single-object GETs must read such Secrets live from the
+// API server.
+func HasDigestedSecretValues(secret *corev1.Secret) bool {
+	if secret == nil {
+		return false
+	}
+	if IsHelmReleaseSecret(secret) {
+		return true
+	}
+	for _, value := range secret.Data {
+		if isHelmReleaseValueDigest(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsHelmReleaseSecret reports whether secret is a Helm release Secret. The
@@ -83,17 +199,24 @@ func IsHelmReleaseSecret(secret *corev1.Secret) bool {
 	return secret != nil && secret.Type == HelmReleaseSecretType
 }
 
-// WithoutHelmReleaseValues returns secret as it may be served from the
-// cache: for a Helm release Secret, a copy whose keys have no values; any
-// other Secret unchanged. It never modifies secret.
+// WithoutHelmReleaseValues returns secret as it may be served from the cache:
+// any key replaced with a cache digest (Helm release values and digested TLS
+// private keys) is blanked to nil while non-digested keys (such as tls.crt)
+// remain intact. Secrets with no digested values are returned unchanged.
+// Kept under its existing exported name for pkg/ compatibility.
 func WithoutHelmReleaseValues(secret *corev1.Secret) *corev1.Secret {
-	if !IsHelmReleaseSecret(secret) || len(secret.Data) == 0 {
+	if !HasDigestedSecretValues(secret) || len(secret.Data) == 0 {
 		return secret
 	}
 	out := *secret
 	out.Data = make(map[string][]byte, len(secret.Data))
-	for key := range secret.Data {
-		out.Data[key] = nil
+	isHelm := IsHelmReleaseSecret(secret)
+	for key, value := range secret.Data {
+		if isHelm || isHelmReleaseValueDigest(value) {
+			out.Data[key] = nil
+		} else {
+			out.Data[key] = value
+		}
 	}
 	return &out
 }

@@ -232,7 +232,7 @@ export function KagentAgentRenderer({ data, onNavigate, related, sessions, specO
       <Property label="Harness" value={harnessName || 'None declared'} />
       {egress.length > 0 && <Property label="Egress policies" value={egress.join(', ')} />}
     </PropertyList>
-      {inline && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-theme-base p-3 text-xs text-theme-text-secondary">{JSON.stringify(redactKagentLiterals(data).spec.template.inline, null, 2)}</pre>}
+      {inline && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-theme-well p-3 text-xs text-theme-text-secondary">{JSON.stringify(redactKagentLiterals(data).spec.template.inline, null, 2)}</pre>}
     </Section>
     <ConditionsSection conditions={redactKagentLiterals(data)?.status?.conditions} />
   </>

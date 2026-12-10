@@ -9,6 +9,30 @@ export function currentPageLabel(): string {
 }
 
 /**
+ * History state for leaving a drawer for an object's page. The page then
+ * offers Collapse, back to drawerPath: the list or screen URL with the
+ * drawer open, as the router knows it (no basename). It rides along when
+ * the page rewrites its own URL, so Collapse never lands on an earlier tab.
+ * drawerHistory is the drawer page's own history state, restored on Collapse:
+ * a drawer on an object page keeps that page's return label and Collapse.
+ */
+export function fromDrawerState(drawerPath: string | undefined, returnCtx?: string, drawerHistory?: unknown): { returnLabel: string; returnCtx?: string; drawerPath?: string; drawerHistory?: unknown } {
+  return { returnLabel: currentPageLabel(), returnCtx, ...(drawerPath ? { drawerPath, ...(drawerHistory ? { drawerHistory } : {}) } : {}) }
+}
+
+/** The drawer page's own history state, to restore with drawerReturnPath. */
+export function drawerReturnHistory(state: unknown): unknown {
+  return (state as { drawerHistory?: unknown } | null)?.drawerHistory ?? null
+}
+
+/** The drawer this page was opened from, in the same cluster context; undefined otherwise. */
+export function drawerReturnPath(state: unknown, activeContext?: string): string | undefined {
+  const s = state as { drawerPath?: unknown; returnCtx?: string } | null
+  if (typeof s?.drawerPath !== 'string') return undefined
+  return !s.returnCtx || !activeContext || s.returnCtx === activeContext ? s.drawerPath : undefined
+}
+
+/**
  * Radar's Issues page narrowed to all issues for one subject.
  * The subject travels as `resource=ns/name`, never `namespace=`: App reads a bare
  * `namespace` as the view filter, and a URL without `namespaces` clears it.

@@ -1,5 +1,5 @@
 import type { DetailSlots, HostResource, KindListProps, ResourceHost } from '../../integrations/resourceHost'
-import { PoolHeaderBadge, SubstratePoolSummary } from './SubstratePoolSummary'
+import { PoolDrawerActions, PoolHeaderBadge, SubstratePoolSummary } from './SubstratePoolSummary'
 import type { SelectedResource } from '../../types'
 import { useSubstrateStatus, useSubstrateWorkspace } from '../../api/substrateWorkspace'
 import { kindToPluralWithGroup } from '../../utils/navigation'
@@ -74,6 +74,7 @@ export const substrateResourceHost: ResourceHost = {
     ? {
         renderSummary: ({ namespace, name, resource: data, context, onNavigate }) => <SubstratePoolSummary namespace={namespace} name={name} resource={data} context={context} onNavigate={onNavigate} />,
         renderStatusBadge: (data: any) => <PoolHeaderBadge resource={data} />,
+        renderHeaderActions: ({ resource: data, context }) => (context === 'drawer' ? <PoolDrawerActions resource={data} /> : null),
       }
     : {}),
   // Radar's pool table is the kind's list, so the sidebar's Pools row stands for it.

@@ -589,18 +589,21 @@ func (p *CacheProvider) namespaceDNSSymptomSignals(namespaces []string) []string
 	}
 	var out []string
 	checkNamespace := func(ns string) {
-		events, err := p.cache.Events().Events(ns).List(labels.Everything())
-		if err != nil {
+		found := false
+		if err := p.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.Type() != corev1.EventTypeWarning {
+				return true
+			}
+			if textContainsDNSSymptom(ev.Reason() + " " + ev.Message()) {
+				found = true
+				return false
+			}
+			return true
+		}); err != nil {
 			return
 		}
-		for _, e := range events {
-			if e == nil || e.Type != corev1.EventTypeWarning {
-				continue
-			}
-			if textContainsDNSSymptom(e.Reason + " " + e.Message) {
-				out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
-				return
-			}
+		if found {
+			out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
 		}
 	}
 	for _, ns := range namespaces {

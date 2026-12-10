@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react'
+import { useCollapseToDrawer } from '../workspace/useCollapseToDrawer'
 import { useQueryClient } from '@tanstack/react-query'
 import { Bot, Server } from 'lucide-react'
 import { PaneLoader, type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
@@ -50,6 +51,7 @@ function PoolWorkers({ pool, onOpenResource }: { pool: SubstratePoolRef; onOpenR
  */
 export function SubstratePoolPage({ pool, onOpenResource }: { pool: SubstratePoolRef; onOpenResource: (resource: SelectedResource) => void }) {
   const navigate = useWorkspaceNavigate()
+  const collapseToDrawer = useCollapseToDrawer()
   const pin = useContextPin()
   const queryClient = useQueryClient()
   const refresh = useCallback(() => queryClient.refetchQueries({ type: 'active', queryKey: ['substrate'] }), [queryClient])
@@ -82,6 +84,7 @@ export function SubstratePoolPage({ pool, onOpenResource }: { pool: SubstratePoo
         expanded
         onBack={() => navigate(SUBSTRATE_POOLS_PATH)}
         hideBackButton
+        onCollapseToDrawer={collapseToDrawer}
         titlePrefix={titlePrefix}
         inlineBadges
         hideKindBadge
