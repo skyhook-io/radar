@@ -154,3 +154,58 @@ func TestFromPreviewPreservesOpaquePreconditionsVerbatim(t *testing.T) {
 		t.Fatalf("FromPreview round-trip = %s, want %s", out, raw)
 	}
 }
+
+func TestErrorResponsePartialJSON(t *testing.T) {
+	plain, err := json.Marshal(ErrorResponse{Code: ErrCodeDispatchUnknown, Message: "m", Retry: RetryNone, Dispatch: DispatchUnknown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(plain); got != `{"code":"dispatch_unknown","message":"m","retry":"none","dispatch":"unknown"}` {
+		t.Fatalf("an envelope without a partial block changed: %s", got)
+	}
+
+	partial := ErrorResponse{
+		Code:        ErrCodePartiallyApplied,
+		Message:     "drain of Node worker-1 is incomplete",
+		Retry:       RetryReapprove,
+		ExecutionID: "exec-1",
+		Dispatch:    DispatchPartial,
+		Partial: &PartialOutcome{
+			Remaining: []RemainingObject{
+				{Object: ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "bare", UID: "u1"}, State: RemainingLeftInPlace, Reason: "not managed by a controller"},
+				{Object: ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "web-2", UID: "u2"}, State: RemainingPDBBlocked},
+			},
+			RemainingTotal: 2,
+		},
+	}
+	encoded, err := json.Marshal(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"code":"partially_applied","message":"drain of Node worker-1 is incomplete","retry":"reapprove","executionId":"exec-1","dispatch":"partial",` +
+		`"partial":{"remaining":[{"object":{"apiVersion":"v1","kind":"Pod","namespace":"shop","name":"bare","uid":"u1"},"state":"left_in_place","reason":"not managed by a controller"},` +
+		`{"object":{"apiVersion":"v1","kind":"Pod","namespace":"shop","name":"web-2","uid":"u2"},"state":"pdb_blocked"}],"remainingTotal":2}}`
+	if string(encoded) != want {
+		t.Fatalf("got  %s\nwant %s", encoded, want)
+	}
+	var decoded ErrorResponse
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !reflect.DeepEqual(decoded, partial) {
+		t.Fatalf("round trip = %+v, %v", decoded, err)
+	}
+
+	// A client built before the partial block existed decodes the same envelope,
+	// and its dispatch-first rule reads the unfamiliar dispatch as unknown.
+	var older struct {
+		Code        ErrorCode     `json:"code"`
+		Message     string        `json:"message"`
+		Retry       RetryPolicy   `json:"retry"`
+		ExecutionID string        `json:"executionId,omitempty"`
+		Dispatch    DispatchState `json:"dispatch"`
+	}
+	if err := json.Unmarshal(encoded, &older); err != nil {
+		t.Fatalf("older client decode: %v", err)
+	}
+	if older.Dispatch == DispatchNotDispatched || older.Message != partial.Message || older.ExecutionID != "exec-1" {
+		t.Fatalf("older client read %+v", older)
+	}
+}
