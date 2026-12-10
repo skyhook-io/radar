@@ -312,15 +312,29 @@ func TestResourceCacheSharesPodContent(t *testing.T) {
 	}
 }
 
+// BenchmarkContentSharerReplicas times sharing freshly decoded replicas, as the
+// informer transform sees them, once their values are in the table.
 func BenchmarkContentSharerReplicas(b *testing.B) {
 	s := newContentSharer()
-	pods := make([]*corev1.Pod, 1000)
-	for i := range pods {
-		pods[i] = decodeSharePod(b, fmt.Sprintf("web-%d", i), "shop", fmt.Sprintf("%dm", 100+i%20))
+	fresh := func() []*corev1.Pod {
+		pods := make([]*corev1.Pod, 1000)
+		for i := range pods {
+			pods[i] = decodeSharePod(b, fmt.Sprintf("web-%d", i), "shop", fmt.Sprintf("%dm", 100+i%20))
+		}
+		return pods
 	}
+	for _, p := range fresh() {
+		s.share(p)
+	}
+	var pods []*corev1.Pod
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s.share(pods[i%len(pods)])
+		if i%1000 == 0 {
+			b.StopTimer()
+			pods = fresh()
+			b.StartTimer()
+		}
+		s.share(pods[i%1000])
 	}
 }
