@@ -1044,7 +1044,7 @@ rbac:
 
 ### Capability Detection
 
-Without auth, Radar uses its ServiceAccount permissions to access the Kubernetes API. The UI automatically detects which features are available based on RBAC and hides unavailable features (e.g., the terminal button won't appear if `podExec` is disabled). With auth or Radar Cloud on, it checks each signed-in person's own permissions instead.
+Without auth, Radar uses its ServiceAccount permissions to access the Kubernetes API. The UI automatically detects which features are available based on RBAC and hides unavailable features (e.g., the terminal button won't appear unless the ServiceAccount can create `pods/exec`, from `rbac.podExec` or another grant such as `rbac.helm`; `disableExec: true` turns it off regardless). With auth or Radar Cloud on, it checks each signed-in person's own permissions instead.
 
 ## Uninstalling
 

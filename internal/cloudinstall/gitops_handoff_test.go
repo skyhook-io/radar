@@ -144,6 +144,9 @@ func TestBuildGitOpsHandoffCanExplicitlyEnableFeatureRBAC(t *testing.T) {
 			t.Errorf("rbac.%s = %#v, want %t", key, rbac[key], value)
 		}
 	}
+	if !strings.Contains(handoff.Guidance, "set it to false to drop the chart's exec rule") {
+		t.Fatalf("guidance does not say how to drop a retained rbac.podExec:\n%s", handoff.Guidance)
+	}
 	if !handoff.CloudFeaturesEnabled || !strings.Contains(handoff.Guidance, "explicitly enables the Cloud feature RBAC") {
 		t.Fatalf("handoff = %#v", handoff)
 	}

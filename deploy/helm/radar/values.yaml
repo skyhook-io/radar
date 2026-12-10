@@ -177,7 +177,8 @@ rbac:
   viewNodeRuntime: false
 
   # Allow Radar's ServiceAccount to exec into pods (the terminal without auth).
-  # Unused with auth or Radar Cloud: shells run as each signed-in person.
+  # Radar doesn't use it with auth or Radar Cloud, where shells run as each
+  # signed-in person, but setting it still grants the ServiceAccount exec.
   # disableExec overrides this.
   podExec: false
 

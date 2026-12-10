@@ -126,6 +126,21 @@ func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	}
 }
 
+func TestPreparedInstallPlanNamesARetainedExecGrant(t *testing.T) {
+	if got := retainedExecPlan(map[string]bool{"podExec": false, "helm": true}); got != "" {
+		t.Fatalf("no podExec = %q, want no line", got)
+	}
+	got := retainedExecPlan(map[string]bool{"podExec": true})
+	for _, want := range []string{"rbac.podExec: true is kept", "set rbac.podExec=false"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("retained exec line %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "Radar Cloud") {
+		t.Errorf("retained exec line hard-codes the hosted product name: %q", got)
+	}
+}
+
 func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
 	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
 		t.Fatalf("default off = %q, want it to name the release setting", got)

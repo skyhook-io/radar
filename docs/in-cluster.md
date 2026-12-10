@@ -706,7 +706,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |
 | `persistence.size` | PVC size | `1Gi` |
 | `rbac.podLogs` | Enable log viewer | `true` |
-| `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; unused with auth or Radar Cloud) | `false` |
+| `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; Radar doesn't use it with auth or Radar Cloud, but it still grants the exec) | `false` |
 | `rbac.portForward` | Enable port forwarding | `false` |
 | `rbac.secrets` | Show secrets in resource list | `false` |
 | `rbac.helm` | Enable Helm write operations | `false` |
