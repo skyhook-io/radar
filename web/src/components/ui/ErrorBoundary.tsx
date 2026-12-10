@@ -1,5 +1,5 @@
 import { Component, ReactNode } from 'react'
-import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { AlertTriangle, RefreshCw, X } from 'lucide-react'
 import { recordUsageEvent } from '../../api/usage-data'
 
 interface Props {
@@ -15,6 +15,10 @@ interface Props {
   resetKey: string | number
   /** Fixed name of the screen inside, counted in usage stats when it crashes. */
   usageLabel?: string
+  /** Render a compact floating dismissible card instead of an in-flow full-height panel (for drawers/dialogs/dock). */
+  overlay?: boolean
+  /** Optional dismiss callback invoked when closing an overlay error card. */
+  onDismiss?: () => void
 }
 
 interface State {
@@ -27,7 +31,7 @@ function isChunkLoadError(error: Error | null): boolean {
   const msg = error?.message ?? ''
   return (
     error?.name === 'ChunkLoadError' ||
-    /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg)
+    /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS for/i.test(msg)
   )
 }
 
@@ -59,10 +63,60 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ hasError: false, error: null })
   }
 
+  handleDismiss = () => {
+    this.setState({ hasError: false, error: null })
+    this.props.onDismiss?.()
+  }
+
   render() {
     if (!this.state.hasError) return this.props.children
 
     const isChunkErr = isChunkLoadError(this.state.error)
+    if (this.props.overlay) {
+      return (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-lg"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-theme-text-primary">
+                {isChunkErr ? 'Radar was updated' : 'Something went wrong'}
+              </div>
+              <p className="text-xs text-theme-text-secondary mt-1">
+                {isChunkErr
+                  ? 'This panel failed to load. Reload to pick up the latest assets.'
+                  : this.state.error?.message || 'An unexpected error occurred'}
+              </p>
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  onClick={this.handleReset}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-md"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {isChunkErr ? 'Reload' : 'Try Again'}
+                </button>
+                <button
+                  onClick={this.handleDismiss}
+                  className="px-2.5 py-1.5 text-xs text-theme-text-secondary hover:text-theme-text-primary rounded-md hover:bg-theme-elevated"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+            <button
+              onClick={this.handleDismiss}
+              aria-label="Dismiss error"
+              className="text-theme-text-tertiary hover:text-theme-text-primary p-0.5 rounded"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div className="flex flex-col items-center justify-center h-full p-8 text-center">
         <AlertTriangle className="w-12 h-12 text-red-400 mb-4" />

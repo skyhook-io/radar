@@ -2697,7 +2697,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           Gated on contentReady so it never renders over the connecting/switching
           splash (which would push the centered logo off-center). */}
       {(contentReady || shellDuringSync) && resourceDrawer.shouldRender && drawerResource && (
-        <LazyOverlay resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`} usageLabel="ResourceDrawer">
+        <LazyOverlay
+          resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
+          usageLabel="ResourceDrawer"
+          onDismiss={closeDrawer}
+          fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="fixed inset-0 z-40 bg-theme-base" /> : null}
+        >
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -2756,7 +2761,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Helm release drawer — same contentReady gate as the resource drawer. */}
       {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (
-        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer">
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" onDismiss={() => setSelectedHelmRelease(null)}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
@@ -2855,20 +2860,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Keyboard shortcut help overlay */}
       {helpOverlay.shouldRender && (
-        <LazyOverlay resetKey="help" usageLabel="ShortcutHelp">
+        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" onDismiss={() => setShowHelp(false)}>
           <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
         </LazyOverlay>
       )}
 
       {/* Diagnostics overlay */}
       {diagnosticsOverlay.shouldRender && (
-        <LazyOverlay resetKey="diagnostics" usageLabel="Diagnostics">
+        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
           <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
         </LazyOverlay>
       )}
 
       {aboutLoaded && (
-        <LazyOverlay resetKey="about" usageLabel="About">
+        <LazyOverlay resetKey={`about:${aboutInfo?.version ?? 'closed'}`} usageLabel="About" onDismiss={() => setAboutInfo(null)}>
           <AboutDialog
             info={aboutInfo}
             onClose={() => setAboutInfo(null)}
@@ -2880,7 +2885,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Settings dialog — My permissions is rendered inline in its own section */}
       {settingsLoaded && (
-        <LazyOverlay resetKey={showSettings ? `settings:${settingsSection}` : 'settings:closed'} usageLabel="Settings">
+        <LazyOverlay resetKey={showSettings ? `settings:${settingsSection}` : `settings:closed:${location.pathname}`} usageLabel="Settings" onDismiss={() => setShowSettings(false)}>
           <SettingsDialog
             open={showSettings}
             initialSection={settingsSection}
@@ -2907,19 +2912,38 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
 // Isolates each lazy overlay/drawer/dialog so loading one surface never
 // suspends unrelated open UI (e.g. an active terminal) and a failed chunk
-// import stays contained instead of unmounting the whole app.
-function LazyOverlay({ resetKey, usageLabel, children }: { resetKey: string; usageLabel?: string; children: ReactNode }) {
+// import stays contained in a floating dismissible card instead of displacing
+// or unmounting the app shell.
+function LazyOverlay({
+  resetKey,
+  usageLabel,
+  onDismiss,
+  fallback = null,
+  children,
+}: {
+  resetKey: string
+  usageLabel?: string
+  onDismiss?: () => void
+  fallback?: ReactNode
+  children: ReactNode
+}) {
   return (
-    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel}>
-      <Suspense fallback={null}>{children}</Suspense>
+    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel} overlay onDismiss={onDismiss}>
+      <Suspense fallback={fallback}>{children}</Suspense>
     </ErrorBoundary>
   )
 }
 
-// Mounts BottomDock (and fetches @xterm/xterm) only once a dock tab exists.
+// Mounts BottomDock (and fetches @xterm/xterm) on first tab open and keeps it
+// mounted thereafter so closing the last tab never interrupts resize cleanup
+// or removes dock keyboard shortcuts.
 function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
   const { tabs } = useDock()
-  if (tabs.length === 0) return null
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    if (tabs.length > 0 && !loaded) setLoaded(true)
+  }, [tabs.length, loaded])
+  if (!loaded && tabs.length === 0) return null
   return <BottomDock viewNamespaces={viewNamespaces} />
 }
 

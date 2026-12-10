@@ -54,14 +54,16 @@ describe('resourceHostMeta parity with resourceHosts', () => {
     const destinationHosts = resourceHosts.filter((h) => h.detailOwnership?.includes('destination'))
     expect(destinationHosts.length).toBeGreaterThan(0)
     for (const host of destinationHosts) {
+      let matchedNonNull = false
       for (const r of host.resources ?? []) {
         const ref = { kind: r.name, group: r.group, namespace: 'default', name: 'sample' }
         for (const features of [undefined, ...allFeatureCases]) {
-          expect(resourceExpandedPath(ref, 'ctx-1', 'yaml', features)).toBe(
-            fullExpandedPath(ref, 'ctx-1', 'yaml', features),
-          )
+          const metaPath = resourceExpandedPath(ref, 'ctx-1', 'yaml', features)
+          expect(metaPath).toBe(fullExpandedPath(ref, 'ctx-1', 'yaml', features))
+          if (metaPath !== null) matchedNonNull = true
         }
       }
+      expect(matchedNonNull, `host ${host.id} never produced a non-null expandedPath`).toBe(true)
     }
   })
 })

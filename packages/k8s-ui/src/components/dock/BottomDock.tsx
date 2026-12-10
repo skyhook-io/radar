@@ -66,6 +66,12 @@ export function BottomDock({ renderTabContent, renderTabHeaderExtra, leftOffset:
     return () => {
       document.removeEventListener('mousemove', handleMouseMove)
       document.removeEventListener('mouseup', handleMouseUp)
+      if (isDragging.current) {
+        isDragging.current = false
+        setResizing(false)
+        document.body.style.cursor = ''
+        document.body.style.userSelect = ''
+      }
     }
   }, [setHeight, setResizing])
 
