@@ -65,6 +65,7 @@ const (
 	TelemetryScopeUnprovable       TelemetryStatus = "scope_unprovable"
 	TelemetryNoDCGMSeries          TelemetryStatus = "no_dcgm_series"
 	TelemetryNoSeriesForTarget     TelemetryStatus = "no_series_for_target"
+	TelemetryNoGPURequested        TelemetryStatus = "no_gpu_requested"
 )
 
 // Provenance is how a sample was attributed to a Pod, using the telemetry
@@ -119,6 +120,7 @@ const (
 	ReasonScopeUnprovable       Reason = Reason(TelemetryScopeUnprovable)
 	ReasonNoDCGMSeries          Reason = Reason(TelemetryNoDCGMSeries)
 	ReasonNoSeriesForTarget     Reason = Reason(TelemetryNoSeriesForTarget)
+	ReasonNoGPURequested        Reason = Reason(TelemetryNoGPURequested)
 	// ReasonTelemetryUnknown means Input.Telemetry was empty or not one of
 	// the engine's states.
 	ReasonTelemetryUnknown Reason = "telemetry_unknown"
@@ -171,7 +173,7 @@ func Evaluate(in Input) Decision {
 	switch in.Telemetry {
 	case TelemetryAvailable:
 	case TelemetryPrometheusUnavailable, TelemetryQueryFailed, TelemetryAccessDenied,
-		TelemetryScopeUnprovable, TelemetryNoDCGMSeries, TelemetryNoSeriesForTarget:
+		TelemetryScopeUnprovable, TelemetryNoDCGMSeries, TelemetryNoSeriesForTarget, TelemetryNoGPURequested:
 		return suppress(Reason(in.Telemetry))
 	default:
 		return suppress(ReasonTelemetryUnknown)

@@ -90,6 +90,7 @@ func TestEvaluate(t *testing.T) {
 		{name: "access denied", telemetry: TelemetryAccessDenied, samples: window(0), want: ReasonAccessDenied},
 		{name: "scope unprovable", telemetry: TelemetryScopeUnprovable, samples: window(0), want: ReasonScopeUnprovable},
 		{name: "no dcgm series", telemetry: TelemetryNoDCGMSeries, samples: window(0), want: ReasonNoDCGMSeries},
+		{name: "no gpu requested", telemetry: TelemetryNoGPURequested, samples: window(0), want: ReasonNoGPURequested},
 		{name: "no series for target", telemetry: TelemetryNoSeriesForTarget, samples: window(0), want: ReasonNoSeriesForTarget},
 		{name: "unrecognized telemetry state", telemetry: "something_new", samples: window(0), want: ReasonTelemetryUnknown},
 
