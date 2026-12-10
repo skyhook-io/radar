@@ -680,10 +680,16 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		}
 		if read.cacheable() {
 			applicationsCacheMu.Lock()
+			now := time.Now()
+			for k, e := range applicationsCache {
+				if now.Sub(e.at) >= applicationsCacheTTL {
+					delete(applicationsCache, k)
+				}
+			}
 			if len(applicationsCache) >= applicationsCacheMaxEntries {
 				evictOldestApplicationsCacheEntry()
 			}
-			applicationsCache[cacheKey] = applicationsCacheEntry{at: time.Now(), rows: rows, claims: claims}
+			applicationsCache[cacheKey] = applicationsCacheEntry{at: now, rows: rows, claims: claims}
 			applicationsCacheMu.Unlock()
 		}
 		return &applicationsResponse{Applications: rows, ArgoClaims: claims}, nil
