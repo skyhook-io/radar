@@ -31,6 +31,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"golang.org/x/sync/singleflight"
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -3366,7 +3367,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			forbiddenGet("replicasets")
 			return
 		}
-		resource, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		var cached *appsv1.ReplicaSet
+		cached, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		if err == nil {
+			resource = s.servedHistoricalReplicaSet(r, cached)
+		}
 	case "ingresses", "ingress":
 		if cache.Ingresses() == nil {
 			forbiddenGet("ingresses")
@@ -3567,12 +3572,12 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 }
 
 // servedSecret returns a cached Secret as it may be served. The cache holds
-// digests in place of a Helm release Secret's values, so that one is read
-// live; false means the answer was already written.
+// digests in place of Helm release values and large TLS private keys, so those
+// are read live; false means the answer was already written.
 func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *corev1.Secret) (any, bool) {
 	// A HEAD lookup only asks whether the Secret exists, so it never needs
 	// the values the cache replaces with digests.
-	if !k8score.IsHelmReleaseSecret(cached) || r.Method == http.MethodHead {
+	if !k8score.HasDigestedSecretValues(cached) || r.Method == http.MethodHead {
 		return cached, true
 	}
 	live, status, err := s.getLiveSecret(r, cached.Namespace, cached.Name)
@@ -3588,6 +3593,23 @@ func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *co
 		return nil, false
 	}
 	return live, true
+}
+
+func (s *Server) servedHistoricalReplicaSet(r *http.Request, cached *appsv1.ReplicaSet) *appsv1.ReplicaSet {
+	if !k8score.IsHistoricalReplicaSet(cached) || r.Method == http.MethodHead {
+		return cached
+	}
+	client := s.getClientForRequest(r)
+	if client == nil {
+		return cached
+	}
+	live, err := client.AppsV1().ReplicaSets(cached.Namespace).Get(r.Context(), cached.Name, metav1.GetOptions{})
+	if err != nil || live.UID != cached.UID {
+		return cached
+	}
+	live.ManagedFields = nil
+	delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+	return live
 }
 
 // getLiveSecret reads one Secret from the API server as the caller. It

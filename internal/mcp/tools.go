@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1193,6 +1194,15 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		} else if err != nil {
 			return nil, nil, resourceGetError(ctx, err, kind, namespace, name)
 		} else {
+			if rs, ok := obj.(*appsv1.ReplicaSet); ok && k8score.IsHistoricalReplicaSet(rs) {
+				if client := conn.Client(); client != nil {
+					if live, getErr := client.AppsV1().ReplicaSets(rs.Namespace).Get(ctx, rs.Name, metav1.GetOptions{}); getErr == nil && live.UID == rs.UID {
+						live.ManagedFields = nil
+						delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+						obj = live
+					}
+				}
+			}
 			k8s.SetTypeMeta(obj)
 			minified, minErr := aicontext.Minify(obj, aicontext.LevelDetail)
 			if minErr != nil {
