@@ -125,7 +125,7 @@ function useRowScale(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, 
       pendingLabel: 'Scaling...',
       deferPreview: true,
       successMessage: (parameters) =>
-        parameters.replicas === 0 ? 'Scaled to 0. It no longer uses GPUs, so it leaves this list.' : undefined,
+        parameters.replicas === 0 ? 'Scaled to 0. It leaves this list once its Pods stop.' : undefined,
     })
   }
 
@@ -167,7 +167,7 @@ function useRowKueue(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, 
     workload,
     adapter,
     supported && opened,
-    'Stopped in Kueue. It no longer uses GPUs, so it leaves this list.',
+    'Stopped in Kueue. It leaves this list once its Pods stop.',
   )
 
   if (!supported) return { item: null, dialog: null }

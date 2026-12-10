@@ -205,9 +205,9 @@ describe('GPUWorkloadRowActions', () => {
     expect(onRowClick).not.toHaveBeenCalled()
   })
 
-  it('says a workload scaled to zero leaves the list', async () => {
+  it('says a workload scaled to zero leaves the list once its Pods stop', async () => {
     await scaleTo(0)
-    expect(showApiSuccess).toHaveBeenCalledWith('Scaled to 0. It no longer uses GPUs, so it leaves this list.')
+    expect(showApiSuccess).toHaveBeenCalledWith('Scaled to 0. It leaves this list once its Pods stop.')
   })
 
   it('keeps the usual message for any other scale', async () => {
@@ -215,14 +215,14 @@ describe('GPUWorkloadRowActions', () => {
     expect(showApiSuccess).toHaveBeenCalledWith('Workload scaled')
   })
 
-  it('says a workload stopped in Kueue leaves the list', async () => {
+  it('says a workload stopped in Kueue leaves the list once its Pods stop', async () => {
     await render(activeKueueJob)
     await openMenu()
     await vi.waitFor(() => expect(enabled('Stop in Kueue')).toBe(true))
     await act(async () => item('Stop in Kueue')!.click())
     await vi.waitFor(() => expect(button('Stop')?.disabled).toBe(false))
     await act(async () => button('Stop')!.click())
-    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Stopped in Kueue. It no longer uses GPUs, so it leaves this list.'))
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Stopped in Kueue. It leaves this list once its Pods stop.'))
   })
 
   it('asks before resuming in Kueue, even with a clean preview', async () => {
