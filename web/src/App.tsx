@@ -2701,7 +2701,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <LazyOverlay
           resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
           usageLabel="ResourceDrawer"
-          active={resourceDrawer.isOpen}
+          active={!!routeSelectedResource}
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
@@ -2771,7 +2771,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           setSearchParams(params, { replace: true })
         }
         return (
-        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={helmDrawer.isOpen} onDismiss={closeHelmDrawer}>
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={!!(mainView === 'helm' && selectedHelmRelease)} onDismiss={closeHelmDrawer}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
@@ -2863,14 +2863,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Keyboard shortcut help overlay */}
       {helpOverlay.shouldRender && (
-        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={helpOverlay.isOpen} onDismiss={() => setShowHelp(false)}>
+        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={showHelp} onDismiss={() => setShowHelp(false)}>
           <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
         </LazyOverlay>
       )}
 
       {/* Diagnostics overlay */}
       {diagnosticsOverlay.shouldRender && (
-        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={diagnosticsOverlay.isOpen} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
+        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={showDiagnostics} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
           <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
         </LazyOverlay>
       )}
