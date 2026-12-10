@@ -1792,6 +1792,26 @@ Resource context can include `relatedFindings`: independently scoped groups of c
 
 `get_neighborhood` (and `GET /api/ai/neighborhood/{kind}/{namespace}/{name}`) walks the relation families out from one root, hop by hop, admitting only objects the caller may read, and also draws what the last hop's objects declare of one another. A related object the caller may not read is left out and noted only as one `omitted` entry. Within `max_nodes`, each hop admits what manages an object first, then what exposes, protects or configures it, then what it manages and its replicas, the root's own descendants before a neighbor's; a cut answer sets `truncated`. A root the caller may read but Radar can't answers with the read's code (and on REST its status) instead of "not found": `kind_sync_pending` while its kind loads (a custom kind nothing has watched yet starts loading on the first request), `radar_kind_not_collected`, `radar_forbidden`, or `cluster_connecting` before discovery has answered; a walk past its deadline is a timeout (504 on REST) with a hint to narrow it.
 
+## Positive evidence for the original issue
+
+On the per-resource HTTP endpoint, request `?coverage=1&recoveryFor=<category>` with the original issue's Radar category. The response retains the usual issue list and coverage. The optional `recovery` object contains the target's Kubernetes `createdAt` and a short `summary` of the observation. A client matching a saved issue should check its identity, current detector result, read coverage and target continuity before reporting that the symptom cleared.
+
+Local Radar and Hub both use this evidence for Findings in an issue-linked investigation. Local Radar validates the issue at admission and keeps its snapshot in existing local investigation history. Findings refreshes the status while visible. The read does not start an agent or persist a recovery verdict. In a verification turn, the agent re-reads evidence for the original symptom and reports what remains uncertain. An embedding host shows this status only by passing `originalIssueRecovery` to `RadarApp`; standalone Radar passes it.
+
+| Original issue | Positive Kubernetes observation |
+|---|---|
+| Unschedulable pods | The pods have a node assignment and the Scheduled condition is true. |
+| Image pull, initialization, container waiting or readiness failure | The affected pod is Running and Ready, or all current replicas of its workload are Running and Ready. |
+| Crash loop, OOM, frequent restarts or liveness failures | The pods are Ready, their regular init containers completed, and each application container and native sidecar has run continuously for five minutes. |
+| Stalled rollout or degraded Deployment, StatefulSet or DaemonSet | The controller observed the current generation and all desired replicas are updated, ready and available. |
+| Pending or lost PVC | The claim is Bound and names its volume. |
+| Node readiness and pressure | The node reports Ready, with explicit healthy values for memory, disk, PID pressure and network availability. |
+| Pending load balancer | The LoadBalancer Service has an assigned IP or hostname. |
+
+The reader confirms the live resource version as the caller. For observations derived from workload pods, it also verifies the complete, current UID-owned pod set. Zero replicas, missing health signals, incomplete reads and unsupported categories yield no positive observation. Repeated requests are read-only and never start an investigation.
+
+An issue that folds `members` under its subject, such as a Deployment's pods, reports the earliest onset among its current members. A later `first_seen` there can mean an older member left while the symptom continued, so it stays `detected`. A later onset on the same subject remains advisory. A quiet runtime window reports `recently_stable` with evidence and unconfirmed recovery.
+
 ## Per-issue change correlation
 
 The `issues` tool and the per-resource issues endpoint answer "what changed on this around the time it broke?" from the same code (`internal/issuecorrelation`). The changes cover the issue's subject, a workload's directly referenced ConfigMaps and Secrets, and for an admission rejection the ResourceQuota, LimitRanges or webhook configuration that rejected it. Status-only rows are never listed. None of it is a causal claim.

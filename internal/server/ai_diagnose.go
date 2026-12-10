@@ -24,6 +24,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/checks"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -440,6 +441,7 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		Namespaces            []string `json:"namespaces"`
 		LookBack              string   `json:"lookBack"`
 		AskedAt               string   `json:"askedAt"`
+		IssueID               string   `json:"issueId"`
 	}
 	// Unknown fields are ignored rather than refused, so a newer UI can start
 	// a run on an older Radar.
@@ -546,6 +548,10 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	if targeted {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
 		spec.Health = s.detectDiagnoseHealth(r, kind, group, namespace, name)
+		spec.IssueSnapshot = s.diagnoseIssueSnapshot(r, issuesapi.Ref{Kind: kind, Group: group, Namespace: namespace, Name: name}, body.IssueID)
+		if spec.IssueSnapshot != nil {
+			spec.IssueID = body.IssueID
+		}
 	}
 	if !k8s.StillBound(r.Context()) {
 		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
