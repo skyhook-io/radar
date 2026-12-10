@@ -531,6 +531,27 @@ describe('GPU Devices node action dialogs', () => {
     expect(dialog()?.textContent).toContain(REMOVING)
   })
 
+  it('retries a failed drain preview in place with the same options', async () => {
+    let failures = 1
+    const fetchMock = vi.mocked(fetch)
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/drain/preview') && failures-- > 0) {
+        calls.push({ url: String(input) })
+        return Response.json({ code: 'unavailable', message: 'The API server timed out.', retry: 'safe', dispatch: 'not_dispatched' }, { status: 503 })
+      }
+      return base(input, init)
+    })
+    await renderRows([deviceRow()])
+    await choose('Drain')
+    await vi.waitFor(() => expect(button('Try again')).toBeDefined())
+    expect(button('Drain')?.disabled).toBe(true)
+    await act(async () => button('Try again')!.click())
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('ml/train-0'))
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    expect(calls.filter((c) => c.url.endsWith('/drain/preview')).at(-1)?.body?.parameters).toEqual({ force: false, deleteEmptyDirData: false })
+  })
+
   it.each([
     ['missing', () => undefined],
     ['malformed', () => ({ node: 'gpu-1', pods: 'nope' })],

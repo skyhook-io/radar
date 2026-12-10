@@ -16,6 +16,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
 import { nvsentinelQuarantineActive } from '@skyhook-io/k8s-ui/utils/node-faults'
+import { isConnectionChangedError, isResourceActionDispatchUncertain, isTargetReplacedError } from '@skyhook-io/k8s-ui/utils/resource-actions'
 import type { GPUDeviceRow } from '../../api/gpus'
 import { useResource } from '../../api/client'
 import { getApiBase } from '../../api/config'
@@ -282,6 +283,10 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
   const draft = session.draft
   const plan = readDrainPlan(draft?.preview?.detail)
   const unreadable = !!draft?.preview && !plan
+  // Replacement, a connection change and an uncertain run stay locked; anything else can be previewed again.
+  const previewFailed =
+    !!draft?.error && !draft.preview && !draft.isPreviewing &&
+    !isTargetReplacedError(draft.error) && !isConnectionChangedError(draft.error) && !isResourceActionDispatchUncertain(draft.error)
   // The node may change while the dialog is open; the menu's guards still hold.
   const incompleteReason = t.removing
     ? REMOVING_REASON
@@ -306,7 +311,7 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
         nodeName={t.name}
         plan={plan}
         loading={!!draft?.isPreviewing}
-        error={unreadable ? 'Could not read the drain plan in the preview.' : null}
+        error={unreadable ? 'Could not read the drain plan in the preview.' : previewFailed ? 'The preview request failed.' : null}
         options={options}
         onOptionsChange={changeOptions}
         planSupported
