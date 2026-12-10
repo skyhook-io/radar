@@ -2714,7 +2714,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 // Collapse returns only to a drawer the URL can reopen: a list's
                 // ?resource or a workspace's ?drawer, not a Topology or GitOps peek.
                 { state: mainView === 'resources' || searchParams.has('drawer')
-                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined)
+                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined, location.state)
                   : { returnLabel: currentPageLabel(), returnCtx: connection.context } },
               )
               return

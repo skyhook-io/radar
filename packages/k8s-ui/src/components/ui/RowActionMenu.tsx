@@ -90,11 +90,12 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     return () => observer.disconnect()
   }, [open, shouldRender, note, renderOpenItems, align, variant])
 
-  // Focus the first action once the menu is mounted, as a menu does, so the
-  // keyboard is already in it.
+  // Focus the first item once the menu is mounted, as a menu does, so the
+  // keyboard is already in it. Unavailable items with a reason are focusable
+  // too, so this is the top item, never one scrolled out of view.
   useEffect(() => {
     if (!open || !shouldRender) return
-    menuRef.current?.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled):not([aria-disabled=true])')?.focus({ preventScroll: true })
+    menuRef.current?.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled)')?.focus({ preventScroll: true })
   }, [open, shouldRender])
 
   useEffect(() => {
