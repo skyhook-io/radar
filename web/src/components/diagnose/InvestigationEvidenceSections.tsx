@@ -47,7 +47,7 @@ export function RuledOutBlock({
     <section
       aria-labelledby={headingId}
       data-testid="investigation-ruled-out"
-      className="rounded-lg border border-theme-border/80 bg-theme-base/20 px-3 py-2.5"
+      className="rounded-lg border border-theme-border/80 bg-theme-well/20 px-3 py-2.5"
     >
       <h3
         id={headingId}
@@ -225,7 +225,7 @@ export function CollapsedEvidenceCollection({
   return (
     <section
       ref={elementRef}
-      className="overflow-hidden rounded-lg border border-theme-border/80 bg-theme-base/20"
+      className="overflow-hidden rounded-lg border border-theme-border/80 bg-theme-well/20"
     >
       <button
         type="button"
@@ -308,7 +308,7 @@ export function CoverageStrip({
   return (
     <div
       ref={elementRef}
-      className="overflow-hidden rounded-lg border border-theme-border/80 bg-theme-base/20"
+      className="overflow-hidden rounded-lg border border-theme-border/80 bg-theme-well/20"
     >
       <button
         type="button"

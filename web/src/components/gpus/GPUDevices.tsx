@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Badge, SearchBox, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
+import { Badge, RadarUpgradeNote, SearchBox, Tooltip, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
 import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
+import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
+import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
 import {
   BreakText,
   FilterChips,
@@ -16,6 +18,7 @@ import {
 } from '../workspace/layout'
 import {
   DeviceHealthDot,
+  GPUUndiscoveredState,
   ListSkeleton,
   LoadErrorState,
   OffsetPager,
@@ -35,14 +38,25 @@ export interface GPUDevicesProps {
 export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
-  const [search, setSearch] = useState('')
+  const search = params.get('q') ?? ''
   const [offsetState, setOffset] = useState(0)
-  const [prevClassFilter, setPrevClassFilter] = useState(classFilter)
+  const filterKey = `${classFilter}\0${search}`
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey)
   let offset = offsetState
-  if (prevClassFilter !== classFilter) {
-    setPrevClassFilter(classFilter)
+  if (prevFilterKey !== filterKey) {
+    setPrevFilterKey(filterKey)
     setOffset(0)
     offset = 0
+  }
+
+  const setSearch = (nextSearch: string) => {
+    const next = new URLSearchParams(params)
+    if (nextSearch) {
+      next.set('q', nextSearch)
+    } else {
+      next.delete('q')
+    }
+    setParams(next, { replace: true })
   }
 
   const query = useGPUDevices({
@@ -60,7 +74,21 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   }
 
   const data = query.data
-  const nodesDenied = data?.coverage.nodes?.state === 'denied'
+  const nodesState = data?.coverage.nodes?.state
+  const slicesState = data?.coverage.resourceSlices?.state
+  const podsState = data?.coverage.pods?.state
+  const nodesDenied = nodesState === 'denied'
+  const slicesReadable = slicesState === 'full' || slicesState === 'partial'
+  const nodesIncomplete = Boolean(nodesState && INCOMPLETE_COVERAGE_STATES.has(nodesState))
+  const slicesIncomplete = Boolean(slicesState && INCOMPLETE_COVERAGE_STATES.has(slicesState))
+  const podsIncomplete = Boolean(podsState && INCOMPLETE_COVERAGE_STATES.has(podsState))
+  const inventorySyncing =
+    nodesState === 'syncing' ||
+    slicesState === 'syncing' ||
+    (nodesDenied && podsState === 'syncing')
+  const inventoryIncomplete =
+    nodesIncomplete || slicesIncomplete || (nodesDenied && podsIncomplete)
+  const hasFilters = Boolean(classFilter || search)
 
   const activeClass = useMemo(
     () => data?.classes.find((c) => c.id === classFilter),
@@ -102,27 +130,95 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
   const loadError = useRetriableLoadError(query, `${getApiBase()}\0${classFilter}\0${search}\0${offset}`)
 
+  if (query.isError && !data && query.error instanceof RadarFeatureUnsupportedError) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <RadarUpgradeNote requirement={query.error.radarUpgrade} />
+      </div>
+    )
+  }
+
+  if (data && data.discovered === false) {
+    return (
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <GPUUndiscoveredState
+          coverage={data.coverage}
+          unresolvedDemand={Boolean(data.unresolvedDemand)}
+        />
+      </ScreenBody>
+    )
+  }
+
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
       width: '30%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <BreakText
-            value={row.nodeName || (row.poolName ? `Pool: ${row.poolName}` : row.id)}
-            after="-"
-            className="font-medium text-theme-text-primary"
-          />
-          <Sub>
-            <span className="font-mono text-[11px]">{row.resourceKey}</span>
-          </Sub>
-        </div>
-      ),
+      cell: (row) => {
+        const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
+        const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
+        return (
+          <div className="min-w-0">
+            <BreakText
+              value={row.nodeName || (row.poolName ? `Pool: ${row.poolName}` : row.id)}
+              after="-"
+              className="font-medium text-theme-text-primary"
+            />
+            <Sub>
+              <span className="font-mono text-[11px]">{row.resourceKey}</span>
+              {row.sliceName && (
+                <>
+                  <span className="mx-1 text-theme-text-tertiary">·</span>
+                  {canInspectNode && canInspectSlice ? (
+                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onInspect({
+                            kind: 'ResourceSlice',
+                            group: 'resource.k8s.io',
+                            namespace: '',
+                            name: row.sliceName!,
+                          })
+                        }}
+                        className="font-mono text-[11px] text-accent hover:underline"
+                      >
+                        {row.sliceName}
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <span className="font-mono text-[11px]">{row.sliceName}</span>
+                  )}
+                </>
+              )}
+            </Sub>
+          </div>
+        )
+      },
     },
     {
-      header: 'Allocatable',
+      header: 'Allocatable / Advertised',
       width: '18%',
-      cell: (row) => <UnitQuantityCell fact={row.allocatable} unitLabel={row.unitLabel} />,
+      cell: (row) => (
+        <UnitQuantityCell
+          fact={row.allocatable}
+          unitLabel={row.unitLabel}
+          title={
+            row.poolDuplicate
+              ? 'DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool.'
+              : row.poolIncomplete
+                ? 'DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.'
+                : row.unquantified
+                  ? row.unit === 'mig_slice'
+                    ? 'Dynamic DRA MIG placements can overlap on one physical GPU, so total allocatable MIG slices is not fixed.'
+                    : 'Dynamic DRA partition placements can overlap on one physical GPU, so total allocatable devices is not fixed.'
+                  : row.sharing === 'dra'
+                    ? 'Total advertised DRA devices in this published ResourceSlice; claim eligibility depends on device taints and tolerations.'
+                    : undefined
+          }
+        />
+      ),
     },
     {
       header: 'Requested',
@@ -137,22 +233,64 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     {
       header: 'Status',
       width: '22%',
-      cell: (row) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <DeviceHealthDot
-            ready={row.nodeReady}
-            unschedulable={row.unschedulable}
-            hasIssues={row.issues.length > 0}
-            nodeAccessible={row.nodeAccessible}
-            isPool={!row.nodeName && Boolean(row.poolName)}
-          />
-          {row.issues.length > 0 && (
-            <Badge severity="warning" size="sm">
-              {row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}
-            </Badge>
-          )}
-        </div>
-      ),
+      cell: (row) => {
+        const draTainted = (row.taintedCount ?? 0) > 0
+        const reducedCapacity = (row.notAllocatable ?? 0) > 0
+        const isPoolRow = !row.nodeName && Boolean(row.poolName)
+        const dotShowsPoolState = isPoolRow && !(row.issues.length > 0 || draTainted)
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <DeviceHealthDot
+              ready={row.nodeReady}
+              unschedulable={row.unschedulable}
+              hasIssues={row.issues.length > 0 || draTainted}
+              nodeAccessible={row.nodeAccessible}
+              isPool={isPoolRow}
+              poolIncomplete={row.poolIncomplete}
+              poolDuplicate={row.poolDuplicate}
+            />
+            {draTainted && (
+              <Badge severity="warning" size="sm">
+                {row.unquantified
+                  ? `${row.taintedCount} tainted ${row.taintedCount === 1 ? 'placement' : 'placements'}`
+                  : `${row.taintedCount} tainted`}
+              </Badge>
+            )}
+            {reducedCapacity && (
+              <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a Node readiness failure.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    {row.notAllocatable} not allocatable
+                  </Badge>
+                </span>
+              </Tooltip>
+            )}
+            {row.poolDuplicate && !dotShowsPoolState && (
+              <Tooltip content="DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool until the duplicate names are resolved.">
+                <span>
+                  <Badge severity="warning" size="sm">
+                    Duplicate device names
+                  </Badge>
+                </span>
+              </Tooltip>
+            )}
+            {row.poolIncomplete && !row.poolDuplicate && !dotShowsPoolState && (
+              <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation until every slice in the pool publishes.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    Pool publishing
+                  </Badge>
+                </span>
+              </Tooltip>
+            )}
+            {row.issues.length > 0 && (
+              <Badge severity="warning" size="sm">
+                {row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}
+              </Badge>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -178,10 +316,30 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
       <RefreshFailedNotice queries={[query]} />
 
-      {nodesDenied && (
+      {nodesDenied ? (
         <Notice>
-          You can&apos;t list Nodes, so supply is unknown. Showing nodes your readable GPU Pods run
-          on from Pod placement.
+          {slicesReadable
+            ? "You can't list Nodes, so Node extended-resource supply is unknown. Showing readable DRA ResourceSlices and nodes your readable GPU Pods run on."
+            : "You can't list Nodes, so supply is unknown. Showing nodes your readable GPU Pods run on from Pod placement."}
+        </Notice>
+      ) : nodesIncomplete && data ? (
+        <Notice>
+          Node visibility is limited ({coverageLabel(data.coverage.nodes)}); some GPU devices may
+          not appear.
+        </Notice>
+      ) : null}
+
+      {slicesIncomplete && data && (
+        <Notice>
+          DRA ResourceSlice visibility is limited ({coverageLabel(data.coverage.resourceSlices)});
+          some DRA devices may not appear.
+        </Notice>
+      )}
+
+      {nodesDenied && podsIncomplete && data && (
+        <Notice>
+          Pod visibility is limited ({coverageLabel(data.coverage.pods)}); nodes inferred from
+          unread GPU Pods may not appear.
         </Notice>
       )}
 
@@ -221,7 +379,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-6 text-sm text-theme-text-tertiary">
           {data && data.offset > 0 && data.total > 0
             ? 'No GPU devices on this page.'
-            : 'No GPU devices match this filter.'}
+            : inventorySyncing
+              ? 'GPU device inventory is still syncing — Nodes or DRA ResourceSlices are still being loaded or published.'
+              : inventoryIncomplete
+                ? hasFilters
+                  ? 'No visible GPU devices match this filter; device inventory is incomplete with your current access.'
+                  : 'GPU device inventory is unavailable or incomplete with your current access.'
+                : hasFilters
+                  ? 'No GPU devices match this filter.'
+                  : 'No GPU devices detected in this cluster.'}
         </div>
       ) : (
         <div className="space-y-5">
@@ -248,11 +414,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               columns={columns}
               rows={group.rows}
               rowKey={(r) => r.id}
-              rowResource={(r) =>
-                r.nodeAccessible && r.nodeName
-                  ? { kind: 'Node', group: '', namespace: '', name: r.nodeName }
-                  : null
-              }
+              rowResource={(r) => {
+                if (!data?.nodeReadOnly && r.nodeAccessible && r.nodeName) {
+                  return { kind: 'Node', group: '', namespace: '', name: r.nodeName }
+                }
+                if (!data?.sliceReadOnly && r.sliceName) {
+                  return { kind: 'ResourceSlice', group: 'resource.k8s.io', namespace: '', name: r.sliceName }
+                }
+                return null
+              }}
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."

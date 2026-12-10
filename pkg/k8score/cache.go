@@ -417,8 +417,14 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 	// always created so cluster-scoped kinds (nodes, namespaces, PV…)
 	// have a home; namespace-scoped factories are created on demand.
 	transform := func(obj any) (any, error) {
+		if ce, ok := obj.(*compactEvent); ok {
+			return ce, nil
+		}
 		if cfg.OnTransform != nil {
 			cfg.OnTransform(obj)
+		}
+		if ev, ok := obj.(*corev1.Event); ok {
+			return newCompactEvent(ev), nil
 		}
 		return DropManagedFields(obj)
 	}
@@ -1430,7 +1436,11 @@ func (rc *ResourceCache) enqueueEvent(ch chan<- ResourceChange, obj any, op stri
 
 	// Fire OnEventChange callback
 	if rc.config.OnEventChange != nil {
-		rc.safeCallback("OnEventChange", func() { rc.config.OnEventChange(obj, op) })
+		callbackObj := obj
+		if ce, ok := obj.(*compactEvent); ok {
+			callbackObj = ce.toCoreEvent()
+		}
+		rc.safeCallback("OnEventChange", func() { rc.config.OnEventChange(callbackObj, op) })
 	}
 
 	change := ResourceChange{

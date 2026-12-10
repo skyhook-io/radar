@@ -50,7 +50,7 @@ import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
 import { workspaceContextSwitchSearch, workspaceForPath, workspaceForView, workspaceLabels } from './integrations/workspaceRoutes'
 import { WorkspaceScreen } from './integrations/workspaceScreens'
-import { currentPageLabel } from './utils/page-links'
+import { currentPageLabel, fromDrawerState } from './utils/page-links'
 import { navigateFromPrimaryRail } from './components/nav/navigation'
 import { useNavRailPinned } from './hooks/useNavRailPinned'
 import { useMediaQuery } from './hooks/useMediaQuery'
@@ -159,7 +159,7 @@ type ExtendedMainView = AppMainView
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations', 'workload'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'gpus', 'investigations', 'workload'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -381,6 +381,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
   const location = useLocation()
+  const clearLocalGPUWorkloadsScope = useCallback((nextNamespaces?: string[]) => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('ns') && !params.has('scope')) return
+    params.delete('ns')
+    params.delete('scope')
+    if (nextNamespaces !== undefined) {
+      if (nextNamespaces.length > 0) params.set('namespaces', nextNamespaces.join(','))
+      else params.delete('namespaces')
+    }
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location.pathname, location.search, location.hash, location.state, navigate])
   const navigationType = useNavigationType()
   const [searchParams, setSearchParams] = useSearchParams()
   const capabilities = useCapabilitiesContext()
@@ -597,11 +608,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
   const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
   const { data: gpuDiscovery } = useGPUSidebarDiscovery({
-    enabled: showNavRail && gpuWorkspaceFeature.support !== 'unsupported',
+    enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
   })
-  const showGPUsInNav = gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
+  const showGPUsInNav = !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
@@ -1744,16 +1756,32 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
-  // Update URL query params when state changes (path is handled by setMainView)
-  // Read from window.location.search (not React Router's searchParams) to preserve
-  // params set by child components via window.history.replaceState (e.g., kind from ResourcesView).
+  const prevUrlSyncSearchRef = useRef(location.search)
+
+  // Update URL query params when state changes (path is handled by setMainView).
+  // Under BrowserRouter, read window.location.search to preserve params set via
+  // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
+  // hosts, MemoryRouter, or /gpus (which uses router search exclusively), read
+  // React Router's location.search so host URLs never wipe local params.
   useEffect(() => {
     // Don't write (and revert) the URL while state is still catching up to a
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
+    // changed both pathname and ?namespaces= in the same commit, let the URL→state
+    // effect below adopt the destination's namespaces instead of overwriting the
+    // new URL with the previous view's stale namespaces state.
+    if (location.search !== prevUrlSyncSearchRef.current) {
+      const incomingNs = namespacesFromSearch(new URLSearchParams(location.search)).join(',')
+      if (incomingNs !== namespacesKey) return
+    }
+    const useRouterSearch =
+      navCustomization.embedded ||
+      mainView === 'gpus' ||
+      stripBasename(window.location.pathname) !== location.pathname
+    const currentSearch = useRouterSearch ? location.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 
@@ -1776,6 +1804,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    prevUrlSyncSearchRef.current = location.search
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
@@ -2042,9 +2071,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         resource details and embedded investigations use the available width.
         On phones, views without a phone layout can scroll inside the shell. */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (isMobile && mainView === 'issues')
-        ? 0
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
+        ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2087,7 +2116,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 variant="segment"
                 disabled={namespaceFilter.disabled}
                 disabledTooltip={namespaceFilter.tooltip}
-                onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
+                onApply={
+                  mainView === 'issues'
+                    ? clearLinkedIssue
+                    : mainView === 'gpus'
+                      ? () => clearLocalGPUWorkloadsScope()
+                      : undefined
+                }
               />
             </ScopePill>
             {/* Connection status: a fixed-size dot (state in the tooltip), an
@@ -2157,6 +2192,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSwitchContext={commandSwitch.requestSwitch}
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
+              if (mainView === 'gpus') clearLocalGPUWorkloadsScope(ns)
               setNamespaces(ns)
               setActiveNamespace.mutate({ namespaces: ns })
             }}
@@ -2706,7 +2742,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             if (detailPath) {
               navigate(
                 detailPath,
-                { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } },
+                // Collapse returns only to a drawer the URL can reopen: a list's
+                // ?resource or a workspace's ?drawer, not a Topology or GitOps peek.
+                { state: mainView === 'resources' || searchParams.has('drawer')
+                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined, location.state)
+                  : { returnLabel: currentPageLabel(), returnCtx: connection.context } },
               )
               return
             }
@@ -3030,10 +3070,10 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
+          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
           <p className="text-sm text-theme-text-primary mb-2">
             Enjoying Radar? Show your support with a star!
           </p>

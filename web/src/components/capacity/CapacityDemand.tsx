@@ -588,7 +588,7 @@ function DemandGroupCard({
 
           {group.issues.length > 0 && (
             <div className="px-4 pt-3">
-              <div className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-3">
+              <div className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-3">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
                   Capacity diagnosis
                 </h3>
@@ -729,7 +729,7 @@ function DemandGroupCard({
                     {group.schedulerReasons.map((reason) => (
                       <div
                         key={`${reason.source}-${reason.code}`}
-                        className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-2"
+                        className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-xs font-medium text-theme-text-primary">
@@ -838,7 +838,7 @@ function PoolEvaluationCard({
   const predicateCount =
     evaluation.evidence.length + evaluation.unknownPredicates.length;
   return (
-    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-base/40">
+    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-well/40">
       <button
         type="button"
         aria-expanded={expanded}

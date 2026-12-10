@@ -191,7 +191,7 @@ export function ChangesBody({ data }: { data: EvidenceDataOf<"changes"> }) {
       {data.changes.map((change, index) => (
         <div
           key={`${change.kind}-${change.namespace ?? ""}-${change.name}-${change.timestamp}-${index}`}
-          className="min-w-0 rounded-md border border-theme-border/70 bg-theme-base/30 p-2.5 [overflow-wrap:anywhere]"
+          className="min-w-0 rounded-md border border-theme-border/70 bg-theme-well/30 p-2.5 [overflow-wrap:anywhere]"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="structural" size="sm">

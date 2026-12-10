@@ -55,6 +55,7 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
 	redactUpgradePlanEnvs(obj)
+	redactCredentialCRDs(obj)
 	apiVersion, _ := obj["apiVersion"].(string)
 	if resourceid.GroupFromAPIVersion(apiVersion) == kagentGroup {
 		kind, _ := obj["kind"].(string)

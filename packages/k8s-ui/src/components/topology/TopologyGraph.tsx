@@ -1372,7 +1372,7 @@ export function TopologyGraph({
           {!isTrafficView && (
             <>
               {showLegend && (
-                <div className="rounded-md border border-theme-border bg-theme-surface/95 px-3 py-2 shadow-theme-md backdrop-blur">
+                <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
                   <div className="flex flex-col gap-1">
                     {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (

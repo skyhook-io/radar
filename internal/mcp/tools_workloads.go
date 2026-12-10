@@ -39,7 +39,8 @@ type manageWorkloadInput struct {
 
 // manageWorkloadInputSchema publishes the replica count's real domain. The
 // generator emits int32 bounds, which advertise negative counts.
-func manageWorkloadInputSchema() *jsonschema.Schema {
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var manageWorkloadInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[manageWorkloadInput](nil)
 	if err != nil {
 		panic(err)
@@ -47,7 +48,7 @@ func manageWorkloadInputSchema() *jsonschema.Schema {
 	minReplicas := float64(0)
 	schema.Properties["replicas"].Minimum = &minReplicas
 	return schema
-}
+})
 
 type manageRolloutInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: abort (revert traffic to stable now), retry (clear an abort), promote (advance one step), promote-full (skip all remaining steps/pauses/analysis), or skip-step (advance exactly one canary step)"`

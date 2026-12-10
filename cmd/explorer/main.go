@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -644,6 +645,20 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
+		// The CA fingerprints must describe the cluster whose identity the
+		// tunnel carries. With a switchable kubeconfig that is the connection
+		// the identity was read from: the start connection, or the one
+		// enrollment last read the cluster UID through. In-cluster and fixed
+		// remote targets cannot switch, so they read the current connection and
+		// pick up a reloaded CA bundle.
+		var identityConn atomic.Pointer[k8s.Connection]
+		identityConn.Store(k8s.Current())
+		tunnelConn := func() *k8s.Connection {
+			if k8s.IsInCluster() || k8s.FixedTarget() {
+				return k8s.Current()
+			}
+			return identityConn.Load()
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -664,9 +679,15 @@ func main() {
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
 			tunnel := cloud.Config{
-				Namespace:          namespace,
-				Release:            helmRelease,
-				APIServerURL:       apiServerURL,
+				Namespace:    namespace,
+				Release:      helmRelease,
+				APIServerURL: apiServerURL,
+				ClusterCAFingerprints: func() []string {
+					if c := tunnelConn(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					}
+					return nil
+				},
 				InsecureSkipVerify: *cloudInsecureSkipVerify,
 				// Ask the apiserver whether this ServiceAccount may actually
 				// patch its own Deployment. Env presence is NOT the signal:
@@ -693,11 +714,12 @@ func main() {
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
+					// Called until the cluster UID resolves; each call reads the
+					// current connection, so rebuilt credentials are used.
 					Client: func() kubernetes.Interface {
-						if c := k8s.GetClient(); c != nil {
-							return c
-						}
-						return nil
+						c := k8s.Current()
+						identityConn.Store(c)
+						return c.ClientInterface()
 					},
 					Namespace: namespace,
 					Release:   helmRelease,

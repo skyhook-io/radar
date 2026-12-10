@@ -191,6 +191,7 @@ type Detection struct {
 	ActionSecondary      []string
 	RemediationKind      string
 	RemediationTarget    string
+	ReviewedActions      []issuesapi.ReviewedAction
 	// OperationRetryCount / Stuck describe a controller operation that keeps
 	// failing: the retry count parsed from a GitOps controller's message and
 	// whether it has crossed the "no longer transient" threshold. Named
@@ -1087,6 +1088,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			if namespace == "" && np.Fault != nil && np.Fault.Accelerator {
 				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
+			detection.ReviewedActions = np.ReviewedActions
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)
 		}
@@ -1684,12 +1686,9 @@ func latestPVCPendingFailures(cache *ResourceCache, namespace string) map[string
 	if cache == nil || cache.Events() == nil {
 		return out
 	}
-	var events []*corev1.Event
-	if namespace != "" {
-		events, _ = cache.Events().Events(namespace).List(labels.Everything())
-	} else {
-		events, _ = cache.Events().List(labels.Everything())
-	}
+	events, _ := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		return ev.Type() == corev1.EventTypeWarning && ev.InvolvedKind() == "PersistentVolumeClaim"
+	})
 	for _, e := range events {
 		if e.Type != corev1.EventTypeWarning || e.InvolvedObject.Kind != "PersistentVolumeClaim" {
 			continue
@@ -1741,12 +1740,13 @@ func latestProbeFailures(cache *ResourceCache, namespace string, now time.Time) 
 	if cache == nil || cache.Events() == nil {
 		return out, byContainer
 	}
-	var events []*corev1.Event
-	if namespace != "" {
-		events, _ = cache.Events().Events(namespace).List(labels.Everything())
-	} else {
-		events, _ = cache.Events().List(labels.Everything())
-	}
+	events, _ := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		if ev.InvolvedKind() != "Pod" {
+			return false
+		}
+		_, ok := classifyProbeFailureEvent(ev.Reason(), ev.Message())
+		return ok
+	})
 	for _, e := range events {
 		if e.InvolvedObject.Kind != "Pod" {
 			continue

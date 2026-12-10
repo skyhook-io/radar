@@ -126,6 +126,9 @@ func TestMountedD4KueueWorkloadStopResume(t *testing.T) {
 	if len(resPrev.Changes) != 1 || resPrev.Changes[0].Deltas[0].Before != false || resPrev.Changes[0].Deltas[0].After != true {
 		t.Fatalf("resume changes = %+v", resPrev.Changes)
 	}
+	if !strings.Contains(resPrev.Summary, "evict other Workloads") {
+		t.Fatalf("resume summary does not warn about preemption: %q", resPrev.Summary)
+	}
 	if resp := kueueExecute(t, s, "resume", "exec-kueue-resume", resPrev); resp.Outcome != pkgactions.OutcomeApplied {
 		t.Fatalf("resume execute = %+v", resp)
 	}

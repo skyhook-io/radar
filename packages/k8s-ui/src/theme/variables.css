@@ -13,10 +13,29 @@
 :root {
   color-scheme: light;
 
-  /* ── Brand (refined blue — more life than slate, less generic than tech blue) ── */
-  --color-brand: light-dark(#4A7CC9, #6A9FE0);
-  --color-brand-light: light-dark(#3B66A8, #8BB5EA);
-  --brand-rgb: light-dark(74 124 201, 106 159 224);
+  /* ── Brand (refined blue — more life than slate, less generic than tech blue) ──
+     The one place the product's hue is set. Everything brand-coloured reads
+     from this scale: the `skyhook-*` utilities (tailwind-theme.css), the
+     brand/accent roles below, selection tints, glows and the topology focus
+     ring. To try another hue, change the scale and the two role picks under
+     it; nothing else hardcodes it. */
+  --brand-50: #EBF2FA;
+  --brand-100: #D2E2F4;
+  --brand-200: #A8C7E8;
+  --brand-300: #7EACDC;
+  --brand-400: #6A9FE0;
+  --brand-500: #5088CC;
+  --brand-600: #4A7CC9;
+  --brand-700: #3B66A8;
+  --brand-800: #2D4E82;
+  --brand-900: #1F365C;
+  /* Brand-coloured text on dark surfaces sits between 200 and 300. */
+  --brand-text-on-dark: #8BB5EA;
+
+  --color-brand: light-dark(var(--brand-600), var(--brand-400));
+  --color-brand-light: light-dark(var(--brand-700), var(--brand-text-on-dark));
+  /* Text and icons on a brand-coloured fill (brand buttons, current-step chips, count pills). */
+  --on-brand: white;
 
   /* ── Semantic status (theme-independent) ── */
   --color-success: #22C55E;
@@ -35,19 +54,38 @@
   --color-alert-light: #FB923C;
   --color-alert-dark: #EA580C;
 
-  /* ── Backgrounds (elevation scale) ──
+  /* ── Backgrounds, by role ──
      sidebar  = primary nav rail — the DEEPEST layer, its own token so the rail
                 reads as chrome on every view regardless of what content puts
                 next to it (vs. borrowing contrast from an adjacent surface pane)
      base     = content floor, page bg, header/toolbar chrome (barely-blue gray)
-     surface  = content panels, cards, tables, facet panes (raised, near-white)
-     elevated = inputs, count badges, dropdowns (very lightly blue-tinted) */
+     surface  = panels: cards, tables, side panes, graph nodes (near-white)
+     raised   = small things that float over the page: menus, popovers,
+                dialogs, chart tooltips, canvas controls. = surface for now
+     sheet    = drawers and side sheets that slide over the page. = surface
+                for now; sheet-expanded is a drawer opened to full page
+                (= base for now)
+     well     = a recessed area inside a panel or sheet: inner cards
+                (.card-inner), code and log blocks, inline code chips.
+                = base for now
+     field    = text inputs, selects, checkboxes painted as wells. = base
+     elevated = fills inside a panel: inputs, chips, count badges, table header
+                strips, subtle hover fills. Not for floating surfaces, despite
+                the name: lighter than surface in dark, darker in light */
   --bg-sidebar: light-dark(#E7ECF5, #080B16);
   --bg-base: light-dark(#F0F3F9, #0B0F1E);
   --bg-surface: light-dark(#F8FBFE, #14192A);
   --bg-elevated: light-dark(#E6ECF5, #1E2338);
+  --bg-raised: var(--bg-surface);
+  --bg-sheet: var(--bg-surface);
+  --bg-sheet-expanded: var(--bg-base);
+  --bg-well: var(--bg-base);
+  --bg-field: var(--bg-base);
   --bg-hover: light-dark(#DDE5F2, #282E48);
   --bg-active: light-dark(#D3DCEC, #1C2840);
+  /* Painted over --bg-base on the app shell (.app-canvas): a background-image
+     such as a gradient, or none for the plain floor. */
+  --canvas-decoration: none;
 
   /* ── Text (cool neutral) ── */
   --text-primary: light-dark(#1A1C20, #F5F6F8);
@@ -69,17 +107,17 @@
   /* ── Accent ── */
   --accent: var(--color-brand);
   --accent-light: var(--color-brand-light);
-  --accent-muted: light-dark(rgba(74, 124, 201, 0.12), rgba(106, 159, 224, 0.18));
-  --accent-text: light-dark(#3B66A8, #8BB5EA);
+  --accent-muted: light-dark(color-mix(in srgb, var(--brand-600) 12%, transparent), color-mix(in srgb, var(--brand-400) 18%, transparent));
+  --accent-text: var(--color-brand-light);
 
   /* ── Selection / highlight (used for selected rows, items, filters) ── */
-  --selection-bg: light-dark(rgba(74, 124, 201, 0.10), rgba(106, 159, 224, 0.15));
-  --selection-bg-strong: light-dark(rgba(74, 124, 201, 0.20), rgba(106, 159, 224, 0.25));
-  --selection-text: light-dark(#3B66A8, #8BB5EA);
-  --selection-border: light-dark(rgba(74, 124, 201, 0.30), rgba(106, 159, 224, 0.30));
+  --selection-bg: light-dark(color-mix(in srgb, var(--brand-600) 10%, transparent), color-mix(in srgb, var(--brand-400) 15%, transparent));
+  --selection-bg-strong: light-dark(color-mix(in srgb, var(--brand-600) 20%, transparent), color-mix(in srgb, var(--brand-400) 25%, transparent));
+  --selection-text: var(--color-brand-light);
+  --selection-border: light-dark(color-mix(in srgb, var(--brand-600) 30%, transparent), color-mix(in srgb, var(--brand-400) 30%, transparent));
 
   /* ── Glow ── */
-  --glow-brand: light-dark(rgba(74, 124, 201, 0.2), rgba(106, 159, 224, 0.25));
+  --glow-brand: light-dark(color-mix(in srgb, var(--brand-600) 20%, transparent), color-mix(in srgb, var(--brand-400) 25%, transparent));
   --glow-brand-sm: 0 0 8px var(--glow-brand);
   --glow-brand-md: 0 0 16px var(--glow-brand);
 

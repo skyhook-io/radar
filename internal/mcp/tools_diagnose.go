@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -418,7 +417,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if expectedOwner != nil && !ownedByOperator(obj, *expectedOwner) {
 		return nil, fmt.Errorf("workload no longer has the observed operator owner; retry diagnose")
 	}
-	k8s.SetTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read resource metadata: %w", err)
@@ -1154,23 +1153,34 @@ var errPodsCacheWarming = errors.New("the pod cache is still loading")
 // — diagnose surfaces it as EventsError so the agent doesn't read empty
 // events as ground truth.
 func fetchEventsForResource(cache *k8s.ResourceCache, kind, group, namespace, name string, uid, mirrorUID types.UID, pods []*corev1.Pod, limit int) ([]aicontext.DeduplicatedEvent, int, int, error) {
-	eventLister := cache.Events()
-	if eventLister == nil {
+	if cache.Events() == nil {
 		// Mirror attachResourceExtras / get_resource(include=events): surface
 		// "couldn't load" rather than returning empty, so handleDiagnose sets
 		// EventsError and agents don't read silence as "no warnings."
 		return nil, 0, 0, fmt.Errorf("events lister unavailable (insufficient permissions or cache cold)")
-	}
-	events, err := eventLister.Events(namespace).List(labels.Everything())
-	if err != nil {
-		log.Printf("[mcp] diagnose: failed to list events for %s/%s/%s: %v", kind, namespace, name, err)
-		return nil, 0, 0, err
 	}
 	podUIDs := make(map[string]types.UID, len(pods))
 	for _, p := range pods {
 		if p != nil {
 			podUIDs[p.Name] = p.UID
 		}
+	}
+	events, err := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		if ev.Type() != corev1.EventTypeWarning {
+			return false
+		}
+		if ev.InvolvedName() == name {
+			return true
+		}
+		if len(podUIDs) > 0 && strings.EqualFold(ev.InvolvedKind(), "Pod") {
+			_, ok := podUIDs[ev.InvolvedName()]
+			return ok
+		}
+		return false
+	})
+	if err != nil {
+		log.Printf("[mcp] diagnose: failed to list events for %s/%s/%s: %v", kind, namespace, name, err)
+		return nil, 0, 0, err
 	}
 	matched, excluded := filterEventsByInvolvedObject(events, normalizeDisplayKind(kind), group, name, uid, mirrorUID, podUIDs)
 	if len(matched) == 0 {

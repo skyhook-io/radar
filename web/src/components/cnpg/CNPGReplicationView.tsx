@@ -175,14 +175,14 @@ export function CNPGReplicationView({
         </> : 'Source: instance manager status and the primary’s pg_stat_replication.'
       }
     >
-      <div aria-label="Replication relationships" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-theme-border bg-theme-base p-3 text-xs">
+      <div aria-label="Replication relationships" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-theme-border bg-theme-well p-3 text-xs">
         <span className="font-mono font-medium">{primary?.pod || 'Primary unknown'}</span><span className="text-theme-text-tertiary">primary</span>
         <ArrowRight className="h-4 w-4 text-theme-text-tertiary" aria-hidden />
         {standbys.length === 0 ? <span className="text-theme-text-secondary">{cnpgNoStandbyText(clusterObject?.spec?.instances)}</span> : standbys.map(({ r, headline, backlogText }) => <a key={r.pod} href={`#${instanceId}-${r.pod}`} className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded border border-theme-border bg-theme-surface px-2 py-1.5 hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><StatusDot tone={headline.tone} size="xs" /><span className="font-mono">{r.pod}</span><span className={toneTextClass(headline.tone)}>{headline.text}</span><span className="text-theme-text-tertiary">· {backlogText}</span></a>)}
       </div>
       <div className="@container/cnpg-rep">
       <div className="grid grid-cols-1 items-start gap-4 @[760px]/cnpg-rep:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
-        <div className="rounded-lg border border-theme-border border-l-4 border-l-accent bg-theme-base p-3">
+        <div className="rounded-lg border border-theme-border border-l-4 border-l-accent bg-theme-well p-3">
           {primary ? (
             <div className="flex items-center gap-2">
               <span className="font-mono text-sm font-semibold">{primary.pod}</span>
@@ -214,7 +214,7 @@ export function CNPGReplicationView({
             const tone = headline.tone
             const pct = replayBacklog !== undefined ? Math.min(100, (replayBacklog / CNPG_BACKLOG_DEGRADED) * 100) : 0
             return (
-              <div id={`${instanceId}-${r.pod}`} key={r.pod} className="scroll-mt-4 rounded-lg border border-theme-border bg-theme-base p-3">
+              <div id={`${instanceId}-${r.pod}`} key={r.pod} className="scroll-mt-4 rounded-lg border border-theme-border bg-theme-well p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusDot tone={tone} />
                   <span className="font-mono text-sm font-semibold">{r.pod}</span>

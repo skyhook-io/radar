@@ -1,11 +1,13 @@
 import { useLocation } from 'react-router-dom'
-import { Cpu } from 'lucide-react'
 import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
+import { useRadarFeature } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { ScreenBody, ScreenEmptyState } from '../workspace/layout'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
+import { RefreshFailedNotice, ScreenBody } from '../workspace/layout'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
 import { NavTab, NavTabs } from '../ui/NavTabs'
 import { withCrossViewParams } from '../../utils/navigation'
@@ -13,7 +15,7 @@ import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
-import { ListSkeleton, LoadErrorState, useRetriableLoadError } from './shared'
+import { GPUUndiscoveredState, ListSkeleton, LoadErrorState, useRetriableLoadError } from './shared'
 
 const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
 
@@ -23,7 +25,15 @@ const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
  * (node/DRA inventory grouped by class), and Workloads (root GPU workloads
  * following the Namespace Picker).
  */
-export function GPUView({
+export function GPUView(props: WorkspaceScreenProps) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
+  if (gpusDisabled) {
+    return <FeatureUnavailableState feature="GPUs" />
+  }
+  return <GPUViewContent {...props} />
+}
+
+function GPUViewContent({
   namespaces,
   selectedResource,
   onOpenResource,
@@ -37,13 +47,24 @@ export function GPUView({
     onOpenResource,
     onCloseResource,
   })
-  const workspaceQuery = useGPUWorkspace(namespaces)
+  const isOverview = route.screen === 'overview'
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
+  // own bounded endpoints without duplicating fleet-wide ledger or holder work.
+  const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
   const loadError = useRetriableLoadError(
     workspaceQuery,
     `${getApiBase()}\0${[...namespaces].sort().join(',')}`,
   )
 
   const renderContent = () => {
+    if (gpuWorkspaceFeature.support === 'unsupported' && gpuWorkspaceFeature.upgrade) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <RadarUpgradeNote requirement={gpuWorkspaceFeature.upgrade} />
+        </div>
+      )
+    }
     if (workspaceQuery.isError && workspaceQuery.error instanceof RadarFeatureUnsupportedError) {
       return (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">
@@ -51,65 +72,26 @@ export function GPUView({
         </div>
       )
     }
-    if (loadError.showError) {
-      return (
-        <LoadErrorState
-          title="Could not load GPUs workspace"
-          error={loadError.error}
-          fallback="Unexpected error while reading GPU inventory."
-          retrying={loadError.retrying}
-          paused={loadError.paused}
-          onRetry={loadError.retry}
-        />
-      )
-    }
-
-    if (workspaceQuery.isPending && !workspaceQuery.data) {
-      return (
-        <ScreenBody>
-          <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
-          <ListSkeleton label="Loading GPUs workspace" />
-        </ScreenBody>
-      )
-    }
 
     const data = workspaceQuery.data
-    if (!data || !data.discovered) {
-      const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
-      const syncing = coverageStates.some((s) => s === 'syncing')
-      const incomplete = coverageStates.some(
-        (s) => s === 'denied' || s === 'partial' || s === 'uncached' || s === 'error',
-      )
-      if (syncing) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Loading GPU inventory"
-            detail="Cluster GPU caches are still syncing. GPU classes will appear automatically once inventory is ready."
-          />
-        )
-      }
-      if (incomplete) {
-        return (
-          <ScreenEmptyState
-            icon={Cpu}
-            title="Could not verify GPU inventory"
-            detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
-          />
-        )
-      }
-      return (
-        <ScreenEmptyState
-          icon={Cpu}
-          title="No GPUs detected"
-          detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
-        />
-      )
-    }
+    const overviewUndiscovered = isOverview && data !== undefined && !data.discovered
+    const unresolvedWaiting =
+      Boolean(data?.unresolvedDemand) ||
+      data?.waiting?.unscheduledGpuPods?.certainty === 'lower_bound' ||
+      data?.waiting?.kueueAwaitingWorkloads?.certainty === 'lower_bound'
 
     const tabCount = (screen: GPUsScreen): number | undefined => {
+      if (!isOverview || !data || !data.discovered) return undefined
       if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
-      if (screen === 'workloads' && data.workloadAttentionCount > 0) return data.workloadAttentionCount
+      if (screen === 'workloads') {
+        // Scope the Workloads tab badge to the active Namespace Picker filter so
+        // clicking it never opens an empty filtered list under a non-zero badge.
+        const scopedCount =
+          namespaces.length > 0
+            ? (data.workloadsInScope?.attentionCount ?? 0)
+            : data.workloadAttentionCount
+        if (scopedCount > 0) return scopedCount
+      }
       return undefined
     }
 
@@ -127,7 +109,7 @@ export function GPUView({
                 <span>{GPUS_SCREENS[screen].label}</span>
                 {count !== undefined && (
                   <Badge severity="warning" size="sm">
-                    {data.attentionLowerBound ? '≥' : ''}
+                    {data?.attentionLowerBound ? '≥' : ''}
                     {count}
                   </Badge>
                 )}
@@ -145,7 +127,29 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
           />
-        ) : (
+        ) : loadError.showError ? (
+          <LoadErrorState
+            title="Could not load GPUs workspace"
+            error={loadError.error}
+            fallback="Unexpected error while reading GPU inventory."
+            retrying={loadError.retrying}
+            paused={loadError.paused}
+            onRetry={loadError.retry}
+          />
+        ) : workspaceQuery.isPending && !data ? (
+          <ScreenBody>
+            <div className="h-6 w-32 animate-pulse rounded bg-theme-elevated" />
+            <ListSkeleton label="Loading GPUs workspace" />
+          </ScreenBody>
+        ) : overviewUndiscovered ? (
+          <ScreenBody>
+            <RefreshFailedNotice queries={[workspaceQuery]} />
+            <GPUUndiscoveredState
+              coverage={data?.coverage}
+              unresolvedDemand={unresolvedWaiting}
+            />
+          </ScreenBody>
+        ) : data ? (
           <GPUOverview
             data={data}
             dataUpdatedAt={workspaceQuery.dataUpdatedAt}
@@ -155,7 +159,7 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
           />
-        )}
+        ) : null}
       </>
     )
   }

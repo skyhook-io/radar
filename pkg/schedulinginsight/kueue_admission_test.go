@@ -223,6 +223,20 @@ func TestClassifyKueueWorkloadStates(t *testing.T) {
 			blocker: rc.KueueAdmissionInvalidWorkload,
 		},
 		{
+			name:    "v0.21 assignment error",
+			spec:    workloadSpec{conditions: []condition{pending("AssignmentError", "failed to schedule workload: downstream planner error")}},
+			phase:   rc.KueuePhasePending,
+			state:   rc.KueueAdmissionAssignmentError,
+			blocker: rc.KueueAdmissionAssignmentError,
+		},
+		{
+			name:    "v0.21 scheduling simulation failed",
+			spec:    workloadSpec{conditions: []condition{pending("SchedulingSimulationFailed", "0/1 nodes are available: 1 Insufficient cpu")}},
+			phase:   rc.KueuePhasePending,
+			state:   rc.KueueAdmissionSchedulingSimulationFailed,
+			blocker: rc.KueueAdmissionSchedulingSimulationFailed,
+		},
+		{
 			name:    "pending evaluation blocked by retrying checks (v0.20 wording)",
 			spec:    workloadSpec{conditions: []condition{pending("PendingEvaluation", "The workload has failed admission checks")}},
 			phase:   rc.KueuePhasePending,
@@ -1165,6 +1179,7 @@ func TestEveryAdmissionCodeHasAnAttentionClass(t *testing.T) {
 	deliberatelyUnknown := map[rc.KueueAdmissionCode]bool{
 		rc.KueueAdmissionUnrecognized: true, rc.KueueAdmissionLocalQueueInactive: true, rc.KueueAdmissionClusterQueueInactive: true,
 		rc.KueueAdmissionDRAResourcesUnresolved: true,
+		rc.KueueAdmissionAssignmentError:        true, rc.KueueAdmissionSchedulingSimulationFailed: true,
 		// The message covers only the flavors Kueue tried in its last attempt.
 		rc.KueueAdmissionExceedsQuota: true, rc.KueueAdmissionNoMatchingFlavor: true, rc.KueueAdmissionTopologyPlacementFailed: true,
 	}
@@ -1184,6 +1199,7 @@ var allAdmissionCodes = []rc.KueueAdmissionCode{
 	rc.KueueAdmissionLocalQueueInactive, rc.KueueAdmissionClusterQueueMissing, rc.KueueAdmissionClusterQueueInactive,
 	rc.KueueAdmissionCheckRejected, rc.KueueAdmissionChecksPending, rc.KueueAdmissionTopologyAssignmentPending,
 	rc.KueueAdmissionWaitingForPodsReady, rc.KueueAdmissionRequeueBackoff, rc.KueueAdmissionInvalidWorkload, rc.KueueAdmissionDRAResourcesUnresolved,
+	rc.KueueAdmissionAssignmentError, rc.KueueAdmissionSchedulingSimulationFailed,
 	rc.KueueAdmissionUnrecognized, rc.KueueAdmissionPreempted, rc.KueueAdmissionPodsReadyTimeout, rc.KueueAdmissionEvicted,
 }
 
@@ -1370,5 +1386,184 @@ func TestConcurrentAdmissionParentDefersToItsVariants(t *testing.T) {
 	got, _ := ClassifyKueueWorkload(u)
 	if !got.Parent || got.Admission.State != rc.KueueAdmissionNoDecision || got.Admission.Attention != rc.KueueAttentionUnknown || !got.AwaitingAdmission() {
 		t.Fatalf("parent = %+v", got)
+	}
+}
+
+func TestActivelyAwaitingAdmissionAndCheckRejected(t *testing.T) {
+	cases := []struct {
+		name         string
+		c            KueueClassification
+		wantActive   bool
+		wantRejected bool
+	}{
+		{
+			name: "pending quota awaiting",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhasePending,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionInsufficientQuota},
+			},
+			wantActive:   true,
+			wantRejected: false,
+		},
+		{
+			name: "rejected admission check in primary state",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseQuotaReserved,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionCheckRejected},
+			},
+			wantActive:   false,
+			wantRejected: true,
+		},
+		{
+			name: "rejected admission check carried in blocker while evicted",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseQuotaReserved,
+				Admission: rc.KueueAdmissionState{
+					State:   rc.KueueAdmissionEvicted,
+					Blocker: &rc.KueueAdmissionFact{Code: rc.KueueAdmissionCheckRejected},
+				},
+			},
+			wantActive:   false,
+			wantRejected: true,
+		},
+		{
+			name: "admitted workload is not awaiting",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseAdmitted,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionAdmitted},
+			},
+			wantActive:   false,
+			wantRejected: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.c.ActivelyAwaitingAdmission(); got != tc.wantActive {
+				t.Errorf("ActivelyAwaitingAdmission() = %v, want %v", got, tc.wantActive)
+			}
+			if got := tc.c.AdmissionCheckRejected(); got != tc.wantRejected {
+				t.Errorf("AdmissionCheckRejected() = %v, want %v", got, tc.wantRejected)
+			}
+		})
+	}
+}
+
+func TestDelayedTopologyRequestWithoutAdmittedCondition(t *testing.T) {
+	u := buildWorkload(workloadSpec{
+		generation: 2,
+		conditions: []condition{{kind: "QuotaReserved", status: "True", reason: "QuotaReserved", observedGeneration: 2}},
+	})
+	_ = unstructured.SetNestedMap(u.Object, map[string]any{
+		"clusterQueue": "tas-cq",
+		"podSetAssignments": []any{
+			map[string]any{"name": "workers", "delayedTopologyRequest": "Pending"},
+		},
+	}, "status", "admission")
+
+	got, ok := ClassifyKueueWorkload(u)
+	if !ok {
+		t.Fatal("expected Kueue Workload to classify")
+	}
+	if got.Phase != rc.KueuePhaseQuotaReserved ||
+		got.Admission.State != rc.KueueAdmissionTopologyAssignmentPending ||
+		got.Admission.Attention != rc.KueueAttentionWaiting ||
+		got.Admission.Stale {
+		t.Fatalf("delayedTopologyRequest=Pending without Admitted condition = %+v, want topology_assignment_pending/waiting/fresh", got)
+	}
+	if got.Admission.Blocker == nil || got.Admission.Blocker.Reason != "" || got.Admission.Blocker.Since != "" || got.Admission.Blocker.Stale {
+		t.Fatalf("expected blocker with empty synthetic Reason/Since and Stale=false, got %+v", got.Admission.Blocker)
+	}
+
+	// Ready delayed topology request should stay quota_reserved (no blocker).
+	_ = unstructured.SetNestedMap(u.Object, map[string]any{
+		"clusterQueue": "tas-cq",
+		"podSetAssignments": []any{
+			map[string]any{"name": "workers", "delayedTopologyRequest": "Ready"},
+		},
+	}, "status", "admission")
+	readyGot, _ := ClassifyKueueWorkload(u)
+	if readyGot.Admission.State != rc.KueueAdmissionQuotaReserved || readyGot.Admission.Blocker != nil {
+		t.Fatalf("delayedTopologyRequest=Ready = %+v, want quota_reserved with nil blocker", readyGot)
+	}
+
+	// Stale QuotaReserved generation must mark both state and blocker stale.
+	u.SetGeneration(3)
+	_ = unstructured.SetNestedMap(u.Object, map[string]any{
+		"clusterQueue": "tas-cq",
+		"podSetAssignments": []any{
+			map[string]any{"name": "workers", "delayedTopologyRequest": "Pending"},
+		},
+	}, "status", "admission")
+	staleGot, _ := ClassifyKueueWorkload(u)
+	if staleGot.Admission.State != rc.KueueAdmissionTopologyAssignmentPending || !staleGot.Admission.Stale || staleGot.Admission.Blocker == nil || !staleGot.Admission.Blocker.Stale {
+		t.Fatalf("stale QuotaReserved with delayedTopologyRequest=Pending = %+v, want Stale=true on state and blocker", staleGot)
+	}
+}
+
+func TestKueueStatusRequestsFresh(t *testing.T) {
+	cases := []struct {
+		name string
+		spec workloadSpec
+		want bool
+	}{
+		{
+			name: "fresh scheduler evaluation with matching observedGeneration",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota", observedGeneration: 2}},
+			},
+			want: true,
+		},
+		{
+			name: "fresh scheduler evaluation without observedGeneration",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota"}},
+			},
+			want: true,
+		},
+		{
+			name: "stale scheduler evaluation with older observedGeneration",
+			spec: workloadSpec{
+				generation: 3,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota", observedGeneration: 2}},
+			},
+			want: false,
+		},
+		{
+			name: "controller-reconciled stopped queue with current observedGeneration",
+			spec: workloadSpec{
+				generation: 3,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "Inadmissible", message: "LocalQueue gpu-lq is stopped", observedGeneration: 3}},
+			},
+			want: false,
+		},
+		{
+			name: "missing QuotaReserved condition",
+			spec: workloadSpec{
+				generation: 1,
+			},
+			want: false,
+		},
+		{
+			name: "QuotaReserved true (already reserved)",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "True", reason: "QuotaReserved", observedGeneration: 2}},
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classify(t, tc.spec)
+			if got.StatusRequestsFresh != tc.want {
+				t.Errorf("StatusRequestsFresh = %v, want %v (state=%s stale=%v)", got.StatusRequestsFresh, tc.want, got.Admission.State, got.Admission.Stale)
+			}
+		})
 	}
 }

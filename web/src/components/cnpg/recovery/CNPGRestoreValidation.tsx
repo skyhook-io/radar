@@ -198,13 +198,13 @@ function RecordDialog({
             onChange={(e) => setChecked(e.target.value)}
             maxLength={2000}
             rows={5}
-            className="w-full rounded-lg border border-theme-border bg-theme-base px-2 py-1.5 text-sm text-theme-text-primary"
+            className="w-full rounded-lg border border-theme-border bg-theme-well px-2 py-1.5 text-sm text-theme-text-primary"
             placeholder="e.g. orders: 1,204,332 rows (source 1,204,340 at target); newest order 09:59:58 UTC"
           />
         </label>
         <label className="block">
           <span className="mb-1 block text-xs text-theme-text-secondary">Recovery target (UTC, optional)</span>
-          <input type="datetime-local" step={1} value={target} onChange={(e) => setTarget(e.target.value)} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm text-theme-text-primary" />
+          <input type="datetime-local" step={1} value={target} onChange={(e) => setTarget(e.target.value)} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm text-theme-text-primary" />
           {targetIso && <span className="ml-2 text-[11px] text-theme-text-tertiary">{formatLocal(targetIso)}</span>}
         </label>
         <div className="text-xs text-theme-text-tertiary">

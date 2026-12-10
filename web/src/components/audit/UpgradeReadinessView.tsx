@@ -147,6 +147,7 @@ export function UpgradeReadinessView({ namespaces, onNavigateToResource }: Upgra
       <ChecksViewTabs />
 
       <PageHeader
+        page="upgrade"
         icon={ShieldAlert}
         title="Upgrade impact"
         description={`Find configuration and compatibility changes before upgrading Kubernetes ${data.currentVersion} → ${data.targetVersion}.`}
