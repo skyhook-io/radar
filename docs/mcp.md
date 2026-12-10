@@ -1792,7 +1792,7 @@ Resource context can include `relatedFindings`: independently scoped groups of c
 
 On the per-resource HTTP endpoint, request `?coverage=1&recoveryFor=<category>` with the original issue's Radar category. The response retains the usual issue list and coverage. The optional `recovery` object contains the target's Kubernetes `createdAt` and a short `summary` of the observation. A client matching a saved issue should check its identity, current detector result, read coverage and target continuity before reporting that the symptom cleared.
 
-Local Radar and Hub both use this evidence for Findings in an issue-linked investigation. Local Radar validates the issue at admission and keeps its snapshot in existing local investigation history. Findings refreshes the status while visible. The read does not start an agent or persist a recovery verdict. In a verification turn, the agent re-reads evidence for the original symptom and reports what remains uncertain.
+Local Radar and Hub both use this evidence for Findings in an issue-linked investigation. Local Radar validates the issue at admission and keeps its snapshot in existing local investigation history. Findings refreshes the status while visible. The read does not start an agent or persist a recovery verdict. In a verification turn, the agent re-reads evidence for the original symptom and reports what remains uncertain. An embedding host shows this status only by passing `originalIssueRecovery` to `RadarApp`; standalone Radar passes it.
 
 | Original issue | Positive Kubernetes observation |
 |---|---|
@@ -1805,6 +1805,8 @@ Local Radar and Hub both use this evidence for Findings in an issue-linked inves
 | Pending load balancer | The LoadBalancer Service has an assigned IP or hostname. |
 
 The reader confirms the live resource version as the caller. For observations derived from workload pods, it also verifies the complete, current UID-owned pod set. Zero replicas, missing health signals, incomplete reads and unsupported categories yield no positive observation. Repeated requests are read-only and never start an investigation.
+
+An issue that folds `members` under its subject, such as a Deployment's pods, reports the earliest onset among its current members. A later `first_seen` there can mean an older member left while the symptom continued, so it stays `detected`. A later onset on the same subject remains advisory. A quiet runtime window reports `recently_stable` with evidence and unconfirmed recovery.
 
 ## Per-issue change correlation
 

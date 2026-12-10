@@ -375,7 +375,7 @@ export function InvestigationView({
   onHandoffAllowedChange?: (allowed: boolean) => void;
 }) {
   const { kind, namespace, name } = run;
-  const { renderFindingsFooter, originalIssueRecovery = true } = useDiagnoseCustomization();
+  const { renderFindingsFooter, originalIssueRecovery = false } = useDiagnoseCustomization();
   const {
     refreshRuns,
     openInvestigation,
@@ -966,9 +966,7 @@ export function InvestigationView({
   const originalIssue = useOriginalIssueStatus(run.id, showOriginalIssue);
   const originalIssueCleared = !originalIssue.isError && originalIssue.data?.status === "cleared";
   const originalIssueChanged =
-    originalIssue.data?.reason === "detected_again" ||
-    originalIssue.data?.reason === "different_occurrence" ||
-    originalIssue.data?.reason === "target_changed";
+    !originalIssue.isError && originalIssue.data?.reason === "different_occurrence";
   const superseded = tracksOriginalIssue && (originalIssueCleared || originalIssueChanged);
   const [supersededRunId, setSupersededRunId] = useState<string>();
   // Once the original incident is superseded, this run is useful as a
@@ -977,10 +975,12 @@ export function InvestigationView({
     tracksOriginalIssue && (superseded || supersededRunId === run.id);
   const originalIssueActive =
     !originalIssue.isError && originalIssue.data?.status === "active";
-  // A reopened run may have no memory of the earlier clearance. Offer Apply
-  // for an issue-linked run only after a current read confirms the same issue.
+  const originalIssueRecentlyStable =
+    !originalIssue.isError && originalIssue.data?.reason === "recently_stable";
+  // Apply needs current evidence on the original target. A short quiet
+  // interval after a restart can coexist with a recurring issue.
   const applyRecommendationAllowed =
-    !earlierRecommendations && (!tracksOriginalIssue || originalIssueActive);
+    !earlierRecommendations && (!tracksOriginalIssue || originalIssueActive || originalIssueRecentlyStable);
   if (superseded && supersededRunId !== run.id) {
     setSupersededRunId(run.id);
   }
@@ -2059,19 +2059,25 @@ export function InvestigationView({
     </div>
   ) : null;
 
+  const showRecheckSteps =
+    earlierRecommendations && currentAssessment?.verify && currentAssessmentIdx !== initialAssessmentIdx;
   const recommendationContent = hasNextSteps && currentAssessment?.diagnosis ? (
     <ResultCard
       diagnosis={currentAssessment.diagnosis}
       section="actions"
       compactActions
       actionNotice={
-        earlierRecommendations
+        showRecheckSteps
+          ? "Start a new investigation on the current issue before applying a fix."
+          : earlierRecommendations
           ? undefined
           : earlierPlan
             ? assessmentNeedsCurrentStateVerification
               ? "Proposed before the apply attempt. Current state has not been verified."
               : "Proposed before the latest evidence. Reassess before applying."
-            : tracksOriginalIssue && !originalIssueActive
+            : originalIssueRecentlyStable
+              ? "The containers are stable at this check. Confirm the proposed change still addresses the earlier failure."
+              : tracksOriginalIssue && !originalIssueActive
               ? originalIssue.isPending
                 ? "Checking the original issue before offering Apply."
                 : "Radar could not confirm the original issue is still active. Check the current state before applying a fix."
@@ -2098,7 +2104,7 @@ export function InvestigationView({
     />
   ) : undefined;
   const nextStepsSection =
-    earlierRecommendations && recommendationContent ? (
+    earlierRecommendations && !showRecheckSteps && recommendationContent ? (
       <section className="rounded-xl border border-theme-border bg-theme-surface">
         <button
           type="button"
@@ -2131,7 +2137,7 @@ export function InvestigationView({
           id={`${viewId}-next-steps`}
           className="text-lg font-semibold text-theme-text-primary"
         >
-          {earlierPlan ? "Earlier proposed steps" : "Next steps"}
+          {showRecheckSteps ? "Next steps from AI recheck" : earlierPlan ? "Earlier proposed steps" : "Next steps"}
         </h2>
         {recommendationContent}
       </section>
@@ -2724,7 +2730,7 @@ export function InvestigationView({
                               : !currentAssessment
                                 ? "Assessment"
                                 : currentAssessment.verify
-                                  ? "Verification result"
+                                  ? "AI recheck"
                                   : currentAssessmentIdx ===
                                         initialAssessmentIdx &&
                                       hasMultipleAssessments
@@ -2761,6 +2767,11 @@ export function InvestigationView({
                           acting.
                         </p>
                       ) : null}
+                      {originalIssueActive && currentAssessment?.verify && currentAssessment.diagnosis?.healthy && (
+                        <p className="mt-1 text-xs text-theme-text-secondary">
+                          Radar still detects the original issue on this resource.
+                        </p>
+                      )}
                       {currentAssessment?.diagnosis ? (
                         <ResultCard
                           key={
@@ -2781,7 +2792,7 @@ export function InvestigationView({
                             storyShape ? undefined : assessmentSourcesNode
                           }
                           assessmentAction={
-                            hasNextSteps && !earlierRecommendations ? (
+                            hasNextSteps && (!earlierRecommendations || showRecheckSteps) ? (
                               <NextStepJump
                                 label={
                                   earlierPlan

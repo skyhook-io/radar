@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnoseStreamEvent, RunSummary, SubscribeHandlers } from "../../api/diagnose";
 import { setApiBase } from "../../api/config";
+import { DiagnoseCustomizationProvider } from "../../context/DiagnoseCustomization";
 import { InvestigationView } from "./InvestigationView";
 import transcript from "./exampleInvestigation.events.json";
 import { OriginalIssueStatus, useOriginalIssueStatus } from "./OriginalIssueStatus";
@@ -85,6 +86,38 @@ describe("original investigation issue", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   }
 
+  function stubLayout() {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+  }
+
+  async function mountFindings(originalIssueRecovery?: boolean) {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <DiagnoseCustomizationProvider value={undefined} originalIssueRecovery={originalIssueRecovery}>
+            <InvestigationView run={{ ...run, agent: "claude", canContinue: true }} agentLabel="Claude" maximized />
+          </DiagnoseCustomizationProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ));
+    const findings = host.querySelector("[data-investigation-findings-scroll]")!;
+    const apply = () => [...findings.querySelectorAll("button")]
+      .find((button) => /^Apply/.test(button.textContent?.trim() ?? ""));
+    return { findings, apply };
+  }
+
+  const originalIssueRequests = () =>
+    fetch.mock.calls.filter(([url]) => String(url).endsWith("/original-issue"));
+
   it.each(["/api", "/c/test-cluster/api"])("follows the same result on %s", async base => {
     setApiBase(base);
     fetch.mockResolvedValueOnce(Response.json(active))
@@ -97,12 +130,13 @@ describe("original investigation issue", () => {
     expect(host.querySelector("[role=status]")?.textContent).toBe("Detected");
     await refresh();
     expect(host.querySelector("[role=status]")?.textContent).toBe("Cleared");
+    expect(host.querySelector("h3")?.textContent).toBe("Original issue · Can't be scheduled");
     expect(host.textContent).toContain("All 2 pods are scheduled.");
     expect(host.querySelector("time")?.dateTime).toBe(active.checkedAt);
     act(() => host.querySelector("button")?.click());
     expect(openResource).toHaveBeenCalledWith({ kind: "Deployment", group: "apps", namespace: "shop", name: "checkout" });
     await refresh();
-    expect(host.textContent).toContain("Radar detected the same symptom again");
+    expect(host.textContent).toContain("The latest detection has a newer onset");
     await refresh();
     expect(host.querySelector("[aria-label='Original issue']")).toBeNull();
   });
@@ -118,31 +152,12 @@ describe("original investigation issue", () => {
   });
 
   it("puts recovery first and retires the earlier Apply, including an already open dialog", async () => {
-    vi.stubGlobal("ResizeObserver", class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    });
-    vi.stubGlobal("matchMedia", () => ({
-      matches: true,
-      addEventListener() {},
-      removeEventListener() {},
-    }));
+    stubLayout();
     let observation = active;
     fetch.mockImplementation(async (url: string) => Response.json(
       url.endsWith("/original-issue") ? observation : {},
     ));
-    const mountFindings = () => act(async () => root.render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <InvestigationView run={{ ...run, agent: "claude", canContinue: true }} agentLabel="Claude" maximized />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    ));
-    await mountFindings();
-    const findings = host.querySelector("[data-investigation-findings-scroll]")!;
-    const apply = () => [...findings.querySelectorAll("button")]
-      .find((button) => /^Apply/.test(button.textContent?.trim() ?? ""));
+    const { findings, apply } = await mountFindings(true);
     await vi.waitFor(() => expect(apply()).toBeDefined());
     act(() => apply()!.click());
     expect(document.body.textContent).toContain("Apply fix");
@@ -176,15 +191,66 @@ describe("original investigation issue", () => {
       stream.onEvent(diagnosisEvents.at(-1)!);
     });
     expect(apply()).toBeUndefined();
-    expect(findings.querySelector(".investigation-assessment")?.textContent).toContain("Verification result");
+    expect(findings.querySelector(".investigation-assessment")?.textContent).toContain("AI recheck");
+    expect(findings.textContent).toContain("Next steps from AI recheck");
+    expect(findings.textContent).not.toContain("These steps are kept for reference");
 
     act(() => root.unmount());
     client.clear();
     root = createRoot(host);
     observation = { ...active, status: "unknown", reason: "unconfirmed_health" };
-    await mountFindings();
+    await mountFindings(true);
     await vi.waitFor(() => expect(host.querySelector("[aria-label='Original issue'] [role=status]")?.textContent).toBe("Unconfirmed"));
     expect(host.textContent).toContain("Radar could not confirm the original issue is still active");
     expect(host.textContent).not.toContain("Apply…");
+  });
+
+  it("keeps Apply while the same workload issue stays detected across polls", async () => {
+    stubLayout();
+    // The shared evaluator reports pod churn under a still-failing workload as
+    // the same detection; Findings must not retire the recommendation for it.
+    let observation = active;
+    fetch.mockImplementation(async (url: string) => Response.json(
+      url.endsWith("/original-issue") ? observation : {},
+    ));
+    const { findings, apply } = await mountFindings(true);
+    await vi.waitFor(() => expect(apply()).toBeDefined());
+    await refresh();
+    await refresh();
+    expect(originalIssueRequests().length).toBeGreaterThanOrEqual(3);
+    expect(findings.querySelector("[aria-label='Original issue'] [role=status]")?.textContent).toBe("Detected");
+    expect(findings.textContent).not.toContain("Earlier recommendations");
+    expect(apply()).toBeDefined();
+
+    observation = { ...active, status: "unknown", reason: "recently_stable" };
+    await refresh();
+    expect(findings.textContent).toContain("Currently stable");
+    expect(findings.textContent).not.toContain("Earlier recommendations");
+    expect(apply()).toBeDefined();
+
+    observation = { ...active, reason: "detected_again" };
+    await refresh();
+    expect(apply()).toBeDefined();
+
+    act(() => {
+      stream.onEvent({ type: "turn", verify: true });
+      stream.onEvent({ type: "done", diagnosis: { healthy: true, rootCause: "", report: "Ready in the evidence checked.", remediation: [] } });
+    });
+    expect(findings.querySelector(".investigation-assessment")?.textContent).toContain(
+      "Radar still detects the original issue on this resource.",
+    );
+  });
+
+  it.each([
+    ["a plain embed", undefined],
+    ["a host without the original-issue read", false],
+  ])("%s makes no original-issue request and leaves Apply to the assessment", async (_host, recovery) => {
+    stubLayout();
+    fetch.mockImplementation(async () => Response.json({}));
+    const { findings, apply } = await mountFindings(recovery);
+    await vi.waitFor(() => expect(apply()).toBeDefined());
+    expect(originalIssueRequests()).toHaveLength(0);
+    expect(findings.querySelector("[aria-label='Original issue']")).toBeNull();
+    expect(findings.textContent).not.toContain("Radar could not confirm the original issue is still active");
   });
 });

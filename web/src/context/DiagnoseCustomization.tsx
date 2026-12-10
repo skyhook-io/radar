@@ -89,6 +89,8 @@ export interface DiagnoseCustomization {
   renderAction: RenderDiagnoseAction | undefined;
   renderRunActions?: RenderInvestigationRunActions;
   renderFindingsFooter?: RenderInvestigationFindingsFooter;
+  /** Set only by a host whose backend serves the original-issue read. Without
+   *  it Findings neither requests that read nor gates Apply on its result. */
   originalIssueRecovery?: boolean;
   renderRefusalAction?: RenderInvestigationRefusalAction;
   consentCopy: DiagnoseConsentCopy | undefined;

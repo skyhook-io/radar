@@ -55,7 +55,8 @@ window.addEventListener('mouseup', (e: MouseEvent) => {
 // Standalone Radar binary: same-origin API, router at root. It owns the whole
 // tab, so it opts into per-view document.title. Library consumers (e.g.
 // radar-hub-web) render <RadarApp apiBase="..." basename="..." /> WITHOUT this
-// flag, keeping their own tab title.
+// flag, keeping their own tab title. Its own backend serves the original-issue
+// read; an embedding host opts in only when its backend does.
 const runtimeConfig = window.__RADAR_RUNTIME_CONFIG__
 
 ReactDOM.createRoot(document.getElementById('radar')!).render(
@@ -64,6 +65,7 @@ ReactDOM.createRoot(document.getElementById('radar')!).render(
       apiBase={runtimeConfig?.apiBase}
       basename={runtimeConfig?.basePath}
       manageDocumentTitle
+      originalIssueRecovery
     />
   </React.StrictMode>
 )

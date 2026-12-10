@@ -461,7 +461,7 @@ const RUNS = () => `${getApiBase()}/diagnose/runs`;
 /** A fresh observation of the specific issue associated with an investigation. */
 export interface OriginalIssueObservation {
   status: 'active' | 'cleared' | 'unknown';
-  reason: 'detected' | 'detected_again' | 'healthy_target' | 'unverified_origin' | 'incomplete_read' | 'unconfirmed_health'
+  reason: 'detected' | 'detected_again' | 'healthy_target' | 'unverified_origin' | 'incomplete_read' | 'unconfirmed_health' | 'recently_stable'
     | 'target_changed' | 'different_occurrence' | 'read_unavailable';
   checkedAt: string;
   category?: string;

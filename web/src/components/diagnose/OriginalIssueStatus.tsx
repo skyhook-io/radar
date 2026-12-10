@@ -9,11 +9,12 @@ import type { DiagnosisResourceRef } from "./diagnoseEvidenceTypes";
 
 const explanations: Record<OriginalIssueObservation['reason'], string> = {
   detected: 'Radar currently detects this issue on the resource.',
-  detected_again: 'Radar detected the same symptom again on this resource.',
+  detected_again: 'The latest detection has a newer onset.',
   healthy_target: 'Radar no longer detects the original issue on this resource.',
   unverified_origin: 'Radar could not verify which issue started this investigation.',
   incomplete_read: 'Radar received a partial list of issues for this resource.',
   unconfirmed_health: 'The issue was absent from the latest check. Resource health is still unconfirmed.',
+  recently_stable: 'Containers have been stable during the latest check. Check for recurrence.',
   target_changed: 'Radar could not confirm that this is the same resource that opened the issue.',
   different_occurrence: 'Radar found a different occurrence of this issue.',
   read_unavailable: 'Radar could not read the current resource state.',
@@ -52,17 +53,22 @@ export function OriginalIssueStatus({ run, query, onOpenResource }: {
   if (cannotRead(query.error)) return null;
   const observation = query.isError ? undefined : query.data;
   const { label, Icon, tone } = states[observation?.status ?? (query.isPending ? 'checking' : 'unknown')];
+  const statusLabel = observation?.reason === 'recently_stable' ? 'Currently stable' : label;
   const description = observation?.evidence || (observation && explanations[observation.reason])
     || (query.isPending ? 'Reading the original issue from the cluster…' : 'Radar could not confirm the current state of this issue.');
   return (
     <section aria-label="Original issue" className="rounded-lg border border-theme-border bg-theme-surface px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h3 className="text-sm font-semibold text-theme-text-primary">{observation?.category ? categoryLabel(observation.category) : "Original issue"}</h3>
+        <h3 className="text-sm font-semibold text-theme-text-primary">
+          {observation?.category ? `Original issue · ${categoryLabel(observation.category)}` : "Original issue"}
+        </h3>
         <span role="status" className={"inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium " + tone}>
-          <Icon size={13} aria-hidden />{label}
+          <Icon size={13} aria-hidden />{statusLabel}
         </span>
       </div>
-      <p className="mt-1 text-sm text-theme-text-secondary">{description}</p>
+      <p className="mt-1 text-sm text-theme-text-secondary">
+        {description}{observation?.reason === 'recently_stable' && observation.evidence && ' Check for recurrence before closing the incident.'}
+      </p>
       <div className="mt-1 flex flex-wrap items-center gap-x-4 text-xs text-theme-text-secondary">
         {observation?.checkedAt && <time dateTime={observation.checkedAt}>Checked {new Date(observation.checkedAt).toLocaleString()}</time>}
         {run.kind && run.name && onOpenResource && (
