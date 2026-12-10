@@ -5,6 +5,7 @@ import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
 import { getApiBase } from './config'
 import { ApiError, fetchJSON, useRadarFeature } from './client'
 import { shouldRetryRadarQuery } from './radarFeatures'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 
 export type AcceleratorFamily = 'gpu' | 'other_accelerator'
 
@@ -40,10 +41,11 @@ export type DiscoverySource =
 export type AttentionSeverity = 'critical' | 'warning'
 export type AttentionCategory = 'device' | 'workload'
 
-export type TelemetryState =
-  | 'prometheus_unavailable'
-  | 'not_queried'
+export type PrometheusAvailabilityState =
+  | 'connected'
   | 'configured_failed'
+  | 'absent'
+  | 'unknown'
 
 export interface CountFact {
   value: number | null
@@ -71,7 +73,28 @@ export interface AcceleratorClass {
   singleNodeName?: string
   allocatable: CountFact
   requested: CountFact
+  unallocated: CountFact
+  maxNodeUnallocated?: number
+  unavailableUnallocated?: number
+  excessRequested?: CountFact
+  notAllocatable?: number
+  taintedCount?: number
+  poolIncomplete?: boolean
+  poolDuplicate?: boolean
+  unquantified?: boolean
   attentionCount: number
+}
+
+export interface GPUAttentionTarget {
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
+}
+
+export interface PendingResourceRequest {
+  resourceKey: string
+  quantity: number
 }
 
 export interface GPUAttentionItem {
@@ -85,12 +108,18 @@ export interface GPUAttentionItem {
   namespace?: string
   name: string
   category: AttentionCategory
+  affectedCount?: number
+  perPodRequestedGpus?: number
+  requestedByKey?: PendingResourceRequest[]
+  waitingSince?: string
+  issueTarget?: GPUAttentionTarget
 }
 
 export interface GPUDeviceRow {
   id: string
   nodeName: string
   poolName?: string
+  sliceName?: string
   nodeAccessible: boolean
   classId: string
   family: AcceleratorFamily
@@ -103,6 +132,11 @@ export interface GPUDeviceRow {
   unit: AcceleratorUnit
   unitLabel: string
   allocatable: CountFact
+  notAllocatable?: number
+  taintedCount?: number
+  poolIncomplete?: boolean
+  poolDuplicate?: boolean
+  unquantified?: boolean
   requested: CountFact
   pods: CountFact
   nodeReady?: boolean
@@ -110,17 +144,71 @@ export interface GPUDeviceRow {
   issues: GPUAttentionItem[]
 }
 
-export interface GPUTelemetryStatus {
-  state: TelemetryState
+export interface GPUPrometheusStatus {
+  state: PrometheusAvailabilityState
   detail: string
+}
+
+export interface GPUStackComponentRef {
+  namespace: string
+  name: string
+  readOnly?: boolean
+}
+
+export interface GPUStackComponent {
+  key: string
+  label: string
+  desired: number
+  ready: number
+  daemonSets: GPUStackComponentRef[]
 }
 
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
+  unscheduledRequestsByKey?: PendingResourceRequest[]
+  kueueAwaitingWorkloads?: CountFact
+}
+
+export interface GPUHolderUnit {
+  unit: AcceleratorUnit
+  unitLabel: string
+  quantity: number
+}
+
+export interface GPUHolderRow {
+  ref: GPUWorkloadRef
+  pods: number
+  gpus: number
+  product?: string
+  otherUnits?: GPUHolderUnit[]
+  runningSince?: string
+}
+
+export interface GPUNamespaceHolderRow {
+  namespace: string
+  workloads: number
+  pods: number
+  gpus: number
+  product?: string
+  otherUnits?: GPUHolderUnit[]
+  runningSince?: string
+}
+
+export interface GPUOverviewHolders {
+  byWorkload: GPUHolderRow[]
+  totalWorkloads: number
+  byNamespace: GPUNamespaceHolderRow[]
+  totalNamespaces: number
+  lowerBound: boolean
+  workloadMixedUnitFallback?: boolean
+  namespaceMixedUnitFallback?: boolean
+  omittedNonExclusiveWorkloads?: number
+  omittedNonExclusiveNamespaces?: number
 }
 
 export interface GPUWorkloadsScopeSummary {
   total: number
+  attentionCount?: number
   lowerBound: boolean
   selectedNamespaces: string[]
 }
@@ -135,7 +223,6 @@ export interface GPUWorkspaceResponse {
   generatedAt: string
   discovered: boolean
   discoverySources: DiscoverySource[]
-  capacityAccessible: boolean
   forcedNamespace?: string
   coverage: Record<string, WorkspaceKindCoverage>
   physicalInventory: PhysicalGPUInventory
@@ -146,13 +233,22 @@ export interface GPUWorkspaceResponse {
   deviceAttentionCount: number
   workloadAttentionCount: number
   waiting: GPUWaitingSummary
-  telemetry?: GPUTelemetryStatus
+  prometheus?: GPUPrometheusStatus
+  stack?: GPUStackComponent[]
   workloadsInScope?: GPUWorkloadsScopeSummary
+  holders?: GPUOverviewHolders
+  /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */
+  nodeReadOnly?: boolean
+  /** True when /capacity/demand is accessible (Karpenter NodePools detected and readable). */
+  capacityDemandAccessible: boolean
+  /** True when any readable Pod (including gated/bound) or Kueue Workload has unresolved DRA demand. */
+  unresolvedDemand?: boolean
 }
 
 export interface GPUDevicesResponse {
   context: string
   generatedAt: string
+  discovered?: boolean
   items: GPUDeviceRow[]
   total: number
   limit: number
@@ -160,9 +256,15 @@ export interface GPUDevicesResponse {
   hasMore: boolean
   classes: AcceleratorClass[]
   coverage: Record<string, WorkspaceKindCoverage>
+  unresolvedDemand?: boolean
+  /** True when the caller can list Nodes but lacks get Nodes (disable Node drawer click). */
+  nodeReadOnly?: boolean
+  /** True when the caller can list DRA ResourceSlices but lacks get ResourceSlices. */
+  sliceReadOnly?: boolean
 }
 
 export interface GPUWorkloadRequestEntry {
+  id: string
   classId?: string
   product?: string
   sharing: AcceleratorSharingMode
@@ -196,6 +298,7 @@ export interface GPUWorkloadRow {
 export interface GPUWorkloadsResponse {
   context: string
   generatedAt: string
+  discovered?: boolean
   items: GPUWorkloadRow[]
   total: number
   visibleTotal: number
@@ -205,17 +308,19 @@ export interface GPUWorkloadsResponse {
   classes: AcceleratorClass[]
   selectedNamespaces: string[]
   forcedNamespace?: string
+  unresolvedDemand?: boolean
   coverage: Record<string, WorkspaceKindCoverage>
 }
 
 export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   return useQuery<GPUWorkspaceSidebarResponse>({
     queryKey: ['gpus', 'sidebar', base, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal, base)),
-    enabled: options?.enabled ?? true,
+    enabled: !gpusDisabled && (options?.enabled ?? true),
     staleTime: 60_000,
     refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
@@ -227,6 +332,7 @@ export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
 ) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...namespaces].sort().join(',')
@@ -237,7 +343,7 @@ export function useGPUWorkspace(
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
-    enabled: options?.enabled ?? true,
+    enabled: !gpusDisabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -250,6 +356,7 @@ export function useGPUDevices(
   params: { classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const classId = params.classId?.trim() || ''
@@ -267,7 +374,7 @@ export function useGPUDevices(
         qs.set('offset', String(offset))
         return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
-    enabled: options?.enabled ?? true,
+    enabled: !gpusDisabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -286,6 +393,7 @@ export function useGPUWorkloads(
   params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...params.namespaces].sort().join(',')
@@ -305,7 +413,7 @@ export function useGPUWorkloads(
         qs.set('offset', String(offset))
         return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
-    enabled: options?.enabled ?? true,
+    enabled: !gpusDisabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>

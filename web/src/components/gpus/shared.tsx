@@ -6,29 +6,14 @@ import {
   CertaintyGlyph,
   StatusDot,
   Tooltip,
-  healthToSeverity,
-  type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorSharingMode,
-  AttentionSeverity,
   CountFact,
   PhysicalGPUInventory,
 } from '../../api/gpus'
+import { INCOMPLETE_COVERAGE_STATES, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { ScreenEmptyState } from '../workspace/layout'
-
-export function issueSeverityToTone(severity: AttentionSeverity): StatusTone {
-  return severity === 'critical' ? 'unhealthy' : 'degraded'
-}
-
-export function IssueSeverityBadge({ severity }: { severity: AttentionSeverity }) {
-  const tone = issueSeverityToTone(severity)
-  return (
-    <Badge severity={healthToSeverity(tone)} size="sm">
-      {severity === 'critical' ? 'Critical' : 'Warning'}
-    </Badge>
-  )
-}
 
 export function SharingBadge({
   sharing,
@@ -191,12 +176,16 @@ export function DeviceHealthDot({
   hasIssues,
   nodeAccessible,
   isPool,
+  poolIncomplete,
+  poolDuplicate,
 }: {
   ready?: boolean
   unschedulable?: boolean
   hasIssues: boolean
   nodeAccessible: boolean
   isPool?: boolean
+  poolIncomplete?: boolean
+  poolDuplicate?: boolean
 }) {
   if (isPool) {
     if (hasIssues) {
@@ -207,9 +196,25 @@ export function DeviceHealthDot({
         </span>
       )
     }
+    if (poolDuplicate) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
+          <StatusDot tone="degraded" size="sm" />
+          <span>Duplicate device names</span>
+        </span>
+      )
+    }
+    if (poolIncomplete) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
+          <StatusDot tone="degraded" size="sm" />
+          <span>Publishing</span>
+        </span>
+      )
+    }
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
-        <StatusDot tone="healthy" size="sm" />
+        <StatusDot tone="neutral" size="sm" />
         <span>DRA pool</span>
       </span>
     )
@@ -259,6 +264,62 @@ export function DeviceHealthDot({
       <StatusDot tone="unknown" size="sm" />
       <span>Unknown</span>
     </span>
+  )
+}
+
+const GPU_INVENTORY_COVERAGE_KEYS = [
+  'nodes',
+  'pods',
+  'resourceSlices',
+  'resourceClaims',
+  'kueueWorkloads',
+] as const
+
+export function GPUUndiscoveredState({
+  coverage,
+  unresolvedDemand = false,
+}: {
+  coverage?: Record<string, WorkspaceKindCoverage>
+  unresolvedDemand?: boolean
+}) {
+  const coverageStates = GPU_INVENTORY_COVERAGE_KEYS.map((k) => coverage?.[k]?.state)
+  const syncing = coverageStates.some((s) => s === 'syncing')
+  const coverageIncomplete = coverageStates.some((s) =>
+    Boolean(s && INCOMPLETE_COVERAGE_STATES.has(s)),
+  )
+  if (syncing) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Loading GPU inventory"
+        detail="Cluster GPU caches are still syncing. GPU classes will appear automatically once inventory is ready."
+      />
+    )
+  }
+  if (coverageIncomplete) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not verify GPU inventory"
+        detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
+      />
+    )
+  }
+  if (unresolvedDemand) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not verify GPU inventory"
+        detail="No confirmed GPU nodes or allocations were found yet, but active Pods or waiting Kueue Workloads reference unresolved DRA claims or DeviceClasses whose device type is pending classification."
+      />
+    )
+  }
+  return (
+    <ScreenEmptyState
+      icon={Cpu}
+      title="No GPUs detected"
+      detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
+    />
   )
 }
 
