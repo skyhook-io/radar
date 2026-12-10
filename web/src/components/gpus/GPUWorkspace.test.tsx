@@ -278,6 +278,20 @@ describe('GPUOverview', () => {
     expect(html).toContain('waiting ')
     expect(html).toContain('ReplicaSet 16Gi diagnosis')
     expect(html).toContain('0/4 nodes are available: 4 Insufficient nvidia.com/gpu.')
+    // Needs attention rows use StatusDot + accessible sr-only severity, monochrome kind tag,
+    // cause before inline dot-separated metadata, and zero colored badge pills inside the row.
+    const attentionListStart = html.indexOf('id="gpu-needs-attention-list"')
+    const attentionSectionEnd = html.indexOf('</section>', attentionListStart)
+    const attentionListHtml = html.slice(attentionListStart, attentionSectionEnd)
+    expect(attentionListHtml).toContain('<span class="sr-only">Critical</span>')
+    expect(attentionListHtml).toContain('bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">Deployment</span>')
+    expect(attentionListHtml.indexOf('ReplicaSet 16Gi diagnosis')).toBeLessThan(
+      attentionListHtml.indexOf('2 pods'),
+    )
+    expect(attentionListHtml).toContain('<span aria-hidden="true">·</span>')
+    expect(attentionListHtml).not.toContain('bg-purple')
+    expect(attentionListHtml).not.toContain('status-degraded')
+    expect(attentionListHtml).not.toContain('status-unhealthy')
   })
 
   it('shows pending demand on a zero-supply cluster and qualifies empty states under partial coverage', () => {
@@ -1078,8 +1092,10 @@ describe('GPUView coverage-aware empty states', () => {
     expect(faultedHtml).toContain('req ·')
     expect(faultedHtml).toContain('alloc GPUs')
     expect(faultedHtml).not.toContain('>≥2</span><span class="text-theme-text-tertiary">/</span><span>4</span>')
-    expect(faultedHtml).toContain('+2 above node allocatable')
-    expect(faultedHtml).toContain('+≥2 above node allocatable')
+    expect(faultedHtml).toContain('>2 above node allocatable<')
+    expect(faultedHtml).toContain('>≥2 above node allocatable<')
+    expect(faultedHtml).not.toContain('+2 above node allocatable')
+    expect(faultedHtml).not.toContain('+≥2 above node allocatable')
     expect(faultedHtml).toContain('(≥2 above node allocatable)')
     expect(faultedHtml).toContain('Insufficient nvidia.com/gpu')
     expect(faultedHtml).toContain('Node selector mismatch')
@@ -2724,5 +2740,492 @@ describe('GPUView coverage-aware empty states', () => {
     expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe, 2 nvidia.com/gpu')
     expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe')
     expect(mixedPendingHtml).toContain('2 nvidia.com/gpu')
+  })
+
+  it('renders 3-segment cordoned/NotReady bar, fragmented maxNodeUnallocated hint, multi-key headline suppression, duplicate DRA pool copy, and /capacity Kueue link', async () => {
+    // 1. 3-segment bar (occupied + cordoned/NotReady + free) and fragmented maxNodeUnallocated badge.
+    const segmentedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                nodes: { value: 3, certainty: 'exact' },
+                allocatable: { value: 24, certainty: 'exact' },
+                requested: { value: 10, certainty: 'exact' },
+                unallocated: { value: 6, certainty: 'exact' },
+                maxNodeUnallocated: 4,
+                unavailableUnallocated: 8,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(segmentedHtml).toContain('data-segment="occupied"')
+    expect(segmentedHtml).toContain('data-segment="unavailable"')
+    expect(segmentedHtml).toContain('up to 4 free/node')
+    expect(segmentedHtml).toContain('8 on cordoned/NotReady nodes')
+    expect(segmentedHtml).toContain('aria-valuetext="10 occupied, 8 on cordoned/NotReady nodes, 6 free of 24 allocatable GPUs (up to 4 per node)"')
+
+    // 2. Suppress combined "N GPU units" headline when unconfirmed-sharing classes span >1 distinct resourceKey.
+    const multiKeyUnconfirmedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:nvidia:unknown:nvidia.com/gpu',
+                sharing: 'unknown',
+                resourceKey: 'nvidia.com/gpu',
+                allocatable: { value: 4, certainty: 'exact' },
+                requested: { value: 2, certainty: 'exact' },
+                unallocated: { value: 2, certainty: 'exact' },
+              },
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:amd:unknown:amd.com/gpu',
+                vendor: 'AMD',
+                product: 'AMD Instinct MI300X',
+                sharing: 'unknown',
+                resourceKey: 'amd.com/gpu',
+                allocatable: { value: 4, certainty: 'exact' },
+                requested: { value: 1, certainty: 'exact' },
+                unallocated: { value: 3, certainty: 'exact' },
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(multiKeyUnconfirmedHtml).toContain('Accelerator inventory')
+    expect(multiKeyUnconfirmedHtml).not.toContain('8 GPU units')
+
+    // 3. Duplicate-device DRA pools show "Duplicate device names" instead of "Pool publishing" / "Publishing".
+    const dupPoolOverviewHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu:dra:dup',
+                sharing: 'dra',
+                resourceKey: 'dra:gpu.nvidia.com',
+                unit: 'dra_device',
+                unitLabel: 'DRA devices',
+                allocatable: { value: null, certainty: 'unknown' },
+                requested: { value: null, certainty: 'unknown' },
+                unallocated: { value: null, certainty: 'unknown' },
+                poolDuplicate: true,
+                poolIncomplete: true,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(dupPoolOverviewHtml).toContain('Duplicate device names')
+    expect(dupPoolOverviewHtml).not.toContain('Pool publishing')
+
+    const dupDevicesClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    dupDevicesClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'dra-dup-test',
+      generatedAt: '2026-12-09T00:00:00Z',
+      discovered: true,
+      items: [
+        {
+          id: 'dra/slice-dup-pool',
+          nodeName: '',
+          poolName: 'pool-dup',
+          sliceName: 'slice-dup-pool',
+          nodeAccessible: false,
+          classId: 'gpu:dra:dup',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: null, certainty: 'unknown' },
+          poolDuplicate: true,
+          poolIncomplete: true,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, resourceSlices: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const dupPoolDevicesHtml = renderToStaticMarkup(
+      <QueryClientProvider client={dupDevicesClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(dupPoolDevicesHtml.match(/Duplicate device names/g)?.length).toBe(1)
+    expect(dupPoolDevicesHtml).not.toContain('Pool publishing')
+
+    const dupDotHtml = renderToStaticMarkup(
+      <DeviceHealthDot
+        isPool
+        poolDuplicate
+        poolIncomplete={false}
+        hasIssues={false}
+        nodeAccessible={false}
+      />,
+    )
+    expect(dupDotHtml).toContain('Duplicate device names')
+    expect(dupDotHtml).not.toContain('Publishing')
+
+    // 4. Empty-attention Kueue text link navigates to /capacity (not /capacity/demand) even when Karpenter is accessible.
+    const visited: string[] = []
+    function RouteCapture() {
+      const loc = useLocation()
+      visited.push(loc.pathname)
+      return null
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus']}>
+            <RouteCapture />
+            <GPUOverview
+              data={{
+                ...sampleWorkspace,
+                capacityDemandAccessible: true,
+                attention: [],
+                attentionTotal: 0,
+                coverage: {
+                  nodes: { state: 'full' },
+                  pods: { state: 'full' },
+                  kueueWorkloads: { state: 'full' },
+                },
+                waiting: {
+                  unscheduledGpuPods: { value: 0, certainty: 'exact' },
+                  unscheduledGpuRequests: { value: 0, certainty: 'exact' },
+                  kueueAwaitingWorkloads: { value: 0, certainty: 'exact' },
+                },
+              }}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={() => {}}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+      const inlineCapacityBtn = [
+        ...host.querySelectorAll<HTMLButtonElement>('#gpu-needs-attention-list button'),
+      ].find((b) => b.textContent?.trim() === 'Capacity')
+      expect(inlineCapacityBtn).toBeTruthy()
+      await act(async () => {
+        inlineCapacityBtn!.click()
+      })
+      expect(visited[visited.length - 1]).toBe('/capacity')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('renders GPU software rollout strip, holder hold durations, and proven waiting fragmentation notes', async () => {
+    const sixDaysAgo = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString()
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    const inspected: Array<{ kind: string; group?: string; namespace?: string; name: string }> = []
+
+    const fragWorkspace: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        daemonSets: { state: 'full' },
+      },
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          nodes: { value: 3, certainty: 'exact' },
+          allocatable: { value: 24, certainty: 'exact' },
+          requested: { value: 18, certainty: 'exact' },
+          unallocated: { value: 6, certainty: 'exact' },
+          maxNodeUnallocated: 2,
+          attentionCount: 1,
+        },
+      ],
+      stack: [
+        {
+          key: 'driver',
+          label: 'Driver',
+          desired: 3,
+          ready: 3,
+          daemonSets: [{ namespace: 'gpu-operator', name: 'nvidia-driver-daemonset' }],
+        },
+        {
+          key: 'devicePlugin',
+          label: 'Device plugin',
+          desired: 3,
+          ready: 2,
+          daemonSets: [{ namespace: 'gpu-operator', name: 'nvidia-device-plugin-daemonset' }],
+        },
+        {
+          key: 'dcgmExporter',
+          label: 'DCGM exporter',
+          desired: 3,
+          ready: 3,
+          daemonSets: [{ namespace: 'gpu-operator', name: 'nvidia-dcgm-exporter', readOnly: true }],
+        },
+      ],
+      attention: [
+        {
+          id: 'iss-frag-single',
+          severity: 'warning',
+          reason: 'PodUnschedulable',
+          title: '0/3 nodes are available: 3 Insufficient nvidia.com/gpu.',
+          kind: 'Pod',
+          namespace: 'ml',
+          name: 'train-4gpu-0',
+          category: 'workload',
+          affectedCount: 1,
+          requestedGpus: 4,
+          requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 4 }],
+          waitingSince: twoHoursAgo,
+        },
+        {
+          id: 'iss-frag-multi',
+          severity: 'warning',
+          reason: 'PodUnschedulable',
+          title: '0/3 nodes are available: 3 Insufficient nvidia.com/gpu.',
+          kind: 'Job',
+          group: 'batch',
+          namespace: 'ml',
+          name: 'train-multi',
+          category: 'workload',
+          affectedCount: 2,
+          requestedGpus: 8,
+          perPodRequestedGpus: 4,
+          requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 8 }],
+          waitingSince: twoHoursAgo,
+        },
+        {
+          id: 'iss-fits-2gpu',
+          severity: 'warning',
+          reason: 'PodUnschedulable',
+          title: '0/3 nodes are available: 3 node(s) had untolerated taint.',
+          kind: 'Pod',
+          namespace: 'ml',
+          name: 'infer-2gpu-0',
+          category: 'workload',
+          affectedCount: 1,
+          requestedGpus: 2,
+          requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 2 }],
+          waitingSince: twoHoursAgo,
+        },
+      ],
+      attentionTotal: 3,
+      holders: {
+        byWorkload: [
+          {
+            ref: { kind: 'StatefulSet', group: 'apps', namespace: 'ml', name: 'llm-train' },
+            pods: 2,
+            gpus: 16,
+            product: 'NVIDIA A100 80GB',
+            runningSince: sixDaysAgo,
+          },
+        ],
+        totalWorkloads: 1,
+        byNamespace: [
+          {
+            namespace: 'ml',
+            workloads: 1,
+            pods: 2,
+            gpus: 16,
+            product: 'NVIDIA A100 80GB',
+            runningSince: sixDaysAgo,
+          },
+        ],
+        totalNamespaces: 1,
+        lowerBound: false,
+      },
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus']}>
+            <GPUOverview
+              data={fragWorkspace}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={[]}
+              onInspect={(r) => inspected.push(r)}
+              inspected={null}
+            />
+          </MemoryRouter>,
+        )
+      })
+
+      const text = host.textContent ?? ''
+      // 1. GPU software strip renders healthy + degraded 2/3, does NOT synthesize fake attention items.
+      expect(text).toContain('GPU software')
+      expect(text).toContain('Driver')
+      expect(text).toContain('Device plugin')
+      expect(text).toContain('2/3')
+      expect(text).toContain('DCGM exporter')
+      expect(host.querySelectorAll('#gpu-needs-attention-list > div')).toHaveLength(3)
+
+      // Clickable DaemonSet button inspects DaemonSet; readOnly component is not a button.
+      const buttons = [...host.querySelectorAll<HTMLButtonElement>('button')]
+      const pluginBtn = buttons.find((b) => b.textContent?.includes('Device plugin'))
+      expect(pluginBtn).toBeTruthy()
+      await act(async () => {
+        pluginBtn!.click()
+      })
+      expect(inspected).toContainEqual({
+        kind: 'DaemonSet',
+        group: 'apps',
+        namespace: 'gpu-operator',
+        name: 'nvidia-device-plugin-daemonset',
+      })
+      const dcgmBtn = buttons.find((b) => b.textContent?.includes('DCGM exporter'))
+      expect(dcgmBtn).toBeUndefined()
+
+      // 2. Proven fragmentation notes shown for 4-GPU single Pod and 4-GPU/pod Job, NOT for 2-GPU Pod (fits in max 2).
+      expect(text).toContain('6 free across nodes, max 2 on one schedulable node (Pod requests 4)')
+      expect(text).toContain('6 free across nodes, max 2 on one schedulable node (each Pod requests 4)')
+      expect(text).not.toContain('Pod requests 2')
+
+      // 3. Holder hold duration renders in Workload view and Namespace view.
+      expect(text).toContain('6d')
+      const nsBtn = buttons.find((b) => b.textContent?.trim() === 'Namespace')
+      expect(nsBtn).toBeTruthy()
+      await act(async () => {
+        nsBtn!.click()
+      })
+      expect(host.textContent).toContain('6d')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+
+    // 4. Denied DaemonSets and empty stack render cleanly; fragmentation note is suppressed when a non-exclusive class shares nvidia.com/gpu.
+    const deniedAndSharedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...fragWorkspace,
+            coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, daemonSets: { state: 'denied' } },
+            stack: undefined,
+            classes: [
+              ...fragWorkspace.classes,
+              {
+                ...fragWorkspace.classes[0],
+                id: 'gpu/nvidia/l4/time_sliced/nvidia.com-gpu',
+                product: 'NVIDIA L4',
+                sharing: 'time_sliced',
+                sharingFactor: 4,
+                resourceKey: 'nvidia.com/gpu',
+                unit: 'share',
+                unitLabel: 'shares',
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(deniedAndSharedHtml).toContain('unavailable (list DaemonSets denied)')
+    expect(deniedAndSharedHtml).not.toContain('free across nodes, max')
+
+    const emptyStackHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...fragWorkspace,
+            stack: [],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(emptyStackHtml).toContain('none recognized')
+
+    // 5. Standalone GPU software strip still renders when classes is empty (e.g. broken device plugin),
+    // and SchedulingGated never gets a fragmentation note.
+    const emptyClassesHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...fragWorkspace,
+            classes: [],
+            attention: [
+              {
+                ...fragWorkspace.attention[0],
+                id: 'iss-gated',
+                reason: 'SchedulingGated',
+              },
+            ],
+            attentionTotal: 1,
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(emptyClassesHtml).toContain('GPU software')
+    expect(emptyClassesHtml).toContain('Device plugin')
+    expect(emptyClassesHtml).not.toContain('free across nodes, max')
   })
 })

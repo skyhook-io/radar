@@ -1,14 +1,16 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AlertTriangle, ArrowRight, ExternalLink, Info } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Clock, ExternalLink, Info } from 'lucide-react'
 import {
   Badge,
   CertaintyGlyph,
   Collapse,
   CollapseChevron,
+  StatusDot,
   Tooltip,
   formatAge,
   formatUpdatedAgo,
+  type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
@@ -19,6 +21,7 @@ import type {
   GPUHolderUnit,
   GPUNamespaceHolderRow,
   GPUOverviewHolders,
+  GPUStackComponent,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
@@ -29,12 +32,11 @@ import {
   RefreshFailedNotice,
   ScreenBody,
 } from '../workspace/layout'
-import { coverageLabel } from '../workspace/coverage'
+import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
 import {
-  IssueSeverityBadge,
   PhysicalInventorySummary,
   SharingBadge,
 } from './shared'
@@ -196,6 +198,9 @@ function describeClassBar({
   knownZeroAllocatable,
   hasBar,
   clampedOccupied,
+  clampedUnavailable,
+  unalloc,
+  fragmentedMaxNode,
   allocDisplay,
   reqDisplay,
   excessAboveAllocatable,
@@ -209,6 +214,9 @@ function describeClassBar({
   knownZeroAllocatable: boolean
   hasBar: boolean
   clampedOccupied: number | null
+  clampedUnavailable: number
+  unalloc: number | null
+  fragmentedMaxNode: number | null
   allocDisplay: string
   reqDisplay: string
   excessAboveAllocatable: number
@@ -235,10 +243,19 @@ function describeClassBar({
   if (!hasBar) {
     return 'Per-node occupancy unavailable with current cluster coverage.'
   }
-  if (excessAboveAllocatable > 0) {
-    return `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${displayUnitLabel}; ${excessAboveAllocatable.toLocaleString()} more requested beyond what their nodes currently advertise (${reqDisplay} requested total).`
-  }
-  return `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${displayUnitLabel} (${reqDisplay} requested across bound Pods)`
+  const base =
+    clampedUnavailable > 0
+      ? `${clampedOccupied?.toLocaleString()} occupied, ${clampedUnavailable.toLocaleString()} on cordoned/NotReady nodes, ${(unalloc ?? 0).toLocaleString()} free of ${allocDisplay} allocatable ${displayUnitLabel}`
+      : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${displayUnitLabel}`
+  const requestSuffix =
+    excessAboveAllocatable > 0
+      ? `; ${excessAboveAllocatable.toLocaleString()} more requested beyond what their nodes currently advertise (${reqDisplay} requested total).`
+      : ` (${reqDisplay} requested across bound Pods).`
+  const maxBlockSuffix =
+    fragmentedMaxNode !== null
+      ? ` Most free on any single node: ${fragmentedMaxNode.toLocaleString()}.`
+      : ''
+  return `${base}${requestSuffix}${maxBlockSuffix}`
 }
 
 function ClassAllocationRow({
@@ -271,11 +288,29 @@ function ClassAllocationRow({
       : null
   const clampedOccupied =
     alloc !== null && occupied !== null ? Math.min(alloc, Math.max(0, occupied)) : null
+  const clampedUnavailable =
+    alloc !== null && alloc > 0 && clampedOccupied !== null && unavailableUnalloc > 0
+      ? Math.min(alloc - clampedOccupied, Math.max(0, unavailableUnalloc))
+      : 0
   const pct =
     alloc !== null && alloc > 0 && clampedOccupied !== null
       ? (clampedOccupied / alloc) * 100
       : 0
+  const unavailablePct =
+    alloc !== null && alloc > 0 && clampedUnavailable > 0
+      ? (clampedUnavailable / alloc) * 100
+      : 0
   const hasBar = alloc !== null && alloc > 0 && clampedOccupied !== null
+  const fragmentedMaxNode =
+    row.unallocated.certainty === 'exact' &&
+    unalloc !== null &&
+    row.nodes.value !== null &&
+    row.nodes.value > 1 &&
+    row.maxNodeUnallocated !== undefined &&
+    row.maxNodeUnallocated > 0 &&
+    row.maxNodeUnallocated < unalloc
+      ? row.maxNodeUnallocated
+      : null
   const knownZeroAllocatable = alloc === 0 && row.allocatable.certainty === 'exact'
   const excessAboveAllocatable =
     row.excessRequested &&
@@ -327,6 +362,9 @@ function ClassAllocationRow({
     knownZeroAllocatable,
     hasBar,
     clampedOccupied,
+    clampedUnavailable,
+    unalloc,
+    fragmentedMaxNode,
     allocDisplay,
     reqDisplay,
     excessAboveAllocatable,
@@ -335,25 +373,27 @@ function ClassAllocationRow({
 
   const hasStatusBadges =
     excessAboveAllocatable > 0 ||
+    fragmentedMaxNode !== null ||
     (row.unavailableUnallocated !== undefined && row.unavailableUnallocated > 0) ||
     (row.notAllocatable !== undefined && row.notAllocatable > 0) ||
     (row.taintedCount !== undefined && row.taintedCount > 0) ||
     Boolean(row.poolIncomplete) ||
+    Boolean(row.poolDuplicate) ||
     row.attentionCount > 0
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full flex-col gap-1.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover"
+      className="group flex w-full min-w-0 flex-col gap-1.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover"
     >
       {/* Fixed 3-column grid keeps every class bar track at the exact same pixel
           width so equal occupancy percentages render as equal bar lengths. Uses
           the Overview container width so narrow panes / drawers stack cleanly. */}
-      <div className="grid w-full grid-cols-1 gap-2 @[720px]/gpus:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] @[720px]/gpus:items-center @[720px]/gpus:gap-4">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-2 @[720px]/gpus:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] @[720px]/gpus:items-center @[720px]/gpus:gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Tooltip content={`Resource key: ${row.resourceKey}`}>
+            <Tooltip content={`Resource key: ${row.resourceKey}`} wrapperClassName="min-w-0">
               <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
                 {row.product}
               </span>
@@ -366,10 +406,13 @@ function ClassAllocationRow({
               />
             )}
           </div>
-          <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-theme-text-tertiary">
-            <span className="font-mono truncate">{row.resourceKey}</span>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-theme-text-tertiary">
+            <span className="min-w-0 truncate font-mono">{row.resourceKey}</span>
             {row.sharing !== 'dra' && row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
-              <Tooltip content={`Single-node class on ${row.singleNodeName} — click to open Node`}>
+              <Tooltip
+                content={`Single-node class on ${row.singleNodeName} — click to open Node`}
+                wrapperClassName="min-w-0"
+              >
                 <span className="truncate">· {row.singleNodeName}</span>
               </Tooltip>
             )}
@@ -379,25 +422,51 @@ function ClassAllocationRow({
         {/* Fixed 100%-of-allocatable track — never rescales for overflow demand so
             identical occupancy ratios always have identical bar lengths. Unknown
             occupancy uses a dashed track with no meter role so it never mimics 0%. */}
-        <Tooltip content={barTitle}>
-          <div className="w-full">
+        <Tooltip content={barTitle} wrapperClassName="w-full min-w-0">
+          <div className="w-full min-w-0">
             {hasBar && alloc !== null && clampedOccupied !== null ? (
               <div
-                className="h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
+                className="flex h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
                 role="meter"
                 aria-label={`${row.product} allocation`}
                 aria-valuemin={0}
                 aria-valuemax={alloc}
                 aria-valuenow={clampedOccupied}
+                aria-valuetext={
+                  clampedUnavailable > 0 || fragmentedMaxNode !== null
+                    ? `${clampedOccupied.toLocaleString()} occupied${
+                        clampedUnavailable > 0
+                          ? `, ${clampedUnavailable.toLocaleString()} on cordoned/NotReady nodes`
+                          : ''
+                      }, ${(unalloc ?? 0).toLocaleString()} free of ${alloc.toLocaleString()} allocatable ${displayUnitLabel}${
+                        fragmentedMaxNode !== null
+                          ? ` (up to ${fragmentedMaxNode.toLocaleString()} per node)`
+                          : ''
+                      }`
+                    : undefined
+                }
               >
                 {clampedOccupied > 0 && (
                   <div
+                    data-segment="occupied"
                     className={
                       tone === 'whole'
-                        ? 'h-full rounded-full bg-accent transition-[width] motion-reduce:transition-none'
-                        : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width] motion-reduce:transition-none'
+                        ? 'h-full shrink-0 bg-accent transition-[width] motion-reduce:transition-none'
+                        : 'h-full shrink-0 bg-theme-text-tertiary/65 transition-[width] motion-reduce:transition-none'
                     }
                     style={{ width: `${pct}%` }}
+                  />
+                )}
+                {clampedUnavailable > 0 && (
+                  <div
+                    data-segment="unavailable"
+                    aria-hidden="true"
+                    className="h-full shrink-0 bg-amber-500/20 text-amber-500/55 transition-[width] motion-reduce:transition-none"
+                    style={{
+                      width: `${unavailablePct}%`,
+                      backgroundImage:
+                        'repeating-linear-gradient(135deg, transparent 0 2px, currentColor 2px 3px)',
+                    }}
                   />
                 )}
               </div>
@@ -415,8 +484,8 @@ function ClassAllocationRow({
           </div>
         </Tooltip>
 
-        <div className="flex items-center justify-between gap-2 @[720px]/gpus:justify-end">
-          <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 @[720px]/gpus:flex-nowrap @[720px]/gpus:justify-end">
+          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
             {verifiedOccupancy ? (
               <>
                 <span className="font-semibold">{numeratorDisplay}</span>
@@ -466,7 +535,7 @@ function ClassAllocationRow({
             )}
           </span>
 
-          <span className="min-w-[54px] shrink-0 text-right text-xs tabular-nums text-theme-text-tertiary">
+          <span className="shrink-0 text-right text-xs tabular-nums text-theme-text-tertiary @[720px]/gpus:min-w-[54px]">
             {nodesText}
           </span>
         </div>
@@ -477,9 +546,21 @@ function ClassAllocationRow({
           {excessAboveAllocatable > 0 && (
             <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
               <span>
-                <Badge tone="note" size="sm">
-                  +{excessLowerBound ? '≥' : ''}
+                <Badge severity="warning" size="sm">
+                  {excessLowerBound ? '≥' : ''}
                   {excessAboveAllocatable.toLocaleString()} above node allocatable
+                </Badge>
+              </span>
+            </Tooltip>
+          )}
+
+          {fragmentedMaxNode !== null && (
+            <Tooltip
+              content={`Free ${displayUnitLabel} are split across nodes; the most free on any single Ready, schedulable node is ${fragmentedMaxNode.toLocaleString()}. Placement still depends on taints and selectors.`}
+            >
+              <span>
+                <Badge tone="note" size="sm">
+                  up to {fragmentedMaxNode.toLocaleString()} free/node
                 </Badge>
               </span>
             </Tooltip>
@@ -497,7 +578,13 @@ function ClassAllocationRow({
 
           {row.taintedCount && row.taintedCount > 0 ? (
             row.unquantified ? (
-              <Tooltip content="Advertised dynamic DRA MIG placements carrying NoSchedule or NoExecute device taints (dynamic placements can overlap on one physical GPU, so total allocatable MIG slices stays unknown). Claims with matching tolerations may still schedule.">
+              <Tooltip
+                content={
+                  row.unit === 'mig_slice'
+                    ? 'Advertised dynamic DRA MIG placements carrying NoSchedule or NoExecute device taints (dynamic placements can overlap on one physical GPU, so total allocatable MIG slices stays unknown). Claims with matching tolerations may still schedule.'
+                    : 'Advertised dynamic DRA partition placements carrying NoSchedule or NoExecute device taints (dynamic placements can overlap on one physical GPU, so total allocatable devices stays unknown). Claims with matching tolerations may still schedule.'
+                }
+              >
                 <span>
                   <Badge tone="note" size="sm">
                     {row.taintedCount} tainted advertised {row.taintedCount === 1 ? 'placement' : 'placements'}
@@ -525,7 +612,15 @@ function ClassAllocationRow({
             </Tooltip>
           ) : null}
 
-          {row.poolIncomplete ? (
+          {row.poolDuplicate ? (
+            <Tooltip content="DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool until the duplicate names are resolved.">
+              <span>
+                <Badge severity="warning" size="sm">
+                  Duplicate device names
+                </Badge>
+              </span>
+            </Tooltip>
+          ) : row.poolIncomplete ? (
             <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation from that pool until all ResourceSlices in the pool publish.">
               <span>
                 <Badge tone="note" size="sm">
@@ -566,6 +661,215 @@ function ClassAllocationRow({
   )
 }
 
+function waitingFragmentationNote(
+  row: GPUAttentionItem,
+  classes: AcceleratorClass[],
+): string | null {
+  if (
+    row.category !== 'workload' ||
+    !row.waitingSince ||
+    (row.reason !== 'Unschedulable' && row.reason !== 'PodUnschedulable')
+  ) {
+    return null
+  }
+
+  const affected = row.affectedCount ?? 1
+  let resourceKey: string | undefined
+  let requestedPerPod: number | undefined
+  let isMultiPod = false
+
+  if (affected > 1) {
+    if (
+      row.perPodRequestedGpus === undefined ||
+      row.perPodRequestedGpus <= 1 ||
+      !row.requestedByKey ||
+      row.requestedByKey.length !== 1
+    ) {
+      return null
+    }
+    resourceKey = row.requestedByKey[0].resourceKey
+    requestedPerPod = row.perPodRequestedGpus
+    isMultiPod = true
+  } else if (row.requestedByKey && row.requestedByKey.length > 0) {
+    if (row.requestedByKey.length !== 1) return null
+    resourceKey = row.requestedByKey[0].resourceKey
+    requestedPerPod = row.requestedByKey[0].quantity
+  } else if (row.requestedGpus !== undefined && row.requestedGpus > 1) {
+    requestedPerPod = row.requestedGpus
+  } else {
+    return null
+  }
+
+  if (requestedPerPod <= 1) return null
+
+  const matching = resourceKey
+    ? classes.filter((c) => c.resourceKey === resourceKey)
+    : classes.filter((c) => c.family === 'gpu' && c.unit === 'gpu')
+
+  if (matching.length === 0) return null
+  if (!resourceKey && new Set(matching.map((c) => c.resourceKey)).size !== 1) {
+    return null
+  }
+
+  let totalFree = 0
+  let maxOnOneNode = 0
+  for (const c of matching) {
+    if (c.family !== 'gpu' || c.unit !== 'gpu' || c.sharing !== 'exclusive') {
+      return null
+    }
+    if (c.unallocated.certainty !== 'exact' || c.unallocated.value === null) {
+      return null
+    }
+    const free = c.unallocated.value
+    totalFree += free
+    if (free === 0) continue
+    if (c.maxNodeUnallocated !== undefined && c.maxNodeUnallocated > 0) {
+      maxOnOneNode = Math.max(maxOnOneNode, c.maxNodeUnallocated)
+    } else if (c.nodes.certainty === 'exact' && c.nodes.value === 1) {
+      maxOnOneNode = Math.max(maxOnOneNode, free)
+    } else {
+      return null
+    }
+  }
+
+  if (totalFree < requestedPerPod || maxOnOneNode <= 0 || maxOnOneNode >= requestedPerPod) {
+    return null
+  }
+
+  const reqPhrase = isMultiPod
+    ? `each Pod requests ${requestedPerPod.toLocaleString()}`
+    : `Pod requests ${requestedPerPod.toLocaleString()}`
+  return `${totalFree.toLocaleString()} free across nodes, max ${maxOnOneNode.toLocaleString()} on one schedulable node (${reqPhrase})`
+}
+
+function stackComponentTone(s: GPUStackComponent): StatusTone {
+  if (s.desired === 0) return 'neutral'
+  return s.ready >= s.desired ? 'healthy' : 'degraded'
+}
+
+function GPUStackStrip({
+  stack,
+  coverage,
+  onInspect,
+  standalone = false,
+}: {
+  stack?: GPUStackComponent[]
+  coverage?: WorkspaceKindCoverage
+  onInspect: (resource: SelectedResource) => void
+  standalone?: boolean
+}) {
+  if (stack === undefined && !coverage) return null
+
+  const state = coverage?.state
+  const label = <span className="shrink-0 font-medium text-theme-text-tertiary">GPU software</span>
+  const containerClass = standalone
+    ? 'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-theme-border bg-theme-surface px-4 py-2 text-xs text-theme-text-tertiary shadow-theme-sm'
+    : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary'
+
+  if (state === 'denied') {
+    return (
+      <div className={containerClass}>
+        {label}
+        <span>unavailable (list DaemonSets denied)</span>
+      </div>
+    )
+  }
+
+  if (state && state !== 'full' && state !== 'partial') {
+    return (
+      <div className={containerClass}>
+        {label}
+        <span>{coverageLabel(coverage) || state}</span>
+      </div>
+    )
+  }
+
+  if (!Array.isArray(stack)) {
+    return null
+  }
+
+  if (stack.length === 0) {
+    return (
+      <div className={containerClass}>
+        {label}
+        {state === 'partial' ? (
+          <span>none recognized in readable namespaces</span>
+        ) : (
+          <Tooltip content="No recognized NVIDIA, AMD, AWS Neuron, or Intel Gaudi DaemonSets found. The node image or cloud provider may manage them.">
+            <span className="cursor-help">none recognized</span>
+          </Tooltip>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className={containerClass}>
+      {label}
+      {stack.map((s) => {
+        const ds = s.daemonSets.find((d) => !d.readOnly) ?? s.daemonSets[0]
+        const inspectable = Boolean(ds && !ds.readOnly)
+        const degraded = s.ready < s.desired
+        const dsList = s.daemonSets.map((d) => `${d.namespace}/${d.name}`).join(', ')
+        const tip = `${s.label}: ${s.ready.toLocaleString()} of ${s.desired.toLocaleString()} Pods ready${
+          dsList ? ` · ${dsList}` : ''
+        }${ds && ds.readOnly ? ' (get DaemonSet permission required to inspect)' : ''}`
+        const content = (
+          <>
+            <StatusDot tone={stackComponentTone(s)} size="sm" />
+            <span>{s.label}</span>
+            {degraded && (
+              <span className="tabular-nums">
+                {s.ready}/{s.desired}
+              </span>
+            )}
+          </>
+        )
+        return (
+          <Tooltip key={s.key} content={tip}>
+            {inspectable && ds ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onInspect({
+                    kind: 'DaemonSet',
+                    group: 'apps',
+                    namespace: ds.namespace,
+                    name: ds.name,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 transition-colors hover:underline ${
+                  degraded
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-theme-text-secondary hover:text-theme-text-primary'
+                }`}
+              >
+                {content}
+              </button>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1.5 ${
+                  degraded
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-theme-text-secondary'
+                }`}
+              >
+                {content}
+              </span>
+            )}
+          </Tooltip>
+        )
+      })}
+      {state === 'partial' && (
+        <CertaintyGlyph
+          certainty="lower_bound"
+          title={`DaemonSet visibility is limited (${coverageLabel(coverage)}); some GPU software components may be hidden.`}
+        />
+      )}
+    </div>
+  )
+}
+
 function HolderBarRow({
   title,
   subtitle,
@@ -573,6 +877,8 @@ function HolderBarRow({
   maxGpus,
   product,
   otherUnits,
+  runningSince,
+  runningSincePrefix = 'Holding',
   selected,
   tooltip,
   onClick,
@@ -583,6 +889,8 @@ function HolderBarRow({
   maxGpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
+  runningSincePrefix?: 'Holding' | 'Oldest hold'
   selected?: boolean
   tooltip?: string
   onClick: () => void
@@ -590,28 +898,44 @@ function HolderBarRow({
   const showBar = maxGpus > 0
   const pct = showBar && gpus > 0 ? Math.min(100, (gpus / maxGpus) * 100) : 0
   const countText = formatHolderCount(gpus, product, otherUnits)
+  const runningSinceDate = runningSince ? new Date(runningSince) : null
+  const validRunningSince =
+    runningSinceDate !== null && !Number.isNaN(runningSinceDate.getTime()) ? runningSinceDate : null
+  const rawHoldAge = validRunningSince && runningSince ? formatAge(runningSince) : ''
+  const holdAge = rawHoldAge && rawHoldAge !== '-' ? rawHoldAge : ''
+
   const countNode = (
     <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
       {countText}
     </span>
   )
 
-  const rowButton = (
+  const titleBlock = (
+    <div className="min-w-0">
+      <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
+        {title}
+      </div>
+      <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
+    </div>
+  )
+
+  return (
     <button
       type="button"
       onClick={onClick}
-      className={`group grid w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
+      className={`group grid w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
         showBar
-          ? 'grid-cols-1 @[380px]/holders:grid-cols-[minmax(120px,1fr)_minmax(80px,1fr)_136px] @[380px]/holders:gap-3'
-          : 'grid-cols-[minmax(120px,1fr)_minmax(0,auto)] gap-3'
+          ? 'grid-cols-1 @[440px]/holders:grid-cols-[minmax(120px,1fr)_minmax(72px,1fr)_176px] @[440px]/holders:gap-3'
+          : 'grid-cols-1 @[440px]/holders:grid-cols-[minmax(120px,1fr)_minmax(0,min(55%,250px))] @[440px]/holders:gap-3'
       } ${selected ? 'bg-accent/10' : ''}`}
     >
-      <div className="min-w-0">
-        <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
-          {title}
-        </div>
-        <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
-      </div>
+      {tooltip ? (
+        <Tooltip content={tooltip} wrapperClassName="min-w-0">
+          {titleBlock}
+        </Tooltip>
+      ) : (
+        titleBlock
+      )}
 
       {showBar &&
         (gpus > 0 ? (
@@ -627,11 +951,19 @@ function HolderBarRow({
           </Tooltip>
         ))}
 
-      {countNode}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 @[440px]/holders:flex-nowrap @[440px]/holders:justify-end">
+        {countNode}
+        {holdAge && validRunningSince && (
+          <Tooltip content={`${runningSincePrefix} since ${validRunningSince.toLocaleString()}`}>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-theme-text-tertiary">
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              <span>{holdAge}</span>
+            </span>
+          </Tooltip>
+        )}
+      </div>
     </button>
   )
-
-  return tooltip ? <Tooltip content={tooltip}>{rowButton}</Tooltip> : rowButton
 }
 
 export function GPUOverview({
@@ -739,11 +1071,17 @@ export function GPUOverview({
     (c) => c.unit === 'gpu' && c.sharing === 'unknown',
   )
   // Never mix confirmed exclusive whole GPUs with unconfirmed-sharing */gpu
-  // units in one total. When a cluster has only unconfirmed */gpu classes (e.g.
-  // stock device plugin without GPU Operator sharing labels), promote them as
-  // the primary summary labeled honestly as "GPU units".
+  // units in one total, and never sum unconfirmed-sharing classes across
+  // distinct scheduler resource keys (e.g. nvidia.com/gpu + amd.com/gpu).
+  // When a cluster has only unconfirmed */gpu classes sharing one resource key,
+  // promote them as the primary summary labeled honestly as "GPU units".
+  const unconfirmedDistinctKeys = new Set(unconfirmedGpuClasses.map((c) => c.resourceKey)).size
   const primaryGpuClasses =
-    exclusiveGpuClasses.length > 0 ? exclusiveGpuClasses : unconfirmedGpuClasses
+    exclusiveGpuClasses.length > 0
+      ? exclusiveGpuClasses
+      : unconfirmedDistinctKeys === 1
+        ? unconfirmedGpuClasses
+        : []
   const primaryIds = new Set(primaryGpuClasses.map((c) => c.id))
   const ownUnitClasses = [
     ...gpuClasses.filter((c) => !primaryIds.has(c.id)),
@@ -803,15 +1141,58 @@ export function GPUOverview({
 
   const renderAttentionRow = (row: GPUAttentionItem) => {
     const selected = isInspected(row.kind, row.group, row.namespace, row.name)
+    const severityLabel = row.severity === 'critical' ? 'Critical' : 'Warning'
     const primaryText = row.title || row.message || row.reason
     const secondaryMessage = row.message && row.message !== primaryText ? row.message : ''
     const tooltipText = secondaryMessage ? `${primaryText} — ${secondaryMessage}` : primaryText
     const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
-    const hasMetaChips =
-      (row.affectedCount !== undefined && row.affectedCount > 1) ||
-      (row.requestedByKey !== undefined && row.requestedByKey.length > 0) ||
-      (row.requestedGpus !== undefined && row.requestedGpus > 0) ||
-      Boolean(waitingLabel)
+    const fragmentationNote = waitingFragmentationNote(row, data.classes)
+    const metaItems: { key: string; node: ReactNode }[] = []
+    if (row.affectedCount !== undefined && row.affectedCount > 1) {
+      metaItems.push({
+        key: 'pods',
+        node: <span>{row.affectedCount} pods</span>,
+      })
+    }
+    if (row.requestedByKey && row.requestedByKey.length > 0) {
+      metaItems.push({
+        key: 'req-by-key',
+        node: (
+          <span className="font-medium text-theme-text-secondary">
+            {row.requestedByKey
+              .slice(0, 2)
+              .map((req) => `${req.quantity.toLocaleString()} ${req.resourceKey}`)
+              .join(', ')}
+            {row.requestedByKey.length > 2 && (
+              <span className="font-normal text-theme-text-tertiary">
+                {' '}
+                +{row.requestedByKey.length - 2} more
+              </span>
+            )}
+          </span>
+        ),
+      })
+    } else if (row.requestedGpus !== undefined && row.requestedGpus > 0) {
+      metaItems.push({
+        key: 'req-gpus',
+        node: (
+          <span className="font-medium text-theme-text-secondary">
+            {row.requestedGpus.toLocaleString()}{' '}
+            {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
+          </span>
+        ),
+      })
+    }
+    if (waitingLabel) {
+      metaItems.push({
+        key: 'waiting',
+        node: (
+          <Tooltip content="Time since Kubernetes marked this Pod unschedulable.">
+            <span>waiting {waitingLabel}</span>
+          </Tooltip>
+        ),
+      })
+    }
     const isRedacted = row.id.startsWith('redacted:')
     const nodeReadOnlyRow =
       Boolean(data.nodeReadOnly) && row.kind === 'Node' && !row.group && !row.namespace
@@ -839,10 +1220,18 @@ export function GPUOverview({
           className="min-w-0 flex-1 text-left"
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <IssueSeverityBadge severity={row.severity} />
-            <Badge kind={row.kind} size="sm">
+            <Tooltip content={severityLabel}>
+              <span className="inline-flex shrink-0 items-center">
+                <StatusDot
+                  tone={row.severity === 'critical' ? 'unhealthy' : 'degraded'}
+                  className="shrink-0"
+                />
+                <span className="sr-only">{severityLabel}</span>
+              </span>
+            </Tooltip>
+            <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
               {row.kind}
-            </Badge>
+            </span>
             <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
               {row.name}
             </span>
@@ -850,37 +1239,6 @@ export function GPUOverview({
               <span className="text-xs text-theme-text-tertiary">{row.namespace}</span>
             )}
           </div>
-
-          {hasMetaChips && (
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-theme-text-tertiary">
-              {row.affectedCount && row.affectedCount > 1 ? (
-                <Badge tone="structural" size="sm">
-                  {row.affectedCount} pods
-                </Badge>
-              ) : null}
-              {row.requestedByKey && row.requestedByKey.length > 0 ? (
-                row.requestedByKey.slice(0, 2).map((req) => (
-                  <Badge key={req.resourceKey} tone="note" size="sm">
-                    {req.quantity.toLocaleString()} {req.resourceKey}
-                  </Badge>
-                ))
-              ) : row.requestedGpus && row.requestedGpus > 0 ? (
-                <Badge tone="note" size="sm">
-                  {row.requestedGpus} {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
-                </Badge>
-              ) : null}
-              {row.requestedByKey && row.requestedByKey.length > 2 ? (
-                <Badge tone="note" size="sm">
-                  +{row.requestedByKey.length - 2} more
-                </Badge>
-              ) : null}
-              {waitingLabel ? (
-                <Tooltip content="Time since Kubernetes marked this Pod unschedulable.">
-                  <span className="tabular-nums">waiting {waitingLabel}</span>
-                </Tooltip>
-              ) : null}
-            </div>
-          )}
 
           <Tooltip content={tooltipText}>
             <div className="mt-1 space-y-0.5">
@@ -894,6 +1252,23 @@ export function GPUOverview({
               )}
             </div>
           </Tooltip>
+
+          {metaItems.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
+              {metaItems.map((item, idx) => (
+                <Fragment key={item.key}>
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  {item.node}
+                </Fragment>
+              ))}
+            </div>
+          )}
+
+          {fragmentationNote && (
+            <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              {fragmentationNote}
+            </p>
+          )}
         </button>
 
         {nodeReadOnlyRow ? (
@@ -1055,7 +1430,7 @@ export function GPUOverview({
 
   return (
     <ScreenBody>
-      <div className="@container/gpus space-y-5">
+      <div className="@container/gpus min-w-0 space-y-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold text-theme-text-primary">GPUs</h1>
@@ -1128,8 +1503,17 @@ export function GPUOverview({
         </Notice>
       )}
 
+      {data.classes.length === 0 && (
+        <GPUStackStrip
+          stack={data.stack}
+          coverage={data.coverage.daemonSets}
+          onInspect={onInspect}
+          standalone
+        />
+      )}
+
       {data.classes.length > 0 && (
-        <section className="rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+        <section className="min-w-0 rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-border-subtle px-4 py-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
               {primarySummary.allocatable !== null ? (
@@ -1207,7 +1591,11 @@ export function GPUOverview({
                         <>
                           <span className="text-theme-text-tertiary">·</span>
                           <Tooltip content="Unrequested GPUs on cordoned or NotReady nodes; excluded from schedulable unallocated headroom.">
-                            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-theme-text-tertiary">
+                            <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-theme-text-tertiary">
+                              <span
+                                aria-hidden="true"
+                                className="h-2 w-2 rounded-full bg-amber-500/30 ring-1 ring-inset ring-amber-500/60"
+                              />
                               <span>
                                 {primarySummary.unavailableUnallocated.toLocaleString()} on
                                 cordoned/NotReady nodes
@@ -1367,6 +1755,12 @@ export function GPUOverview({
             })()}
           </div>
 
+          <GPUStackStrip
+            stack={data.stack}
+            coverage={data.coverage.daemonSets}
+            onInspect={onInspect}
+          />
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary">
             <PhysicalInventorySummary inventory={data.physicalInventory} />
             {prometheusStatusNode}
@@ -1378,7 +1772,7 @@ export function GPUOverview({
         <section
           id="gpu-needs-attention"
           tabIndex={-1}
-          className="flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm focus:outline-none"
+          className="flex min-w-0 flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm focus:outline-none"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
@@ -1467,7 +1861,7 @@ export function GPUOverview({
                     {canOpenCapacity ? (
                       <button
                         type="button"
-                        onClick={() => navigate(capacityDemandPath)}
+                        onClick={() => navigate('/capacity')}
                         className="font-medium text-accent hover:underline"
                       >
                         Capacity
@@ -1579,7 +1973,7 @@ export function GPUOverview({
           )}
         </section>
 
-        <section className="@container/holders flex flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+        <section className="@container/holders flex min-w-0 flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
             <div>
               <div className="flex items-center gap-2">
@@ -1656,6 +2050,8 @@ export function GPUOverview({
                     maxGpus={maxWorkloadGPUs}
                     product={row.product}
                     otherUnits={row.otherUnits}
+                    runningSince={row.runningSince}
+                    runningSincePrefix={row.pods > 1 ? 'Oldest hold' : 'Holding'}
                     selected={isInspected(row.ref.kind, row.ref.group, row.ref.namespace, row.ref.name)}
                     onClick={() =>
                       onInspect({
@@ -1684,6 +2080,8 @@ export function GPUOverview({
                   maxGpus={maxNamespaceGPUs}
                   product={row.product}
                   otherUnits={row.otherUnits}
+                  runningSince={row.runningSince}
+                  runningSincePrefix="Oldest hold"
                   tooltip={`View GPU workloads in namespace ${row.namespace}`}
                   onClick={() => openNamespaceWorkloads(row.namespace)}
                 />

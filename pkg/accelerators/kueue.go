@@ -25,13 +25,47 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 		return false, false, false
 	}
 	awaiting := ok && classified.ActivelyAwaitingAdmission()
-	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey) {
+	statusReqFresh := ok && !classified.Admission.Stale && kueueStatusRequestsFresh(workload, classified.Admission.State)
+	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey, statusReqFresh) {
 		return true, awaiting, false
 	}
-	if awaiting && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey) || workloadPodSetsHaveResourceClaims(workload)) {
+	if awaiting && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey, statusReqFresh) || workloadPodSetsHaveResourceClaims(workload)) {
 		return false, false, true
 	}
 	return false, false, false
+}
+
+// kueueStatusRequestsFresh reports whether Kueue's scheduler (not just the
+// workload controller on a stopped/missing queue) wrote the current
+// QuotaReserved condition at the Workload's current generation, so
+// status.resourceRequests reflects the current spec (including DRA logical
+// resources).
+func kueueStatusRequestsFresh(workload *unstructured.Unstructured, state resourcecontext.KueueAdmissionCode) bool {
+	if !schedulinginsight.KueueStateFromSchedulerEvaluation(state) {
+		return false
+	}
+	gen := workload.GetGeneration()
+	if gen <= 0 {
+		return true
+	}
+	conditions, _, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
+	for _, raw := range conditions {
+		cond, ok := raw.(map[string]any)
+		if !ok || cond["type"] != "QuotaReserved" {
+			continue
+		}
+		var obs int64
+		switch v := cond["observedGeneration"].(type) {
+		case int64:
+			obs = v
+		case float64:
+			obs = int64(v)
+		case int:
+			obs = int64(v)
+		}
+		return obs == 0 || obs >= gen
+	}
+	return false
 }
 
 func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool {
@@ -83,7 +117,7 @@ func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
 	return requestsGPU
 }
 
-func workloadSpecOrAdmissionMatches(workload *unstructured.Unstructured, match func(string) bool) bool {
+func workloadSpecOrAdmissionMatches(workload *unstructured.Unstructured, match func(string) bool, includeStatusRequests bool) bool {
 	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
 	if found {
 		for _, rawPS := range podSets {
@@ -97,6 +131,20 @@ func workloadSpecOrAdmissionMatches(workload *unstructured.Unstructured, match f
 			if containerListMatchesKey(ps, []string{"template", "spec", "containers"}, match) ||
 				containerListMatchesKey(ps, []string{"template", "spec", "initContainers"}, match) {
 				return true
+			}
+		}
+	}
+	if includeStatusRequests {
+		statusReqs, found, _ := unstructured.NestedSlice(workload.Object, "status", "resourceRequests")
+		if found {
+			for _, rawReq := range statusReqs {
+				reqEntry, ok := rawReq.(map[string]any)
+				if !ok {
+					continue
+				}
+				if resMap, ok, _ := unstructured.NestedMap(reqEntry, "resources"); ok && resourceMapMatchesKey(resMap, match) {
+					return true
+				}
 			}
 		}
 	}

@@ -72,11 +72,13 @@ export interface AcceleratorClass {
   allocatable: CountFact
   requested: CountFact
   unallocated: CountFact
+  maxNodeUnallocated?: number
   unavailableUnallocated?: number
   excessRequested?: CountFact
   notAllocatable?: number
   taintedCount?: number
   poolIncomplete?: boolean
+  poolDuplicate?: boolean
   unquantified?: boolean
   attentionCount: number
 }
@@ -106,6 +108,7 @@ export interface GPUAttentionItem {
   category: AttentionCategory
   affectedCount?: number
   requestedGpus?: number
+  perPodRequestedGpus?: number
   requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
   issueTarget?: GPUAttentionTarget
@@ -131,6 +134,7 @@ export interface GPUDeviceRow {
   notAllocatable?: number
   taintedCount?: number
   poolIncomplete?: boolean
+  poolDuplicate?: boolean
   unquantified?: boolean
   requested: CountFact
   pods: CountFact
@@ -142,6 +146,20 @@ export interface GPUDeviceRow {
 export interface GPUPrometheusStatus {
   state: PrometheusAvailabilityState
   detail: string
+}
+
+export interface GPUStackComponentRef {
+  namespace: string
+  name: string
+  readOnly?: boolean
+}
+
+export interface GPUStackComponent {
+  key: string
+  label: string
+  desired: number
+  ready: number
+  daemonSets: GPUStackComponentRef[]
 }
 
 export interface GPUWaitingSummary {
@@ -163,6 +181,7 @@ export interface GPUHolderRow {
   gpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
 }
 
 export interface GPUNamespaceHolderRow {
@@ -172,6 +191,7 @@ export interface GPUNamespaceHolderRow {
   gpus: number
   product?: string
   otherUnits?: GPUHolderUnit[]
+  runningSince?: string
 }
 
 export interface GPUOverviewHolders {
@@ -214,6 +234,7 @@ export interface GPUWorkspaceResponse {
   workloadAttentionCount: number
   waiting: GPUWaitingSummary
   prometheus?: GPUPrometheusStatus
+  stack?: GPUStackComponent[]
   workloadsInScope?: GPUWorkloadsScopeSummary
   holders?: GPUOverviewHolders
   /** True when the caller can list Nodes but lacks get Nodes (avoid Node drawer/resource-get dead ends). */

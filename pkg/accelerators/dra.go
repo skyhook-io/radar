@@ -33,6 +33,7 @@ type DRASliceInfo struct {
 	DeviceNames    []string
 	Unquantified   bool
 	PoolIncomplete bool
+	PoolDuplicate  bool
 }
 
 // DRAInventory is the single-pass, winning-generation inventory parsed from a
@@ -265,13 +266,15 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 	}
 	// Detect duplicate device names within the winning generation of a pool
 	// (Kubernetes requires unique device names per (driver, pool) and rejects
-	// the duplicate pool for allocation). Mark the pool incomplete/duplicate so
-	// supply and claim attribution are withheld while slices remain visible.
+	// the duplicate pool for allocation). Mark the pool duplicate separately from
+	// missing-slice publication so supply and claim attribution are withheld with
+	// accurate status copy while slices remain visible.
 	type poolDevKey struct {
 		driver string
 		pool   string
 		device string
 	}
+	duplicatePool := map[poolKey]bool{}
 	devSeen := map[poolDevKey]bool{}
 	for _, s := range winning {
 		pk := poolKey{driver: s.driver, pool: s.poolName}
@@ -286,7 +289,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			}
 			pdk := poolDevKey{driver: s.driver, pool: s.poolName, device: devName}
 			if devSeen[pdk] {
-				incompletePool[pk] = true
+				duplicatePool[pk] = true
 				inv.Incomplete = true
 				if inv.DuplicatePools == nil {
 					inv.DuplicatePools = map[string]bool{}
@@ -303,6 +306,9 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		draGroupWholeGPU draGroupKind = iota
 		draGroupStaticMIG
 		draGroupUnquantifiedMIG
+		draGroupStaticAMDPartition
+		draGroupUnquantifiedAMDGPU
+		draGroupUnquantifiedAMDPartition
 	)
 	type draGroupKey struct {
 		kind    draGroupKind
@@ -318,7 +324,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 		}
 		pk := poolKey{driver: s.driver, pool: s.poolName}
 		hasShared := poolHasSharedCounters[pk]
-		// Group devices by kind, effective Node, MIG profile, and per-device
+		// Group devices by kind, effective Node, partition profile, and per-device
 		// observed product so unlabeled devices never inherit a sibling's model
 		// and counter-backed partitionable placements (including slices without
 		// an explicit `type` attribute) stay unquantified.
@@ -335,8 +341,8 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			consumesCounters := draDeviceConsumesCounters(dev)
 			product := extractDRADeviceProduct(dev, s.driver)
 
-			isPartition := devType == "mig" || ((devType == "" || devType == "gpu") && (profile != "" || consumesCounters))
-			if isPartition {
+			isMIGPartition := devType == "mig" || ((devType == "" || devType == "gpu") && (profile != "" || consumesCounters))
+			if isMIGPartition {
 				if !hasShared && !consumesCounters && profile != "" {
 					k := draGroupKey{kind: draGroupStaticMIG, node: effNode, profile: profile, product: product}
 					grouped[k] = append(grouped[k], rawDev)
@@ -346,7 +352,30 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				}
 				continue
 			}
-			if devType == "" || devType == "gpu" {
+			// ROCm/k8s-gpu-dra-driver emits type "amdgpu" for whole AMD GPUs
+			// (including auto-partition SPX offers backed by consumesCounters),
+			// "amdgpu-partition" for static or auto-partition DPX/CPX partitions,
+			// and "amdgpu-synthetic-partition" for synthetic overlapping partitions.
+			// Keep counter-backed whole-GPU offers distinct from partition offers
+			// while keeping both unquantified because they compete for the same
+			// physical GPU counters.
+			if devType == "amdgpu" && consumesCounters {
+				k := draGroupKey{kind: draGroupUnquantifiedAMDGPU, node: effNode, product: product}
+				grouped[k] = append(grouped[k], rawDev)
+				continue
+			}
+			if devType == "amdgpu-partition" || devType == "amdgpu-synthetic-partition" {
+				partProfile := firstAttributeStringWithSuffix(attrs, "partitionProfile")
+				if devType == "amdgpu-partition" && !hasShared && !consumesCounters {
+					k := draGroupKey{kind: draGroupStaticAMDPartition, node: effNode, profile: partProfile, product: product}
+					grouped[k] = append(grouped[k], rawDev)
+				} else {
+					k := draGroupKey{kind: draGroupUnquantifiedAMDPartition, node: effNode, product: product}
+					grouped[k] = append(grouped[k], rawDev)
+				}
+				continue
+			}
+			if devType == "" || devType == "gpu" || devType == "amdgpu" {
 				k := draGroupKey{kind: draGroupWholeGPU, node: effNode, product: product}
 				grouped[k] = append(grouped[k], rawDev)
 			}
@@ -391,6 +420,64 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 					TaintedCount:   tainted,
 					DeviceNames:    extractDRADeviceNames(devs),
 					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
+				})
+			case draGroupStaticAMDPartition:
+				product := k.product
+				if k.profile != "" {
+					if !strings.Contains(strings.ToLower(product), strings.ToLower(k.profile)) {
+						product = fmt.Sprintf("%s (%s)", product, k.profile)
+					}
+				} else if !strings.Contains(strings.ToLower(product), "partition") {
+					product = product + " (partition)"
+				}
+				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
+					Name:           s.name,
+					NodeName:       k.node,
+					PoolName:       s.poolName,
+					Driver:         s.driver,
+					Product:        product,
+					DeviceCount:    int64(len(devs)),
+					TaintedCount:   tainted,
+					DeviceNames:    extractDRADeviceNames(devs),
+					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
+				})
+			case draGroupUnquantifiedAMDGPU:
+				product := k.product
+				if !strings.Contains(strings.ToLower(product), "dra gpu") {
+					product = product + " (DRA GPU)"
+				}
+				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
+					Name:           s.name,
+					NodeName:       k.node,
+					PoolName:       s.poolName,
+					Driver:         s.driver,
+					Product:        product,
+					DeviceCount:    0,
+					TaintedCount:   tainted,
+					DeviceNames:    extractDRADeviceNames(devs),
+					Unquantified:   true,
+					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
+				})
+			case draGroupUnquantifiedAMDPartition:
+				product := k.product
+				if !strings.Contains(strings.ToLower(product), "partition") {
+					product = product + " (DRA partition)"
+				}
+				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
+					Name:           s.name,
+					NodeName:       k.node,
+					PoolName:       s.poolName,
+					Driver:         s.driver,
+					Product:        product,
+					DeviceCount:    0,
+					TaintedCount:   tainted,
+					DeviceNames:    extractDRADeviceNames(devs),
+					Unquantified:   true,
+					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
 				})
 			case draGroupStaticMIG:
 				product := k.product
@@ -408,6 +495,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 					TaintedCount:   tainted,
 					DeviceNames:    extractDRADeviceNames(devs),
 					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
 				})
 			case draGroupUnquantifiedMIG:
 				product := k.product
@@ -425,6 +513,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 					DeviceNames:    extractDRADeviceNames(devs),
 					Unquantified:   true,
 					PoolIncomplete: incompletePool[pk],
+					PoolDuplicate:  duplicatePool[pk],
 				})
 			}
 		}
@@ -482,8 +571,9 @@ func extractDRADeviceNames(devices []any) []string {
 }
 
 // filterDRAGPUDevices filters a ResourceSlice's device list to exclude
-// non-whole-GPU partitionable sub-entries (such as MIG placements or auxiliary
-// fabric devices) when the driver explicitly annotates a `type` attribute.
+// non-whole-GPU partitionable sub-entries (such as MIG placements, AMD
+// partitions, or auxiliary fabric devices) when the driver explicitly
+// annotates a `type` attribute.
 func filterDRAGPUDevices(devices []any) []any {
 	out := make([]any, 0, len(devices))
 	for _, raw := range devices {
@@ -493,10 +583,11 @@ func filterDRAGPUDevices(devices []any) []any {
 		}
 		attrs := draDeviceAttrs(dev)
 		devType := strings.ToLower(firstAttributeString(attrs, "type"))
-		if devType != "" && devType != "gpu" {
+		if devType != "" && devType != "gpu" && devType != "amdgpu" {
 			continue
 		}
-		if firstAttributeStringWithSuffix(attrs, "profile", "migProfile") != "" || draDeviceConsumesCounters(dev) {
+		if firstAttributeStringWithSuffix(attrs, "profile", "migProfile") != "" ||
+			draDeviceConsumesCounters(dev) {
 			continue
 		}
 		out = append(out, raw)
@@ -603,8 +694,10 @@ type draClaimDeviceRef struct {
 	device string
 }
 
-// draClaimDeviceRefs returns all allocated GPU device references from
-// status.allocation.devices.results[].
+// draClaimDeviceRefs returns all allocated non-admin GPU device references from
+// status.allocation.devices.results[]. Entries with adminAccess: true are
+// skipped (matching NVIDIA/KAI-Scheduler) so diagnostic or monitoring pods do
+// not appear as GPU holders or double-count devices.
 func draClaimDeviceRefs(claim *unstructured.Unstructured) []draClaimDeviceRef {
 	if claim == nil {
 		return nil
@@ -617,6 +710,9 @@ func draClaimDeviceRefs(claim *unstructured.Unstructured) []draClaimDeviceRef {
 	for _, item := range results {
 		res, ok := item.(map[string]any)
 		if !ok {
+			continue
+		}
+		if adminAccess, found, _ := unstructured.NestedBool(res, "adminAccess"); found && adminAccess {
 			continue
 		}
 		driver, _, _ := unstructured.NestedString(res, "driver")
@@ -636,7 +732,8 @@ func draClaimDeviceRefs(claim *unstructured.Unstructured) []draClaimDeviceRef {
 }
 
 // draClaimAllocatedNonGPU reports whether claim has a non-empty device
-// allocation whose drivers are all non-GPU drivers.
+// allocation with no non-admin GPU driver allocations (e.g. non-GPU drivers or
+// adminAccess-only diagnostic GPU attachments).
 func draClaimAllocatedNonGPU(claim *unstructured.Unstructured) bool {
 	if claim == nil {
 		return false
@@ -649,23 +746,11 @@ func draClaimAllocatedNonGPU(claim *unstructured.Unstructured) bool {
 }
 
 func gpuResourceClaimDriver(claim *unstructured.Unstructured) string {
-	if claim == nil {
+	refs := draClaimDeviceRefs(claim)
+	if len(refs) == 0 {
 		return ""
 	}
-	if results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results"); found && len(results) > 0 {
-		for _, item := range results {
-			res, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			driver, _, _ := unstructured.NestedString(res, "driver")
-			driver = strings.TrimSpace(driver)
-			if isGPUDRADriver(driver) {
-				return driver
-			}
-		}
-	}
-	return ""
+	return refs[0].driver
 }
 
 // podHasUnresolvedDeviceClassKey reports whether pod requests any

@@ -65,11 +65,13 @@ type AcceleratorClass struct {
 	Allocatable            CountFact   `json:"allocatable"`
 	Requested              CountFact   `json:"requested"`
 	Unallocated            CountFact   `json:"unallocated"`
+	MaxNodeUnallocated     int64       `json:"maxNodeUnallocated,omitempty"`
 	UnavailableUnallocated int64       `json:"unavailableUnallocated,omitempty"`
 	ExcessRequested        *CountFact  `json:"excessRequested,omitempty"`
 	NotAllocatable         int64       `json:"notAllocatable,omitempty"`
 	TaintedCount           int64       `json:"taintedCount,omitempty"`
 	PoolIncomplete         bool        `json:"poolIncomplete,omitempty"`
+	PoolDuplicate          bool        `json:"poolDuplicate,omitempty"`
 	Unquantified           bool        `json:"unquantified,omitempty"`
 	AttentionCount         int         `json:"attentionCount"`
 }
@@ -98,21 +100,22 @@ type PendingResourceRequest struct {
 }
 
 type AttentionItem struct {
-	ID             string                   `json:"id"`
-	Severity       issuesapi.Severity       `json:"severity"`
-	Reason         string                   `json:"reason"`
-	Title          string                   `json:"title"`
-	Message        string                   `json:"message,omitempty"`
-	Kind           string                   `json:"kind"`
-	Group          string                   `json:"group,omitempty"`
-	Namespace      string                   `json:"namespace,omitempty"`
-	Name           string                   `json:"name"`
-	Category       AttentionCategory        `json:"category"`
-	AffectedCount  int                      `json:"affectedCount,omitempty"`
-	RequestedGPUs  int64                    `json:"requestedGpus,omitempty"`
-	RequestedByKey []PendingResourceRequest `json:"requestedByKey,omitempty"`
-	WaitingSince   *time.Time               `json:"waitingSince,omitempty"`
-	IssueTarget    *AttentionTarget         `json:"issueTarget,omitempty"`
+	ID                  string                   `json:"id"`
+	Severity            issuesapi.Severity       `json:"severity"`
+	Reason              string                   `json:"reason"`
+	Title               string                   `json:"title"`
+	Message             string                   `json:"message,omitempty"`
+	Kind                string                   `json:"kind"`
+	Group               string                   `json:"group,omitempty"`
+	Namespace           string                   `json:"namespace,omitempty"`
+	Name                string                   `json:"name"`
+	Category            AttentionCategory        `json:"category"`
+	AffectedCount       int                      `json:"affectedCount,omitempty"`
+	RequestedGPUs       int64                    `json:"requestedGpus,omitempty"`
+	PerPodRequestedGPUs int64                    `json:"perPodRequestedGpus,omitempty"`
+	RequestedByKey      []PendingResourceRequest `json:"requestedByKey,omitempty"`
+	WaitingSince        *time.Time               `json:"waitingSince,omitempty"`
+	IssueTarget         *AttentionTarget         `json:"issueTarget,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -162,6 +165,7 @@ type DeviceRow struct {
 	NotAllocatable int64           `json:"notAllocatable,omitempty"`
 	TaintedCount   int64           `json:"taintedCount,omitempty"`
 	PoolIncomplete bool            `json:"poolIncomplete,omitempty"`
+	PoolDuplicate  bool            `json:"poolDuplicate,omitempty"`
 	Unquantified   bool            `json:"unquantified,omitempty"`
 	Requested      CountFact       `json:"requested"`
 	Pods           CountFact       `json:"pods"`
@@ -370,6 +374,8 @@ type workspaceClassAgg struct {
 	allocTotal                  int64
 	reqTotal                    int64
 	unallocatedTotal            int64
+	maxNodeUnallocated          int64
+	maxNodeAllocatable          int64
 	unavailableUnallocatedTotal int64
 	excessRequestedTotal        int64
 	notAllocTotal               int64
@@ -377,6 +383,7 @@ type workspaceClassAgg struct {
 	publishingTaintedTotal      int64
 	hasCompletePool             bool
 	hasIncompletePool           bool
+	hasDuplicatePool            bool
 	unquantified                bool
 	hasObservedNode             bool
 	hasMissingNode              bool
@@ -720,14 +727,19 @@ func (b *workspaceBuilder) ingestDRASlices() {
 		} else {
 			agg.hasPoolScopedSlice = true
 		}
-		if info.PoolIncomplete {
+		if info.PoolIncomplete || info.PoolDuplicate {
 			// Kubernetes DRA withholds allocation from an incomplete pool
-			// generation until every slice in the pool publishes. Retain the
-			// class and DeviceRow as advertised inventory, but exclude its
-			// devices from allocatable supply totals and keep its taints
-			// separate from complete-pool taint totals so the taint badge
-			// never exceeds the advertised count beside it.
-			agg.hasIncompletePool = true
+			// generation (until every slice publishes) or a duplicate-device
+			// pool. Retain the class and DeviceRow as advertised inventory,
+			// but exclude its devices from allocatable supply totals and keep
+			// its taints separate from complete-pool taint totals so the taint
+			// badge never exceeds the advertised count beside it.
+			if info.PoolIncomplete {
+				agg.hasIncompletePool = true
+			}
+			if info.PoolDuplicate {
+				agg.hasDuplicatePool = true
+			}
 			agg.publishingTaintedTotal += info.TaintedCount
 		} else {
 			agg.hasCompletePool = true
@@ -741,7 +753,7 @@ func (b *workspaceBuilder) ingestDRASlices() {
 		}
 	}
 	for _, info := range draSlices {
-		registerDRASlice(info, UnitDRADevice, UnitPlural(UnitDRADevice), false)
+		registerDRASlice(info, UnitDRADevice, UnitPlural(UnitDRADevice), info.Unquantified)
 	}
 	for _, info := range draMIGSlices {
 		registerDRASlice(info, UnitMIGSlice, "DRA MIG slices", info.Unquantified)
@@ -1126,6 +1138,9 @@ func (b *workspaceBuilder) foldAttention() {
 		titleAgreed      bool
 		msgAgreed        bool
 		reasonAgreed     bool
+		perPodGPUAgreed  bool
+		perPodGPUKey     string
+		perPodGPUQty     int64
 		sourceNamespaces map[string]struct{}
 	}
 	matchedByID := map[string]AttentionItem{}
@@ -1157,6 +1172,13 @@ func (b *workspaceBuilder) foldAttention() {
 					prev.AffectedCount = len(seenPods)
 					prev.RequestedByKey = mergePendingRequests(prev.RequestedByKey, iss.RequestedByKey)
 					prev.RequestedGPUs = singleUnitGPURequestTotal(prev.RequestedByKey)
+					if meta.perPodGPUAgreed {
+						if iss.WaitingSince == nil || len(iss.RequestedByKey) != 1 ||
+							iss.RequestedByKey[0].ResourceKey != meta.perPodGPUKey ||
+							iss.RequestedByKey[0].Quantity != meta.perPodGPUQty {
+							meta.perPodGPUAgreed = false
+						}
+					}
 					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
 						prev.WaitingSince = iss.WaitingSince
 					}
@@ -1222,12 +1244,22 @@ func (b *workspaceBuilder) foldAttention() {
 		if iss.Namespace != "" {
 			sourceNamespaces[iss.Namespace] = struct{}{}
 		}
+		perPodAgreed := isPod && iss.WaitingSince != nil && len(iss.RequestedByKey) == 1 && iss.RequestedByKey[0].Quantity > 0
+		perPodKey := ""
+		var perPodQty int64
+		if perPodAgreed {
+			perPodKey = iss.RequestedByKey[0].ResourceKey
+			perPodQty = iss.RequestedByKey[0].Quantity
+		}
 		matchedByID[key] = iss
 		matchedMetaByID[key] = &attentionGroupMeta{
 			repPod:           repPod,
 			titleAgreed:      true,
 			msgAgreed:        true,
 			reasonAgreed:     true,
+			perPodGPUAgreed:  perPodAgreed,
+			perPodGPUKey:     perPodKey,
+			perPodGPUQty:     perPodQty,
 			sourceNamespaces: sourceNamespaces,
 		}
 		matchedPodsByID[key] = seenPods
@@ -1275,6 +1307,9 @@ func (b *workspaceBuilder) foldAttention() {
 		iss := matchedByID[key]
 		meta := matchedMetaByID[key]
 		if meta != nil && iss.AffectedCount > 1 {
+			if meta.perPodGPUAgreed && meta.perPodGPUQty > 0 {
+				iss.PerPodRequestedGPUs = meta.perPodGPUQty
+			}
 			if !meta.titleAgreed {
 				if meta.reasonAgreed && iss.Reason != "" {
 					iss.Title = fmt.Sprintf("%s across %d pods — inspect individual pods for details", iss.Reason, iss.AffectedCount)
@@ -1366,9 +1401,15 @@ func (b *workspaceBuilder) computePerNodeOccupancy() {
 			pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
 			req := b.requestedByNodeKey[pair]
 			if agg := b.classesByID[e.ClassID()]; agg != nil {
+				if nodeSchedulable && e.Allocatable > agg.maxNodeAllocatable {
+					agg.maxNodeAllocatable = e.Allocatable
+				}
 				if rem := e.Allocatable - req; rem > 0 {
 					if nodeSchedulable {
 						agg.unallocatedTotal += rem
+						if rem > agg.maxNodeUnallocated {
+							agg.maxNodeUnallocated = rem
+						}
 					} else {
 						agg.unavailableUnallocatedTotal += rem
 					}
@@ -1423,8 +1464,10 @@ func (b *workspaceBuilder) finalizeClasses() {
 		c := agg.class
 		nCount := int64(len(agg.nodeNames))
 		if c.Sharing == SharingDRA {
-			dc := b.draCertainty(agg.hasIncompletePool)
+			poolWithheld := agg.hasIncompletePool || agg.hasDuplicatePool
+			dc := b.draCertainty(poolWithheld)
 			c.PoolIncomplete = agg.hasIncompletePool
+			c.PoolDuplicate = agg.hasDuplicatePool
 			c.Unquantified = agg.unquantified
 			if dc == CertaintyUnknown {
 				c.Nodes = UnknownCount()
@@ -1446,7 +1489,7 @@ func (b *workspaceBuilder) finalizeClasses() {
 				} else {
 					c.Nodes = UnknownCount()
 				}
-				if agg.unquantified || (agg.hasIncompletePool && !agg.hasCompletePool) {
+				if agg.unquantified || (poolWithheld && !agg.hasCompletePool) {
 					c.Allocatable = UnknownCount()
 				} else {
 					alloc := agg.allocTotal
@@ -1492,6 +1535,14 @@ func (b *workspaceBuilder) finalizeClasses() {
 					c.Unallocated = ExactCount(unalloc)
 					if agg.unavailableUnallocatedTotal > 0 {
 						c.UnavailableUnallocated = agg.unavailableUnallocatedTotal
+					}
+					// Report MaxNodeUnallocated only when unallocated capacity is
+					// genuinely fragmented across multiple nodes (more free total
+					// than fits on any single node AND no schedulable node has a
+					// full node free, avoiding noise on idle multi-node classes).
+					if c.Unit == UnitGPU && nCount > 1 && agg.maxNodeUnallocated > 0 &&
+						agg.maxNodeUnallocated < unalloc && agg.maxNodeUnallocated < agg.maxNodeAllocatable {
+						c.MaxNodeUnallocated = agg.maxNodeUnallocated
 					}
 				} else {
 					c.Unallocated = UnknownCount()
@@ -1675,9 +1726,10 @@ func (b *workspaceBuilder) buildDevices() {
 			issues = []AttentionItem{}
 		}
 		alloc := ExactCount(rec.entry.Allocatable)
-		if rec.info.PoolIncomplete {
-			// Incomplete DRA pool publication: Kubernetes withholds
-			// allocation until every slice in the pool is published.
+		if rec.info.PoolIncomplete || rec.info.PoolDuplicate || rec.unquantified {
+			// Incomplete or duplicate DRA pool, or overlapping dynamic
+			// partition placements: Kubernetes withholds or cannot fix
+			// allocatable device totals.
 			alloc = UnknownCount()
 		}
 		unitLabel := UnitPlural(rec.entry.Unit)
@@ -1688,9 +1740,6 @@ func (b *workspaceBuilder) buildDevices() {
 				rowID = fmt.Sprintf("dra-mig/%s/%s", rec.info.Name, rec.entry.MIGProfile)
 			} else {
 				rowID = fmt.Sprintf("dra-mig/%s", rec.info.Name)
-			}
-			if rec.unquantified {
-				alloc = UnknownCount()
 			}
 		}
 		sliceGroupKey := fmt.Sprintf("%s\x00%s\x00%s", rec.info.Name, rec.entry.Unit, rec.entry.MIGProfile)
@@ -1719,6 +1768,7 @@ func (b *workspaceBuilder) buildDevices() {
 			Allocatable:    alloc,
 			TaintedCount:   rec.info.TaintedCount,
 			PoolIncomplete: rec.info.PoolIncomplete,
+			PoolDuplicate:  rec.info.PoolDuplicate,
 			Unquantified:   rec.unquantified,
 			Requested:      UnknownCount(),
 			Pods:           UnknownCount(),
@@ -1902,7 +1952,7 @@ func deviceProblemRank(d DeviceRow) int {
 	if d.NotAllocatable > 0 || d.TaintedCount > 0 {
 		return 18
 	}
-	if d.PoolIncomplete {
+	if d.PoolIncomplete || d.PoolDuplicate {
 		return 19
 	}
 	if d.Unschedulable != nil && *d.Unschedulable {
@@ -1958,8 +2008,10 @@ func FormatShareUnitLabel(migProfile string, sharing SharingMode, factor int) st
 		return fmt.Sprintf("MPS %d× shares", factor)
 	case sharing == SharingMPS:
 		return "MPS shares"
-	case factor > 1:
+	case sharing == SharingTimeSliced && factor > 1:
 		return fmt.Sprintf("time-sliced %d× shares", factor)
+	case factor > 1:
+		return fmt.Sprintf("%d× shares", factor)
 	default:
 		return "shares"
 	}
