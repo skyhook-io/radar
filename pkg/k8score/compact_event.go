@@ -341,3 +341,155 @@ func itemToCoreEvent(item any) *corev1.Event {
 		return nil
 	}
 }
+
+// EventView is a lightweight read-only view over a cached Event (*compactEvent
+// or *corev1.Event). Callers use it with ResourceCache.ForEachEvent and
+// FilterEvents to scan and filter cached Events without allocating *corev1.Event
+// objects for non-matching entries.
+type EventView struct {
+	compact *compactEvent
+	core    *corev1.Event
+}
+
+// NewEventView wraps a *corev1.Event as an EventView (useful in tests and
+// callers building EventView indexes outside ResourceCache.ForEachEvent).
+func NewEventView(ev *corev1.Event) EventView {
+	return EventView{core: ev}
+}
+
+func eventViewFromItem(item any) (EventView, bool) {
+	switch v := item.(type) {
+	case *compactEvent:
+		if v == nil {
+			return EventView{}, false
+		}
+		return EventView{compact: v}, true
+	case *corev1.Event:
+		if v == nil {
+			return EventView{}, false
+		}
+		return EventView{core: v}, true
+	default:
+		return EventView{}, false
+	}
+}
+
+func (v EventView) Namespace() string {
+	if v.compact != nil {
+		return stringFromHandle(v.compact.namespace)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.Namespace
+}
+
+func (v EventView) Name() string {
+	if v.compact != nil {
+		return v.compact.name
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.Name
+}
+
+func (v EventView) Type() string {
+	if v.compact != nil {
+		switch v.compact.eventType {
+		case compactEventTypeNormal:
+			return corev1.EventTypeNormal
+		case compactEventTypeWarning:
+			return corev1.EventTypeWarning
+		case compactEventTypeOther:
+			if v.compact.extra != nil {
+				return stringFromHandle(v.compact.extra.eventType)
+			}
+		}
+		return ""
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.Type
+}
+
+func (v EventView) Reason() string {
+	if v.compact != nil {
+		return stringFromHandle(v.compact.reason)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.Reason
+}
+
+func (v EventView) Message() string {
+	if v.compact != nil {
+		return v.compact.message
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.Message
+}
+
+func (v EventView) InvolvedKind() string {
+	if v.compact != nil {
+		return stringFromHandle(v.compact.involvedKind)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.InvolvedObject.Kind
+}
+
+func (v EventView) InvolvedNamespace() string {
+	if v.compact != nil {
+		if v.compact.extra != nil && v.compact.extra.hasDiffInvolvedNS {
+			return stringFromHandle(v.compact.extra.involvedNamespace)
+		}
+		return stringFromHandle(v.compact.namespace)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.InvolvedObject.Namespace
+}
+
+func (v EventView) InvolvedName() string {
+	if v.compact != nil {
+		return v.compact.involvedName
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.InvolvedObject.Name
+}
+
+func (v EventView) InvolvedUID() types.UID {
+	if v.compact != nil {
+		return types.UID(v.compact.involvedUID)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.InvolvedObject.UID
+}
+
+func (v EventView) InvolvedAPIVersion() string {
+	if v.compact != nil {
+		return stringFromHandle(v.compact.involvedAPIVer)
+	}
+	if v.core == nil {
+		return ""
+	}
+	return v.core.InvolvedObject.APIVersion
+}
+
+func (v EventView) ToCoreEvent() *corev1.Event {
+	if v.compact != nil {
+		return v.compact.toCoreEvent()
+	}
+	return v.core
+}

@@ -1518,14 +1518,10 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 	}
 	if includes["events"] {
-		if eventLister := cache.Events(); eventLister != nil {
-			var events []*corev1.Event
-			var listErr error
-			if namespace != "" {
-				events, listErr = eventLister.Events(namespace).List(labels.Everything())
-			} else {
-				events, listErr = eventLister.List(labels.Everything())
-			}
+		if cache.Events() != nil {
+			events, listErr := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+				return ev.Type() == corev1.EventTypeWarning && ev.InvolvedName() == name
+			})
 			if listErr != nil {
 				log.Printf("[mcp] Failed to list events for %s/%s/%s: %v", kind, namespace, name, listErr)
 				result["eventsError"] = listErr.Error()

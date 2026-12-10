@@ -241,3 +241,135 @@ func TestCompactEventOnEventChangeReceivesCoreEvent(t *testing.T) {
 		t.Fatal("OnEventChange did not receive *corev1.Event")
 	}
 }
+
+func TestResourceCacheForEachAndFilterEvents(t *testing.T) {
+	client := fake.NewClientset(
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-warn", Namespace: "ns-a", UID: "u1"},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Namespace: "ns-a", Name: "web-1", UID: "p1", APIVersion: "v1"},
+			Type:           corev1.EventTypeWarning,
+			Reason:         "BackOff",
+			Message:        "restarting",
+		},
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-norm", Namespace: "ns-a", UID: "u2"},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Namespace: "ns-a", Name: "web-1", UID: "p1", APIVersion: "v1"},
+			Type:           corev1.EventTypeNormal,
+			Reason:         "Started",
+		},
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-other", Namespace: "ns-b", UID: "u3"},
+			InvolvedObject: corev1.ObjectReference{Kind: "Node", Name: "node-1", APIVersion: "v1"},
+			Type:           corev1.EventTypeWarning,
+			Reason:         "NodeNotReady",
+		},
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-custom", Namespace: "ns-b", UID: "u4"},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Namespace: "other-ns", Name: "pod-x", APIVersion: "v1"},
+			Type:           "CustomType",
+			Reason:         "CustomReason",
+		},
+	)
+	rc, err := NewResourceCache(CacheConfig{
+		Client:        client,
+		ResourceTypes: map[string]bool{Events: true},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	defer rc.Stop()
+
+	// Parity: FilterEvents(ns, pred) matches filtering Events().Events(ns).List() for all namespaces and edge cases.
+	for _, tc := range []struct {
+		name string
+		ns   string
+		view func(EventView) bool
+		core func(*corev1.Event) bool
+	}{
+		{
+			name: "all_warning_pods",
+			ns:   "",
+			view: func(ev EventView) bool { return ev.Type() == corev1.EventTypeWarning && ev.InvolvedKind() == "Pod" },
+			core: func(ev *corev1.Event) bool {
+				return ev.Type == corev1.EventTypeWarning && ev.InvolvedObject.Kind == "Pod"
+			},
+		},
+		{
+			name: "diff_involved_namespace_and_custom_type",
+			ns:   "ns-b",
+			view: func(ev EventView) bool { return ev.Type() == "CustomType" && ev.InvolvedNamespace() == "other-ns" },
+			core: func(ev *corev1.Event) bool {
+				return ev.Type == "CustomType" && ev.InvolvedObject.Namespace == "other-ns"
+			},
+		},
+		{
+			name: "cluster_scoped_involved_object",
+			ns:   "ns-b",
+			view: func(ev EventView) bool { return ev.InvolvedKind() == "Node" && ev.InvolvedNamespace() == "" },
+			core: func(ev *corev1.Event) bool {
+				return ev.InvolvedObject.Kind == "Node" && ev.InvolvedObject.Namespace == ""
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rc.FilterEvents(tc.ns, tc.view)
+			if err != nil {
+				t.Fatalf("FilterEvents: %v", err)
+			}
+			all, err := rc.Events().Events(tc.ns).List(labels.Everything())
+			if err != nil {
+				t.Fatalf("Events().List: %v", err)
+			}
+			var want []*corev1.Event
+			for _, ev := range all {
+				if tc.core(ev) {
+					want = append(want, ev)
+				}
+			}
+			names := func(evs []*corev1.Event) []string {
+				out := make([]string, len(evs))
+				for i, e := range evs {
+					out[i] = e.Namespace + "/" + e.Name
+				}
+				sort.Strings(out)
+				return out
+			}
+			if !reflect.DeepEqual(names(got), names(want)) {
+				t.Fatalf("FilterEvents = %v, want %v", names(got), names(want))
+			}
+		})
+	}
+
+	// Early stop in ForEachEvent.
+	visited := 0
+	if err := rc.ForEachEvent("", func(EventView) bool {
+		visited++
+		return false
+	}); err != nil {
+		t.Fatalf("ForEachEvent: %v", err)
+	}
+	if visited != 1 {
+		t.Fatalf("early stop visited %d events, want 1", visited)
+	}
+
+	// Zero-value EventView must not panic.
+	var zero EventView
+	if zero.Name() != "" || zero.Namespace() != "" || zero.Type() != "" || zero.Reason() != "" || zero.Message() != "" ||
+		zero.InvolvedKind() != "" || zero.InvolvedNamespace() != "" || zero.InvolvedName() != "" ||
+		zero.InvolvedUID() != "" || zero.InvolvedAPIVersion() != "" || zero.ToCoreEvent() != nil {
+		t.Fatal("zero EventView returned non-zero field")
+	}
+
+	// Unavailable Events informer returns nil cleanly.
+	noEventsRC, err := NewResourceCache(CacheConfig{
+		Client:        fake.NewClientset(),
+		ResourceTypes: map[string]bool{Pods: true},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache(no events): %v", err)
+	}
+	defer noEventsRC.Stop()
+	if got, err := noEventsRC.FilterEvents("", func(EventView) bool { return true }); err != nil || len(got) != 0 {
+		t.Fatalf("FilterEvents with no events informer = (%v, %v), want (nil, nil)", got, err)
+	}
+}
