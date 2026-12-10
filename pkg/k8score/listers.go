@@ -95,9 +95,9 @@ func (rc *ResourceCache) Events() listerscorev1.EventLister {
 		return nil
 	}
 	if idx := rc.indexerFor(Events); idx != nil {
-		return listerscorev1.NewEventLister(idx)
+		return newCompactEventLister(idx)
 	}
-	return rc.factoryFor(Events).Core().V1().Events().Lister()
+	return newCompactEventLister(rc.factoryFor(Events).Core().V1().Events().Informer().GetIndexer())
 }
 
 func (rc *ResourceCache) PersistentVolumeClaims() listerscorev1.PersistentVolumeClaimLister {
