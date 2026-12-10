@@ -414,6 +414,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
   const {
     open: diagnoseOpen,
+    close: closeDiagnose,
     dismissForNavigation: dismissDiagnoseForNavigation,
     contentGutter,
     maximized: diagnoseMaximized,
@@ -2701,7 +2702,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
           usageLabel="ResourceDrawer"
           onDismiss={closeDrawer}
-          fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="fixed inset-0 z-40 bg-theme-base" /> : null}
+          fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
         <ResourceDetailDrawer
           resource={drawerResource}
@@ -2760,19 +2761,21 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {/* Helm release drawer — same contentReady gate as the resource drawer. */}
-      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (
-        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" onDismiss={() => setSelectedHelmRelease(null)}>
+      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (() => {
+        const closeHelmDrawer = () => {
+          setSelectedHelmRelease(null)
+          const params = new URLSearchParams(window.location.search)
+          params.delete('release')
+          params.delete('releaseStorage')
+          setSearchParams(params, { replace: true })
+        }
+        return (
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" onDismiss={closeHelmDrawer}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
           rightInset={contentGutter}
-          onClose={() => {
-            setSelectedHelmRelease(null)
-            const params = new URLSearchParams(window.location.search)
-            params.delete('release')
-            params.delete('releaseStorage')
-            setSearchParams(params, { replace: true })
-          }}
+          onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
             setSelectedHelmRelease(null)
             const newParams = new URLSearchParams()
@@ -2784,14 +2787,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           }}
         />
         </LazyOverlay>
-      )}
+        )
+      })()}
 
       {/* AI investigation panel — an absolute slot in this column (the body frame),
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
       {diagnoseOpen && (
-        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose">
+        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" onDismiss={closeDiagnose}>
         <DiagnoseSurface
           topInset={embedded ? 0 : APP_HEADER_HEIGHT}
           onBrowseIssues={() => setMainView('issues')}
@@ -2851,9 +2855,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {!navCustomization.embedded && <OssPoll />}
 
       {/* Bottom Dock for Terminal/Logs — chunk only loads once a dock tab is opened */}
-      <LazyOverlay resetKey="dock" usageLabel="BottomDock">
-        <DockHost viewNamespaces={namespaces} />
-      </LazyOverlay>
+      <DockHost viewNamespaces={namespaces} />
 
       {/* Spacer for dock */}
       <DockSpacer />
@@ -2873,7 +2875,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {aboutLoaded && (
-        <LazyOverlay resetKey={`about:${aboutInfo?.version ?? 'closed'}`} usageLabel="About" onDismiss={() => setAboutInfo(null)}>
+        <LazyOverlay
+          resetKey={`about:${aboutInfo?.version ?? 'closed'}`}
+          usageLabel="About"
+          onDismiss={() => { setAboutInfo(null); setAboutLoaded(false) }}
+        >
           <AboutDialog
             info={aboutInfo}
             onClose={() => setAboutInfo(null)}
@@ -2885,7 +2891,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Settings dialog — My permissions is rendered inline in its own section */}
       {settingsLoaded && (
-        <LazyOverlay resetKey={showSettings ? `settings:${settingsSection}` : `settings:closed:${location.pathname}`} usageLabel="Settings" onDismiss={() => setShowSettings(false)}>
+        <LazyOverlay
+          resetKey={showSettings ? `settings:${settingsSection}` : `settings:closed:${location.pathname}`}
+          usageLabel="Settings"
+          onDismiss={() => { setShowSettings(false); setSettingsLoaded(false) }}
+        >
           <SettingsDialog
             open={showSettings}
             initialSection={settingsSection}
@@ -2938,13 +2948,21 @@ function LazyOverlay({
 // mounted thereafter so closing the last tab never interrupts resize cleanup
 // or removes dock keyboard shortcuts.
 function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
-  const { tabs } = useDock()
+  const { tabs, closeAll } = useDock()
   const [loaded, setLoaded] = useState(false)
   useEffect(() => {
     if (tabs.length > 0 && !loaded) setLoaded(true)
   }, [tabs.length, loaded])
   if (!loaded && tabs.length === 0) return null
-  return <BottomDock viewNamespaces={viewNamespaces} />
+  return (
+    <LazyOverlay
+      resetKey="dock"
+      usageLabel="BottomDock"
+      onDismiss={() => { closeAll(); setLoaded(false) }}
+    >
+      <BottomDock viewNamespaces={viewNamespaces} />
+    </LazyOverlay>
+  )
 }
 
 // Spacer component that adds padding when dock is open

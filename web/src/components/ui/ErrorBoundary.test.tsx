@@ -9,6 +9,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 const caught = (resetKey: string) => ({
   hasError: true,
   error: new Error("Cannot read properties of undefined (reading 'nodeCount')"),
+  dismissed: false,
   resetKey,
 })
 
@@ -17,6 +18,7 @@ describe('ErrorBoundary reset', () => {
     expect(ErrorBoundary.getDerivedStateFromProps({ children: null, resetKey: '/topology' }, caught('/'))).toEqual({
       hasError: false,
       error: null,
+      dismissed: false,
       resetKey: '/topology',
     })
   })
@@ -50,6 +52,28 @@ describe('ErrorBoundary reset', () => {
     expect(ErrorBoundary.getDerivedStateFromError(new Error('boom'))).toEqual({
       hasError: true,
       error: new Error('boom'),
+      dismissed: false,
     })
+  })
+
+  it('keeps hasError latched on dismiss so rejected lazy children do not rethrow', () => {
+    let dismissedCalled = false
+    const boundary = new ErrorBoundary({
+      children: 'child',
+      resetKey: 'settings:open',
+      overlay: true,
+      onDismiss: () => { dismissedCalled = true },
+    })
+    boundary.state = caught('settings:open')
+    boundary.setState = (updater: any) => {
+      const patch = typeof updater === 'function' ? updater(boundary.state, boundary.props) : updater
+      boundary.state = { ...boundary.state, ...patch }
+    }
+
+    boundary.handleDismiss()
+    expect(dismissedCalled).toBe(true)
+    expect(boundary.state.hasError).toBe(true)
+    expect(boundary.state.dismissed).toBe(true)
+    expect(boundary.render()).toBeNull()
   })
 })

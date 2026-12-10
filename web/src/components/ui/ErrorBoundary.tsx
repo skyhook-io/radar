@@ -24,6 +24,7 @@ interface Props {
 interface State {
   hasError: boolean
   error: Error | null
+  dismissed: boolean
   resetKey: string | number
 }
 
@@ -36,15 +37,15 @@ function isChunkLoadError(error: Error | null): boolean {
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false, error: null, resetKey: this.props.resetKey }
+  state: State = { hasError: false, error: null, dismissed: false, resetKey: this.props.resetKey }
 
-  static getDerivedStateFromError(error: Error): Pick<State, 'hasError' | 'error'> {
-    return { hasError: true, error }
+  static getDerivedStateFromError(error: Error): Pick<State, 'hasError' | 'error' | 'dismissed'> {
+    return { hasError: true, error, dismissed: false }
   }
 
   static getDerivedStateFromProps(props: Props, state: State): State | null {
     if (Object.is(props.resetKey, state.resetKey)) return null
-    return { hasError: false, error: null, resetKey: props.resetKey }
+    return { hasError: false, error: null, dismissed: false, resetKey: props.resetKey }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
@@ -60,16 +61,20 @@ export class ErrorBoundary extends Component<Props, State> {
       window.location.reload()
       return
     }
-    this.setState({ hasError: false, error: null })
+    this.setState({ hasError: false, error: null, dismissed: false })
   }
 
   handleDismiss = () => {
-    this.setState({ hasError: false, error: null })
+    // Keep hasError=true so dismissing an overlay never re-renders a rejected
+    // React.lazy child (which would synchronously re-throw and re-open the card
+    // or flash during drawer close animations).
+    this.setState({ dismissed: true })
     this.props.onDismiss?.()
   }
 
   render() {
     if (!this.state.hasError) return this.props.children
+    if (this.state.dismissed) return null
 
     const isChunkErr = isChunkLoadError(this.state.error)
     if (this.props.overlay) {
