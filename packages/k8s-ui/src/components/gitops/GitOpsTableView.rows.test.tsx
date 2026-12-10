@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { renderToString } from 'react-dom/server'
 import {
   buildFluxSourceUrlMap,
+  GitOpsTableView,
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
@@ -130,5 +132,28 @@ describe('GitOps board rows for Argo CD and Flux', () => {
       },
     })
     expect(app.destination).toBe('prod-eu-west')
+  })
+})
+
+describe('GitOpsTableView Destination column', () => {
+  const argo = (name: string, destination: Record<string, string>) => normalizeArgoApplication({
+    apiVersion: 'argoproj.io/v1alpha1', kind: 'Application',
+    metadata: { name, namespace: 'argocd' },
+    spec: { destination: { namespace: 'default', ...destination }, source: { repoURL: 'https://example.com/r.git', path: 'p' } },
+  })
+  const flux = (kubeConfig?: object) => normalizeFluxKustomization({
+    apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization',
+    metadata: { name: 'ks', namespace: 'flux-system' },
+    spec: { sourceRef: { kind: 'GitRepository', name: 'repo' }, path: './', ...(kubeConfig ? { kubeConfig } : {}) },
+  })
+  const hasColumn = (rows: ReturnType<typeof flux>[]) =>
+    renderToString(<GitOpsTableView rows={rows} counts={{ 'argoproj.io/Application': rows.length }} onRowClick={() => {}} />).includes('>Destination</th>')
+
+  it('stays hidden while every row deploys to the local cluster, however it is spelled', () => {
+    expect(hasColumn([argo('by-url', { server: 'https://kubernetes.default.svc' }), argo('by-name', { name: 'in-cluster' }), flux()])).toBe(false)
+  })
+  it('shows when any row deploys elsewhere', () => {
+    expect(hasColumn([argo('local', { server: 'https://kubernetes.default.svc' }), flux({ secretRef: { name: 'kubernetes.default.svc-spoke' } })])).toBe(true)
+    expect(hasColumn([argo('remote', { server: 'https://10.0.0.1' })])).toBe(true)
   })
 })

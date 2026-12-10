@@ -472,19 +472,15 @@ export function GitOpsTableView({
     Application: allRows.filter((row) => row.kind === 'Application').length,
     ApplicationSet: allRows.filter((row) => row.kind === 'ApplicationSet').length,
   }), [allRows])
-  // The Destination column earns its width only when destinations actually vary
-  // — in single-cluster OSS every row is the same in-cluster API server, so the
-  // column is dead weight. Show it when any row is cross-cluster (Hub) or when
-  // destinations differ; hide when they all collapse to the in-cluster default.
+  // The Destination column earns its width only when some row deploys elsewhere
+  // — in single-cluster OSS every row is the local cluster, however it is
+  // spelled, so the column is dead weight.
   const showDestination = useMemo(() => {
     // Fleet/Hub mode owns the Destination column outright (it's the multi-cluster
     // product surface — the destination filter + cross-cluster matching live here).
     if (onDestinationFilterChange) return true
     if (allRows.some((r) => r._destination && r._destination.match !== 'in_cluster')) return true
-    const dests = new Set(allRows.map((r) => r.destination).filter(Boolean))
-    if (dests.size > 1) return true
-    const only = [...dests][0] ?? ''
-    return !!only && !/kubernetes\.default\.svc/i.test(only)
+    return allRows.some((r) => r.destination && compactClusterURL(r.destination.trim()) !== 'in-cluster')
   }, [allRows, onDestinationFilterChange])
   const labels = useMemo(() => countLabels(allRows), [allRows])
   const filteredRows = useMemo(() => {
