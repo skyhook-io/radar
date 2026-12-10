@@ -270,7 +270,7 @@ func TestGetResourceGPU_UnsupportedKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := extractText(t, res); !strings.Contains(body, "source, gpu)") {
+	if body := extractText(t, res); !strings.Contains(body, "source, gpu, gpu-advisory)") {
 		t.Fatalf("unknown include message does not list gpu: %s", body)
 	}
 }
