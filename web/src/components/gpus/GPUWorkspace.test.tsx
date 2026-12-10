@@ -23,7 +23,7 @@ vi.mock('../../contexts/CapabilitiesContext', () => ({
 }))
 
 function plainText(html: string): string {
-  return html.replace(/<[^>]+>/g, '')
+  return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
 }
 
 function renderOverview(

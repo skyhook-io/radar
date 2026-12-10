@@ -934,7 +934,7 @@ function HolderBarRow({
         {countNode}
         {holdAge && validRunningSince && (
           <Tooltip content={`${runningSincePrefix} since ${validRunningSince.toLocaleString()}`}>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-theme-text-tertiary">
+            <span className="inline-flex min-w-[40px] shrink-0 items-center justify-end gap-1 text-[11px] tabular-nums text-theme-text-tertiary">
               <Clock className="h-3 w-3" aria-hidden="true" />
               <span>{holdAge}</span>
             </span>

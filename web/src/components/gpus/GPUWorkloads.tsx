@@ -382,7 +382,7 @@ export function GPUWorkloads({
           }}
           scope="resources"
           shortcutId="gpu-workloads-search"
-          placeholder="Filter workloads, namespaces, or nodes…"
+          placeholder="Filter workloads, namespace, or node…"
           ariaLabel="Filter GPU workloads"
           className="w-full max-w-xs"
         />
