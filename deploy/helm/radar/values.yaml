@@ -673,8 +673,9 @@ cloud:
     # while owner=false this renders nothing, but it stays latent — re-enabling
     # owner later activates it. See templates/cloud-rbac-node-ops.yaml.
     nodeOps: false
-    # Cloud tiers that get the Helm roles rbac.helm creates. A values file
-    # without this block (an older --reuse-values install) keeps all three.
+    # Cloud tiers that get the Helm roles rbac.helm creates. Only false turns
+    # one off: a key left out, as after an --reuse-values upgrade from an
+    # older chart, keeps its default.
     #   owner, member: radar-helm, cluster-wide writes on CRDs, Namespaces,
     #     StorageClasses and similar kinds charts install.
     #   ownerAdmin: radar-helm-admin, writes on cluster RBAC, admission webhooks

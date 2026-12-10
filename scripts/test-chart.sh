@@ -472,6 +472,28 @@ assert_not_contains 'apiGroups: \["\*"\]$'                    "no wildcard write
 assert_not_contains 'name: radar-helm$'                         "no Helm add-on role"
 echo
 
+# helm upgrade --reuse-values renders the new templates with the previous
+# chart's defaults, which have no cloud.defaultRbac.helm keys. Setting one
+# toggle there must not turn the other two off.
+OLD_DEFAULTS_DIR=$(mktemp -d)
+trap 'rm -rf -- "$OLD_DEFAULTS_DIR"' EXIT
+cp -R "$CHART_DIR" "$OLD_DEFAULTS_DIR/radar"
+awk '/^    helm:$/{skip=1; next} skip && /^      (owner|member|ownerAdmin): /{next} {skip=0; print}' \
+  "$CHART_DIR/values.yaml" > "$OLD_DEFAULTS_DIR/radar/values.yaml"
+if grep -q 'ownerAdmin: true' "$OLD_DEFAULTS_DIR/radar/values.yaml"; then
+  fail "could not strip cloud.defaultRbac.helm from the copied defaults"
+fi
+OLD_CHART_DIR="$CHART_DIR"; CHART_DIR="$OLD_DEFAULTS_DIR/radar"
+render "reuse-values from an older chart: one Helm toggle off keeps the others" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.ownerAdmin=false
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "ownerAdmin off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "owner keeps radar-helm"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+render "reuse-values from an older chart: no Helm toggles keeps all three" $CLOUD --set rbac.helm=true
+assert_contains 'name: radar-cloud-owner-helm-admin$'           "owner keeps radar-helm-admin"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+CHART_DIR="$OLD_CHART_DIR"
+echo
+
 render "OSS mode (cloud disabled): no cloud RBAC at all"
 assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read outside cloud mode"
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"

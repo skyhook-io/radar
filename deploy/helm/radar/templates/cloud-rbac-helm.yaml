@@ -8,12 +8,13 @@ hubs working until v2.
 cloud.enabled alone gates this, not auth.mode: Radar Cloud forces proxy auth at
 runtime, and the Cloud install wizard leaves auth.mode at its default.
 
-A values file from a chart without cloud.defaultRbac.helm (an older
---reuse-values install) keeps the bindings it had. Inside the block, only the
-boolean true grants: a key cleared with null, a string "false" that skipped
-schema validation, or a malformed block binds nothing. ownerAdmin needs owner,
-so owner: false removes every Helm grant from owners. The outer gates are
-boolean-only for the same reason.
+A key that is missing or null keeps its default, on. An --reuse-values upgrade
+from an older chart reuses that chart's defaults, which have no such keys, so
+setting one toggle there must not turn the other two off. Only the boolean
+false turns a grant off; a string "false" that skipped schema validation, or a
+malformed block, binds nothing. ownerAdmin needs owner, so owner: false
+removes every Helm grant from owners. The outer gates are boolean-only for the
+same reason.
 */}}
 {{- $gates := true }}
 {{- range $gate := list .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create }}
@@ -25,8 +26,11 @@ boolean-only for the same reason.
 {{- $on := dict "owner" true "member" true "ownerAdmin" true }}
 {{- if not (kindIs "invalid" $toggles) }}
 {{- range $key := keys $on }}
-{{- $value := and (kindIs "map" $toggles) (index $toggles $key) }}
-{{- $_ := set $on $key (and (kindIs "bool" $value) $value) }}
+{{- $value := false }}
+{{- if kindIs "map" $toggles }}
+{{- $value = index $toggles $key }}
+{{- end }}
+{{- $_ := set $on $key (or (kindIs "invalid" $value) (and (kindIs "bool" $value) $value)) }}
 {{- end }}
 {{- end }}
 {{- $fullname := include "radar.fullname" . }}

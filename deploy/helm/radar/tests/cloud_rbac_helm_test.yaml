@@ -50,21 +50,13 @@ tests:
       - hasDocuments:
           count: 3
 
-  - it: treats a key cleared with null as off
+  - it: keeps a toggle cleared with null at its default
     set:
       cloud.defaultRbac.helm:
         ownerAdmin: null
     asserts:
       - hasDocuments:
-          count: 2
-      - equal:
-          path: metadata.name
-          value: RELEASE-NAME-radar-cloud-owner-helm
-        documentIndex: 0
-      - equal:
-          path: metadata.name
-          value: RELEASE-NAME-radar-cloud-member-helm
-        documentIndex: 1
+          count: 3
 
   - it: drops only the owner's admin binding with ownerAdmin off
     set:
