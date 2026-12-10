@@ -68,6 +68,8 @@ interface ResourceActionsBarProps {
   gitOpsActionDisabledReasons?: Record<string, string | undefined>
   resource: SelectedResource
   leadingActions?: React.ReactNode
+  /** A control that switches what the drawer body shows, ahead of the object's actions. */
+  viewSwitch?: React.ReactNode
   data: any
   onClose?: () => void
   hideLogs?: boolean
@@ -235,7 +237,7 @@ interface ResourceActionsBarProps {
 }
 
 export function ResourceActionsBar({
-  resource, data, leadingActions, onClose, hideLogs, compact, showYaml, onToggleYaml,
+  resource, data, leadingActions, viewSwitch, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
   canExec, canViewLogs, canPortForward,
@@ -492,6 +494,7 @@ export function ResourceActionsBar({
         ? 'gap-1 px-4 py-1.5 [&>[data-action-group]>button]:!px-2 [&>[data-action-group]>button]:!py-1 [&>[data-action-group]>button]:!text-[11px] [&>[data-action-group]>button]:!rounded-md [&>[data-action-group]>span>button]:!px-2 [&>[data-action-group]>span>button]:!py-1 [&>[data-action-group]>span>button]:!text-[11px] [&>[data-action-group]>span>button]:!rounded-md [&>[data-action-group]>div>button]:!px-2 [&>[data-action-group]>div>button]:!py-1 [&>[data-action-group]>div>button]:!text-[11px] [&>[data-action-group]>div>button]:!rounded-md [&>[data-action-group]>div>span>button]:!px-2 [&>[data-action-group]>div>span>button]:!py-1 [&>[data-action-group]>div>span>button]:!text-[11px] [&>[data-action-group]>div>span>button]:!rounded-md'
         : 'gap-1.5 px-4 py-2',
     )}>
+      {viewSwitch}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" data-action-group="object">
       {leadingActions}
       {/* Kind-specific actions (left) */}
@@ -947,6 +950,7 @@ export function ResourceActionsBar({
         <Tooltip content="Toggle YAML view" delay={150}>
           <button
             onClick={onToggleYaml}
+            aria-pressed={showYaml}
             className={clsx(
               'flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors',
               showYaml

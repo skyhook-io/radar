@@ -70,6 +70,7 @@ import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
 import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
+import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { midTruncate } from '../../utils/format'
@@ -1164,6 +1165,28 @@ export function WorkloadView({
 
   // ── Collapsed (drawer) mode ──────────────────────────────────────────────
   if (!expanded) {
+    // A kind with a summary keeps the regular drawer's action row (YAML on the
+    // right) and switches between its summary and its renderer from the left
+    // of that row, so the drawer gains no row of its own.
+    const selectDrawerView = (id: 'overview' | 'spec') => {
+      const nextSpec = id === 'spec'
+      setDrawerSpec(nextSpec)
+      if (showYaml) startViewTransitionSafe(() => flushSync(() => setShowYaml(false)))
+      onDrawerViewChange?.(nextSpec ? 'spec' : 'overview')
+    }
+    const viewToggle = drawerSummary && resource ? (
+      <div className="inline-flex rounded-lg border border-theme-border-light p-0.5 text-[11px]" role="tablist" aria-label="Detail view">
+        {([['overview', 'Overview'], ['spec', 'Spec & status']] as const).map(([id, label]) => {
+          const on = !showYaml && (id === 'spec' ? drawerSpec : !drawerSpec)
+          return (
+            <button key={id} type="button" role="tab" aria-selected={on} onClick={() => selectDrawerView(id)}
+              className={clsx('rounded-md px-2 py-0.5 font-medium transition-colors', on ? 'bg-theme-elevated text-theme-text-primary' : 'text-theme-text-secondary hover:text-theme-text-primary')}>
+              {label}
+            </button>
+          )
+        })}
+      </div>
+    ) : null
     return (
       <div className="flex flex-col h-full w-full">
         {/* Drawer header */}
@@ -1265,47 +1288,15 @@ export function WorkloadView({
             compact
             onClose={onClose}
             showYaml={showYaml}
-            onToggleYaml={drawerSummary ? undefined : () => switchView(!showYaml)}
+            onToggleYaml={() => switchView(!showYaml)}
             {...actionsBarPropsForState}
+            viewSwitch={viewToggle}
             leadingActions={headerActions}
           />
         </div>
 
         {/* Success animation overlay */}
         {saveSuccess && <SaveSuccessAnimation />}
-
-        {drawerSummary && resource && (
-          <div className="shrink-0 border-b border-theme-border-subtle px-4 py-2.5" role="tablist" aria-label="Detail view">
-            <div className="inline-flex rounded-lg bg-theme-elevated p-0.5 text-xs">
-              {([['overview', 'Overview'], ['spec', 'Spec & status'], ['yaml', 'YAML']] as const).map(([id, label]) => {
-                const on = id === 'yaml' ? showYaml : !showYaml && (id === 'spec' ? drawerSpec : !drawerSpec)
-                return (
-                  <button
-                    key={id}
-                    role="tab"
-                    aria-selected={on}
-                    onClick={() => {
-                      if (id === 'yaml') {
-                        if (!showYaml) switchView(true)
-                      } else {
-                        const nextSpec = id === 'spec'
-                        setDrawerSpec(nextSpec)
-                        if (showYaml) startViewTransitionSafe(() => flushSync(() => setShowYaml(false)))
-                        onDrawerViewChange?.(nextSpec ? 'spec' : 'overview')
-                      }
-                    }}
-                    className={clsx(
-                      'rounded-md px-2.5 py-1 font-medium transition-colors',
-                      on ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm' : 'text-theme-text-secondary hover:text-theme-text-primary',
-                    )}
-                  >
-                    {label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
 
         {/* Content — viewTransitionName scopes View Transitions API cross-fade to this element.
             `relative` is the backstop for absolutely-positioned descendants (Tailwind's
@@ -1342,7 +1333,7 @@ export function WorkloadView({
           ) : (
             <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
               {drawerSummary && !drawerSpec ? (
-                drawerSummary
+                <SummaryDrawerContext.Provider value>{drawerSummary}</SummaryDrawerContext.Provider>
               ) : (
               <SummaryOwnsDiagnosisContext.Provider value={Boolean(drawerSummary)}>
               {renderOverviewLeadForState && (hasOverviewLead ?? hasOperationalIssues) && (

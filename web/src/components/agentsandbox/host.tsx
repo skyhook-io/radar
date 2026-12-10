@@ -3,7 +3,7 @@ import type { DetailSlots, HostResource, ResourceHost } from '../../integrations
 import type { SelectedResource } from '../../types'
 import { kindToPluralWithGroup, withCrossViewParams } from '../../utils/navigation'
 import { DrawerTrailBack } from '../workspace/DrawerTrailBack'
-import { AgentSandboxStatusBadge, AgentSandboxSummary, type AgentSandboxSummaryKind } from './AgentSandboxSummary'
+import { AgentSandboxDrawerActions, AgentSandboxStatusBadge, AgentSandboxSummary, type AgentSandboxSummaryKind } from './AgentSandboxSummary'
 import { SandboxClaimsKindList, SandboxWarmPoolsKindList, SandboxesKindList } from './AgentSandboxKindLists'
 import { AGENT_SANDBOX_OVERVIEW, SANDBOX_CLAIM_KIND, SANDBOX_KIND, SANDBOX_TEMPLATE_KIND, SANDBOX_WARM_POOL_KIND, SANDBOXES_PATH, SANDBOX_CLAIMS_PATH, SANDBOX_WARM_POOLS_PATH, ownsAgentSandboxPath } from './routes'
 
@@ -75,6 +75,10 @@ export const agentSandboxResourceHost: ResourceHost = {
           />
         ) : null,
       renderStatusBadge: (data: any) => <AgentSandboxStatusBadge data={data} />,
+      renderHeaderActions: ({ resource: data, context, onNavigate }) =>
+        context === 'drawer' && data?.kind === kind ? (
+          <AgentSandboxDrawerActions kind={kind} apiKind={kindToPluralWithGroup(resource.kind, resource.group ?? '')} group={resource.group} namespace={resource.namespace} name={resource.name} resource={data} onNavigate={onNavigate} />
+        ) : null,
     }
   },
   kindLists: [

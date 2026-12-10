@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, DatabaseBackup, MoreHorizontal, Repeat, X } from 'lucide-react'
+import { DatabaseBackup, Repeat } from 'lucide-react'
 import { clsx } from 'clsx'
-import { ActionConfirmDialog, DialogPortal, FoldSection, Tooltip, cnpgPDBFact, cnpgQuorumFact, toneTextClass, type ActionWrite, type CNPGClusterHA, type CNPGProblem } from '@skyhook-io/k8s-ui'
+import { ActionConfirmDialog, FoldSection, RowActionMenu, Tooltip, objectActionClass, type RowActionItem, cnpgPDBFact, cnpgQuorumFact, toneTextClass, type ActionWrite, type CNPGClusterHA, type CNPGProblem } from '@skyhook-io/k8s-ui'
 import { useCNPGAction, useCNPGClusterCapabilities, useCNPGRuntime, type CNPGActionResult, type CNPGBackupMethod, type CNPGClusterActionName, type CNPGClusterCapabilities } from '../../../api/cnpg'
 import { actionDialogResult, type ActionCapability, capabilityReason } from '../../../api/actions'
 import { useToast } from '../../ui/Toast'
@@ -32,8 +32,6 @@ import { lsnDistance, standbyOwnBacklog } from '../lsn'
 
 type DialogKind = CNPGClusterActionName | 'restore' | 'report' | null
 
-const MENU_ITEM = 'block w-full px-3 py-1.5 text-left text-sm text-theme-text-primary hover:bg-theme-hover disabled:cursor-not-allowed disabled:text-theme-text-disabled'
-
 const RESTART_EFFECT: Record<string, string> = {
   recreate: 'Will recreate the standby Pod',
   skipped_fenced: 'Will skip this fenced instance',
@@ -54,16 +52,17 @@ function capabilityTitle(cap: ActionCapability | undefined): string | undefined 
 }
 
 /**
- * Operations on a CloudNativePG Cluster. Every button reflects the server's
+ * Operations on a CloudNativePG Cluster. Every action reflects the server's
  * capability answer (RBAC plus the cluster's state) and says why it is
  * disabled; every write goes through a confirmation that leads with the
  * effect, lists the literal API writes, and names GitOps overwrite risk.
+ *
+ * The row shows the everyday actions; the rest sit in a menu that says, in
+ * plain words, what each one does. In a drawer Switchover moves into the menu.
  */
-export function CNPGClusterActions({ namespace, name, compact = false }: { namespace: string; name: string; compact?: boolean }) {
+export function CNPGClusterActions({ namespace, name, compact = false, leading }: { namespace: string; name: string; compact?: boolean; leading?: ReactNode }) {
   const caps = useCNPGClusterCapabilities(namespace, name)
   const [open, setOpen] = useState<DialogKind>(null)
-  const [menu, setMenu] = useState(false)
-  const [blockedAction, setBlockedAction] = useState<'backup' | 'switchover'>()
 
   const { query: workspace, fleet } = useCNPGFleet([namespace])
   const restoreSourceReason = assessRestoreSources(workspace.data, namespace, fleet?.rows.find((r) => r.name === name && r.namespace === namespace)?.cluster).disabledReason
@@ -74,163 +73,80 @@ export function CNPGClusterActions({ namespace, name, compact = false }: { names
     : caps.error
       ? `Actions unavailable: what you may do could not be checked (${caps.error instanceof Error ? caps.error.message : 'unknown error'})`
       : 'Checking what you may do…'
-  const blockedReason = blockedAction && !actions?.[blockedAction]?.allowed ? unavailable ?? capabilityTitle(actions?.[blockedAction]) : undefined
+  const reason = (id: CNPGClusterActionName) => unavailable ?? capabilityTitle(actions?.[id])
 
-  const item = (id: CNPGClusterActionName, label: string) => {
-    const cap = actions?.[id]
-    const title = unavailable ?? capabilityTitle(cap)
-    return (
-      <Tooltip key={id} content={title} position="left" wrapperClassName="w-full">
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!cap?.allowed}
-          onClick={() => {
-            setMenu(false)
-            setOpen(id)
-          }}
-          className={MENU_ITEM}
-        >
-          {label}
-          {!cap?.allowed && <span className="mt-0.5 block text-xs text-theme-text-secondary">{title}</span>}
-        </button>
-      </Tooltip>
-    )
-  }
-
+  const action = (id: CNPGClusterActionName, label: string, description: string, extra?: Partial<RowActionItem>): RowActionItem => ({
+    key: id,
+    label,
+    description,
+    disabled: !actions?.[id]?.allowed,
+    disabledReason: reason(id),
+    onClick: () => setOpen(id),
+    ...extra,
+  })
   const hibernated = !!caps.data?.facts.hibernated
+  const primary = caps.data?.facts.currentPrimary
+  const maintenance = !!caps.data?.facts.maintenance.inProgress
+  const menu: RowActionItem[] = [
+    // A failed check has a way out here rather than as text in the action row.
+    ...(caps.error && !caps.data ? [{ key: 'recheck', label: 'Check again', description: unavailable, disabled: caps.isFetching, onClick: () => void caps.refetch() }] : []),
+    ...(compact ? [
+      action('backup', 'Back up now', 'Create an on-demand Backup'),
+      action('switchover', 'Switch primary (switchover)…', 'Promote a standby; the primary becomes a standby'),
+    ] : []),
+    action('restart', 'Restart instances…', 'Restart every instance, one at a time'),
+    action('reload', 'Reload configuration…', 'Apply PostgreSQL settings without a restart'),
+    action('fence', 'Fence instances…', 'Stop PostgreSQL on chosen instances; Pods and data stay'),
+    action('unfence', 'Lift fencing…', 'Start PostgreSQL again on fenced instances'),
+    hibernated
+      ? action('rehydrate', 'Resume from hibernation…', 'Start the instances again on their volumes')
+      : action('hibernate', 'Hibernate…', 'Shut every instance down; storage is kept', { danger: true }),
+    {
+      key: 'psql',
+      label: 'Open SQL shell (psql)',
+      description: 'psql on the primary, as the postgres superuser',
+      divider: true,
+      disabled: !actions?.psql.allowed || !primary,
+      disabledReason: unavailable ?? capabilityTitle(actions?.psql) ?? 'No primary instance is reported',
+      onClick: () => { if (primary) openPsql(namespace, primary, true) },
+    },
+    maintenance
+      ? action('unsetMaintenance', 'End node maintenance…', 'Protect instances from node drains again')
+      : action('setMaintenance', 'Allow node maintenance…', 'Let a node drain take an instance down'),
+    {
+      key: 'restore',
+      label: 'Restore to a new cluster…',
+      description: "A new cluster from this cluster's backups; this one is not changed",
+      divider: true,
+      disabled: !actions?.restore.allowed || !!restoreSourceReason,
+      disabledReason: unavailable ?? capabilityTitle(actions?.restore) ?? restoreSourceReason,
+      onClick: () => setOpen('restore'),
+    },
+    { key: 'report', label: 'Download diagnostic report…', description: 'Cluster, instance and operator state in one file', onClick: () => setOpen('report') },
+  ]
 
-  return (
-    <div className="relative flex flex-wrap items-center gap-1.5">
-      <Tooltip content={unavailable ?? capabilityTitle(actions?.backup) ?? 'Create an on-demand Backup'} position="bottom">
-        <button
-          type="button"
-          aria-disabled={!actions?.backup.allowed}
-          aria-label="Back up now"
-          onClick={() => { if (actions?.backup.allowed) { setBlockedAction(undefined); setOpen('backup') } else setBlockedAction('backup') }}
-          className={clsx('btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium', !actions?.backup.allowed && 'cursor-not-allowed opacity-50')}
-        >
-          <DatabaseBackup className="h-3.5 w-3.5" />
-          {!compact && 'Back up now'}
-        </button>
-      </Tooltip>
-      {!compact && (
-        <Tooltip content={unavailable ?? capabilityTitle(actions?.switchover) ?? 'Promote a standby to primary'} position="bottom">
-          <button
-            type="button"
-            aria-disabled={!actions?.switchover.allowed}
-            onClick={() => { if (actions?.switchover.allowed) { setBlockedAction(undefined); setOpen('switchover') } else setBlockedAction('switchover') }}
-            className={clsx('btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium', !actions?.switchover.allowed && 'cursor-not-allowed opacity-50')}
-          >
-            <Repeat className="h-3.5 w-3.5" />
-            Switchover
-          </button>
-        </Tooltip>
-      )}
+  const rowButton = (id: 'backup' | 'switchover', label: string, Icon: typeof DatabaseBackup, hint: string) => (
+    <Tooltip content={reason(id) ?? hint} position="bottom">
       <button
         type="button"
-        aria-haspopup="dialog"
-        aria-expanded={menu}
-        aria-label="More cluster actions"
-        onClick={() => { setBlockedAction(undefined); setMenu((v) => !v) }}
-        className="btn-secondary inline-flex items-center gap-0.5 px-2 py-1.5 text-xs"
+        aria-disabled={!actions?.[id]?.allowed}
+        onClick={() => { if (actions?.[id]?.allowed) setOpen(id) }}
+        className={objectActionClass('write')}
       >
-        <MoreHorizontal className="h-3.5 w-3.5" />
-        <ChevronDown className="h-3 w-3" />
+        <Icon className="h-3.5 w-3.5" />
+        {label}
       </button>
-      {blockedReason && <div role="status" className="basis-full text-xs text-theme-text-secondary">{blockedReason}</div>}
-      <DialogPortal
-        open={menu}
-        onClose={() => setMenu(false)}
-        ariaLabel="Cluster actions"
-        className="w-full max-w-sm p-2"
-      >
-        <div className="flex items-center justify-between gap-3 px-3 py-2">
-          <h3 className="text-sm font-semibold text-theme-text-primary">Cluster actions · {name}</h3>
-          <button
-            type="button"
-            onClick={() => setMenu(false)}
-            aria-label="Close cluster actions"
-            className="rounded p-1 text-theme-text-secondary hover:bg-theme-hover"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div role="menu" className="max-h-[65vh] overflow-y-auto">
-          {compact && item('switchover', 'Switchover…')}
-          {item('restart', 'Restart instances…')}
-          {item('reload', 'Reload configuration…')}
-          {item('fence', 'Fence instances…')}
-          {item('unfence', 'Lift fencing…')}
-          {hibernated ? item('rehydrate', 'Resume from hibernation…') : item('hibernate', 'Hibernate…')}
-          <div className="my-1 border-t border-theme-border" />
-          <Tooltip content={unavailable ?? capabilityTitle(actions?.psql)} position="left" wrapperClassName="w-full">
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!actions?.psql.allowed || !caps.data?.facts.currentPrimary}
-              onClick={() => {
-                setMenu(false)
-                if (caps.data?.facts.currentPrimary) openPsql(namespace, caps.data.facts.currentPrimary, true)
-              }}
-              className={MENU_ITEM}
-            >
-              Open psql on the primary
-              {(!actions?.psql.allowed || !caps.data?.facts.currentPrimary) && (
-                <span className="mt-0.5 block text-xs text-theme-text-secondary">
-                  {unavailable ?? capabilityTitle(actions?.psql) ?? 'No primary instance is reported'}
-                </span>
-              )}
-            </button>
-          </Tooltip>
-          <div className="px-3 pb-0.5 pt-1 text-[11px] uppercase tracking-wide text-theme-text-tertiary">Advanced</div>
-          {caps.data?.facts.maintenance.inProgress
-            ? item('unsetMaintenance', 'Lift node maintenance…')
-            : item('setMaintenance', 'Set node maintenance…')}
-          <div className="my-1 border-t border-theme-border" />
-          <Tooltip
-            content={unavailable ?? capabilityTitle(actions?.restore) ?? restoreSourceReason}
-            position="left"
-            wrapperClassName="w-full"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!actions?.restore.allowed || !!restoreSourceReason}
-              className={MENU_ITEM}
-              onClick={() => {
-                setMenu(false)
-                setOpen('restore')
-              }}
-            >
-              Restore to a new cluster…
-            </button>
-          </Tooltip>
-          {(!actions?.restore.allowed || restoreSourceReason) && (
-            <div className="px-3 py-1 text-xs text-theme-text-secondary">
-              {unavailable ?? capabilityTitle(actions?.restore) ?? restoreSourceReason}
-            </div>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className={MENU_ITEM}
-            onClick={() => {
-              setMenu(false)
-              setOpen('report')
-            }}
-          >
-            Download report…
-          </button>
-        </div>
-      </DialogPortal>
+    </Tooltip>
+  )
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {leading}
+      {/* The drawer's 550px row holds Connect, Logs and the menu, no more. */}
+      {!compact && rowButton('backup', 'Back up now', DatabaseBackup, 'Create an on-demand Backup')}
+      {!compact && rowButton('switchover', 'Switchover', Repeat, 'Promote a standby to primary')}
+      <RowActionMenu items={menu} ariaLabel="More cluster actions" variant="toolbar" align={compact ? 'start' : 'end'} />
       <RefreshFailedNotice queries={[caps]} />
-      {caps.error && !caps.data && (
-        <div role="status" className="text-xs text-theme-text-secondary">
-          Actions could not be checked: {caps.error instanceof Error ? caps.error.message : 'unknown error'}.{' '}
-          <button type="button" onClick={() => void caps.refetch()} disabled={caps.isFetching} className="text-accent-text hover:underline">Retry</button>
-        </div>
-      )}
       {caps.data && open && open !== 'restore' && open !== 'report' && (
         <ClusterActionDialog kind={open} caps={caps.data} namespace={namespace} name={name} onClose={() => setOpen(null)} />
       )}
