@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -458,7 +459,7 @@ func TestGPUAdvisoryForModel_BoundsDevicesFiringFirst(t *testing.T) {
 		}
 		devices = append(devices, d)
 	}
-	pointer := []prometheus.GPUAdvisoryReviewedAction{{ActionID: "apps/Deployment/scale"}}
+	pointer := []issuesapi.ReviewedAction{{ActionID: "apps/Deployment/scale"}}
 	resp := prometheus.GPUAdvisoryResponse{Status: prometheus.GPUTelemetryAvailable, Devices: devices, ReviewedActions: pointer}
 
 	got, ok := gpuAdvisoryForModel(resp).(gpuAdvisoryModelAnswer)

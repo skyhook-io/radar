@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/resourceactions"
@@ -80,20 +81,7 @@ type GPUAdvisoryResponse struct {
 	httpStatus int
 	// ReviewedActions is set only when every GPU of a Deployment or
 	// StatefulSet fires: its reviewed scale action and the evidence for it.
-	ReviewedActions []GPUAdvisoryReviewedAction `json:"reviewedActions,omitempty"`
-}
-
-// GPUAdvisoryReviewedAction points at a reviewed resource action (GET
-// /api/resource-actions) the advisory's evidence supports: the action's ID,
-// its target and the evidence codes. The JSON field names match the
-// reviewed_actions being added to Issues. A pointer is not an approval:
-// running it still takes that action's preview and execute.
-type GPUAdvisoryReviewedAction struct {
-	ActionID resourceactions.ActionID  `json:"action_id"`
-	Target   resourceactions.TargetRef `json:"target"`
-	// Evidence codes are "<source>:<detail>": gpu_advisory:compute_quiet,
-	// then gpu_device:<node>/<uuid or index> for every GPU that fired.
-	Evidence []string `json:"evidence"`
+	ReviewedActions []issuesapi.ReviewedAction `json:"reviewedActions,omitempty"`
 }
 
 // GPUAdvisoryWorkloadRef is the controller a firing Pod belongs to, as far as
@@ -359,7 +347,7 @@ func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope
 // gpuAdvisoryScalePointer points at the workload's reviewed scale action when
 // every GPU it holds fired. A workload with one busy or unjudged GPU gets
 // none: scaling it down would take that GPU too.
-func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []GPUAdvisoryReviewedAction {
+func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []issuesapi.ReviewedAction {
 	var action resourceactions.ActionID
 	switch target.Kind {
 	case "Deployment":
@@ -372,6 +360,8 @@ func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []GP
 	if len(devices) == 0 {
 		return nil
 	}
+	// Evidence codes are gpu_advisory:compute_quiet, then
+	// gpu_device:<node>/<uuid or index> for every GPU that fired.
 	evidence := []string{"gpu_advisory:compute_quiet"}
 	for _, d := range devices {
 		if !d.Fire {
@@ -383,7 +373,7 @@ func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []GP
 		}
 		evidence = append(evidence, "gpu_device:"+d.Node+"/"+id)
 	}
-	return []GPUAdvisoryReviewedAction{{
+	return []issuesapi.ReviewedAction{{
 		ActionID: action,
 		Target:   resourceactions.TargetRef{Namespace: target.Namespace, Name: target.Name},
 		Evidence: evidence,

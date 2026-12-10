@@ -1,3 +1,4 @@
+import type { IssueReviewedAction } from '../components/issues/types'
 import type { ClusterScope } from './cluster-scope'
 
 /** Mirrors the GPU telemetry wire types in internal/prometheus/gpu.go. */
@@ -101,5 +102,5 @@ export interface GPUAdvisoryResponse {
   podsTotal?: number
   devices: GPUAdvisoryDevice[]
   /** Set only when every GPU of a Deployment or StatefulSet fired: its reviewed scale action. */
-  reviewedActions?: { action_id: string; target: { namespace?: string; name: string }; evidence: string[] }[]
+  reviewedActions?: IssueReviewedAction[]
 }
