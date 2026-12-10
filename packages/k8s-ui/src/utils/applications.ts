@@ -31,6 +31,8 @@ export interface AppWorkload {
   reason?: string;
   rollout?: WorkloadRolloutActivity;
   batch?: AppBatchSummary;
+  /** When the newest retained ReplicaSet or ControllerRevision was created; a rollback doesn't move it. */
+  latestRevisionAt?: string;
   creationTimestamp?: string;
 }
 
