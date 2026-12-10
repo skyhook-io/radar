@@ -292,7 +292,7 @@ func isPolicyReport(u *unstructured.Unstructured) bool {
 // Today's cache-backed readers use:
 //   - internal/vulnerabilities/engine.go (parseFindings)
 //   - internal/search/trivy.go
-//   - packages/k8s-ui/src/utils/resource-utils-trivy.ts
+//   - packages/k8s-ui/src/components/resources/resource-utils-trivy.ts
 //
 // cvsssource is kept alongside score because score is vendor-specific.
 //
