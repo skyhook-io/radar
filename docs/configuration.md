@@ -1704,25 +1704,20 @@ an up-to-date installation or a lookup failure, and leaves the automatic-check
 setting unchanged. `DO_NOT_TRACK` does not
 change version checks; [usage stats](usage-stats.md) are controlled separately.
 
-For Helm deployments, set these environment variables through the chart's
-`env` value:
+For Helm deployments, use the chart's existing environment-variable support:
 
 ```yaml
 env:
   - name: RADAR_DISABLE_VERSION_CHECK
     value: "1"
-  - name: RADAR_CLOUD_FUNNEL
-    value: "off"
-  - name: RADAR_POLL
-    value: "off"
 ```
 
 A standalone Radar sends your cluster's data nowhere: it talks to your
 Kubernetes API directly and keeps everything it reads on your machine. To show
 which commit a workload is running, it also reads image metadata, such as the
 OCI `org.opencontainers.image.revision` label, from the registries the
-workload's images come from. Those requests go to the registries, not to
-Skyhook.
+workload's images come from. These lookups go straight to those registries,
+never to Skyhook.
 
 Connecting a cluster to Cloud is what changes that, and it is the point of
 connecting — Radar opens an outbound tunnel to the Hub so the
