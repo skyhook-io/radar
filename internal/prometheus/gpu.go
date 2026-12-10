@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/prom"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -40,13 +41,14 @@ const (
 	// cluster identity could not be proven in a shared store (HTTP 200,
 	// clusterScope populated).
 	GPUTelemetryScopeUnprovable GPUTelemetryState = "scope_unprovable"
-	// GPUTelemetryExporterAbsent means Prometheus was reachable and passed
+	// GPUTelemetryNoDCGMSeries means Prometheus was reachable and passed
 	// cluster-scope checks, but the scoped presence probe found zero DCGM_FI_*
 	// series (capped at 1h lookback for the wildcard fallback on range reads).
-	GPUTelemetryExporterAbsent GPUTelemetryState = "exporter_absent"
-	// GPUTelemetryNoSeriesForTarget means DCGM_FI_* series exist in the store,
-	// but no usable curated measurements matched this target (including a
-	// workload with zero current Pods or an exporter missing all 8 curated metrics).
+	GPUTelemetryNoDCGMSeries GPUTelemetryState = "no_dcgm_series"
+	// GPUTelemetryNoSeriesForTarget means no usable curated measurements matched
+	// this target — either DCGM_FI_* series exist in the store without matching
+	// curated metrics for this target, or a workload controls zero current Pods
+	// (which short-circuits before probing DCGM).
 	GPUTelemetryNoSeriesForTarget GPUTelemetryState = "no_series_for_target"
 	// GPUTelemetryNoGPURequested means no query ran because the target cannot
 	// be using a GPU: none of its current Pods requests one, or the Node has
@@ -56,17 +58,17 @@ const (
 )
 
 // GPUTelemetrySchema identifies which DCGM Exporter metric convention produced
-// the winning readings. v4.9+/4.10+ uses OpenMetrics _RATIO / _BYTES suffixes
-// and lowercase hostname; legacy 2.x–4.8 uses percent (or 0–1 GR_ENGINE_ACTIVE)
-// and MiB counters.
+// the winning readings. OpenMetrics naming (DCGM Exporter v4.9+/4.10+) uses
+// _RATIO / _BYTES suffixes and lowercase hostname; legacy 2.x–4.8 uses percent
+// (or 0–1 GR_ENGINE_ACTIVE) and MiB counters.
 type GPUTelemetrySchema string
 
 const (
-	// GPUSchemaV410 represents DCGM Exporter v4.9+/4.10+ OpenMetrics naming (_RATIO / _BYTES).
-	GPUSchemaV410 GPUTelemetrySchema = "v4.10"
+	// GPUSchemaOpenMetrics represents DCGM Exporter OpenMetrics naming (_RATIO / _BYTES, e.g. v4.9+/4.10+).
+	GPUSchemaOpenMetrics GPUTelemetrySchema = "openmetrics"
 	// GPUSchemaLegacy represents DCGM Exporter 2.x–4.8 naming (GR_ENGINE_ACTIVE, DEV_GPU_UTIL, MiB FB).
 	GPUSchemaLegacy GPUTelemetrySchema = "legacy"
-	// GPUSchemaMixed means both v4.10 and legacy schemas contributed winning points across devices or a range upgrade.
+	// GPUSchemaMixed means both openmetrics and legacy schemas contributed winning points across devices or a range upgrade.
 	GPUSchemaMixed GPUTelemetrySchema = "mixed"
 	// GPUSchemaNone means no schema is represented (always emitted for non-available responses).
 	GPUSchemaNone GPUTelemetrySchema = "none"
@@ -91,40 +93,15 @@ const (
 	// GPUProvenanceUIDVerified means the series pod_uid matched the live cached
 	// K8s Pod UID (and node agreed when the resolved node is a known live Node).
 	GPUProvenanceUIDVerified GPUAttributionProvenance = "uid_verified"
-	// GPUProvenanceNameMatched means the series carried a namespace/pod label
-	// without pod_uid verification (either pod_uid was absent or the Pod was not
-	// in the local cache).
-	GPUProvenanceNameMatched GPUAttributionProvenance = "name_matched"
+	// GPUProvenancePodLabelOnly means the series carried a namespace/pod label
+	// without live pod_uid verification (either pod_uid was absent or the Pod
+	// was not in the local cache).
+	GPUProvenancePodLabelOnly GPUAttributionProvenance = "pod_label_only"
 	// GPUProvenanceDeviceOnly means no usable Pod attribution is exposed: the
-	// GPU is unassigned, pod_uid mismatched, the device is shared (device-scoped),
-	// or attribution was redacted (in which case PodAccessWithheld is true).
+	// GPU is unassigned, pod_uid or node placement mismatched, the device is
+	// shared (device-scoped), or attribution was redacted (in which case
+	// PodAccessWithheld is true).
 	GPUProvenanceDeviceOnly GPUAttributionProvenance = "device_only"
-)
-
-// GPUSharingMode classifies how a physical GPU is partitioned or shared at read
-// time based on DCGM labels, Node labels/capacity, and running Pod inventory.
-type GPUSharingMode string
-
-const (
-	// GPUSharingExclusive means Node and Pod inventory were checked and no
-	// sharing or oversubscription signal was detected at read time.
-	GPUSharingExclusive GPUSharingMode = "exclusive"
-	// GPUSharingMIG means NVIDIA Multi-Instance GPU partitioning (either per-slice
-	// GPU_I_ID/GPU_CI_ID labels or all-MIG Node capacity).
-	GPUSharingMIG GPUSharingMode = "mig"
-	// GPUSharingTimeSliced means NVIDIA time-slicing (explicit sharing-strategy,
-	// -SHARED product suffix, nvidia.com/gpu.shared capacity, replicas > 1,
-	// virtual capacity > physical count, or multi-Pod same-timestamp series).
-	GPUSharingTimeSliced GPUSharingMode = "time_sliced"
-	// GPUSharingMPS means NVIDIA Multi-Process Service sharing (explicit
-	// nvidia.com/gpu.sharing-strategy=mps); readings stay physical-device scoped.
-	GPUSharingMPS GPUSharingMode = "mps"
-	// GPUSharingHAMi means HAMi virtual GPU sharing (Node/Pod resources or hami.io/* metadata).
-	GPUSharingHAMi GPUSharingMode = "hami"
-	// GPUSharingUnknown means sharing could not be verified (missing Node or Pod
-	// inventory, unsynced Pod cache, missing nvidia.com/gpu.count, invalid
-	// replicas label, or unrecognized sharing-strategy).
-	GPUSharingUnknown GPUSharingMode = "unknown"
 )
 
 // GPUReadingScope states whether a reading is attributed to a visible Pod/slice
@@ -181,19 +158,33 @@ type dcgmMetricSpec struct {
 	scale  float64
 }
 
+// dcgmNodeLabels is the ordered list of node-identity labels accepted across
+// view-scope probes, node queries, and series extraction. dcgm-exporter
+// switched Hostname -> hostname in 4.6.0-4.8.3 and custom relabeling can map
+// node identity onto node or kubernetes_node.
+var dcgmNodeLabels = []string{"hostname", "Hostname", "node", "kubernetes_node"}
+
 // dcgmMetrics is ordered by strict preference within each kind:
 // GR_ENGINE_UTIL_RATIO > GR_ENGINE_ACTIVE > DEV_GPU_UTIL_RATIO > DEV_GPU_UTIL,
-// and v4.10 *_BYTES > legacy MiB for framebuffer memory.
+// and OpenMetrics *_BYTES > legacy MiB for framebuffer memory.
 var dcgmMetrics = []dcgmMetricSpec{
-	{name: dcgmMetricGREngineUtilRatio, schema: GPUSchemaV410, kind: dcgmKindCompute, family: GPUMetricGREngineUtilRatio, scale: 100},
+	{name: dcgmMetricGREngineUtilRatio, schema: GPUSchemaOpenMetrics, kind: dcgmKindCompute, family: GPUMetricGREngineUtilRatio, scale: 100},
 	{name: dcgmMetricGREngineActive, schema: GPUSchemaLegacy, kind: dcgmKindCompute, family: GPUMetricGREngineActive, scale: 100},
-	{name: dcgmMetricDevGPUUtilRatio, schema: GPUSchemaV410, kind: dcgmKindCompute, family: GPUMetricDevGPUUtilRatio, scale: 100},
+	{name: dcgmMetricDevGPUUtilRatio, schema: GPUSchemaOpenMetrics, kind: dcgmKindCompute, family: GPUMetricDevGPUUtilRatio, scale: 100},
 	{name: dcgmMetricDevGPUUtil, schema: GPUSchemaLegacy, kind: dcgmKindCompute, family: GPUMetricDevGPUUtil, scale: 1},
-	{name: dcgmMetricFBUsedBytes, schema: GPUSchemaV410, kind: dcgmKindFBUsed, scale: 1},
-	{name: dcgmMetricFBFreeBytes, schema: GPUSchemaV410, kind: dcgmKindFBFree, scale: 1},
+	{name: dcgmMetricFBUsedBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFBUsed, scale: 1},
+	{name: dcgmMetricFBFreeBytes, schema: GPUSchemaOpenMetrics, kind: dcgmKindFBFree, scale: 1},
 	{name: dcgmMetricFBUsedMiB, schema: GPUSchemaLegacy, kind: dcgmKindFBUsed, scale: mibToBytes},
 	{name: dcgmMetricFBFreeMiB, schema: GPUSchemaLegacy, kind: dcgmKindFBFree, scale: mibToBytes},
 }
+
+var dcgmMetricKindByName = func() map[string]dcgmMetricKind {
+	m := make(map[string]dcgmMetricKind, len(dcgmMetrics))
+	for _, spec := range dcgmMetrics {
+		m[spec.name] = spec.kind
+	}
+	return m
+}()
 
 // GPUTarget names the scope of a GPU telemetry response.
 type GPUTarget struct {
@@ -232,7 +223,7 @@ type GPUSamplePoint struct {
 // MIG compute instance.
 //
 // Latest-sample fields: ComputePercent, ComputeMetricFamily, FBUsedBytes,
-// FBFreeBytes, FBTotalBytes, Pod, Provenance, PodUIDMismatch.
+// FBFreeBytes, FBTotalBytes, Pod, Provenance, AttributionMismatch.
 // Window-level fields: FirstSampleTimestamp, LastSampleTimestamp, SampleCount,
 // MaxSampleGapSeconds, DistinctPodUIDs, Samples.
 type GPUDeviceTelemetry struct {
@@ -250,8 +241,10 @@ type GPUDeviceTelemetry struct {
 	MIGComputeInstanceID string `json:"migComputeInstanceId,omitempty"`
 	MIGProfile           string `json:"migProfile,omitempty"`
 
-	// SharingMode is classified at read time from DCGM labels, Node metadata, and running Pods.
-	SharingMode GPUSharingMode `json:"sharingMode"`
+	// Sharing is classified at read time via pkg/accelerators' canonical node
+	// sharing classifier layered with DCGM runtime facts (dra is never emitted
+	// by DCGM telemetry).
+	Sharing accelerators.SharingMode `json:"sharing"`
 	// ReadingScope is "pod" when attributed to a visible Pod on an unshared device,
 	// or "device" when shared (time_sliced, mps, hami, shared MIG), unassigned, or redacted.
 	ReadingScope GPUReadingScope `json:"readingScope"`
@@ -262,9 +255,9 @@ type GPUDeviceTelemetry struct {
 	// PodAccessWithheld is true when any Pod identity or UID on this device was
 	// redacted due to caller RBAC or cache namespace pin.
 	PodAccessWithheld bool `json:"podAccessWithheld,omitempty"`
-	// PodUIDMismatch is true when the latest sample's pod_uid disagreed with the
-	// live cached Pod UID or live Node placement.
-	PodUIDMismatch bool `json:"podUidMismatch,omitempty"`
+	// AttributionMismatch is true when the latest sample's pod_uid or live Node
+	// placement disagreed with the live cached Pod.
+	AttributionMismatch bool `json:"attributionMismatch,omitempty"`
 	// CoResidentPods lists visible co-resident GPU Pods on shared physical GPUs:
 	// Running GPU Pods on confirmed 1-GPU nodes, or series-observed Pods on multi-GPU nodes.
 	CoResidentPods     []GPUPodRef `json:"coResidentPods,omitempty"`
@@ -279,8 +272,8 @@ type GPUDeviceTelemetry struct {
 	// FBUsedBytes and FBFreeBytes are the latest valid framebuffer readings in bytes.
 	FBUsedBytes *int64 `json:"fbUsedBytes,omitempty"`
 	FBFreeBytes *int64 `json:"fbFreeBytes,omitempty"`
-	// FBTotalBytes is used + free from the latest compatible timestamp where both
-	// were observed (usable VRAM; excludes driver-reserved FB_RESERVED memory).
+	// FBTotalBytes is observed used + free from the latest compatible timestamp
+	// where both were present.
 	FBTotalBytes *int64 `json:"fbTotalBytes,omitempty"`
 
 	// LastSampleTimestamp and FirstSampleTimestamp are Unix-second bounds of the
@@ -311,7 +304,9 @@ type GPUDeviceTelemetry struct {
 // responses carry Schema="none" and Devices=[].
 type GPUTelemetryResponse struct {
 	Status GPUTelemetryState `json:"status"`
-	// Reason is human-readable presentation context for non-available states.
+	// Reason is human-readable presentation context for non-available states,
+	// or partial-omission warnings on available responses (for example when
+	// ambiguous vgpu-labeled series were withheld on a shared physical GPU).
 	Reason string `json:"reason,omitempty"`
 	// Error mirrors Reason on typed HTTP >= 400 responses so generic error handlers work.
 	Error        string             `json:"error,omitempty"`
@@ -321,21 +316,26 @@ type GPUTelemetryResponse struct {
 
 	// EvaluatedAt is the wall-clock Unix-second reference time for freshness calculations.
 	EvaluatedAt int64 `json:"evaluatedAt"`
-	// Range, Start, End, and StepSeconds are populated on range queries (aligned Unix seconds).
+	// Range, Start, End, and StepSeconds are populated on range queries that
+	// reach telemetry collection (aligned Unix seconds); omitted on
+	// pre-collection handler failures (e.g. access_denied or backend unavailable).
 	Range       string `json:"range,omitempty"`
 	Start       int64  `json:"start,omitempty"`
 	End         int64  `json:"end,omitempty"`
 	StepSeconds int64  `json:"stepSeconds,omitempty"`
 
-	// PhysicalDeviceCount counts distinct observed physical GPUs in Devices (meaningful only when Status=="available").
-	PhysicalDeviceCount int `json:"physicalDeviceCount"`
-	// LogicalDeviceCount equals len(Devices) (observed GPUs / MIG slices; meaningful only when Status=="available").
-	LogicalDeviceCount int `json:"logicalDeviceCount"`
+	// ObservedPhysicalDeviceCount counts distinct observed physical GPUs in
+	// Devices. Populated only when Status=="available" (omitted on non-available
+	// responses so unavailable states never serialize as 0).
+	ObservedPhysicalDeviceCount *int `json:"observedPhysicalDeviceCount,omitempty"`
 
-	// Workload routes carry the pods their query named, established by controller
-	// ownership: Pods counts them, PodsTotal the workload's full set when the cap
-	// cut the list. Pods is a pointer because zero is an answer — a workload that
-	// controls none — and has to survive the wire distinct from cluster/node routes.
+	// Workload routes carry the pods selected for the target, established by
+	// controller ownership: Pods counts the selected pods (up to the cap,
+	// populated before backend/scope checks), and PodsTotal reports the
+	// workload's full current Pod count whenever it is positive (not only when
+	// capped). Pods is a pointer because zero is an answer — a workload that
+	// controls none — and has to survive the wire distinct from cluster/node
+	// routes.
 	Pods      *int `json:"pods,omitempty"`
 	PodsTotal int  `json:"podsTotal,omitempty"`
 
@@ -384,15 +384,12 @@ func gpuViewScopeRequest(target GPUTarget, span time.Duration, at time.Time, cac
 	anchors := gpuNodeAnchors(cache, target)
 	metrics := make([]ViewMetric, 0, len(dcgmMetrics))
 	for _, m := range dcgmMetrics {
-		hostLabel := "Hostname"
-		if m.schema == GPUSchemaV410 {
-			hostLabel = "hostname"
-		}
 		metrics = append(metrics, ViewMetric{
-			Name:         m.name,
-			AnchorLabel:  hostLabel,
-			AnchorValues: anchors,
-			Foreign:      NodeForeignCheck(hostLabel),
+			Name:            m.name,
+			AnchorLabel:     dcgmNodeLabels[0],
+			AnchorAltLabels: dcgmNodeLabels[1:],
+			AnchorValues:    anchors,
+			Foreign:         NodeForeignCheckAny(dcgmNodeLabels[0], dcgmNodeLabels[1:]...),
 		})
 	}
 	return ViewScopeRequest{
@@ -557,13 +554,17 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		return resp, nil
 	}
 	if !anyDCGM {
-		resp.Status = GPUTelemetryExporterAbsent
-		resp.Reason = "Prometheus is reachable and passed cluster-scope checks, but no DCGM_FI_* metrics were found."
+		resp.Status = GPUTelemetryNoDCGMSeries
+		if opts.useRange && opts.end.Sub(opts.start)+chartImplicitLookback > gpuWildcardPresenceMaxWindow {
+			resp.Reason = "Prometheus is reachable and passed cluster-scope checks, but no curated DCGM metrics were found in the requested window and no DCGM_FI_* series were found in the trailing 1h wildcard probe."
+		} else {
+			resp.Reason = "Prometheus is reachable and passed cluster-scope checks, but no DCGM_FI_* metrics were found."
+		}
 		return resp, nil
 	}
 	if len(presentMetrics) == 0 {
 		resp.Status = GPUTelemetryNoSeriesForTarget
-		resp.Reason = "DCGM exporter is active in this cluster, but none of the curated GPU utilization or framebuffer metrics are exported."
+		resp.Reason = "DCGM_FI_* series exist in Prometheus for the queried window, but none of the curated GPU utilization or framebuffer metrics were found."
 		return resp, nil
 	}
 
@@ -584,30 +585,68 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		rawByMetric[spec.name] = series
 	}
 
-	devices, schema := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
+	devices, schema, computeWithheld, fbUsedWithheld := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
 	if len(devices) == 0 {
+		hadRawSeries := false
+		for _, list := range rawByMetric {
+			if len(list) > 0 {
+				hadRawSeries = true
+				break
+			}
+		}
 		resp.Status = GPUTelemetryNoSeriesForTarget
-		resp.Reason = noSeriesReasonForTarget(target)
+		resp.Reason = noSeriesReasonForTarget(target, hadRawSeries, computeWithheld || fbUsedWithheld)
 		return resp, nil
 	}
 
 	resp.Status = GPUTelemetryAvailable
 	resp.Schema = schema
 	resp.Devices = devices
-	resp.LogicalDeviceCount = len(devices)
-	resp.PhysicalDeviceCount = countDistinctPhysicalGPUs(devices)
+	physCount := countDistinctPhysicalGPUs(devices)
+	resp.ObservedPhysicalDeviceCount = &physCount
+	if computeWithheld || fbUsedWithheld {
+		resp.Reason = partialSharedVGPUReason(target, computeWithheld, fbUsedWithheld)
+	}
 	return resp, nil
 }
 
-func noSeriesReasonForTarget(target GPUTarget) string {
+func partialSharedVGPUReason(target GPUTarget, computeWithheld, fbUsedWithheld bool) string {
+	what := "Framebuffer-used series"
+	switch {
+	case computeWithheld && fbUsedWithheld:
+		what = "Compute utilization and framebuffer-used series"
+	case computeWithheld:
+		what = "Compute utilization series"
+	}
+	msg := what + " carrying the vgpu label from dcgm-exporter's KubernetesVirtualGPUs mode were withheld on a shared physical GPU because per-Pod vs whole-device provenance is ambiguous; remaining readings are device-scoped."
+	if target.Scope == GPUTargetScopeWorkload {
+		msg += " Check Node GPU telemetry (requires get nodes) if unattributed whole-device metrics are exported."
+	}
+	return msg
+}
+
+func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, withheldAmbiguousVGPU bool) string {
+	subject := "the cluster"
 	switch target.Scope {
 	case GPUTargetScopeNode:
-		return fmt.Sprintf("DCGM exporter is active in this cluster, but no recent GPU series matched node %q.", target.Name)
+		subject = fmt.Sprintf("node %q", target.Name)
 	case GPUTargetScopeWorkload:
-		return fmt.Sprintf("DCGM exporter is active in this cluster, but no recent GPU series matched %s %s/%s.", target.Kind, target.Namespace, target.Name)
-	default:
-		return "DCGM exporter is active, but no recent GPU utilization or framebuffer series were returned."
+		subject = fmt.Sprintf("%s %s/%s", target.Kind, target.Namespace, target.Name)
 	}
+	if withheldAmbiguousVGPU {
+		msg := fmt.Sprintf("Only vgpu-labeled series from dcgm-exporter's KubernetesVirtualGPUs mode matched %s on a shared physical GPU, and were withheld because per-Pod vs whole-device provenance is ambiguous.", subject)
+		if target.Scope == GPUTargetScopeWorkload {
+			return msg + " Check Node GPU telemetry (requires get nodes) if unattributed whole-device metrics are exported."
+		}
+		return msg + " Unattributed whole-device compute or memory series are required."
+	}
+	if hadRawSeries {
+		return fmt.Sprintf("DCGM_FI_* series matched %s, but no usable GPU measurements remained after normalization and attribution checks.", subject)
+	}
+	if target.Scope == GPUTargetScopeNode || target.Scope == GPUTargetScopeWorkload {
+		return fmt.Sprintf("DCGM_FI_* series exist in Prometheus for the queried window, but no curated GPU series matched %s.", subject)
+	}
+	return "DCGM_FI_* series exist in Prometheus for the queried window, but no curated GPU utilization or framebuffer series were returned."
 }
 
 func sanitizeGPUConnectError(err error) string {
@@ -694,7 +733,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 		return present, true, nil
 	}
 
-	// None of the 8 curated metrics exist; distinguish exporter_absent from an
+	// None of the curated metrics exist; distinguish no_dcgm_series from an
 	// exporter running with only non-utilization DCGM_FI_* metrics. Cap the
 	// wildcard regex lookback so multi-day requests never scan weeks of TSDB.
 	// On range requests use absent_over_time instead of count_over_time because
@@ -785,11 +824,11 @@ func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []stri
 
 func buildNodeDCGMQuery(metric, nodeName, scopeFilter string) string {
 	quoted := strconv.Quote(nodeName)
-	upperHostBranch := vectorSelector(metric, withScope("Hostname="+quoted, scopeFilter))
-	lowerHostBranch := vectorSelector(metric, withScope("hostname="+quoted, scopeFilter))
-	nodeBranch := vectorSelector(metric, withScope("node="+quoted, scopeFilter))
-	kubeNodeBranch := vectorSelector(metric, withScope("kubernetes_node="+quoted, scopeFilter))
-	return "(" + upperHostBranch + " or " + lowerHostBranch + " or " + nodeBranch + " or " + kubeNodeBranch + ")"
+	branches := make([]string, len(dcgmNodeLabels))
+	for i, lbl := range dcgmNodeLabels {
+		branches[i] = vectorSelector(metric, withScope(lbl+"="+quoted, scopeFilter))
+	}
+	return "(" + strings.Join(branches, " or ") + ")"
 }
 
 type rawDeviceObservation struct {
@@ -805,6 +844,32 @@ type rawDeviceObservation struct {
 	byMetric             map[string][]prom.Series
 }
 
+func (o *rawDeviceObservation) isMIG() bool {
+	return o.migInstanceID != "" || o.migComputeInstanceID != "" || o.migProfile != ""
+}
+
+func (o *rawDeviceObservation) parentID() string {
+	return o.node + "\x00" + o.physicalKey
+}
+
+type migCoverageKey struct {
+	parentID string
+	kind     dcgmMetricKind
+}
+
+type gpuNormalizeCtx struct {
+	exportedTargets map[string]bool
+	liveNodes       map[string]bool
+	gpuPodsByNode   map[string][]*corev1.Pod
+	podCacheErr     error
+	cache           *k8s.ResourceCache
+	target          GPUTarget
+	opts            gpuTelemetryOptions
+	targetPodUIDs   map[string]string
+	nowUnix         int64
+	migCoveredTS    map[migCoverageKey]map[int64]bool
+}
+
 type sampleAttribution struct {
 	namespace string
 	pod       string
@@ -818,7 +883,7 @@ func normalizeDCGMSeries(
 	opts gpuTelemetryOptions,
 	targetPodUIDs map[string]string,
 	now time.Time,
-) ([]GPUDeviceTelemetry, GPUTelemetrySchema) {
+) ([]GPUDeviceTelemetry, GPUTelemetrySchema, bool, bool) {
 	exportedTargets := detectExportedPodTargets(rawByMetric)
 	liveNodes := liveNodeSet(cache)
 	gpuPodsByNode, podCacheErr := indexGPUPodsByNode(cache)
@@ -879,30 +944,65 @@ func normalizeDCGMSeries(
 		}
 	}
 
+	observedPhysicalKeysByNode := map[string]map[string]bool{}
+	migObservedByParent := map[string]bool{}
+	for _, obs := range devicesByKey {
+		if obs.isMIG() {
+			migObservedByParent[obs.parentID()] = true
+		}
+		if obs.node == "" || obs.physicalKey == "" || obs.physicalKey == "unknown" {
+			continue
+		}
+		set := observedPhysicalKeysByNode[obs.node]
+		if set == nil {
+			set = map[string]bool{}
+			observedPhysicalKeysByNode[obs.node] = set
+		}
+		set[obs.physicalKey] = true
+	}
+
+	// Sort MIG slice observations ahead of non-MIG parent rows so surviving
+	// slice coverage is recorded before timestamp-scoped parent suppression
+	// runs in a single pass.
 	keys := make([]string, 0, len(devicesByKey))
 	for k := range devicesByKey {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	sort.Slice(keys, func(i, j int) bool {
+		iMIG, jMIG := devicesByKey[keys[i]].isMIG(), devicesByKey[keys[j]].isMIG()
+		if iMIG != jMIG {
+			return iMIG
+		}
+		return keys[i] < keys[j]
+	})
 
-	nowUnix := now.Unix()
+	nctx := &gpuNormalizeCtx{
+		exportedTargets: exportedTargets,
+		liveNodes:       liveNodes,
+		gpuPodsByNode:   gpuPodsByNode,
+		podCacheErr:     podCacheErr,
+		cache:           cache,
+		target:          target,
+		opts:            opts,
+		targetPodUIDs:   targetPodUIDs,
+		nowUnix:         now.Unix(),
+		migCoveredTS:    map[migCoverageKey]map[int64]bool{},
+	}
 
 	var out []GPUDeviceTelemetry
 	schemasUsed := map[GPUTelemetrySchema]bool{}
+	var computeWithheld, fbUsedWithheld bool
 	for _, k := range keys {
 		obs := devicesByKey[k]
-		dev, devSchemas, keep := buildGPUDeviceTelemetry(
-			obs,
-			exportedTargets,
-			liveNodes,
-			gpuPodsByNode,
-			podCacheErr,
-			cache,
-			target,
-			opts,
-			targetPodUIDs,
-			nowUnix,
-		)
+		effectiveObs := obs
+		parentCardHasMIG := false
+		if !obs.isMIG() {
+			parentCardHasMIG = migObservedByParent[obs.parentID()]
+			effectiveObs = dropObservationTimestamps(obs, nctx.migCoveredTS)
+		}
+		dev, devSchemas, compW, fbW, keep := nctx.buildDevice(effectiveObs, len(observedPhysicalKeysByNode[obs.node]), parentCardHasMIG)
+		computeWithheld = computeWithheld || compW
+		fbUsedWithheld = fbUsedWithheld || fbW
 		if !keep {
 			continue
 		}
@@ -930,27 +1030,87 @@ func normalizeDCGMSeries(
 		return out[i].UUID < out[j].UUID
 	})
 
-	return out, resolveAggregateSchema(schemasUsed)
+	return out, resolveAggregateSchema(schemasUsed), computeWithheld, fbUsedWithheld
 }
 
-func buildGPUDeviceTelemetry(
-	obs *rawDeviceObservation,
-	exportedTargets map[string]bool,
-	liveNodes map[string]bool,
-	gpuPodsByNode map[string][]*corev1.Pod,
-	podCacheErr error,
-	cache *k8s.ResourceCache,
-	target GPUTarget,
-	opts gpuTelemetryOptions,
-	targetPodUIDs map[string]string,
-	nowUnix int64,
-) (GPUDeviceTelemetry, map[GPUTelemetrySchema]bool, bool) {
-	// Detect co-resident pods on the raw device series before any workload
-	// filtering so time-slicing detection sees every pod sharing this device.
-	rawMultiPodSameTS, rawObservedPods := inspectRawDevicePods(obs, exportedTargets, cache)
+func dropObservationTimestamps(obs *rawDeviceObservation, covered map[migCoverageKey]map[int64]bool) *rawDeviceObservation {
+	parentID := obs.parentID()
+	hasAny := false
+	for metric := range obs.byMetric {
+		if kind, ok := dcgmMetricKindByName[metric]; ok && len(covered[migCoverageKey{parentID, kind}]) > 0 {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return obs
+	}
+	cp := *obs
+	cp.byMetric = make(map[string][]prom.Series, len(obs.byMetric))
+	for metric, seriesList := range obs.byMetric {
+		kind, ok := dcgmMetricKindByName[metric]
+		suppress := covered[migCoverageKey{parentID, kind}]
+		if !ok || len(suppress) == 0 {
+			cp.byMetric[metric] = seriesList
+			continue
+		}
+		var kept []prom.Series
+		for _, s := range seriesList {
+			var pts []prom.DataPoint
+			for _, dp := range s.DataPoints {
+				if !suppress[dp.Timestamp] {
+					pts = append(pts, dp)
+				}
+			}
+			if len(pts) > 0 {
+				sCopy := s
+				sCopy.DataPoints = pts
+				kept = append(kept, sCopy)
+			}
+		}
+		if len(kept) > 0 {
+			cp.byMetric[metric] = kept
+		}
+	}
+	return &cp
+}
 
-	sharingMode, physicalCount, sharedPhysical := detectDeviceSharingMode(
-		obs, rawMultiPodSameTS, cache, gpuPodsByNode, podCacheErr,
+func recordMIGCoverage(dst map[migCoverageKey]map[int64]bool, parentID string, samples []GPUSamplePoint) {
+	mark := func(kind dcgmMetricKind, ts int64) {
+		key := migCoverageKey{parentID, kind}
+		tsMap := dst[key]
+		if tsMap == nil {
+			tsMap = map[int64]bool{}
+			dst[key] = tsMap
+		}
+		tsMap[ts] = true
+	}
+	for _, sp := range samples {
+		if sp.ComputePercent != nil {
+			mark(dcgmKindCompute, sp.Timestamp)
+		}
+		if sp.FBUsedBytes != nil {
+			mark(dcgmKindFBUsed, sp.Timestamp)
+		}
+		if sp.FBFreeBytes != nil {
+			mark(dcgmKindFBFree, sp.Timestamp)
+		}
+	}
+}
+
+func (c *gpuNormalizeCtx) buildDevice(
+	obs *rawDeviceObservation,
+	observedPhysicalOnNode int,
+	parentCardHasMIG bool,
+) (GPUDeviceTelemetry, map[GPUTelemetrySchema]bool, bool, bool, bool) {
+	// Detect co-resident pods and vgpu virtual-GPU markers on the raw device
+	// series before any workload filtering so sharing detection sees every pod
+	// sharing this device.
+	rawMultiPodSameTS, rawHasVGPULabel, rawObservedPods := inspectRawDevicePods(obs, c.exportedTargets, c.cache)
+
+	sharingMode, physicalCount, sharedPhysical, isMIGSlice := detectDeviceSharingMode(
+		obs, rawMultiPodSameTS, rawHasVGPULabel, rawObservedPods, c.cache, c.gpuPodsByNode, c.podCacheErr,
+		observedPhysicalOnNode, parentCardHasMIG,
 	)
 
 	// For workload scope, filter series/points against target Pod membership,
@@ -958,15 +1118,15 @@ func buildGPUDeviceTelemetry(
 	// an earlier Pod incarnation can never bleed into a recreated Pod's readings
 	// and a workload request can never return another tenant's GPU on a shared node.
 	effectiveObs := obs
-	if target.Scope == "workload" {
-		effectiveObs = filterObservationForWorkload(obs, target, opts.podScope, targetPodUIDs, exportedTargets, cache)
+	if c.target.Scope == GPUTargetScopeWorkload {
+		effectiveObs = filterObservationForWorkload(obs, c.target, c.opts.podScope, c.targetPodUIDs, c.exportedTargets, c.liveNodes, c.cache)
 	}
 
-	computePts, computeSchemas := selectWinningCompute(effectiveObs, exportedTargets, cache)
-	fbUsedPts, fbFreePts, fbSchemas := selectWinningFB(effectiveObs, exportedTargets, cache)
+	computePts, computeWithheld := selectWinningCompute(effectiveObs, c.exportedTargets, c.cache, sharedPhysical)
+	fbUsedPts, fbFreePts, fbUsedWithheld := selectWinningFB(effectiveObs, c.exportedTargets, c.cache, sharedPhysical)
 
 	if len(computePts) == 0 && len(fbUsedPts) == 0 && len(fbFreePts) == 0 {
-		return GPUDeviceTelemetry{}, nil, false
+		return GPUDeviceTelemetry{}, nil, computeWithheld, fbUsedWithheld, false
 	}
 
 	dev := GPUDeviceTelemetry{
@@ -978,12 +1138,13 @@ func buildGPUDeviceTelemetry(
 		MIGInstanceID:        obs.migInstanceID,
 		MIGComputeInstanceID: obs.migComputeInstanceID,
 		MIGProfile:           obs.migProfile,
-		SharingMode:          sharingMode,
+		Sharing:              sharingMode,
 		Provenance:           GPUProvenanceDeviceOnly,
 		ReadingScope:         GPUReadingScopeDevice,
 	}
 
-	// Merge timeline across winning compute + FB metrics without double-summing.
+	// Merge timeline across winning compute + FB used/free metrics without
+	// double-summing.
 	tsSet := map[int64]bool{}
 	for ts := range computePts {
 		tsSet[ts] = true
@@ -1003,8 +1164,9 @@ func buildGPUDeviceTelemetry(
 	var latestAttr sampleAttribution
 	var hasLatestAttr bool
 	distinctUIDSet := map[string]bool{}
+	devSchemas := map[GPUTelemetrySchema]bool{}
 	samples := make([]GPUSamplePoint, 0, len(timestamps))
-	checkPodRBAC := (target.Scope == "node" || target.Scope == "cluster") && opts.canReadPod != nil
+	checkPodRBAC := (c.target.Scope == GPUTargetScopeNode || c.target.Scope == GPUTargetScopeCluster) && c.opts.canReadPod != nil
 
 	for _, ts := range timestamps {
 		sp := GPUSamplePoint{
@@ -1016,11 +1178,17 @@ func buildGPUDeviceTelemetry(
 			v := cp.value
 			sp.ComputePercent = &v
 			attr, hasAttr = cp.attr, true
+			if cp.spec != nil {
+				devSchemas[cp.spec.schema] = true
+			}
 		}
 		if up, ok := fbUsedPts[ts]; ok {
 			if !hasAttr || sharedPhysical || attributionsCompatible(attr, up.attr) {
 				v := up.value
 				sp.FBUsedBytes = &v
+				if c.opts.useRange {
+					devSchemas[up.schema] = true
+				}
 				if !hasAttr {
 					attr, hasAttr = up.attr, true
 				}
@@ -1030,6 +1198,9 @@ func buildGPUDeviceTelemetry(
 			if !hasAttr || sharedPhysical || attributionsCompatible(attr, fp.attr) {
 				v := fp.value
 				sp.FBFreeBytes = &v
+				if c.opts.useRange {
+					devSchemas[fp.schema] = true
+				}
 				if !hasAttr {
 					attr, hasAttr = fp.attr, true
 				}
@@ -1040,7 +1211,7 @@ func buildGPUDeviceTelemetry(
 			latestAttr = attr
 			hasLatestAttr = true
 			if !sharedPhysical && attr.podUID != "" {
-				if checkPodRBAC && (attr.namespace == "" || !opts.canReadPod(attr.namespace)) {
+				if checkPodRBAC && (attr.namespace == "" || !c.opts.canReadPod(attr.namespace)) {
 					dev.PodAccessWithheld = true
 				} else {
 					distinctUIDSet[attr.podUID] = true
@@ -1048,14 +1219,6 @@ func buildGPUDeviceTelemetry(
 			}
 		}
 		samples = append(samples, sp)
-	}
-
-	devSchemas := map[GPUTelemetrySchema]bool{}
-	for sc := range computeSchemas {
-		devSchemas[sc] = true
-	}
-	for sc := range fbSchemas {
-		devSchemas[sc] = true
 	}
 
 	var latestComputeTS int64
@@ -1066,6 +1229,7 @@ func buildGPUDeviceTelemetry(
 		dev.ComputePercent = &v
 		if latest.spec != nil {
 			dev.ComputeMetricFamily = latest.spec.family
+			devSchemas[latest.spec.schema] = true
 		}
 		// Keep summary attribution aligned with the summarized compute reading so
 		// a later framebuffer sample from a different Pod cannot misattribute it.
@@ -1084,13 +1248,17 @@ func buildGPUDeviceTelemetry(
 	}
 	if len(summaryFBUsedPts) > 0 {
 		latestTS := maxMapKey(summaryFBUsedPts)
-		v := summaryFBUsedPts[latestTS].value
+		pt := summaryFBUsedPts[latestTS]
+		v := pt.value
 		dev.FBUsedBytes = &v
+		devSchemas[pt.schema] = true
 	}
 	if len(summaryFBFreePts) > 0 {
 		latestTS := maxMapKey(summaryFBFreePts)
-		v := summaryFBFreePts[latestTS].value
+		pt := summaryFBFreePts[latestTS]
+		v := pt.value
 		dev.FBFreeBytes = &v
+		devSchemas[pt.schema] = true
 	}
 	if len(summaryFBUsedPts) > 0 && len(summaryFBFreePts) > 0 {
 		var bestTS int64
@@ -1098,6 +1266,11 @@ func buildGPUDeviceTelemetry(
 		for ts, usedPt := range summaryFBUsedPts {
 			freePt, ok := summaryFBFreePts[ts]
 			if !ok {
+				continue
+			}
+			// Never sum pod-attributed FB_USED with unattributed whole-GPU FB_FREE
+			// on a shared physical GPU.
+			if sharedPhysical && usedPt.attr.pod != "" && freePt.attr.pod == "" {
 				continue
 			}
 			if !sharedPhysical && !attributionsCompatible(usedPt.attr, freePt.attr) {
@@ -1111,26 +1284,27 @@ func buildGPUDeviceTelemetry(
 		if hasPair {
 			total := summaryFBUsedPts[bestTS].value + summaryFBFreePts[bestTS].value
 			dev.FBTotalBytes = &total
+			devSchemas[summaryFBUsedPts[bestTS].schema] = true
+			devSchemas[summaryFBFreePts[bestTS].schema] = true
 		}
 	}
 
 	// Attribution & sharing honesty on latest device summary.
 	latestUnauthorized := checkPodRBAC && hasLatestAttr &&
 		(latestAttr.pod != "" || latestAttr.namespace != "" || latestAttr.podUID != "") &&
-		(latestAttr.namespace == "" || !opts.canReadPod(latestAttr.namespace))
+		(latestAttr.namespace == "" || !c.opts.canReadPod(latestAttr.namespace))
 	if sharedPhysical {
 		dev.Provenance = GPUProvenanceDeviceOnly
 		dev.ReadingScope = GPUReadingScopeDevice
-		isMIGSlice := sharingMode == GPUSharingMIG || obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != ""
-		if target.Scope == GPUTargetScopeWorkload && !opts.canReadNode {
+		if c.target.Scope == GPUTargetScopeWorkload && !c.opts.canReadNode {
 			// Callers without cluster-scoped `get nodes` must not learn hidden
 			// other-tenant Pod counts from node-wide inventory on shared GPUs.
-			dev.CoResidentPods, _ = collectObservedCoResidentPods(rawObservedPods, opts.canReadPod)
+			dev.CoResidentPods, _ = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
 			dev.CoResidentWithheld = 0
 		} else if physicalCount == 1 && !isMIGSlice {
-			dev.CoResidentPods, dev.CoResidentWithheld = collectCoResidentPodsFromList(gpuPodsByNode[obs.node], opts.canReadPod)
+			dev.CoResidentPods, dev.CoResidentWithheld = collectCoResidentPodsFromList(c.gpuPodsByNode[obs.node], c.opts.canReadPod)
 		} else {
-			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, opts.canReadPod)
+			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
 		}
 	} else if latestUnauthorized {
 		dev.PodAccessWithheld = true
@@ -1138,9 +1312,9 @@ func buildGPUDeviceTelemetry(
 		dev.ReadingScope = GPUReadingScopeDevice
 		dev.DistinctPodUIDs = nil
 	} else if hasLatestAttr {
-		prov, mismatch := classifyAttribution(latestAttr, obs.node, liveNodes, cache)
+		prov, mismatch := classifyAttribution(latestAttr, obs.node, c.liveNodes, c.cache)
 		dev.Provenance = prov
-		dev.PodUIDMismatch = mismatch
+		dev.AttributionMismatch = mismatch
 		if prov != GPUProvenanceDeviceOnly && !mismatch {
 			dev.Pod = &GPUPodRef{
 				Namespace: latestAttr.namespace,
@@ -1152,15 +1326,15 @@ func buildGPUDeviceTelemetry(
 	}
 
 	// Final workload target guard on non-shared devices.
-	if target.Scope == "workload" && !sharedPhysical {
-		if dev.PodUIDMismatch {
-			return GPUDeviceTelemetry{}, nil, false
+	if c.target.Scope == GPUTargetScopeWorkload && !sharedPhysical {
+		if dev.AttributionMismatch {
+			return GPUDeviceTelemetry{}, nil, computeWithheld, fbUsedWithheld, false
 		}
-		if dev.Pod == nil || dev.Pod.Namespace != target.Namespace {
-			return GPUDeviceTelemetry{}, nil, false
+		if dev.Pod == nil || dev.Pod.Namespace != c.target.Namespace {
+			return GPUDeviceTelemetry{}, nil, computeWithheld, fbUsedWithheld, false
 		}
-		if expectedUID := targetPodUIDs[dev.Pod.Name]; expectedUID != "" && dev.Pod.UID != "" && dev.Pod.UID != expectedUID {
-			return GPUDeviceTelemetry{}, nil, false
+		if expectedUID := c.targetPodUIDs[dev.Pod.Name]; expectedUID != "" && dev.Pod.UID != "" && dev.Pod.UID != expectedUID {
+			return GPUDeviceTelemetry{}, nil, computeWithheld, fbUsedWithheld, false
 		}
 	}
 
@@ -1175,14 +1349,14 @@ func buildGPUDeviceTelemetry(
 	if dev.ComputePercent != nil {
 		freshnessTS = latestComputeTS
 	}
-	age := float64(nowUnix - freshnessTS)
+	age := float64(c.nowUnix - freshnessTS)
 	if age < 0 {
 		age = 0
 	}
 	dev.SampleAgeSeconds = age
 	dev.Fresh = age <= gpuMaxFreshSampleAge.Seconds()
 	dev.SampleCount = len(timestamps)
-	dev.MaxSampleGapSeconds = computeMaxSampleGap(timestamps, opts)
+	dev.MaxSampleGapSeconds = computeMaxSampleGap(timestamps, c.opts)
 	if len(distinctUIDSet) > 0 && !sharedPhysical {
 		uids := make([]string, 0, len(distinctUIDSet))
 		for u := range distinctUIDSet {
@@ -1191,17 +1365,20 @@ func buildGPUDeviceTelemetry(
 		sort.Strings(uids)
 		dev.DistinctPodUIDs = uids
 	}
-	if opts.useRange {
+	if c.opts.useRange {
 		dev.Samples = samples
 	}
 
 	// Enforce per-caller Pod namespace RBAC on Node & Cluster views so a user
 	// with Node access cannot read Pod names from unauthorized namespaces.
 	if checkPodRBAC {
-		redactUnauthorizedPodAttribution(&dev, opts.canReadPod)
+		redactUnauthorizedPodAttribution(&dev, c.opts.canReadPod)
 	}
 
-	return dev, devSchemas, true
+	if obs.isMIG() {
+		recordMIGCoverage(c.migCoveredTS, obs.parentID(), samples)
+	}
+	return dev, devSchemas, computeWithheld, fbUsedWithheld, true
 }
 
 // attributionsCompatible reports whether two sample attributions can belong to
@@ -1230,11 +1407,14 @@ func filterCompatiblePoints(pts map[int64]normalizedIntPoint, target sampleAttri
 	return out
 }
 
-func inspectRawDevicePods(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache) (multiPodSameTS bool, observed []GPUPodRef) {
+func inspectRawDevicePods(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache) (multiPodSameTS bool, hasVGPULabel bool, observed []GPUPodRef) {
 	podsAtTS := map[int64]map[string]bool{}
 	seenPods := map[string]GPUPodRef{}
 	for _, spec := range dcgmMetrics {
 		for _, s := range obs.byMetric[spec.name] {
+			if strings.TrimSpace(s.Labels["vgpu"]) != "" {
+				hasVGPULabel = true
+			}
 			attr := extractAttribution(s.Labels, exportedTargets, cache)
 			if attr.pod == "" || attr.namespace == "" {
 				continue
@@ -1270,7 +1450,7 @@ func inspectRawDevicePods(obs *rawDeviceObservation, exportedTargets map[string]
 		}
 		return observed[i].Name < observed[j].Name
 	})
-	return multiPodSameTS, observed
+	return multiPodSameTS, hasVGPULabel, observed
 }
 
 func filterObservationForWorkload(
@@ -1279,6 +1459,7 @@ func filterObservationForWorkload(
 	podScope *PodScope,
 	targetPodUIDs map[string]string,
 	exportedTargets map[string]bool,
+	liveNodes map[string]bool,
 	cache *k8s.ResourceCache,
 ) *rawDeviceObservation {
 	allowedPods := map[string]bool{}
@@ -1289,18 +1470,8 @@ func filterObservationForWorkload(
 		}
 		createdByPod = podScope.Created
 	}
-	filtered := &rawDeviceObservation{
-		node:                 obs.node,
-		physicalKey:          obs.physicalKey,
-		gpu:                  obs.gpu,
-		device:               obs.device,
-		uuid:                 obs.uuid,
-		modelName:            obs.modelName,
-		migInstanceID:        obs.migInstanceID,
-		migComputeInstanceID: obs.migComputeInstanceID,
-		migProfile:           obs.migProfile,
-		byMetric:             map[string][]prom.Series{},
-	}
+	filtered := *obs
+	filtered.byMetric = map[string][]prom.Series{}
 	for metricName, seriesList := range obs.byMetric {
 		var kept []prom.Series
 		for _, s := range seriesList {
@@ -1308,14 +1479,23 @@ func filterObservationForWorkload(
 			if attr.namespace != target.Namespace || !allowedPods[attr.pod] {
 				continue
 			}
-			// Reject stale Pod incarnations before selecting/merging points.
-			expectedUID := targetPodUIDs[attr.pod]
-			if expectedUID == "" && cache != nil && cache.Pods() != nil {
+			// Reject stale Pod incarnations and known live Node placement
+			// conflicts before selecting/merging points (covers shared and
+			// unshared devices alike).
+			var livePod *corev1.Pod
+			if cache != nil && cache.Pods() != nil {
 				if p, err := cache.Pods().Pods(attr.namespace).Get(attr.pod); err == nil && p != nil {
-					expectedUID = string(p.UID)
+					livePod = p
 				}
 			}
+			expectedUID := targetPodUIDs[attr.pod]
+			if expectedUID == "" && livePod != nil {
+				expectedUID = string(livePod.UID)
+			}
 			if attr.podUID != "" && expectedUID != "" && attr.podUID != expectedUID {
+				continue
+			}
+			if livePod != nil && obs.node != "" && liveNodes[obs.node] && livePod.Spec.NodeName != "" && livePod.Spec.NodeName != obs.node {
 				continue
 			}
 			// For UID-less series, drop samples strictly before the current Pod's
@@ -1344,7 +1524,7 @@ func filterObservationForWorkload(
 			filtered.byMetric[metricName] = kept
 		}
 	}
-	return filtered
+	return &filtered
 }
 
 type normalizedFloatPoint struct {
@@ -1363,10 +1543,11 @@ type normalizedIntPoint struct {
 // per timestamp: GR_ENGINE_UTIL_RATIO > GR_ENGINE_ACTIVE > DEV_GPU_UTIL_RATIO >
 // DEV_GPU_UTIL. Higher-preference metrics always win overlapping timestamps
 // (zero double-summing), while lower-preference metrics fill timestamps before
-// a mid-range exporter upgrade.
-func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache) (map[int64]normalizedFloatPoint, map[GPUTelemetrySchema]bool) {
+// a mid-range exporter upgrade. The returned bool reports whether any dropped
+// vgpu-labeled DEV_GPU_UTIL* timestamp had no surviving compute substitute.
+func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, bool) {
 	merged := map[int64]normalizedFloatPoint{}
-	schemas := map[GPUTelemetrySchema]bool{}
+	droppedTS := map[int64]bool{}
 	for i := range dcgmMetrics {
 		spec := &dcgmMetrics[i]
 		if spec.kind != dcgmKindCompute {
@@ -1376,52 +1557,102 @@ func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]
 		if len(series) == 0 {
 			continue
 		}
-		pts := normalizeComputeSeries(series, spec, exportedTargets, cache)
+		pts, dropped := normalizeComputeSeries(series, spec, exportedTargets, cache, sharedPhysical)
+		for ts := range dropped {
+			droppedTS[ts] = true
+		}
 		for ts, pt := range pts {
 			if _, exists := merged[ts]; !exists {
 				merged[ts] = pt
-				schemas[spec.schema] = true
 			}
 		}
 	}
-	return merged, schemas
+	withheld := false
+	for ts := range droppedTS {
+		if _, covered := merged[ts]; !covered {
+			withheld = true
+			break
+		}
+	}
+	return merged, withheld
 }
 
-// selectWinningFB prefers v4.10 *_BYTES over legacy MiB per timestamp, filling
-// only timestamps absent from v4.10 (e.g., mid-range exporter upgrades).
-func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache) (map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, map[GPUTelemetrySchema]bool) {
+// selectWinningFB prefers OpenMetrics *_BYTES over legacy MiB per timestamp,
+// filling only timestamps absent from OpenMetrics (e.g., mid-range exporter upgrades).
+// The returned bool reports whether any dropped vgpu-labeled FB_USED* timestamp
+// had no surviving whole-device FB_USED substitute.
+func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, bool) {
 	used := map[int64]normalizedIntPoint{}
 	free := map[int64]normalizedIntPoint{}
-	schemas := map[GPUTelemetrySchema]bool{}
+	droppedUsedTS := map[int64]bool{}
 
-	mergeFB := func(dst map[int64]normalizedIntPoint, pts map[int64]normalizedIntPoint, schema GPUTelemetrySchema) {
+	mergeFB := func(dst map[int64]normalizedIntPoint, pts map[int64]normalizedIntPoint, dropped map[int64]bool, schema GPUTelemetrySchema) {
+		for ts := range dropped {
+			droppedUsedTS[ts] = true
+		}
 		for ts, pt := range pts {
 			if _, exists := dst[ts]; !exists {
 				pt.schema = schema
 				dst[ts] = pt
-				schemas[schema] = true
 			}
 		}
 	}
 
-	mergeFB(used, normalizeFBSeries(obs.byMetric[dcgmMetricFBUsedBytes], 1, exportedTargets, cache), GPUSchemaV410)
-	mergeFB(free, normalizeFBSeries(obs.byMetric[dcgmMetricFBFreeBytes], 1, exportedTargets, cache), GPUSchemaV410)
-	mergeFB(used, normalizeFBSeries(obs.byMetric[dcgmMetricFBUsedMiB], mibToBytes, exportedTargets, cache), GPUSchemaLegacy)
-	mergeFB(free, normalizeFBSeries(obs.byMetric[dcgmMetricFBFreeMiB], mibToBytes, exportedTargets, cache), GPUSchemaLegacy)
+	for i := range dcgmMetrics {
+		spec := &dcgmMetrics[i]
+		if spec.kind != dcgmKindFBUsed && spec.kind != dcgmKindFBFree {
+			continue
+		}
+		series := obs.byMetric[spec.name]
+		if len(series) == 0 {
+			continue
+		}
+		if spec.kind == dcgmKindFBUsed {
+			pts, dropped := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, sharedPhysical)
+			mergeFB(used, pts, dropped, spec.schema)
+		} else {
+			pts, _ := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, false)
+			mergeFB(free, pts, nil, spec.schema)
+		}
+	}
 
-	return used, free, schemas
+	withheld := false
+	for ts := range droppedUsedTS {
+		if _, covered := used[ts]; !covered {
+			withheld = true
+			break
+		}
+	}
+	return used, free, withheld
 }
 
-func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exportedTargets map[string]bool, cache *k8s.ResourceCache) map[int64]normalizedFloatPoint {
+func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, map[int64]bool) {
 	type candidate struct {
 		pt   normalizedFloatPoint
 		rank string
 	}
 	byTS := map[int64]candidate{}
+	excludeAmbiguousVGPU := sharedPhysical && (spec.name == dcgmMetricDevGPUUtil || spec.name == dcgmMetricDevGPUUtilRatio)
+	var droppedTS map[int64]bool
 
 	for _, s := range series {
+		// Under KubernetesVirtualGPUs=true, dcgm-exporter attaches the vgpu
+		// label to per-process DEV_GPU_UTIL* series and also to fallback copies
+		// when process collection fails (never to unattributed whole-device
+		// series). Exclude on vgpu itself even if relabeling stripped pod labels.
+		if excludeAmbiguousVGPU && strings.TrimSpace(s.Labels["vgpu"]) != "" {
+			for _, dp := range s.DataPoints {
+				if !math.IsNaN(dp.Value) && !math.IsInf(dp.Value, 0) && dp.Value >= 0 {
+					if droppedTS == nil {
+						droppedTS = map[int64]bool{}
+					}
+					droppedTS[dp.Timestamp] = true
+				}
+			}
+			continue
+		}
 		attr := extractAttribution(s.Labels, exportedTargets, cache)
-		rank := seriesTieBreakRank(s.Labels, attr)
+		rank := seriesTieBreakRank(s.Labels, attr, sharedPhysical)
 		for _, dp := range s.DataPoints {
 			norm, ok := normalizeComputeValue(dp.Value, spec.scale)
 			if !ok {
@@ -1441,18 +1672,30 @@ func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exported
 	for ts, c := range byTS {
 		out[ts] = c.pt
 	}
-	return out
+	return out, droppedTS
 }
 
-func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[string]bool, cache *k8s.ResourceCache) map[int64]normalizedIntPoint {
+func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[string]bool, cache *k8s.ResourceCache, preferUnattributed bool, excludeAmbiguousVGPU bool) (map[int64]normalizedIntPoint, map[int64]bool) {
 	type candidate struct {
 		pt   normalizedIntPoint
 		rank string
 	}
 	byTS := map[int64]candidate{}
+	var droppedTS map[int64]bool
 	for _, s := range series {
+		if excludeAmbiguousVGPU && strings.TrimSpace(s.Labels["vgpu"]) != "" {
+			for _, dp := range s.DataPoints {
+				if _, ok := normalizeFBValue(dp.Value, scale); ok {
+					if droppedTS == nil {
+						droppedTS = map[int64]bool{}
+					}
+					droppedTS[dp.Timestamp] = true
+				}
+			}
+			continue
+		}
 		attr := extractAttribution(s.Labels, exportedTargets, cache)
-		rank := seriesTieBreakRank(s.Labels, attr)
+		rank := seriesTieBreakRank(s.Labels, attr, preferUnattributed)
 		for _, dp := range s.DataPoints {
 			bytesVal, ok := normalizeFBValue(dp.Value, scale)
 			if !ok {
@@ -1471,7 +1714,7 @@ func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[
 	for ts, c := range byTS {
 		out[ts] = c.pt
 	}
-	return out
+	return out, droppedTS
 }
 
 func normalizeComputeValue(raw, scale float64) (float64, bool) {
@@ -1578,28 +1821,30 @@ func isDCGMExporterSelfPod(lbls map[string]string, namespace, pod string, cache 
 	return true
 }
 
-func classifyAttribution(attr sampleAttribution, deviceNode string, liveNodes map[string]bool, cache *k8s.ResourceCache) (provenance GPUAttributionProvenance, uidMismatch bool) {
+func classifyAttribution(attr sampleAttribution, deviceNode string, liveNodes map[string]bool, cache *k8s.ResourceCache) (provenance GPUAttributionProvenance, mismatch bool) {
 	if attr.pod == "" || attr.namespace == "" {
 		return GPUProvenanceDeviceOnly, false
 	}
-	if attr.podUID == "" {
-		return GPUProvenanceNameMatched, false
-	}
 	if cache == nil || cache.Pods() == nil {
-		// Without a live K8s Pod to verify pod_uid against, never promote to uid_verified.
-		return GPUProvenanceNameMatched, false
+		// Without a live K8s Pod to verify pod_uid or placement against, stay label-only.
+		return GPUProvenancePodLabelOnly, false
 	}
 	livePod, err := cache.Pods().Pods(attr.namespace).Get(attr.pod)
 	if err != nil || livePod == nil {
-		return GPUProvenanceNameMatched, false
+		return GPUProvenancePodLabelOnly, false
 	}
-	if string(livePod.UID) != attr.podUID {
+	if attr.podUID != "" && string(livePod.UID) != attr.podUID {
 		return GPUProvenanceDeviceOnly, true
 	}
 	// Only enforce node agreement when deviceNode is a known live cluster Node;
 	// legacy 2.x exporters without NODE_NAME emit the exporter Pod's hostname.
+	// Checked even when pod_uid is absent so a known placement conflict never
+	// degrades silently into pod_label_only.
 	if deviceNode != "" && liveNodes[deviceNode] && livePod.Spec.NodeName != "" && livePod.Spec.NodeName != deviceNode {
 		return GPUProvenanceDeviceOnly, true
+	}
+	if attr.podUID == "" {
+		return GPUProvenancePodLabelOnly, false
 	}
 	return GPUProvenanceUIDVerified, false
 }
@@ -1607,160 +1852,82 @@ func classifyAttribution(attr sampleAttribution, deviceNode string, liveNodes ma
 func detectDeviceSharingMode(
 	obs *rawDeviceObservation,
 	multiPodSameTS bool,
+	hasVGPULabel bool,
+	rawObservedPods []GPUPodRef,
 	cache *k8s.ResourceCache,
 	gpuPodsByNode map[string][]*corev1.Pod,
 	podCacheErr error,
-) (GPUSharingMode, int, bool) {
-	// Direct DCGM MIG slice labels: preserve MIG partition identity while still
-	// checking for MIG time-slicing / MPS sharing overlays on the slice.
-	if obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != "" {
-		if multiPodSameTS {
-			return GPUSharingMIG, 0, true
+	observedPhysicalOnNode int,
+	parentCardHasMIG bool,
+) (mode accelerators.SharingMode, physicalCount int, sharedPhysical bool, isMIGSlice bool) {
+	hasDCGMMIGLabel := obs.isMIG()
+	var node *corev1.Node
+	if cache != nil && cache.Nodes() != nil && obs.node != "" {
+		if n, err := cache.Nodes().Get(obs.node); err == nil {
+			node = n
 		}
-		if cache != nil && cache.Nodes() != nil && obs.node != "" {
-			if node, err := cache.Nodes().Get(obs.node); err == nil && node != nil && nodeHasMIGTimeSlicing(node, obs.migProfile) {
-				return GPUSharingMIG, physicalGPUCountForNode(node), true
+	}
+	if node == nil {
+		if multiPodSameTS || hasVGPULabel || parentCardHasMIG {
+			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel || parentCardHasMIG
+		}
+		return accelerators.SharingUnknown, 0, false, hasDCGMMIGLabel
+	}
+
+	physicalCount = physicalGPUCountForNode(node)
+	if physicalCount > 0 && observedPhysicalOnNode > physicalCount {
+		physicalCount = 0
+	}
+	res := accelerators.ClassifyNodeGPUSharing(node, obs.migProfile, hasDCGMMIGLabel || parentCardHasMIG)
+	mode = res.Mode
+	sharedPhysical = res.Shared || parentCardHasMIG
+	isMIGSlice = res.MIG || hasDCGMMIGLabel
+
+	// Layer telemetry-only runtime facts on top of the canonical node classifier:
+	// 1. Live HAMi Pod annotations/requests (when HAMi metadata is Pod-only).
+	// Skip when the node classifier already established sharing (so a stale
+	// annotation never overwrites MPS/time-slicing/conflicting unknown) or for
+	// identified MIG slices. On multi-GPU nodes, only inspect Pods actually
+	// observed on this device so a HAMi Pod on another GPU cannot mark an
+	// exclusive GPU as HAMi.
+	if !sharedPhysical && !isMIGSlice {
+		if physicalCount == 1 {
+			for _, p := range gpuPodsByNode[node.Name] {
+				if podHasHAMi(p) {
+					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+				}
+			}
+		} else if cache != nil && cache.Pods() != nil {
+			for _, ref := range rawObservedPods {
+				if ref.Namespace == "" || ref.Name == "" {
+					continue
+				}
+				p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
+				if err != nil || p == nil || p.Spec.NodeName != node.Name {
+					continue
+				}
+				if ref.UID != "" && string(p.UID) != ref.UID {
+					continue
+				}
+				if podHasHAMi(p) {
+					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+				}
 			}
 		}
-		return GPUSharingMIG, 0, false
 	}
-	if cache == nil || cache.Nodes() == nil || obs.node == "" {
-		if multiPodSameTS {
-			return GPUSharingTimeSliced, 0, true
-		}
-		return GPUSharingUnknown, 0, false
+	// 2. Multiple Pods observed on the same device at the same timestamp, or a
+	// DCGM vgpu label (KubernetesVirtualGPUs=true), proves active sharing even
+	// if node labels did not declare it, without asserting whether the
+	// underlying mechanism is time-slicing, MPS, or something else.
+	if (multiPodSameTS || hasVGPULabel) && !sharedPhysical {
+		return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 	}
-	node, err := cache.Nodes().Get(obs.node)
-	if err != nil || node == nil {
-		if multiPodSameTS {
-			return GPUSharingTimeSliced, 0, true
-		}
-		return GPUSharingUnknown, 0, false
+	// 3. Unsynced or namespace-pinned Pod informer prevents verifying absence of
+	// Pod-only sharing (e.g. HAMi), so do not assert SharingExclusive.
+	if podCacheErr != nil && mode == accelerators.SharingExclusive {
+		return accelerators.SharingUnknown, physicalCount, false, isMIGSlice
 	}
-
-	return classifyNodeGPUSharing(node, multiPodSameTS, gpuPodsByNode[node.Name], podCacheErr)
-}
-
-func nodeHasMIGTimeSlicing(node *corev1.Node, migProfile string) bool {
-	if nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu.shared") > 0 || nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu.shared") > 0 {
-		return true
-	}
-	strategy := strings.ToLower(strings.TrimSpace(node.Labels["nvidia.com/gpu.sharing-strategy"]))
-	if strategy != "" && strategy != "none" {
-		return true
-	}
-	if raw := strings.TrimSpace(node.Labels["nvidia.com/gpu.replicas"]); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 1 {
-			return true
-		}
-	}
-	if migProfile != "" {
-		key := "nvidia.com/mig-" + migProfile + ".replicas"
-		if raw := strings.TrimSpace(node.Labels[key]); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil && n > 1 {
-				return true
-			}
-		}
-		return false
-	}
-	for k, v := range node.Labels {
-		if strings.HasPrefix(k, "nvidia.com/mig-") && strings.HasSuffix(k, ".replicas") {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func classifyNodeGPUSharing(
-	node *corev1.Node,
-	multiPodSameTS bool,
-	nodeGPUPods []*corev1.Pod,
-	podCacheErr error,
-) (GPUSharingMode, int, bool) {
-	physicalCount := physicalGPUCountForNode(node)
-
-	if nodeHasHAMi(node, nodeGPUPods) {
-		return GPUSharingHAMi, physicalCount, true
-	}
-	if nodeIsAllMIG(node) {
-		if multiPodSameTS || nodeHasMIGTimeSlicing(node, "") {
-			return GPUSharingMIG, physicalCount, true
-		}
-		return GPUSharingMIG, physicalCount, false
-	}
-
-	// NVIDIA GPU Operator sharing-strategy signals (time-slicing, MPS, or custom).
-	strategy := strings.ToLower(strings.TrimSpace(node.Labels["nvidia.com/gpu.sharing-strategy"]))
-	switch strategy {
-	case "time-slicing":
-		return GPUSharingTimeSliced, physicalCount, true
-	case "", "none":
-		// Continue checking other signals.
-	case "mps":
-		return GPUSharingMPS, physicalCount, true
-	default:
-		return GPUSharingUnknown, physicalCount, true
-	}
-
-	if strings.HasSuffix(strings.ToUpper(node.Labels["nvidia.com/gpu.product"]), "-SHARED") ||
-		nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu.shared") > 0 ||
-		nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu.shared") > 0 {
-		return GPUSharingTimeSliced, physicalCount, true
-	}
-
-	if rawReplicas := strings.TrimSpace(node.Labels["nvidia.com/gpu.replicas"]); rawReplicas != "" {
-		replicas, err := strconv.Atoi(rawReplicas)
-		if err != nil || replicas < 1 {
-			return GPUSharingUnknown, physicalCount, true
-		}
-		if replicas > 1 {
-			return GPUSharingTimeSliced, physicalCount, true
-		}
-	}
-
-	virtualCap := nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
-	if physicalCount > 0 && virtualCap > int64(physicalCount) {
-		return GPUSharingTimeSliced, physicalCount, true
-	}
-
-	if multiPodSameTS {
-		return GPUSharingTimeSliced, physicalCount, true
-	}
-
-	if podCacheErr != nil {
-		return GPUSharingUnknown, physicalCount, false
-	}
-	if physicalCount == 0 && virtualCap > 0 {
-		return GPUSharingUnknown, physicalCount, false
-	}
-
-	return GPUSharingExclusive, physicalCount, false
-}
-
-func nodeHasHAMi(node *corev1.Node, nodeGPUPods []*corev1.Pod) bool {
-	for _, resName := range []corev1.ResourceName{"nvidia.com/gpumem", "nvidia.com/gpucores", "nvidia.com/gpumem-percentage", "nvidia.com/vgpu"} {
-		if nodeResourceInt64(node.Status.Capacity, resName) > 0 || nodeResourceInt64(node.Status.Allocatable, resName) > 0 {
-			return true
-		}
-	}
-	for k := range node.Annotations {
-		if strings.HasPrefix(k, "hami.io/") {
-			return true
-		}
-	}
-	for k := range node.Labels {
-		if strings.HasPrefix(k, "hami.io/") {
-			return true
-		}
-	}
-	for _, p := range nodeGPUPods {
-		if podHasHAMi(p) {
-			return true
-		}
-	}
-	return false
+	return mode, physicalCount, sharedPhysical, isMIGSlice
 }
 
 func podHasHAMi(pod *corev1.Pod) bool {
@@ -1782,43 +1949,12 @@ func podHasHAMi(pod *corev1.Pod) bool {
 	return false
 }
 
-func nodeHasMIGCapacity(node *corev1.Node) bool {
-	for k, q := range node.Status.Capacity {
-		if strings.HasPrefix(string(k), "nvidia.com/mig-") && !q.IsZero() {
-			return true
-		}
-	}
-	return false
-}
-
-func nodeIsAllMIG(node *corev1.Node) bool {
-	if nodeHasMIGCapacity(node) &&
-		nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu") == 0 &&
-		nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu.shared") == 0 {
-		return true
-	}
-	strategy := strings.ToLower(strings.TrimSpace(node.Labels["nvidia.com/mig.strategy"]))
-	product := strings.ToUpper(node.Labels["nvidia.com/gpu.product"])
-	if strategy == "single" && strings.Contains(product, "-MIG-") {
-		return true
-	}
-	return false
-}
-
 func physicalGPUCountForNode(node *corev1.Node) int {
-	if raw := strings.TrimSpace(node.Labels["nvidia.com/gpu.count"]); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			return n
-		}
+	count, exact, provable := accelerators.NodePhysicalGPUCount(node)
+	if !provable || !exact || count <= 0 {
+		return 0
 	}
-	return 0
-}
-
-func nodeResourceInt64(list corev1.ResourceList, name corev1.ResourceName) int64 {
-	if q, ok := list[name]; ok {
-		return q.Value()
-	}
-	return 0
+	return int(count)
 }
 
 func podRequestsAnyGPU(pod *corev1.Pod) bool {
@@ -1920,6 +2056,7 @@ func redactUnauthorizedPodAttribution(dev *GPUDeviceTelemetry, canReadPod func(s
 	if dev.Pod != nil && !canReadPod(dev.Pod.Namespace) {
 		dev.Pod = nil
 		dev.PodAccessWithheld = true
+		dev.AttributionMismatch = false
 		dev.Provenance = GPUProvenanceDeviceOnly
 		dev.ReadingScope = GPUReadingScopeDevice
 		dev.DistinctPodUIDs = nil
@@ -1942,23 +2079,21 @@ func liveNodeSet(cache *k8s.ResourceCache) map[string]bool {
 }
 
 func extractDCGMNode(lbls map[string]string, liveNodes map[string]bool) string {
-	candidates := []string{
-		strings.TrimSpace(lbls["hostname"]),
-		strings.TrimSpace(lbls["Hostname"]),
-		strings.TrimSpace(lbls["node"]),
-		strings.TrimSpace(lbls["kubernetes_node"]),
-	}
-	if len(liveNodes) > 0 {
-		for _, c := range candidates {
-			if c != "" && liveNodes[c] {
-				return c
-			}
+	var first string
+	for _, key := range dcgmNodeLabels {
+		c := strings.TrimSpace(lbls[key])
+		if c == "" {
+			continue
 		}
-	}
-	for _, c := range candidates {
-		if c != "" {
+		if liveNodes[c] {
 			return c
 		}
+		if first == "" {
+			first = c
+		}
+	}
+	if first != "" {
+		return first
 	}
 	if inst := strings.TrimSpace(lbls["instance"]); inst != "" {
 		if host, _, ok := strings.Cut(inst, ":"); ok && host != "" {
@@ -1989,13 +2124,25 @@ func extractPhysicalGPUKey(lbls map[string]string) string {
 	return "unknown"
 }
 
-func seriesTieBreakRank(lbls map[string]string, attr sampleAttribution) string {
-	// Prefer series carrying pod_uid, then pod attribution, then deterministic label order.
+func seriesTieBreakRank(lbls map[string]string, attr sampleAttribution, preferUnattributed bool) string {
+	// On unshared devices, prefer series carrying pod_uid, then pod attribution,
+	// then unattributed. On shared physical GPUs (e.g. KubernetesVirtualGPUs=true,
+	// which emits both an unattributed whole-GPU series and per-pod NVML process
+	// series), invert precedence so the whole-device series wins over any single
+	// sharing pod's partial measurement.
 	prefix := "2"
-	if attr.podUID != "" {
-		prefix = "0"
-	} else if attr.pod != "" {
-		prefix = "1"
+	if preferUnattributed {
+		if attr.pod == "" && attr.podUID == "" {
+			prefix = "0"
+		} else if attr.podUID != "" {
+			prefix = "1"
+		}
+	} else {
+		if attr.podUID != "" {
+			prefix = "0"
+		} else if attr.pod != "" {
+			prefix = "1"
+		}
 	}
 	keys := make([]string, 0, len(lbls))
 	for k := range lbls {
@@ -2052,13 +2199,13 @@ func countDistinctPhysicalGPUs(devices []GPUDeviceTelemetry) int {
 }
 
 func resolveAggregateSchema(used map[GPUTelemetrySchema]bool) GPUTelemetrySchema {
-	hasV4 := used[GPUSchemaV410]
+	hasOpenMetrics := used[GPUSchemaOpenMetrics]
 	hasLegacy := used[GPUSchemaLegacy]
 	switch {
-	case hasV4 && hasLegacy:
+	case hasOpenMetrics && hasLegacy:
 		return GPUSchemaMixed
-	case hasV4:
-		return GPUSchemaV410
+	case hasOpenMetrics:
+		return GPUSchemaOpenMetrics
 	case hasLegacy:
 		return GPUSchemaLegacy
 	default:

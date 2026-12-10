@@ -279,19 +279,19 @@ func TestGPUMetricsDemoFixture(t *testing.T) {
 	const mib = 1 << 20
 
 	cluster := collect(t, GPUTarget{Scope: GPUTargetScopeCluster}, gpuTelemetryOptions{})
-	if cluster.Status != GPUTelemetryAvailable || cluster.Schema != GPUSchemaMixed || cluster.LogicalDeviceCount != 6 {
-		t.Errorf("cluster: %s %s %d devices, want available mixed 6", cluster.Status, cluster.Schema, cluster.LogicalDeviceCount)
+	if cluster.Status != GPUTelemetryAvailable || cluster.Schema != GPUSchemaMixed || len(cluster.Devices) != 6 {
+		t.Errorf("cluster: %s %s %d devices, want available mixed 6", cluster.Status, cluster.Schema, len(cluster.Devices))
 	}
 
 	// Compute is the preferred family's reading; framebuffer is used/free/total
 	// in bytes, legacy MiB converted.
 	cases := []struct{ pod, want string }{
-		{"train-uid", fmt.Sprintf("v4.10 exclusive uid_verified pod 83 gr_engine_util_ratio fb %d/%d/%d", 64424509440, 21096300544, 64424509440+21096300544)},
-		{"infer-name", fmt.Sprintf("v4.10 exclusive name_matched pod 42 gr_engine_util_ratio fb %d/%d/%d", 17179869184, 68340940800, 17179869184+68340940800)},
-		{"idle-zero", fmt.Sprintf("v4.10 exclusive name_matched pod 0 gr_engine_util_ratio fb %d/%d/%d", 524288000, 84996521984, 524288000+84996521984)},
+		{"train-uid", fmt.Sprintf("openmetrics exclusive uid_verified pod 83 gr_engine_util_ratio fb %d/%d/%d", 64424509440, 21096300544, 64424509440+21096300544)},
+		{"infer-name", fmt.Sprintf("openmetrics exclusive pod_label_only pod 42 gr_engine_util_ratio fb %d/%d/%d", 17179869184, 68340940800, 17179869184+68340940800)},
+		{"idle-zero", fmt.Sprintf("openmetrics exclusive pod_label_only pod 0 gr_engine_util_ratio fb %d/%d/%d", 524288000, 84996521984, 524288000+84996521984)},
 		{"ts-a", fmt.Sprintf("legacy time_sliced device_only device 57 gr_engine_active fb %d/%d/%d", 9216*mib, 13812*mib, (9216+13812)*mib)},
 		{"ts-b", fmt.Sprintf("legacy time_sliced device_only device 57 gr_engine_active fb %d/%d/%d", 9216*mib, 13812*mib, (9216+13812)*mib)},
-		{"mig-slice", fmt.Sprintf("v4.10 mig name_matched pod 35 gr_engine_util_ratio fb %d/%d/%d", 2147483648, 2952790016, 2147483648+2952790016)},
+		{"mig-slice", fmt.Sprintf("openmetrics mig pod_label_only pod 35 gr_engine_util_ratio fb %d/%d/%d", 2147483648, 2952790016, 2147483648+2952790016)},
 		{"hami-vgpu", fmt.Sprintf("legacy hami device_only device 24 gr_engine_active fb %d/%d/%d", 4000*mib, 19028*mib, (4000+19028)*mib)},
 	}
 	for _, c := range cases {
@@ -301,7 +301,7 @@ func TestGPUMetricsDemoFixture(t *testing.T) {
 				t.Fatalf("got %s with %d devices, want available with 1", r.Status, len(r.Devices))
 			}
 			d := r.Devices[0]
-			got := fmt.Sprintf("%s %s %s %s %s %s fb %s/%s/%s", r.Schema, d.SharingMode, d.Provenance, d.ReadingScope,
+			got := fmt.Sprintf("%s %s %s %s %s %s fb %s/%s/%s", r.Schema, d.Sharing, d.Provenance, d.ReadingScope,
 				num(d.ComputePercent), d.ComputeMetricFamily, bytes(d.FBUsedBytes), bytes(d.FBFreeBytes), bytes(d.FBTotalBytes))
 			if got != c.want {
 				t.Errorf("got  %q\nwant %q", got, c.want)

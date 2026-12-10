@@ -8,7 +8,7 @@ const STANDARD_NODE_RESOURCES = new Set(['cpu', 'memory', 'pods', 'ephemeral-sto
 
 // Fractional / virtualized GPU keys (HAMi, Volcano vGPU, NVIDIA vGPU).
 // Classified as GPU accelerators for display and sharing badges, while excluded
-// from isGpuCountKey so fractional values never distort physical device counts.
+// from isWholeOrMigGpuKey so fractional values never distort physical device counts.
 export function isVgpuResourceKey(key: string): boolean {
   return (
     key.startsWith('nvidia.com/gpumem') ||
@@ -92,24 +92,39 @@ export function getAcceleratorSharingLabel(
   return undefined
 }
 
-// Whole-GPU / MIG / Intel GPU device-count keys used by scalar Pod and Node
-// GPU columns. Excludes fractional dimensions (gpu.intel.com/millicores,
+// Whole-GPU / unshared MIG / Intel GPU device-count keys used by scalar Pod
+// and Node GPU columns. Excludes fractional dimensions (gpu.intel.com/millicores,
 // memory.max, tiles; nvidia.com/gpumem, gpucores) AND shared/vGPU keys
-// (*/gpu.shared, nvidia.com/vgpu) so scalar GPU columns never sum virtual
-// shares or vGPUs into whole-GPU device totals.
-export function isGpuCountKey(key: string): boolean {
+// (*/gpu.shared, nvidia.com/mig-*.shared, nvidia.com/vgpu) so scalar GPU
+// columns never sum virtual shares or vGPUs into whole-GPU device totals.
+export function isWholeOrMigGpuKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
-    key.startsWith('nvidia.com/mig-') ||
+    (key.startsWith('nvidia.com/mig-') && !key.endsWith('.shared')) ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )
 }
 
+/**
+ * @deprecated Use `isWholeOrMigGpuKey` for scalar device counts (which excludes
+ * `nvidia.com/mig-*.shared`) or `isGpuPresenceKey` for hardware presence.
+ * Preserves the exact `k8s-ui-v1.23.1` predicate for published npm consumers.
+ */
+export function isGpuCountKey(key: string): boolean {
+  return isWholeOrMigGpuKey(key) || key.startsWith('nvidia.com/mig-')
+}
+
 // GPU presence keys for cluster-level detection (e.g. CapacityCard) where
-// shared/vGPU keys also indicate GPU hardware without summing into whole GPUs.
+// shared/vGPU keys (including nvidia.com/mig-*.shared) also indicate GPU
+// hardware without summing into whole GPUs.
 export function isGpuPresenceKey(key: string): boolean {
-  return isGpuCountKey(key) || key === 'nvidia.com/gpu.shared' || key === 'nvidia.com/vgpu'
+  return (
+    isWholeOrMigGpuKey(key) ||
+    key.startsWith('nvidia.com/mig-') ||
+    key === 'nvidia.com/gpu.shared' ||
+    key === 'nvidia.com/vgpu'
+  )
 }
 
 const OTHER_ACCELERATOR_KEYS = new Set([
@@ -185,14 +200,9 @@ function asCount(value: unknown): number {
 }
 
 function containerGpuCount(container: any): number {
-  const resources = container?.resources
-  const keys = new Set([
-    ...Object.keys(resources?.requests || {}),
-    ...Object.keys(resources?.limits || {}),
-  ])
   let total = 0
-  for (const key of keys) {
-    if (isGpuCountKey(key)) total += asCount(getEffectiveResourceValue(resources, key))
+  for (const [key, value] of Object.entries(getEffectiveResources(container?.resources))) {
+    if (isWholeOrMigGpuKey(key)) total += asCount(value)
   }
   return total
 }
@@ -211,9 +221,50 @@ export function getNodeGpuCount(node: any): number {
   const allocatable = node?.status?.allocatable || {}
   let total = 0
   for (const [key, value] of Object.entries(allocatable)) {
-    if (isGpuCountKey(key)) total += asCount(value)
+    if (isWholeOrMigGpuKey(key)) total += asCount(value)
   }
   return total
+}
+
+function classifySharedGpuEntries(entries: Iterable<[string, unknown]>): string | undefined {
+  let hasSharedMig = false
+  let hasSharedWhole = false
+  let hasVgpu = false
+  for (const [key, value] of entries) {
+    if (!isGpuPresenceKey(key) || isWholeOrMigGpuKey(key) || asCount(value) <= 0) continue
+    if (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared')) hasSharedMig = true
+    else if (key === 'nvidia.com/vgpu') hasVgpu = true
+    else hasSharedWhole = true
+  }
+  if (!hasSharedMig && !hasSharedWhole && !hasVgpu) return undefined
+  if (hasSharedMig && !hasSharedWhole && !hasVgpu) return 'Shared MIG'
+  if (hasVgpu && !hasSharedMig && !hasSharedWhole) return 'vGPU'
+  return 'Shared'
+}
+
+// Label for Pods requesting only shared/virtual GPU keys (nvidia.com/mig-*.shared,
+// nvidia.com/gpu.shared, nvidia.com/vgpu) that are excluded from scalar GPU totals.
+export function getPodSharedGpuLabel(pod: any): string | undefined {
+  const allContainers: any[] = [
+    ...(pod?.spec?.containers || []),
+    ...(pod?.spec?.initContainers || []),
+  ]
+  return classifySharedGpuEntries(
+    allContainers.flatMap((c) => Object.entries(getEffectiveResources(c?.resources))),
+  )
+}
+
+// Label for Nodes advertising only shared/virtual GPU keys excluded from scalar GPU totals.
+export function getNodeSharedGpuLabel(node: any): string | undefined {
+  return classifySharedGpuEntries(Object.entries(node?.status?.allocatable || {}))
+}
+
+export function hasPodGpuPresence(pod: any): boolean {
+  return getPodGpuCount(pod) > 0 || getPodSharedGpuLabel(pod) !== undefined
+}
+
+export function hasNodeGpuPresence(node: any): boolean {
+  return getNodeGpuCount(node) > 0 || getNodeSharedGpuLabel(node) !== undefined
 }
 
 export interface ExtendedCapacityRow {

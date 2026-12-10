@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/capacityapi"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 )
 
 const (
@@ -22,11 +23,6 @@ const (
 
 	maxLaunchFailureMessageLen = 220
 )
-
-type PoolFailureReasonCount struct {
-	Reason string `json:"reason"`
-	Count  int    `json:"count"`
-}
 
 type PoolIdentity struct {
 	UID       string
@@ -49,7 +45,7 @@ type PoolLaunchFailureSummary struct {
 	LaunchFailures    int
 	BlockedProvisions int
 	HasEventEvidence  bool
-	Reasons           []PoolFailureReasonCount
+	Reasons           []capacityapi.ActionReasonCount
 	LatestAt          time.Time
 	LatestReason      string
 	LatestMessage     string
@@ -81,33 +77,6 @@ func (s PoolLaunchFailureSummary) FormatReasons(maxReasons int) string {
 		}
 	}
 	return strings.Join(parts, " · ")
-}
-
-// knownFailureTokens lists concrete provider/Karpenter failure codes ahead of
-// generic wrapper reasons (InsufficientCapacityError) so a specific cloud error
-// inside the message always wins over the wrapper.
-var knownFailureTokens = []struct {
-	needle    string
-	canonical string
-}{
-	{"vcpulimitexceeded", "VcpuLimitExceeded"},
-	{"insufficientinstancecapacity", "InsufficientInstanceCapacity"},
-	{"unfulfillablecapacity", "UnfulfillableCapacity"},
-	{"fleetquotaexceeded", "FleetQuotaExceeded"},
-	{"spotquotaexceeded", "SpotQuotaExceeded"},
-	{"requestlimitexceeded", "RequestLimitExceeded"},
-	{"insufficientfreeaddressesinsubnet", "InsufficientFreeAddressesInSubnet"},
-	{"nodeclassnotready", "NodeClassNotReady"},
-	{"launchtemplatenotfound", "LaunchTemplateNotFound"},
-	{"securitygroupsubnetvpcmismatch", "SecurityGroupSubnetVPCMismatch"},
-	{"instanceprofilenameinvalid", "InstanceProfileNameInvalid"},
-	{"aminotfound", "AMINotFound"},
-	{"invalidamiid", "InvalidAMIID"},
-	{"freetierineligible", "FreeTierIneligible"},
-	{"accountpendingverification", "AccountPendingVerification"},
-	{"unauthorizedoperation", "UnauthorizedOperation"},
-	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
-	{"insufficientcapacityerror", "InsufficientCapacityError"},
 }
 
 // SummarizePoolLaunchFailuresForPools groups recent failed launch and blocked
@@ -164,7 +133,18 @@ func SummarizePoolLaunchFailuresForPools(
 
 	for _, record := range records {
 		ep := record.Episode
-		if ep.Pool == nil || ep.Pool.Ref.Name == "" {
+		var poolName, poolUID string
+		if ep.Pool != nil && ep.Pool.Ref.Name != "" {
+			poolName = ep.Pool.Ref.Name
+			poolUID = ep.Pool.UID
+		} else if ep.Claim != nil && ep.Claim.Ref.Name != "" && len(currentPools) > 0 {
+			// When a failed NodeClaim was deleted before Radar started, only its
+			// Kubernetes Event remains (ep.Pool == nil). Infer the live NodePool
+			// from the "<pool>-<5-char-alnum>" GenerateName pattern and keep
+			// poolUID empty so name-only recreation/CreatedAt guards still apply.
+			poolName = inferPoolFromClaimName(ep.Claim.Ref.Name, currentPools)
+		}
+		if poolName == "" {
 			continue
 		}
 		isLaunchFailure, isBlocked := classifyFailureEpisode(ep)
@@ -175,14 +155,13 @@ func SummarizePoolLaunchFailuresForPools(
 		if !cutoff.IsZero() && (at.IsZero() || at.Before(cutoff)) {
 			continue
 		}
-		poolName := ep.Pool.Ref.Name
 		if len(currentPools) > 0 {
 			cur, exists := currentPools[poolName]
 			if !exists {
 				continue
 			}
-			if ep.Pool.UID != "" {
-				if cur.UID != "" && ep.Pool.UID != cur.UID {
+			if poolUID != "" {
+				if cur.UID != "" && poolUID != cur.UID {
 					continue
 				}
 			} else {
@@ -261,11 +240,11 @@ func SummarizePoolLaunchFailuresForPools(
 		acc.summary.LatestAt = chosen.at
 		acc.summary.LatestReason = chosen.reason
 		acc.summary.LatestMessage = chosen.message
-		reasons := make([]PoolFailureReasonCount, 0, len(acc.reasons))
+		reasons := make([]capacityapi.ActionReasonCount, 0, len(acc.reasons))
 		for _, b := range acc.reasons {
-			reasons = append(reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
+			reasons = append(reasons, capacityapi.ActionReasonCount{Reason: b.canonical, Count: b.count})
 		}
-		sortPoolFailureReasons(reasons)
+		SortActionReasons(reasons)
 		acc.summary.Reasons = reasons
 		sort.SliceStable(acc.summary.RecentEvents, func(i, j int) bool {
 			if !acc.summary.RecentEvents[i].At.Equal(acc.summary.RecentEvents[j].At) {
@@ -278,7 +257,10 @@ func SummarizePoolLaunchFailuresForPools(
 	return out
 }
 
-func sortPoolFailureReasons(reasons []PoolFailureReasonCount) {
+// SortActionReasons orders launch-failure reason counts deterministically:
+// concrete cloud/launch failure reasons ahead of NoCompatibleInstanceTypes
+// blocks, then count descending, then reason name ascending.
+func SortActionReasons(reasons []capacityapi.ActionReasonCount) {
 	sort.Slice(reasons, func(i, j int) bool {
 		iBlocked := strings.EqualFold(reasons[i].Reason, "NoCompatibleInstanceTypes")
 		jBlocked := strings.EqualFold(reasons[j].Reason, "NoCompatibleInstanceTypes")
@@ -290,6 +272,35 @@ func sortPoolFailureReasons(reasons []PoolFailureReasonCount) {
 		}
 		return reasons[i].Reason < reasons[j].Reason
 	})
+}
+
+// inferPoolFromClaimName matches claimName against the longest live pool in
+// currentPools whose "<pool>-<5-char-alnum>" Kubernetes GenerateName pattern
+// matches.
+func inferPoolFromClaimName(claimName string, currentPools map[string]PoolIdentity) string {
+	best := ""
+	for poolName := range currentPools {
+		if len(poolName) <= len(best) || len(claimName) != len(poolName)+1+5 {
+			continue
+		}
+		if strings.HasPrefix(claimName, poolName) && claimName[len(poolName)] == '-' && isK8sGenerateNameSuffix(claimName[len(poolName)+1:]) {
+			best = poolName
+		}
+	}
+	return best
+}
+
+func isK8sGenerateNameSuffix(s string) bool {
+	if len(s) != 5 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func classifyFailureEpisode(ep capacityapi.ActivityEpisode) (launchFailure, blocked bool) {
@@ -383,14 +394,15 @@ func nameOrSubject(name string, ep capacityapi.ActivityEpisode) string {
 // or UnfulfillableCapacity) wins over a generic Karpenter wrapper reason
 // (InsufficientCapacityError / LaunchFailed).
 func matchKnownFailureToken(rawReason, rawMessage string) string {
-	if strings.EqualFold(strings.TrimSpace(rawReason), "Unauthorized") {
-		return "Unauthorized"
+	if entry, ok := karpenter.MatchLaunchFailureReason(rawReason, rawMessage); ok {
+		return entry.Canonical
 	}
 	combined := strings.ToLower(rawReason + " " + rawMessage)
-	for _, entry := range knownFailureTokens {
-		if strings.Contains(combined, entry.needle) {
-			return entry.canonical
-		}
+	switch {
+	case strings.Contains(combined, "nocompatibleinstancetypes"):
+		return "NoCompatibleInstanceTypes"
+	case strings.Contains(combined, "insufficientcapacityerror"):
+		return "InsufficientCapacityError"
 	}
 	return ""
 }

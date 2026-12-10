@@ -3,6 +3,7 @@ package accelerators
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -17,9 +18,12 @@ const (
 	labelNVIDIAGPUReplicas        = "nvidia.com/gpu.replicas"
 	labelNVIDIAGPUSharingStrategy = "nvidia.com/gpu.sharing-strategy"
 	labelNVIDIAMIGStrategy        = "nvidia.com/mig.strategy"
-	labelNVIDIAMPSCapable         = "nvidia.com/mps.capable"
 	labelGKEAccelerator           = "cloud.google.com/gke-accelerator"
+	labelGKEAcceleratorCount      = "cloud.google.com/gke-accelerator-count"
 	labelGKETPUAccelerator        = "cloud.google.com/gke-tpu-accelerator"
+	labelGKEGPUSharingStrategy    = "cloud.google.com/gke-gpu-sharing-strategy"
+	labelGKEMaxSharedClients      = "cloud.google.com/gke-max-shared-clients-per-gpu"
+	labelGKEGPUPartitionSize      = "cloud.google.com/gke-gpu-partition-size"
 	labelKarpenterGPUName         = "karpenter.k8s.aws/instance-gpu-name"
 	labelAMDProduct               = "amd.com/gpu.product-name"
 	labelBetaAMDProduct           = "beta.amd.com/gpu.product-name"
@@ -43,7 +47,7 @@ type NodeAcceleratorEntry struct {
 }
 
 // ClassID returns an opaque grouping identifier derived from
-// (family, vendor, product, sharing, resourceKey, optional migProfile,
+// (family, vendor, product, sharing, resourceKey, unit, optional migProfile,
 // optional sharingFactor > 1). Because product comes from mutable node/DRA
 // labels, callers should treat ClassID as opaque within a cluster observation
 // rather than a permanently stable cross-version or cross-cluster join key.
@@ -67,6 +71,7 @@ func (e NodeAcceleratorEntry) ClassID() string {
 		e.Product,
 		string(e.Sharing),
 		e.ResourceKey,
+		string(e.Unit),
 		e.MIGProfile,
 		strconv.Itoa(e.SharingFactor),
 	}, "\x00")
@@ -131,23 +136,15 @@ func ClassifyNode(node *corev1.Node) []NodeAcceleratorEntry {
 
 func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 	alloc := int64(0)
-	var capVal int64
 	if node != nil {
 		if qty, ok := node.Status.Allocatable[corev1.ResourceName(key)]; ok && qty.Value() > 0 {
 			alloc = qty.Value()
 		}
-		if qty, ok := node.Status.Capacity[corev1.ResourceName(key)]; ok && qty.Value() > 0 {
-			capVal = qty.Value()
-		}
 	}
 	family, _ := FamilyForKey(key)
 	vendor := VendorForKey(key)
-	refCount := alloc
-	if refCount == 0 {
-		refCount = capVal
-	}
-	sharing, factor, migProfile, unit := resolveNodeSharing(node, key, refCount)
-	product := resolveNodeProduct(node, key, vendor, family, migProfile)
+	res := classifyNodeResourceSharing(node, key)
+	product := resolveNodeProduct(node, key, vendor, family, res.MIGProfile)
 	nodeName := ""
 	if node != nil {
 		nodeName = node.Name
@@ -157,114 +154,13 @@ func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 		Family:        family,
 		Vendor:        vendor,
 		Product:       product,
-		Sharing:       sharing,
-		SharingFactor: factor,
-		MIGProfile:    migProfile,
+		Sharing:       res.Mode,
+		SharingFactor: res.SharingFactor,
+		MIGProfile:    res.MIGProfile,
 		ResourceKey:   key,
-		Unit:          unit,
+		Unit:          res.Unit,
 		Allocatable:   alloc,
 	}
-}
-
-func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode, int, string, Unit) {
-	var labels, annotations map[string]string
-	if node != nil {
-		labels = node.Labels
-		annotations = node.Annotations
-	}
-	strategy := strings.ToLower(strings.TrimSpace(labels[labelNVIDIAGPUSharingStrategy]))
-	replicas := parsePositiveInt(labels[labelNVIDIAGPUReplicas])
-
-	if profile, ok := ParseMIGProfile(key); ok {
-		// MIG profiles use per-profile sharing labels (or an explicit .shared
-		// key suffix); whole-GPU time-slicing must not override an unshared MIG
-		// profile on the same node.
-		migStrategy := strings.ToLower(strings.TrimSpace(labels["nvidia.com/mig-"+profile+".sharing-strategy"]))
-		migReplicas := parsePositiveInt(labels["nvidia.com/mig-"+profile+".replicas"])
-		if strings.HasSuffix(key, ".shared") || migStrategy == "time-slicing" || migStrategy == "mps" || migReplicas > 1 {
-			effStrategy := migStrategy
-			if effStrategy == "" {
-				effStrategy = strategy
-			}
-			effReplicas := migReplicas
-			if effReplicas == 0 && strings.HasSuffix(key, ".shared") {
-				effReplicas = replicas
-			}
-			if effStrategy == "mps" {
-				return SharingMPS, effReplicas, profile, UnitShare
-			}
-			if effStrategy == "time-slicing" {
-				return SharingTimeSliced, effReplicas, profile, UnitShare
-			}
-			if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-				return SharingMPS, effReplicas, profile, UnitShare
-			}
-			return SharingTimeSliced, effReplicas, profile, UnitShare
-		}
-		return SharingMIG, 0, profile, UnitMIGSlice
-	}
-	if key == "nvidia.com/vgpu" {
-		return SharingHAMi, 0, "", UnitVGPU
-	}
-	if key == "nvidia.com/gpu.shared" {
-		if strategy == "mps" {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		if strategy == "time-slicing" {
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		return SharingTimeSliced, replicas, "", UnitShare
-	}
-	if IsOtherAcceleratorKey(key) {
-		return SharingUnknown, 0, "", DefaultUnitForKey(key)
-	}
-	if key == "nvidia.com/gpu" {
-		if strings.EqualFold(labels[labelNVIDIAMIGStrategy], "single") {
-			profile := extractMIGProfileFromProduct(labels[labelNVIDIAGPUProduct])
-			if strategy == "mps" {
-				return SharingMPS, replicas, profile, UnitShare
-			}
-			if strategy == "time-slicing" {
-				return SharingTimeSliced, replicas, profile, UnitShare
-			}
-			if replicas > 1 {
-				if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-					return SharingMPS, replicas, profile, UnitShare
-				}
-				return SharingTimeSliced, replicas, profile, UnitShare
-			}
-			return SharingMIG, 0, profile, UnitMIGSlice
-		}
-		if annotations[annotationHAMiNVIDIARegister] != "" {
-			return SharingHAMi, 0, "", UnitVGPU
-		}
-		if strategy == "mps" {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		if strategy == "time-slicing" {
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		if replicas > 1 {
-			if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-				return SharingMPS, replicas, "", UnitShare
-			}
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		// Only classify as exclusive when node evidence affirmatively confirms
-		// 1:1 physical devices (replicas == 1, or gpu.count equals allocatable
-		// with no sharing strategy or single-mode MIG).
-		if replicas == 1 && (strategy == "" || strategy == "none") {
-			return SharingExclusive, 1, "", UnitGPU
-		}
-		if gpuCount := parsePositiveInt64(labels[labelNVIDIAGPUCount]); gpuCount > 0 && gpuCount == alloc && (strategy == "" || strategy == "none") {
-			return SharingExclusive, 1, "", UnitGPU
-		}
-		return SharingUnknown, 0, "", UnitGPU
-	}
-	return SharingUnknown, 0, "", DefaultUnitForKey(key)
 }
 
 func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, migProfile string) string {
@@ -325,7 +221,13 @@ func extractMIGProfileFromProduct(product string) string {
 	if before, _, ok := strings.Cut(profile, "-"); ok {
 		profile = before
 	}
-	return strings.ToLower(profile)
+	profile = strings.ToLower(profile)
+	// GFD newInvalidMigStrategyLabeler emits "<MODEL>-MIG-INVALID" when single-mode
+	// MIG is misconfigured; never treat the sentinel as a valid MIG profile.
+	if profile == "" || profile == "invalid" {
+		return ""
+	}
+	return profile
 }
 
 func stripMIGSuffixFromProduct(product string) string {
@@ -367,20 +269,22 @@ func humanizeProductName(raw string) string {
 	return strings.Join(parts, " ")
 }
 
-// nodePhysicalGPUs resolves provable physical GPU count for a single Node,
-// independently of class rows, so mixed-MIG or multi-key nodes are never
-// double-counted. Non-GPU accelerators never contribute.
+// NodePhysicalGPUCount resolves the provable physical GPU count for a single
+// Node, shared by the /gpus inventory ledger and DCGM telemetry co-residency
+// checks so mixed-MIG or heterogeneous nodes never disagree across surfaces.
+// Non-GPU accelerators never contribute.
 //   - exact=true when every GPU vendor on the node is provably accounted for.
 //   - exact=false, provable=true when NVIDIA physical cards are proven but
 //     another GPU vendor (e.g. AMD or Intel) is also advertised on the same node,
 //     so the proven NVIDIA subtotal is a valid lower bound rather than exact.
-func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool) {
+func NodePhysicalGPUCount(node *corev1.Node) (count int64, exact bool, provable bool) {
 	if node == nil {
 		return 0, false, false
 	}
 	hasNVIDIAGPU := false
 	hasOtherVendorGPU := false
-	var wholeGPUAlloc int64
+	hasMIGKeys := false
+	var wholeGPUAlloc, wholeGPUCap int64
 	inspectMap := func(rl corev1.ResourceList, sumAlloc bool) {
 		for name, qty := range rl {
 			k := string(name)
@@ -389,8 +293,14 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 			}
 			if strings.HasPrefix(k, "nvidia.com/") {
 				hasNVIDIAGPU = true
-				if sumAlloc && (k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared") {
-					wholeGPUAlloc += qty.Value()
+				if k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared" {
+					if sumAlloc {
+						wholeGPUAlloc += qty.Value()
+					} else {
+						wholeGPUCap += qty.Value()
+					}
+				} else if _, ok := ParseMIGProfile(k); ok {
+					hasMIGKeys = true
 				}
 			} else {
 				hasOtherVendorGPU = true
@@ -402,22 +312,98 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	if !hasNVIDIAGPU {
 		return 0, false, false
 	}
+	wholeGPUObserved := max(wholeGPUCap, wholeGPUAlloc)
+	nvidiaReplicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas])
+	gkeClients := parsePositiveInt64(node.Labels[labelGKEMaxSharedClients])
+	minCardsFor := func(factor int64) int64 {
+		var minCards int64
+		if wholeGPUObserved > 0 {
+			minWhole := int64(1)
+			if factor >= 1 {
+				minWhole = (wholeGPUObserved + factor - 1) / factor
+			}
+			minCards += minWhole
+		}
+		if hasMIGKeys {
+			minCards++
+		}
+		return minCards
+	}
+	singleMIG := IsSingleModeMIG(node)
+	gkeCount := parsePositiveInt64(node.Labels[labelGKEAcceleratorCount])
+	gpuCount := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount])
+
 	var nvidiaCount int64
 	if reg := strings.TrimSpace(node.Annotations[annotationHAMiNVIDIARegister]); reg != "" {
 		if n := countHAMiDevices(reg); n > 0 {
+			// Validate HAMi registration against explicit hardware counts and
+			// explicit NVIDIA/GKE sharing factors so a stale 1-card HAMi
+			// annotation on a multi-GPU node fails closed instead of triggering
+			// single-card co-residency shortcuts.
+			if gkeCount > 0 && gkeCount != n {
+				return 0, false, false
+			}
+			if !singleMIG && gpuCount > 0 && gpuCount != n {
+				return 0, false, false
+			}
+			if hasMIGKeys && wholeGPUObserved > 0 && n < 2 {
+				return 0, false, false
+			}
+			if explicitFactor := max(nvidiaReplicas, gkeClients); explicitFactor > 1 && n < minCardsFor(explicitFactor) {
+				return 0, false, false
+			}
 			nvidiaCount = n
 		}
 	}
 	if nvidiaCount == 0 {
-		// Under NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports the number
-		// of MIG instances rather than physical cards, so do not claim a physical
-		// card count from it.
-		if !strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
-			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
-				nvidiaCount = c
-			} else if wholeGPUAlloc > 0 {
-				if replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas]); replicas >= 1 && wholeGPUAlloc%replicas == 0 {
-					nvidiaCount = wholeGPUAlloc / replicas
+		// Prefer GKE's explicit physical accelerator count when present: validate
+		// it with GKE's managed sharing factor first (so a coexisting GFD
+		// replicas=1 never invalidates a GKE time-sharing node). If the explicit
+		// hardware count conflicts with NVIDIA GFD's physical count (outside
+		// single-mode MIG where gpu.count reports slices) or with advertised
+		// resources, fail closed rather than falling through to slot-division.
+		if gkeCount > 0 {
+			if !singleMIG && gpuCount > 0 && gkeCount != gpuCount {
+				return 0, false, false
+			}
+			gkeFactor := gkeClients
+			if gkeFactor == 0 {
+				gkeFactor = nvidiaReplicas
+			}
+			if singleMIG || gkeCount >= minCardsFor(gkeFactor) {
+				nvidiaCount = gkeCount
+			}
+		} else if !singleMIG {
+			// Under active NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports
+			// the number of MIG instances rather than physical cards, so do not claim
+			// a physical card count from it. Also withhold gpu.count when it cannot
+			// account for the minimum physical cards implied by advertised whole
+			// GPUs and MIG partitions (e.g. GFD's per-model gpu.count=1 on a
+			// heterogeneous L4 + A100-MIG node). When both GKE and NVIDIA sharing
+			// factors are present without an explicit GKE hardware count and they
+			// disagree (e.g. GKE max-shared-clients=8 vs GFD replicas=1), fail closed
+			// rather than dividing by 1 and overstating physical GPUs.
+			if gkeClients > 0 && nvidiaReplicas > 0 && gkeClients != nvidiaReplicas {
+				return 0, false, false
+			}
+			factor := gkeClients
+			if factor == 0 {
+				factor = nvidiaReplicas
+			}
+			if gpuCount > 0 {
+				if gpuCount >= minCardsFor(factor) {
+					nvidiaCount = gpuCount
+				}
+			} else if !hasMIGKeys && factor >= 1 {
+				// Use capacity (falling back to allocatable when capacity is absent)
+				// so a degraded multi-GPU shared node (capacity=16, allocatable=8,
+				// max-clients=8) still reports 2 physical cards rather than 1.
+				wholeBasis := wholeGPUCap
+				if wholeBasis == 0 {
+					wholeBasis = wholeGPUAlloc
+				}
+				if wholeBasis > 0 && wholeBasis%factor == 0 {
+					nvidiaCount = wholeBasis / factor
 				}
 			}
 		}
@@ -428,14 +414,33 @@ func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool
 	return nvidiaCount, !hasOtherVendorGPU, true
 }
 
-// countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation
-// (entries separated by ":" with comma-separated fields starting with a
-// physical GPU UUID such as "GPU-..."). Partition-only "MIG-..." entries and
-// unrecognized formats are ignored so they stay unprovable rather than
-// overcounting physical cards.
+// countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation in
+// either its documented JSON array format ([{"id":"GPU-...",...}]) or its
+// delimiter format (entries separated by ":" with comma-separated fields
+// starting with a physical GPU UUID such as "GPU-..."). Partition-only "MIG-..."
+// entries and unrecognized formats are ignored so they stay unprovable rather
+// than overcounting physical cards.
 func countHAMiDevices(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
 	seen := map[string]struct{}{}
-	for _, entry := range strings.Split(raw, ":") {
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &entries); err == nil {
+			for _, e := range entries {
+				id := strings.TrimSpace(e.ID)
+				if strings.HasPrefix(id, "GPU-") {
+					seen[id] = struct{}{}
+				}
+			}
+			return int64(len(seen))
+		}
+	}
+	for _, entry := range strings.Split(trimmed, ":") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -447,14 +452,6 @@ func countHAMiDevices(raw string) int64 {
 		}
 	}
 	return int64(len(seen))
-}
-
-func parsePositiveInt(s string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
 }
 
 func parsePositiveInt64(s string) int64 {

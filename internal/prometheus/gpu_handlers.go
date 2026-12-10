@@ -66,13 +66,14 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 // handleNodeGPUTelemetry serves GET /api/prometheus/gpu/nodes/{name} (optional
 // ?range=10m|30m|1h|3h|6h|12h|24h|48h|7d|14d; omitted/blank is instant,
 // unrecognized non-blank normalizes to 1h). Gated on collection-level
-// `get nodes` via AuthGate; Pod identities, samples, distinctPodUids, and
-// coResidentPods are redacted when the caller lacks `get pods` in that
-// namespace or the cluster cache is namespace-pinned away from it.
+// `get nodes` via AuthGate; Pod identities, attributionMismatch,
+// distinctPodUids, and coResidentPods are redacted when the caller lacks
+// `get pods` in that namespace or the cluster cache is namespace-pinned away
+// from it (range `samples` carry only numeric device metrics and stay intact).
 //
 // HTTP status contract across GPU telemetry routes:
 //   - 200: GPUTelemetryResponse for available, prometheus_unavailable,
-//     query_failed, exporter_absent, no_series_for_target, and withheld
+//     query_failed, no_dcgm_series, no_series_for_target, and withheld
 //     clusterScope (scope_unprovable). Callers must check status.
 //   - 400: {"error": ...} for unsupported workload kind.
 //   - 403: GPUTelemetryResponse (status=access_denied + error)

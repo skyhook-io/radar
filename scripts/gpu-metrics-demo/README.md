@@ -50,12 +50,12 @@ only when `RADAR_URL` (default `http://localhost:9384`) answers.
 
 | Case | Node (`radar-gpu-metrics-demo-…`) | Pod in `radar-gpu-demo` | Schema | What Radar should show |
 |---|---|---|---|---|
-| Exclusive, `pod_uid` verified | `worker` GPU 0 | `train-uid` | v4.10 | `available`, `exclusive`, `uid_verified`, `readingScope: pod`, 83% |
-| Exclusive, matched by name | `worker` GPU 1 | `infer-name` | v4.10 | `available`, `exclusive`, `name_matched`, `pod`, 42% |
-| Fresh measured 0% | `worker` GPU 2 | `idle-zero` | v4.10 | `available`, `computePercent: 0`, `fresh: true` — a reading, not missing data |
-| Stale series | `worker` GPU 3 | none | v4.10 | instant reads: the GPU is **absent**; `?range=1h`: present, `fresh: false`, `device_only` |
+| Exclusive, `pod_uid` verified | `worker` GPU 0 | `train-uid` | openmetrics | `available`, `exclusive`, `uid_verified`, `readingScope: pod`, 83% |
+| Exclusive, matched by name | `worker` GPU 1 | `infer-name` | openmetrics | `available`, `exclusive`, `pod_label_only`, `pod`, 42% |
+| Fresh measured 0% | `worker` GPU 2 | `idle-zero` | openmetrics | `available`, `computePercent: 0`, `fresh: true` — a reading, not missing data |
+| Stale series | `worker` GPU 3 | none | openmetrics | instant reads: the GPU is **absent**; `?range=1h`: present, `fresh: false`, `device_only` |
 | Time-sliced | `worker2` GPU 0 | `ts-a`, `ts-b` | legacy | both Pods: `time_sliced`, `device_only`, `readingScope: device`, 57%, `coResidentPods` ts-a, ts-b; never split per Pod |
-| MIG instance | `worker3` GPU 0, `1g.5gb` slice 9 | `mig-slice` | v4.10 | `mig`, `name_matched`, `pod`, `migProfile: 1g.5gb` |
+| MIG instance | `worker3` GPU 0, `1g.5gb` slice 9 | `mig-slice` | openmetrics | `mig`, `pod_label_only`, `pod`, `migProfile: 1g.5gb` |
 | HAMi | `worker4` GPU 0 | `hami-vgpu` | legacy | `hami`, `device_only`, `device` |
 | No exporter | `worker5` | `no-exporter` | none | Node and Pod routes: `no_series_for_target` |
 
@@ -120,7 +120,7 @@ runs the engine over the same files, so change them in one place.
   The sample stays inside a 1-hour window for about 40 minutes after `regen`;
   `check` then fails on it until you run `regen` again, which appends a newer
   sample, again 20 minutes old.
-- **No exporter** cannot also show `exporter_absent`: that state is decided for
+- **No exporter** cannot also show `no_dcgm_series`: that state is decided for
   the whole store, which has DCGM series from the other nodes. A node or Pod
   with no series reads `no_series_for_target`.
 - **Patched capacity** survives as long as the kubelet keeps running. After a

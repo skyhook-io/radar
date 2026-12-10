@@ -3,19 +3,20 @@
 Radar reads GPU compute utilization and framebuffer memory from your existing Prometheus-compatible backend (Prometheus, VictoriaMetrics, Thanos Query, or Grafana Mimir) scraping NVIDIA DCGM Exporter. It exposes curated, scope-checked, dual-schema endpoints without exposing raw PromQL to the browser.
 
 - **Engine & normalization:** `internal/prometheus/gpu.go`
+- **Shared node sharing classifier:** `pkg/accelerators/sharing.go`
 - **HTTP handlers & RBAC gates:** `internal/prometheus/gpu_handlers.go`
 - **Capability flag:** `GET /api/capabilities` advertises `features.gpuTelemetry: true`
 - **Demo cluster:** `make gpu-metrics-demo` (fake GPU nodes and a static DCGM exposition, both schemas; see `scripts/gpu-metrics-demo/README.md`)
 
 ## Routes
 
-All routes accept an optional `?range=10m|30m|1h|3h|6h|12h|24h|48h|7d|14d` query parameter (omitted/blank performs an instant read; unrecognized non-blank values normalize to `1h`).
+All routes accept an optional `?range=10m|30m|1h|3h|6h|12h|24h|48h|7d|14d` query parameter (omitted/blank performs an instant read; unrecognized non-blank values normalize to `1h`). On range requests that reach telemetry collection, the response includes `range`, `start`, `end`, and `stepSeconds`; these fields are omitted on pre-collection handler failures (such as `access_denied`, `prometheus_unavailable`, or workload Pod-scope resolution failures).
 
 | Route | Required RBAC | Notes |
 |-------|---------------|-------|
-| `GET /api/prometheus/gpu/cluster` | `list pods` (all namespaces) + `list nodes` | Redacts Pod identity on devices in namespaces where the caller lacks `get pods` or the cache is pinned away. |
+| `GET /api/prometheus/gpu/cluster` | `list pods` (all namespaces) + `list nodes` | Redacts Pod identity (`pod`, `attributionMismatch`, `distinctPodUids`, `coResidentPods`) on devices in namespaces where the caller lacks `get pods` or the cache is pinned away. Range `samples` contain only numeric device metrics. |
 | `GET /api/prometheus/gpu/nodes/{name}` | `get nodes` | Same per-namespace Pod redaction as cluster scope. |
-| `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}` | `get <kind>` in `{namespace}` (+ `list pods` in `{namespace}` for controller kinds) | Accepts `Pod`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job`, `CronJob` (case-insensitive; canonical casing echoed in `target.kind`). Controller kinds resolve current owned Pods (capped at 500). |
+| `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}` | `get <kind>` in `{namespace}` (+ `list pods` in `{namespace}` for controller kinds) | Accepts `Pod`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job`, `CronJob` (case-insensitive; canonical casing echoed in `target.kind`). Controller kinds resolve current owned Pods (capped at 500): `pods` reports the selected Pod count (including explicit `0`, populated before backend/scope checks), and `podsTotal` is emitted for any positive workload scope total (not only when capped). |
 
 AI clients read the Node and workload routes through MCP `get_resource` with `include=gpu`: the same handler serves it, so the body under `gpu` (an instant read, no `range`), its states and its gate are the route's own. `get_resource`'s own read gate applies first. MCP adds two things: a target that cannot be using a GPU is answered `no_gpu_requested` without querying (decided from the Pods the read would query, or the Node's GPU signals; the REST routes never return this state), and the device list is bounded with a summary over all devices. See [mcp.md](mcp.md).
 
@@ -25,51 +26,51 @@ Callers must inspect `status` before interpreting `devices` or device counts. Mi
 
 | `status` | HTTP | `schema` | Key fields | Meaning |
 |----------|------|----------|------------|---------|
-| `available` | `200` | `v4.10` \| `legacy` \| `mixed` | `devices[]`, `physicalDeviceCount`, `logicalDeviceCount` | At least one usable curated compute or framebuffer reading matched the target. |
+| `available` | `200` | `openmetrics` \| `legacy` \| `mixed` | `devices[]`, `observedPhysicalDeviceCount`, optional `reason` | At least one usable curated compute or framebuffer reading matched the target. `observedPhysicalDeviceCount` is omitted on all non-available states so unavailable responses never serialize as `0`. `reason` is populated when ambiguous `vgpu`-labeled compute or framebuffer-used series were withheld without an unattributed whole-device substitute while other readings survived. |
 | `prometheus_unavailable` | `200` | `none` | `reason` | No Prometheus backend is configured or reachable. |
 | `query_failed` | `200` / `502` / `503` | `none` | `reason` | Upstream query failed, timed out, returned partial/warning data, or cluster cache could not resolve workload Pods. Upstream URLs and raw error bodies are sanitized from `reason` and recorded via `internal/errorlog`. |
 | `access_denied` | `403` | `none` | `reason`, `error` | Caller lacks Kubernetes RBAC permission or the cluster cache is namespace-pinned away from the target. Zero Prometheus queries are issued. |
 | `scope_unprovable` | `200` | `none` | `reason`, `clusterScope` | `ResolveChartScope` withheld the read because this cluster's identity could not be proven in a shared/multi-cluster store. |
-| `exporter_absent` | `200` | `none` | `reason`, `clusterScope` | Prometheus is reachable and passed cluster-scope checks, but the scoped presence probe found zero `DCGM_FI_*` series. |
-| `no_series_for_target` | `200` | `none` | `reason`, `clusterScope` | `DCGM_FI_*` series exist in the store, but no usable curated measurements matched this target (including a workload controlling zero current Pods or an exporter missing all 8 curated metrics). |
+| `no_dcgm_series` | `200` | `none` | `reason`, `clusterScope` | Prometheus is reachable and passed cluster-scope checks, but the scoped presence probe found zero `DCGM_FI_*` series. |
+| `no_series_for_target` | `200` | `none` | `reason`, `clusterScope` | No usable curated measurements matched this target — either `DCGM_FI_*` series exist without matching curated metrics for this target, matching series were intentionally withheld (for example, `vgpu`-labeled series with ambiguous per-Pod vs whole-device provenance on a shared GPU without unattributed whole-device metrics, named directly in `reason`), or a workload controls zero current Pods (which short-circuits to `no_series_for_target` before probing DCGM). |
 
 HTTP `400` (`{"error": ...}`) is returned for unsupported workload kinds, and HTTP `409` when the Prometheus connection changes mid-request.
 
 ## Dual-schema normalization & preference
 
-DCGM Exporter v4.9+/v4.10+ switched to OpenMetrics suffixes (`_RATIO`, `_BYTES`) and lowercase `hostname`, while 2.x–4.8 uses percent (or 0–1 `GR_ENGINE_ACTIVE`), MiB counters, and `Hostname`. Radar probes all 8 curated metrics over the requested window (instant or full `?range=` span; only the wildcard `DCGM_FI_.*` fallback caps lookback at `1h`) and normalizes them into a single contract:
+DCGM Exporter v4.9+/v4.10+ switched to OpenMetrics suffixes (`_RATIO`, `_BYTES`) and lowercase `hostname` (note `hostname` switched in `4.6.0-4.8.3` ahead of the `4.9.0` metric rename), while 2.x–4.8 uses percent (or 0–1 `GR_ENGINE_ACTIVE`), MiB counters, and `Hostname` (`<=4.8.2`) or `hostname` (`4.8.3+`). Radar probes its curated metrics over the requested window (instant or full `?range=` span; only the wildcard `DCGM_FI_.*` fallback caps lookback at `1h`), accepts `hostname`, `Hostname`, `node`, and `kubernetes_node` for cluster-scope verification regardless of schema, and normalizes them into a single contract:
 
 - **Compute preference per timestamp (no double-summing):**
-  1. `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` (`v4.10`, `0–1` scaled `×100`)
+  1. `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` (`openmetrics`, `0–1` scaled `×100`)
   2. `DCGM_FI_PROF_GR_ENGINE_ACTIVE` (`legacy`, `0–1` scaled `×100`)
-  3. `DCGM_FI_DEV_GPU_UTIL_RATIO` (`v4.10`, `0–1` scaled `×100`)
+  3. `DCGM_FI_DEV_GPU_UTIL_RATIO` (`openmetrics`, `0–1` scaled `×100`)
   4. `DCGM_FI_DEV_GPU_UTIL` (`legacy`, `0–100`)
 - **Framebuffer preference per timestamp (all output in bytes):**
-  - `DCGM_FI_DEV_FB_USED_BYTES` / `DCGM_FI_DEV_FB_FREE_BYTES` (`v4.10`) over `DCGM_FI_DEV_FB_USED` / `DCGM_FI_DEV_FB_FREE` (`legacy`, `MiB × 1048576`).
-  - `fbTotalBytes` is `used + free` from the latest timestamp where both were observed for compatible attributions (usable VRAM; excludes driver-reserved `FB_RESERVED`).
-- **Node & device identity:** Matches `hostname`, `Hostname`, `node`, and `kubernetes_node` (preferring live cached Kubernetes Nodes), and accepts both uppercase `UUID` and lowercase `uuid` alongside `gpu`, `device`, `GPU_I_ID`, `GPU_CI_ID`, and `GPU_I_PROFILE`.
-- **Schema summary:** Top-level `schema` reports `v4.10`, `legacy`, `mixed` (both contributed winning points across devices or a mid-range exporter upgrade), or `none`.
+  - `DCGM_FI_DEV_FB_USED_BYTES` / `DCGM_FI_DEV_FB_FREE_BYTES` (`openmetrics`) over `DCGM_FI_DEV_FB_USED` / `DCGM_FI_DEV_FB_FREE` (`legacy`, `MiB × 1048576`).
+  - `fbTotalBytes` is observed `used + free` from the latest timestamp where both were present for compatible attributions (never pairing pod-attributed `FB_USED` with unattributed whole-GPU `FB_FREE` on a shared GPU).
+- **Node & device identity:** Matches `hostname`, `Hostname`, `node`, and `kubernetes_node` (preferring live cached Kubernetes Nodes), and accepts both uppercase `UUID` and lowercase `uuid` alongside `gpu`, `device`, `GPU_I_ID`, `GPU_CI_ID`, and `GPU_I_PROFILE`. When MIG slice series exist for a physical GPU at a given timestamp, parent-GPU-only compute, framebuffer-used, and framebuffer-free samples at those timestamps are suppressed metric-by-metric so phantom parent rows drop while preserving pre-MIG history and parent-scope readings when the corresponding slice metric is unavailable.
+- **Schema summary:** Top-level `schema` reports `openmetrics`, `legacy`, `mixed` (both contributed winning points across devices or a mid-range exporter upgrade), or `none`.
 
 ## Attribution provenance & sharing honesty
 
 Every returned device carries both `provenance` and `readingScope` (`"pod"` or `"device"`):
 
 - **`uid_verified`:** `pod_uid` matched the live cached Kubernetes Pod's UID (and Node placement agreed when the device node is a live cached Node).
-- **`name_matched`:** Series carried `exported_pod`/`pod` and `exported_namespace`/`namespace` (accounting for per-target `honor_labels: true` vs `false`, while ignoring `dcgm-exporter` self-labels) without live UID verification.
-- **`device_only`:** Unassigned GPU, `pod_uid` mismatch (`podUidMismatch: true`), shared physical GPU (`readingScope: "device"`), or RBAC-redacted Pod (`podAccessWithheld: true`).
+- **`pod_label_only`:** Series carried `exported_pod`/`pod` and `exported_namespace`/`namespace` (accounting for per-target `honor_labels: true` vs `false`, while ignoring `dcgm-exporter` self-labels) without live UID verification.
+- **`device_only`:** Unassigned GPU, `pod_uid` or live Node placement mismatch (`attributionMismatch: true`), shared physical GPU (`readingScope: "device"`), or RBAC-redacted Pod (`podAccessWithheld: true`).
 
-Sharing modes (`sharingMode`):
+Sharing modes (`sharing`, using `pkg/accelerators.SharingMode`; `dra` is never emitted by DCGM telemetry):
 
-- **`exclusive`:** Pod informer is synced (`InformerSynced("pods")`), `nvidia.com/gpu.count` is known when `nvidia.com/gpu` capacity is present, and no sharing signal is active.
-- **`mig`:** Direct DCGM MIG slice labels (`GPU_I_ID`, `GPU_CI_ID`, `GPU_I_PROFILE`) or all-MIG Node capacity. If MIG time-slicing/MPS (`nvidia.com/gpu.sharing-strategy`, `nvidia.com/gpu.replicas > 1`, `nvidia.com/mig-*.replicas > 1`, `nvidia.com/gpu.shared`, or multi-Pod same-timestamp series) is active on the slice, `readingScope` stays `"device"` and co-residency is scoped to series-observed Pods on that slice rather than the whole node.
-- **`time_sliced`:** Explicit `nvidia.com/gpu.sharing-strategy=time-slicing`, `-SHARED` product suffix, `nvidia.com/gpu.shared` capacity/allocatable, `nvidia.com/gpu.replicas > 1`, `capacity["nvidia.com/gpu"] > nvidia.com/gpu.count`, or multiple Pods observed on the same device at the same timestamp.
-- **`mps`:** Explicit `nvidia.com/gpu.sharing-strategy=mps`.
+- **`exclusive`:** Pod informer is synced (`InformerSynced("pods")`), affirmative 1:1 node evidence exists (`nvidia.com/gpu.replicas=1` with no conflicting count, or `cloud.google.com/gke-accelerator-count` / `nvidia.com/gpu.count` is at least the advertised `nvidia.com/gpu` capacity/allocatable with no sharing strategy), and no sharing signal is active.
+- **`mig`:** Unshared NVIDIA Multi-Instance GPU partitioning (direct DCGM MIG slice labels `GPU_I_ID`, `GPU_CI_ID`, `GPU_I_PROFILE` backed by cached Node evidence, all-MIG Node capacity, GKE `cloud.google.com/gke-gpu-partition-size`, or active `nvidia.com/mig.strategy=single` with a valid `-MIG-<profile>` in `nvidia.com/gpu.product`, excluding `-MIG-INVALID`). When MIG time-slicing or MPS is active on the slice (per-profile `nvidia.com/mig-<profile>.sharing-strategy` / `.replicas` / `-SHARED` on `.product`, `.shared` key suffix, node `sharing-strategy`, or GKE `cloud.google.com/gke-gpu-sharing-strategy`), `sharing` reports `time_sliced` or `mps` with `readingScope: "device"` while co-residency stays scoped to series-observed Pods on that slice rather than the whole node.
+- **`time_sliced`:** Explicit `sharing-strategy=time-slicing` (or GKE `cloud.google.com/gke-gpu-sharing-strategy=time-sharing`), `-SHARED` product suffix, `nvidia.com/gpu.shared` capacity/allocatable, `replicas > 1` or GKE `cloud.google.com/gke-max-shared-clients-per-gpu > 1` (even when `nvidia.com/mps.capable=true` is present), or `capacity["nvidia.com/gpu"] > nvidia.com/gpu.count` when `nvidia.com/gpu.replicas` is not explicitly `1`.
+- **`mps`:** Explicit `sharing-strategy=mps` (per-profile `nvidia.com/mig-<profile>.sharing-strategy=mps` first, then node `nvidia.com/gpu.sharing-strategy=mps`, or GKE `cloud.google.com/gke-gpu-sharing-strategy=mps`). Hardware capability alone (`nvidia.com/mps.capable=true`) never implies active MPS.
 - **`hami`:** HAMi Node/Pod resources (`nvidia.com/gpumem`, `nvidia.com/gpucores`, `nvidia.com/gpumem-percentage`, `nvidia.com/vgpu`) or `hami.io/*` labels/annotations.
-- **`unknown`:** Missing Node cache, unsynced or namespace-pinned Pod cache, missing `nvidia.com/gpu.count` on a GPU-capacity Node, invalid `nvidia.com/gpu.replicas`, or unrecognized `nvidia.com/gpu.sharing-strategy`.
+- **`unknown`:** Missing Node cache, unsynced or namespace-pinned Pod cache, unlabeled GPU capacity without affirmative 1:1 count/replica evidence (which preserves `readingScope: "pod"` when a single Pod is attributed and no positive sharing signal exists), conflicting `replicas=1` vs `capacity > gpu.count` (e.g. heterogeneous nodes or stale labels, which forces `readingScope: "device"`), conflicting GKE vs NVIDIA physical counts, conflicting strong HAMi and explicit NVIDIA sharing strategies (forces `readingScope: "device"`), invalid `replicas`, unrecognized `sharing-strategy`, disagreeing MIG profiles when telemetry lacks a matching profile, or runtime sharing evidence (`vgpu` label or multi-Pod same-timestamp co-residency) without configuration labels (which forces `readingScope: "device"`).
 
-Rules for shared devices (`time_sliced`, `mps`, `hami`, shared `mig`, invalid/unrecognized strategy):
+Rules for shared devices (`time_sliced`, `mps`, `hami`, shared MIG, invalid/unrecognized strategy, conflicting sharing/count evidence, disagreeing shared MIG profiles, or runtime sharing/co-residency):
 
-- Readings stay physical/slice-device scoped (`readingScope: "device"`, `provenance: "device_only"`, `pod: nil`) and are **never divided across co-resident Pods**.
+- Readings stay physical/slice-device scoped (`readingScope: "device"`, `provenance: "device_only"`, `pod: nil`) and are **never divided across co-resident Pods**. Under `KubernetesVirtualGPUs=true`, `dcgm-exporter` attaches `vgpu` both to per-process `DEV_GPU_UTIL*` / `FB_USED*` series and to fallback copies when process collection fails; those `vgpu`-labeled series have ambiguous provenance, so they are withheld from whole-device compute/used metrics (regardless of whether `pod` labels were retained) and unattributed whole-device series win tie-breaks over per-pod series. Whenever withholding leaves compute or framebuffer-used readings without a whole-device substitute (including when `FB_FREE` or `GR_ENGINE` survives), `reason` explicitly reports the omission.
 - On workload routes, if the caller lacks cluster-scoped `get nodes`, `coResidentPods` only includes visible series-observed Pods and `coResidentWithheld` is suppressed to `0` so namespace-scoped callers cannot count hidden other-tenant GPU Pods on the node.
 
 ## Phase-1 boundaries & design notes

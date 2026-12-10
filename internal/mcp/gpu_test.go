@@ -52,7 +52,7 @@ func gpuFakeProm(t *testing.T, mode string) *atomic.Int32 {
 				http.Error(w, "boom", http.StatusInternalServerError)
 				return
 			}
-			if mode == "exporter_absent" {
+			if mode == "no_dcgm_series" {
 				_, _ = w.Write([]byte(emptyVector))
 				return
 			}
@@ -166,7 +166,7 @@ func TestGetResourceGPU_MatchesRESTInEveryState(t *testing.T) {
 		{"Pod", "ml", "train-0", "/prometheus/gpu/workloads/Pod/ml/train-0"},
 		{"ReplicaSet", "ml", "trainer-rs", "/prometheus/gpu/workloads/ReplicaSet/ml/trainer-rs"},
 	}
-	for _, mode := range []string{"available", "query_failed", "scope_unprovable", "exporter_absent", "no_series_for_target"} {
+	for _, mode := range []string{"available", "query_failed", "scope_unprovable", "no_dcgm_series", "no_series_for_target"} {
 		t.Run(mode, func(t *testing.T) {
 			gpuFakeProm(t, mode)
 			for _, tc := range targets {
@@ -409,7 +409,7 @@ func TestGPUForModel_BoundsDevicesAndSummarizesAll(t *testing.T) {
 	devices[6].ComputePercent = nil
 	devices[7].CoResidentPods = []prometheus.GPUPodRef{{Name: "p1"}, {Name: "p2"}, {Name: "p3"}, {Name: "p4"}, {Name: "p5"}}
 
-	got := gpuForModel(prometheus.GPUTelemetryResponse{Status: prometheus.GPUTelemetryAvailable, LogicalDeviceCount: 70, Devices: devices})
+	got := gpuForModel(prometheus.GPUTelemetryResponse{Status: prometheus.GPUTelemetryAvailable, Devices: devices})
 
 	if got.DevicesShown != gpuDeviceLimit || len(got.Devices) != gpuDeviceLimit || !got.DevicesTruncated || !strings.Contains(got.Note, "64 of 70") {
 		t.Fatalf("shown=%d len=%d truncated=%t note=%q", got.DevicesShown, len(got.Devices), got.DevicesTruncated, got.Note)
@@ -440,7 +440,7 @@ func TestGPUForModel_BoundsDevicesAndSummarizesAll(t *testing.T) {
 	if small.DevicesTruncated || small.Note != "" || small.DevicesShown != 8 {
 		t.Fatalf("an 8-GPU answer was cut: %+v", small)
 	}
-	empty := gpuForModel(prometheus.GPUTelemetryResponse{Status: prometheus.GPUTelemetryExporterAbsent, Devices: []prometheus.GPUDeviceTelemetry{}})
+	empty := gpuForModel(prometheus.GPUTelemetryResponse{Status: prometheus.GPUTelemetryNoDCGMSeries, Devices: []prometheus.GPUDeviceTelemetry{}})
 	if b, _ := json.Marshal(empty); !strings.Contains(string(b), `"devices":[]`) || empty.Summary != nil {
 		t.Fatalf("empty answer: %s", b)
 	}
