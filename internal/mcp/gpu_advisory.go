@@ -32,9 +32,14 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 			return
 		}
 		target = prometheuspkg.GPUTarget{Scope: prometheuspkg.GPUTargetScopeNode, Kind: "Node", Name: name}
+		// Like the REST gate, RBAC alone is not enough: Radar's own namespace
+		// limits (allow-list, --namespace pin) also bound the Pods named.
+		canInNamespace := func(g, resource, ns string) bool {
+			return can(g, resource, ns, "get") && !pinExcludesVisible(ctx, []string{ns}) && checkNamespaceAccess(ctx, ns)
+		}
 		access := prometheuspkg.GPUAdvisoryNodeAccess{
-			CanReadPod: func(ns string) bool { return can("", "pods", ns, "get") },
-			CanGet:     func(g, resource, ns string) bool { return can(g, resource, ns, "get") },
+			CanReadPod: func(ns string) bool { return canInNamespace("", "pods", ns) },
+			CanGet:     canInNamespace,
 		}
 		read = func(c *prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error) {
 			return c.GPUAdvisoryForNode(ctx, name, access, true)

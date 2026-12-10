@@ -244,6 +244,64 @@ func TestGetResourceGPUAdvisory_NodeParityAndGate(t *testing.T) {
 	}
 }
 
+// RBAC alone is not Radar's namespace limit: a Pod in a namespace the caller's
+// SAR reaches but Radar's allow-list excludes reads like any hidden Pod.
+func TestGetResourceGPUAdvisory_NodeHonoursRadarNamespaceLimit(t *testing.T) {
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}
+	one := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	ctrl := true
+	pod := func(ns, name, uid string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid),
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: name + "-rs", UID: types.UID(uid + "-rs"), Controller: &ctrl}}},
+			Spec:   corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: one, Limits: one}}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	rs := func(ns, name, uid string) *appsv1.ReplicaSet {
+		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid)}}
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"nvidia.com/gpu.count": "2", "nvidia.com/gpu.sharing-strategy": "none"}},
+		Status:     corev1.NodeStatus{Capacity: gpu, Allocatable: gpu},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(node,
+		pod("team-a", "alpha-0", "uid-a"), rs("team-a", "alpha-0-rs", "uid-a-rs"),
+		pod("team-b", "bravo-0", "uid-b"), rs("team-b", "bravo-0-rs", "uid-b-rs"))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	url, _ := quietGPUProm(t, "team-a/alpha-0/uid-a", "team-b/bravo-0/uid-b")
+	installTestMetrics(t, url)
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+
+	ctx := withRestrictedUser(t, "team-a-user", []string{"team-a"})
+	perms := getPermCache().Get("team-a-user", nil)
+	perms.SetCanI("get", "", "nodes", "", true)
+	for _, ns := range []string{"team-a", "team-b"} {
+		perms.SetCanI("get", "", "pods", ns, true)
+		perms.SetCanI("get", "apps", "replicasets", ns, true)
+	}
+	got := map[string]any{}
+	attachGPUAdvisory(ctx, got, "Node", "", "", "n1")
+	resp, ok := got["gpuAdvisory"].(prometheus.GPUAdvisoryResponse)
+	if !ok {
+		t.Fatalf("result = %+v", got)
+	}
+	body, _ := json.Marshal(resp)
+	if strings.Contains(string(body), "bravo") || strings.Contains(string(body), "team-b") || strings.Contains(string(body), "uid-b") {
+		t.Fatalf("Pod outside Radar's namespace limit leaked: %s", body)
+	}
+	if !strings.Contains(string(body), "alpha-0") {
+		t.Fatalf("Pod inside the limit missing: %s", body)
+	}
+	for _, d := range resp.Devices {
+		if d.GPU == "1" && (d.Pod != nil || d.Reason != "access_denied") {
+			t.Fatalf("hidden Pod's GPU = %+v, want access_denied without a Pod", d)
+		}
+	}
+}
+
 func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 	ctrl := true
