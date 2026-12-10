@@ -138,16 +138,6 @@ func (t *argoDriftTracker) observe(uid types.UID, outOfSync bool, now time.Time)
 	return e.firstSeen
 }
 
-// forget immediately removes uid from the tracker (e.g. on delete or recovery).
-func (t *argoDriftTracker) forget(uid types.UID) {
-	if t == nil || uid == "" {
-		return
-	}
-	t.mu.Lock()
-	delete(t.entries, uid)
-	t.mu.Unlock()
-}
-
 // purge drops entries not observed within retain, covering apps deleted without
 // a final in-sync observation.
 func (t *argoDriftTracker) purge(now time.Time, retain time.Duration) {
