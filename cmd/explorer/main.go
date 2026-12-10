@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -644,17 +645,19 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
-		// Everything the tunnel reports about the cluster (enrollment identity,
-		// CA fingerprints) must come from one cluster. A switchable kubeconfig
-		// stays on the connection the tunnel started on; in-cluster and fixed
+		// The CA fingerprints must describe the cluster whose identity the
+		// tunnel carries. With a switchable kubeconfig that is the connection
+		// the identity was read from: the start connection, or the one
+		// enrollment last read the cluster UID through. In-cluster and fixed
 		// remote targets cannot switch, so they read the current connection and
 		// pick up a reloaded CA bundle.
-		startConn := k8s.Current()
+		var identityConn atomic.Pointer[k8s.Connection]
+		identityConn.Store(k8s.Current())
 		tunnelConn := func() *k8s.Connection {
 			if k8s.IsInCluster() || k8s.FixedTarget() {
 				return k8s.Current()
 			}
-			return startConn
+			return identityConn.Load()
 		}
 		go func() {
 			defer func() {
@@ -711,7 +714,13 @@ func main() {
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
-					Client:    func() kubernetes.Interface { return tunnelConn().ClientInterface() },
+					// Called until the cluster UID resolves; each call reads the
+					// current connection, so rebuilt credentials are used.
+					Client: func() kubernetes.Interface {
+						c := k8s.Current()
+						identityConn.Store(c)
+						return c.ClientInterface()
+					},
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,
