@@ -206,7 +206,7 @@ function ScaleDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: R
       adapter={adapter}
       fallbackEffect={`Set desired replicas from ${baseline} to ${target}.`}
       disruptive={target === 0}
-      incompleteReason={target === baseline ? 'Choose a different replica count' : undefined}
+      incompleteReason={t.blockedReason ?? (target === baseline ? 'Choose a different replica count' : undefined)}
     >
       <div className="space-y-2">
         <ReplicaStepper value={target} current={baseline} disabled={session.isExecuting} onChange={update} />

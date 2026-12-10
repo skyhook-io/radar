@@ -419,4 +419,22 @@ describe('GPUWorkloadRowActions', () => {
     await openMenu()
     await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
   })
+
+  it('disables Apply in an open scale dialog once an autoscaler controls the replicas', async () => {
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await act(async () => item('Scale')!.click())
+    await vi.waitFor(() => expect(document.querySelector('button[aria-label="Increase replicas"]')).not.toBeNull())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(button('Apply')?.disabled).toBe(false))
+
+    const url = '/api/resources/deployments/ml/infer?group=apps'
+    replacements[url] = { ...(objects[url] as object), relationships: { scalers: [{ kind: 'HorizontalPodAutoscaler', namespace: 'ml', name: 'infer-hpa' }] } }
+    await act(async () => client.invalidateQueries())
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('controlled by HorizontalPodAutoscaler ml/infer-hpa.'))
+    expect(button('Apply')?.disabled).toBe(true)
+    await act(async () => button('Apply')!.click())
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
+  })
 })
