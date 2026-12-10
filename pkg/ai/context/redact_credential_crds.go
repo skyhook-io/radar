@@ -40,7 +40,7 @@ func redactCredentialCRDs(obj map[string]any) {
 			redactWebhookSpec(generator["webhookSpec"])
 		case "GeneratorState":
 			if spec != nil {
-				spec["state"] = redactAllStrings(spec["state"])
+				redactAllStringsAt(spec, "state")
 				if resource, ok := spec["resource"].(map[string]any); ok {
 					redactCredentialCRDs(resource)
 				}
@@ -65,7 +65,7 @@ func redactCredentialCRDs(obj map[string]any) {
 
 func redactFakeSpec(node any) {
 	if spec, ok := node.(map[string]any); ok && spec != nil {
-		spec["data"] = redactAllStrings(spec["data"])
+		redactAllStringsAt(spec, "data")
 	}
 }
 
@@ -74,10 +74,16 @@ func redactWebhookSpec(node any) {
 	if !ok || spec == nil {
 		return
 	}
-	spec["headers"] = redactAllStrings(spec["headers"])
-	spec["body"] = redactAllStrings(spec["body"])
+	redactAllStringsAt(spec, "headers")
+	redactAllStringsAt(spec, "body")
 	if url, ok := spec["url"].(string); ok {
 		spec["url"] = kagent.StripURLCredentials(url)
+	}
+}
+
+func redactAllStringsAt(m map[string]any, key string) {
+	if v, ok := m[key]; ok {
+		m[key] = redactAllStrings(v)
 	}
 }
 

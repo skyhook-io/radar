@@ -125,3 +125,13 @@ func TestCredentialCRDRedactionToleratesMissingSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialCRDRedactionAddsNoFields(t *testing.T) {
+	obj := credentialObject("generators.external-secrets.io/v1alpha1", "Webhook", map[string]any{"url": "https://hook.example.com/x"})
+	raw, _ := json.Marshal(MinifyUnstructured(obj, LevelDetail))
+	for _, field := range []string{`"headers"`, `"body"`} {
+		if strings.Contains(string(raw), field) {
+			t.Errorf("redaction added %s: %s", field, raw)
+		}
+	}
+}
