@@ -42,6 +42,7 @@ func (h Routes) RegisterRoutes(r chi.Router) {
 	r.Get("/prometheus/substrate/workerpools/{namespace}/{name}", h.handleSubstrateWorkerPool)
 	r.Get("/prometheus/substrate/nodes/{name}", h.handleSubstrateNode)
 	r.Get("/prometheus/gpu/cluster", h.handleClusterGPUTelemetry)
+	r.Get("/prometheus/gpu/cluster-summary", h.handleClusterGPUTelemetrySummary)
 	r.Get("/prometheus/gpu/nodes/{name}", h.handleNodeGPUTelemetry)
 	r.Get("/prometheus/gpu/nodes/{name}/advisory", h.handleNodeGPUAdvisory)
 	r.Get("/prometheus/gpu/workloads/{kind}/{namespace}/{name}", h.handleWorkloadGPUTelemetry)
