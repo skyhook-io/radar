@@ -4,6 +4,7 @@ import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { gitOpsDenialMessage, uniqueGitOpsPermissions, type GitOpsPermission } from '../../utils/gitops-permissions'
 import { PaneLoader } from '../ui/PaneLoader'
 import { AlertBanner } from '../ui/drawer-components'
+import { DetailTabStrip, type DetailShellTab } from '../shared/DetailShell'
 
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights'
@@ -279,6 +280,12 @@ export interface GitOpsDetailLayoutProps {
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
+
+const DETAIL_TABS: DetailShellTab<GitOpsDetailTab>[] = [
+  { id: 'topology', label: 'Topology', icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden /> },
+  { id: 'changes', label: 'Resources', icon: <GitCommit className="h-4 w-4 shrink-0" aria-hidden /> },
+  { id: 'activity', label: 'Activity', icon: <Clock3 className="h-4 w-4 shrink-0" aria-hidden /> },
+]
 
 export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   const {
@@ -669,35 +676,37 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
       ) : (
         <div className={bodyShellClass}>
           {fullscreen && coverageNotice}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-4 py-2">
-            <div className="flex items-center gap-1 rounded-md border border-theme-border bg-theme-surface p-1">
-              <ViewButton active={activeTab === 'topology'} icon={GitBranch} label="Topology" onClick={() => onTabChange('topology')} />
-              <ViewButton active={activeTab === 'changes'} icon={GitCommit} label="Resources" onClick={() => onTabChange('changes')} />
-              <ViewButton active={activeTab === 'activity'} icon={Clock3} label="Activity" onClick={() => onTabChange('activity')} />
-            </div>
-            {fullscreen ? (
+          <DetailTabStrip
+            tabs={DETAIL_TABS}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            center={fullscreen ? (
               <div className="min-w-0 flex-1 truncate text-sm font-medium text-theme-text-primary">
                 {identity.namespace ? `${identity.namespace}/` : ''}{identity.name}
               </div>
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-              {!fullscreen && activeTab !== 'changes' && parts?.attention && (
-                <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
-              )}
-              {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
-              {activeTab === 'topology' && (
-                <button
-                  type="button"
-                  onClick={onToggleFullscreen}
-                  className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-                >
-                  {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                </button>
-              )}
-            </div>
-          </div>
+            end={(
+              <>
+                {!fullscreen && activeTab !== 'changes' && parts?.attention && (
+                  <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
+                )}
+                {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
+                {activeTab === 'topology' && (
+                  <button
+                    type="button"
+                    onClick={onToggleFullscreen}
+                    className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+                  >
+                    {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  </button>
+                )}
+              </>
+            )}
+            wrapEnd
+            className="shrink-0 gap-x-3 border-b border-theme-border bg-theme-base px-4"
+          />
 
           {renderTabBody({ tab: activeTab, fullscreen })}
         </div>
@@ -709,7 +718,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 
 // ---------------------------------------------------------------------------
 // Small subcomponents kept private to keep the public surface narrow.
-// AppFact, ActionButton, ViewButton are tightly coupled to the layout's
+// AppFact and ActionButton are tightly coupled to the layout's
 // visual language; if a caller needs them standalone we can export later.
 // ---------------------------------------------------------------------------
 
@@ -773,33 +782,6 @@ function AppFact({ label, value }: { label: string; value: string }) {
         <span className="block truncate text-theme-text-primary">{value}</span>
       </Tooltip>
     </span>
-  )
-}
-
-function ViewButton({
-  active,
-  icon: Icon,
-  label,
-  onClick,
-}: {
-  active: boolean
-  icon: ComponentType<{ className?: string }>
-  label: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-        active
-          ? 'bg-skyhook-500 text-white'
-          : 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
-      }`}
-    >
-      <Icon className="h-3.5 w-3.5" />
-      {label}
-    </button>
   )
 }
 
