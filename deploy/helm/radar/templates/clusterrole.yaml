@@ -49,11 +49,11 @@
 {{- $coversVM := and (or (has "operator.victoriametrics.com" $groups) $anyGroup) (or $anyResource (has "vmagents" $resources) (has "vmclusters" $resources) (has "vmsingles" $resources)) }}
 {{- $coversBGP := and (or (has "metallb.io" $groups) $anyGroup) (or $anyResource (has "bgppeers" $resources)) }}
 {{- $coversKagent := and (or (has "api.kagent.dev" $groups) $anyGroup) (or $anyResource (has "remotemcpservers" $resources) (has "modelconfigs" $resources) (has "harnesses" $resources) (has "sandboxtemplates" $resources)) }}
-{{- $coversGenerators := and (or (has "generators.external-secrets.io" $groups) $anyGroup) (or $anyResource (has "fakes" $resources) (has "generatorstates" $resources) (has "clustergenerators" $resources)) }}
+{{- $coversGenerators := and (or (has "generators.external-secrets.io" $groups) $anyGroup) (or $anyResource (has "fakes" $resources) (has "generatorstates" $resources) (has "clustergenerators" $resources) (has "webhooks" $resources)) }}
 {{- $coversLoggingOutputs := and (or (has "logging.banzaicloud.io" $groups) $anyGroup) (or $anyResource (has "outputs" $resources) (has "clusteroutputs" $resources) (has "syslogngoutputs" $resources) (has "syslogngclusteroutputs" $resources)) }}
 {{- $coversClickHouse := and (or (has "clickhouse.altinity.com" $groups) $anyGroup) (or $anyResource (has "clickhouseinstallations" $resources) (has "clickhouseinstallationtemplates" $resources) (has "clickhouseoperatorconfigurations" $resources)) }}
 {{- if or $coversSecrets $coversVM $coversBGP $coversKagent $coversGenerators $coversLoggingOutputs $coversClickHouse }}
-{{- fail (printf "rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline (apiGroups %s, resources %s), which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates, External Secrets Fakes/GeneratorStates/ClusterGenerators, Logging operator outputs or ClickHouse installations/templates/operator configurations. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (toJson $groups) (toJson $resources)) }}
+{{- fail (printf "rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline (apiGroups %s, resources %s), which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates, External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator outputs or ClickHouse installations/templates/operator configurations. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (toJson $groups) (toJson $resources)) }}
 {{- end }}
 {{- end }}
 {{- range .Values.rbac.additionalCrdGroups }}
@@ -188,9 +188,10 @@ rules:
   {{- end }}
   {{- if .Values.rbac.crdGroups.externalSecrets }}
   # A Fake returns its literal spec.data, a GeneratorState stores the value a
-  # generator produced, and a ClusterGenerator can embed either.
+  # generator produced, a Webhook can send literal credentials in its request
+  # headers, and a ClusterGenerator can embed any of them.
   - apiGroups: ["generators.external-secrets.io"]
-    resources: ["fakes", "generatorstates", "clustergenerators"]
+    resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.loggingOperator }}
@@ -515,7 +516,7 @@ rules:
   - apiGroups: ["external-secrets.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
-  # Fakes, GeneratorStates and ClusterGenerators are granted with Secrets above.
+  # Fakes, GeneratorStates, ClusterGenerators and Webhooks are granted with Secrets above.
   - apiGroups: ["generators.external-secrets.io"]
     resources:
       - acraccesstokens
@@ -533,7 +534,6 @@ rules:
       - stssessiontokens
       - uuids
       - vaultdynamicsecrets
-      - webhooks
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.flux }}

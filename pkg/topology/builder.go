@@ -7211,7 +7211,7 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // to their own kind, not just to their namespace: Trivy reports can quote
 // secrets, a MetalLB BGPPeer can hold its session password inline, a kagent
 // RemoteMCPServer, ModelConfig, Harness or SandboxTemplate can hold
-// credentials inline, an External Secrets Fake, GeneratorState or
+// credentials inline, an External Secrets Fake, GeneratorState, Webhook or
 // ClusterGenerator can hold literal or generated secret values, a Logging
 // operator output takes literal credential values, and a ClickHouse
 // installation, installation template or operator configuration can hold
@@ -7222,7 +7222,7 @@ func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
 			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
 		gvr.Group == "generators.external-secrets.io" && (gvr.Resource == "fakes" || gvr.Resource == "generatorstates" ||
-			gvr.Resource == "clustergenerators") ||
+			gvr.Resource == "clustergenerators" || gvr.Resource == "webhooks") ||
 		gvr.Group == "logging.banzaicloud.io" && (gvr.Resource == "outputs" || gvr.Resource == "clusteroutputs" ||
 			gvr.Resource == "syslogngoutputs" || gvr.Resource == "syslogngclusteroutputs") ||
 		gvr.Group == "clickhouse.altinity.com" && (gvr.Resource == "clickhouseinstallations" ||

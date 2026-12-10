@@ -12,12 +12,13 @@ const externalSecretsGeneratorsGroup = "generators.external-secrets.io"
 
 // externalSecretsGeneratorResources are the External Secrets generator kinds
 // whose spec can hold a secret value: a Fake's literal data, a
-// GeneratorState's generated value, and a ClusterGenerator, which can embed
-// either.
+// GeneratorState's generated value, a Webhook's literal request headers, and a
+// ClusterGenerator, which can embed any of them.
 var externalSecretsGeneratorResources = map[string]string{
 	"fakes": "fakes", "fake": "fakes",
 	"generatorstates": "generatorstates", "generatorstate": "generatorstates",
 	"clustergenerators": "clustergenerators", "clustergenerator": "clustergenerators",
+	"webhooks": "webhooks", "webhook": "webhooks",
 }
 
 // isExternalSecretsGeneratorKind matches a node or reference that names the kind

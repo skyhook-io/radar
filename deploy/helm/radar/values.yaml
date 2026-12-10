@@ -124,7 +124,7 @@ rbac:
   # none: this chart gives Radar's ServiceAccount and radar:system no Secret
   # read, and no read on VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB
   # BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
-  # External Secrets Fakes/GeneratorStates/ClusterGenerators, Logging operator
+  # External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator
   # outputs or ClickHouse installations/templates/operator configurations,
   # which can hold credentials inline. Radar never collects Secrets,
   # even where other RBAC would let it, so views built from them (the Secrets
@@ -241,7 +241,7 @@ rbac:
     envoyGateway: true      # gateway.envoyproxy.io
     inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai (Inference Gateway + llm-d routing APIs)
     externalDns: true       # externaldns.k8s.io
-    externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates and ClusterGenerators only when Secrets are granted, as they can hold literal or generated secret values)
+    externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates, ClusterGenerators and Webhooks only when Secrets are granted, as they can hold literal or generated secret values)
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
     fluxOperator: true      # fluxcd.controlplane.io (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider)
     gatekeeper: true        # *.gatekeeper.sh (OPA Gatekeeper ConstraintTemplates, constraints, mutators, expansion templates, providers, config and status)

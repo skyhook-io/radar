@@ -95,6 +95,7 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 		{"extensions.agents.x-k8s.io/v1alpha1", "SandboxTemplate", "sandboxtemplates", "", "", true},
 		{"api.kagent.dev/v1alpha3", "Agent", "", "", "", true},
 		{"generators.external-secrets.io/v1alpha1", "GeneratorState", "", "", "", false},
+		{"generators.external-secrets.io/v1alpha1", "Webhook", "", "", "", false},
 		{"generators.external-secrets.io/v1alpha1", "Password", "", "", "", true},
 		{"logging.banzaicloud.io/v1beta1", "SyslogNGClusterOutput", "", "", "", false},
 		{"logging.banzaicloud.io/v1beta1", "ClusterOutput", "clusteroutputs", "logging.banzaicloud.io", "clusteroutputs", true},

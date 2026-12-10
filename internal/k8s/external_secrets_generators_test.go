@@ -29,7 +29,7 @@ func TestExternalSecretsGeneratorGVR(t *testing.T) {
 		{"GeneratorState", "generators.external-secrets.io", "generatorstates", true},
 		{"clustergenerators", "generators.external-secrets.io", "clustergenerators", true},
 		{"passwords", "generators.external-secrets.io", "", false},
-		{"Webhook", "", "", false},
+		{"Webhook", "", "webhooks", true},
 		{"externalsecrets", "external-secrets.io", "", false},
 		{"pods", "", "", false},
 	} {
@@ -54,6 +54,7 @@ func TestExternalSecretsGeneratorGVRUndiscovered(t *testing.T) {
 		"fakes": "fakes", "Fake": "fakes",
 		"generatorstates": "generatorstates", "GeneratorState": "generatorstates",
 		"clustergenerators": "clustergenerators", "ClusterGenerator": "clustergenerators",
+		"webhooks": "webhooks", "Webhook": "webhooks",
 	} {
 		if gvr, ok := ExternalSecretsGeneratorGVR(GetResourceDiscovery(), kind, "generators.external-secrets.io"); !ok || gvr.Resource != want {
 			t.Errorf("%s = %q, %v; want %s, true", kind, gvr.Resource, ok, want)

@@ -931,7 +931,7 @@ retain their finite grants.
 | `envoyAiGateway` | `aigateway.envoyproxy.io` |
 | `envoyGateway` | `gateway.envoyproxy.io` |
 | `externalDns` | `externaldns.k8s.io` |
-| `externalSecrets` | `external-secrets.io`; `generators.external-secrets.io` (every generator except `fakes`, `generatorstates` and `clustergenerators`, which are granted only when Secrets are granted, see below) |
+| `externalSecrets` | `external-secrets.io`; `generators.external-secrets.io` (every generator except `fakes`, `generatorstates`, `clustergenerators` and `webhooks`, which are granted only when Secrets are granted, see below) |
 | `flagger` | `flagger.app` (`canaries`, `metrictemplates` only); **off by default**. Enable `rbac.crdGroups.flagger=true` for native browsing and failed-rollout Issues. |
 | `flux` | `*.toolkit.fluxcd.io`, `source.extensions.fluxcd.io` (ArtifactGenerator) |
 | `fluxOperator` | `fluxcd.controlplane.io` (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider) |
@@ -1000,14 +1000,15 @@ credentials, so Radar reads these kinds only when the chart grants Secrets,
 and `rbac.secretAccess: none` or `manual` removes them with it. Without that grant the Agent drawer shows declared references and says which
 ones could not be read. Issues for uncollected kinds are unavailable.
 
-**External Secrets Fakes, GeneratorStates and ClusterGenerators**
+**External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks**
 (`generators.external-secrets.io`), **Logging operator Outputs, ClusterOutputs,
 SyslogNGOutputs and SyslogNGClusterOutputs** (`logging.banzaicloud.io`) and
 **ClickHouse installations, installation templates and operator
 configurations** (`clickhouse.altinity.com`) follow the same rule when their
 `rbac.crdGroups` option is on. A Fake returns its literal `spec.data`, a
-GeneratorState stores the value a generator produced, and a ClusterGenerator
-can embed either. Logging outputs take a literal `value` for every credential
+GeneratorState stores the value a generator produced, a Webhook can send
+literal credentials in its request headers, and a ClusterGenerator can embed
+any of them. Logging outputs take a literal `value` for every credential
 field, and ClickHouse takes plaintext user passwords. With authentication on,
 a signed-in person reads these kinds only where their own RBAC allows that
 kind, as with Secrets.
