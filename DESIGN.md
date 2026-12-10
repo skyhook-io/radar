@@ -247,7 +247,12 @@ The object's own actions (Connect, Back up now, Pause…) sit at the end of the 
 bar with compare and delete, as on a regular full view, never mixed into the page
 controls. When the tabs and actions don't fit on one line, the tabs drop their
 icons first, then the actions wrap to a line of their own. Keep critical warnings
-visible below the header. Use a disclosure for optional metadata and complete diagnostics.
+visible below the header.
+
+Investigate is the same on every detail page: labelled when the object has a
+problem, an icon otherwise. It reads the same status as the header's badge, so an
+integration that replaces the badge with its own reading (`renderStatusBadge`)
+also gives Investigate that reading, through its resource host's `diagnoseAction`. Use a disclosure for optional metadata and complete diagnostics.
 
 ### Spacing
 Standard Tailwind spacing scale. No custom base unit.

@@ -10,7 +10,7 @@ import { VeleroBackupsKindList, VeleroLocationsKindList, VeleroRestoresKindList,
 import { VeleroDeleteBackup } from './VeleroDeleteBackup'
 import { VeleroBackupNow } from './VeleroBackupNow'
 import { VeleroSchedulePause } from './VeleroSchedulePause'
-import { VeleroScheduleStatusBadge } from './VeleroScheduleStatusBadge'
+import { VeleroScheduleDiagnose, VeleroScheduleStatusBadge } from './VeleroScheduleStatusBadge'
 import { VeleroRunIssueMessages } from './VeleroRunMessagesHost'
 import { kindToPluralWithGroup } from '../../utils/navigation'
 import { isApiGroup } from '@skyhook-io/k8s-ui'
@@ -57,6 +57,9 @@ export const veleroResourceHost: ResourceHost = {
     return qs ? `${base}?${qs}` : base
   },
   detailOwnership: ['summary', 'destination'],
+  diagnoseAction: (render) => render ? (context) => context.kind === VELERO_SCHEDULE_KIND.kind && context.group === VELERO_GROUP_NAME
+    ? <VeleroScheduleDiagnose render={render} context={context} />
+    : render(context) : undefined,
   // The composed Overview, on the page and in the drawer (the renderer is
   // Spec & status); a backup's Delete backup; and a schedule's header: its
   // reading as the status chip, and Back up now and Pause/Resume in the action
