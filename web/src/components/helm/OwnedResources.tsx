@@ -50,8 +50,10 @@ function getResourceHealth(resource: HelmOwnedResource): 'healthy' | 'warning' |
   const status = resource.status
   if (!status) return 'unknown'
   const s = status.toLowerCase()
-  if (['running', 'active', 'succeeded', 'bound', 'available'].includes(s)) return 'healthy'
-  if (['pending', 'progressing', 'scaled to 0', 'suspended', 'creating'].includes(s)) return 'warning'
+  // A workload with nothing to run (scaled to 0, or a DaemonSet whose selector
+  // matches no nodes) isn't failing, matching the release's own health.
+  if (['running', 'active', 'succeeded', 'bound', 'available', 'scaled to 0', 'no matching nodes'].includes(s)) return 'healthy'
+  if (['pending', 'progressing', 'suspended', 'creating'].includes(s)) return 'warning'
   if (['failed', 'error', 'crashloopbackoff', 'imagepullbackoff', 'evicted', 'terminating'].includes(s)) return 'error'
   return 'unknown'
 }
