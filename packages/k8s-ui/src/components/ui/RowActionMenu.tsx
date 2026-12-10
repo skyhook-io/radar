@@ -254,7 +254,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
           role="menu"
           inert={!open}
           className={clsx(
-            'absolute z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+            'absolute z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
             described && 'w-72',
             variant === 'toolbar' && 'max-h-[min(70vh,32rem)] overflow-y-auto',
             side === 'start' ? 'left-0' : 'right-0',

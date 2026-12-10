@@ -202,7 +202,7 @@ export function ApplicationCostTab({
         (state === 'partial_missing_history' && !historyUnsupported && !trendWithholding) ||
         state === 'partial_missing_current' ||
         unsupportedCount > 0) && (
-        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-secondary">
+        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-sm text-theme-text-secondary">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
           <span>
             Showing tracked steady-state compute for {included} of {total} workloads.
@@ -283,7 +283,7 @@ export function ApplicationCostTab({
             </div>
             <div className="min-w-0">
               {trendLoading ? (
-                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-base/60 text-sm text-theme-text-tertiary">
+                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-well/60 text-sm text-theme-text-tertiary">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   Loading historical cost…
                 </div>
@@ -293,7 +293,7 @@ export function ApplicationCostTab({
                   <ChartLegend series={chartSeries} />
                 </div>
               ) : (
-                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-base/60 px-4 text-sm text-theme-text-tertiary">
+                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-well/60 px-4 text-sm text-theme-text-tertiary">
                   {trendWithholding ? (
                     <CostTrendWithheldNote withholding={trendWithholding} />
                   ) : (
@@ -465,7 +465,7 @@ function ApplicationWorkloadCostRow({
     <>
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0 rounded bg-theme-base px-1.5 py-0.5 text-[10px] uppercase text-theme-text-tertiary">
+          <span className="shrink-0 rounded bg-theme-well px-1.5 py-0.5 text-[10px] uppercase text-theme-text-tertiary">
             {row.kind}
           </span>
           <Tooltip content={`${row.kind} ${row.namespace}/${row.name}`} wrapperClassName="min-w-0">

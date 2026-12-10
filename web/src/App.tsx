@@ -2071,7 +2071,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         resource details and embedded investigations use the available width.
         On phones, views without a phone layout can scroll inside the shell. */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
       style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
         ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
@@ -3070,10 +3070,10 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
+          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
           <p className="text-sm text-theme-text-primary mb-2">
             Enjoying Radar? Show your support with a star!
           </p>

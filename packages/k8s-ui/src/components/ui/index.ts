@@ -57,6 +57,8 @@ export { RowActionMenu } from "./RowActionMenu";
 export type { RowActionItem } from "./RowActionMenu";
 
 export { PageHeader } from "./PageHeader";
+export { PageArtProvider, PageArtFrame, usePageArt } from "./PageArt";
+export type { PageId, PageArtRenderer } from "./PageArt";
 export { SummaryTile } from "./SummaryTile";
 export type { SummaryTone } from "./SummaryTile";
 export { Facet, FacetSection, FacetButton } from "./Facet";

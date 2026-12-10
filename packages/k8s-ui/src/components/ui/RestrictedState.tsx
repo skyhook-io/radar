@@ -150,7 +150,7 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
                   Apply this, or send it to whoever administers your cluster, to grant your identity
                   read access.
                 </p>
-                <div className="rounded-md border border-theme-border bg-theme-base overflow-hidden">
+                <div className="rounded-md border border-theme-border bg-theme-well overflow-hidden">
                   <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border bg-theme-elevated">
                     <span className="text-xs text-theme-text-tertiary">
                       ClusterRole + ClusterRoleBinding
