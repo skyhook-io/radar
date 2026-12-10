@@ -3,13 +3,17 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/skyhook-io/radar/internal/clusterid"
 )
 
 // DiscoverAPIServerURL reads `kube-public/cluster-info` and returns the
@@ -42,6 +46,28 @@ func DiscoverAPIServerURL(ctx context.Context, client kubernetes.Interface) stri
 	// read error is as silent as a missing ConfigMap.
 	u, _ := LookupAPIServerURL(ctx, client)
 	return u
+}
+
+// DiscoverClusterCAFingerprints uses the CA configured for the active
+// Kubernetes connection. In-cluster config sets CAFile to the mounted
+// ServiceAccount ca.crt, while kubeconfig supplies inline CAData or a CAFile.
+// Unlike the API server URL, this works on managed clusters that omit
+// cluster-info.
+func DiscoverClusterCAFingerprints(config *rest.Config) []string {
+	if config == nil || config.Insecure {
+		return nil
+	}
+	if len(config.CAData) != 0 {
+		return clusterid.CAFingerprints(config.CAData)
+	}
+	if config.CAFile == "" {
+		return nil
+	}
+	bundle, err := os.ReadFile(config.CAFile)
+	if err != nil {
+		return nil
+	}
+	return clusterid.CAFingerprints(bundle)
 }
 
 // LookupAPIServerURL is DiscoverAPIServerURL, except that a read that failed

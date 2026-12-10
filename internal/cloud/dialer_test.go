@@ -2,16 +2,96 @@ package cloud
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"k8s.io/client-go/rest"
+	certutil "k8s.io/client-go/util/cert"
 )
+
+func TestCloudHandshakeHeadersClusterCAFingerprints(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCA := func(name string) ([]byte, string) {
+		t.Helper()
+		cert, err := certutil.NewSelfSignedCACert(certutil.Config{CommonName: name}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), fmt.Sprintf("sha256:%x", sha256.Sum256(cert.Raw))
+	}
+	first, firstFingerprint := makeCA("first.example")
+	second, secondFingerprint := makeCA("second.example")
+	const caHeader = "X-Radar-Cluster-CA-Fingerprints"
+	const apiServerURL = "https://cluster.example:6443"
+	bundle := append(slices.Clone(first), second...)
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(caFile, bundle, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sorted := []string{firstFingerprint, secondFingerprint}
+	slices.Sort(sorted)
+	for _, tt := range []struct {
+		name   string
+		config *rest.Config
+		want   []string
+	}{
+		{name: "CA file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile}}, want: []string{strings.Join(sorted, ",")}},
+		{name: "inline data takes precedence", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile, CAData: first}}, want: []string{firstFingerprint}},
+		{name: "insecure TLS", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{Insecure: true, CAData: first}}},
+		{name: "unreadable file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile + ".missing"}}},
+		{name: "no connection"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			headers := cloudHandshakeHeaders(Config{
+				APIServerURL:          apiServerURL,
+				ClusterCAFingerprints: func() []string { return DiscoverClusterCAFingerprints(tt.config) },
+			}, false)
+			if got := headers.Values(caHeader); !slices.Equal(got, tt.want) {
+				t.Fatalf("%s = %q, want %q", caHeader, got, tt.want)
+			}
+			if got := headers.Get("X-Radar-API-Server-URL"); got != apiServerURL {
+				t.Fatalf("API server URL = %q, want %q", got, apiServerURL)
+			}
+		})
+	}
+
+	t.Run("re-reads rotated CA file on reconnect handshake", func(t *testing.T) {
+		rotFile := filepath.Join(t.TempDir(), "rotated-ca.crt")
+		if err := os.WriteFile(rotFile, first, 0600); err != nil {
+			t.Fatal(err)
+		}
+		restCfg := &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: rotFile}}
+		cfg := Config{
+			ClusterCAFingerprints: func() []string { return DiscoverClusterCAFingerprints(restCfg) },
+		}
+		if got := cloudHandshakeHeaders(cfg, false).Values(caHeader); !slices.Equal(got, []string{firstFingerprint}) {
+			t.Fatalf("initial handshake %s = %q, want [%q]", caHeader, got, firstFingerprint)
+		}
+		if err := os.WriteFile(rotFile, bundle, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := cloudHandshakeHeaders(cfg, false).Values(caHeader); !slices.Equal(got, []string{strings.Join(sorted, ",")}) {
+			t.Fatalf("rotated reconnect handshake %s = %q, want [%q]", caHeader, got, strings.Join(sorted, ","))
+		}
+	})
+}
 
 func TestCloudHandshakeHeadersAlwaysAdvertiseSelfUpgradeCapability(t *testing.T) {
 	// False must be sent explicitly — it is meaningful for GitOps and

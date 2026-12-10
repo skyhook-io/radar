@@ -664,9 +664,15 @@ func main() {
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
 			tunnel := cloud.Config{
-				Namespace:          namespace,
-				Release:            helmRelease,
-				APIServerURL:       apiServerURL,
+				Namespace:    namespace,
+				Release:      helmRelease,
+				APIServerURL: apiServerURL,
+				ClusterCAFingerprints: func() []string {
+					if c := k8s.Current(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					}
+					return nil
+				},
 				InsecureSkipVerify: *cloudInsecureSkipVerify,
 				// Ask the apiserver whether this ServiceAccount may actually
 				// patch its own Deployment. Env presence is NOT the signal:
