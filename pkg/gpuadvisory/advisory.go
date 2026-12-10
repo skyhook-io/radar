@@ -32,8 +32,10 @@ const (
 	// are not scrape times: a failed scrape ends the series at once through
 	// Prometheus's staleness markers, but where none is written (Prometheus
 	// itself down, federated or remote-written data) lookback can repeat the
-	// last scrape for up to 5m, so a real outage of up to MaxSampleGap plus
-	// lookback, or a reading up to MaxSampleAge plus lookback old, can pass.
+	// last scrape for up to 5m. Callers should drop a step whose scrape time
+	// (timestamp()) is more than this interval before it; otherwise a real
+	// outage of up to MaxSampleGap plus lookback, or a reading up to
+	// MaxSampleAge plus lookback old, can pass.
 	ExpectedSampleInterval = time.Minute
 
 	// MaxSampleGap is the largest tolerated gap between consecutive measured

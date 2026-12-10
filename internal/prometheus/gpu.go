@@ -616,6 +616,17 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		return resp, nil
 	}
 
+	if opts.perSample && target.Scope == GPUTargetScopeWorkload {
+		if err := markDevicesSharedOutsideWorkload(ctx, deps, view, presentMetrics, devices, opts); err != nil {
+			if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
+				return resp, err
+			}
+			resp.Status = GPUTelemetryQueryFailed
+			resp.Reason = sanitizeGPUQueryError("co-residency", err)
+			return resp, nil
+		}
+	}
+
 	resp.Status = GPUTelemetryAvailable
 	resp.Schema = schema
 	resp.Devices = devices
@@ -775,7 +786,18 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 }
 
 func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, metric, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
-	queries := buildCuratedDCGMQueries(metric, scopeFilter, target, opts.podScope)
+	all, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(vectorSelector, metric, scopeFilter, target, opts.podScope), opts)
+	if err != nil || !opts.perSample || !opts.useRange || len(all) == 0 {
+		return all, err
+	}
+	scraped, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(scrapeTimestampSelector, metric, scopeFilter, target, opts.podScope), opts)
+	if err != nil {
+		return nil, err
+	}
+	return dropRepeatedSamples(all, scraped), nil
+}
+
+func queryDCGMSelectors(ctx context.Context, q gpuQuerier, queries []string, opts gpuTelemetryOptions) ([]prom.Series, error) {
 	var all []prom.Series
 	for _, expr := range queries {
 		if ctx.Err() != nil {
@@ -798,32 +820,35 @@ func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, metric, scopeFilte
 	return all, nil
 }
 
-func buildCuratedDCGMQueries(metric, scopeFilter string, target GPUTarget, podScope *PodScope) []string {
+// selectorFunc spells one vector selector of a curated query.
+type selectorFunc func(metric, matchers string) string
+
+func buildCuratedDCGMQueries(sel selectorFunc, metric, scopeFilter string, target GPUTarget, podScope *PodScope) []string {
 	switch target.Scope {
 	case GPUTargetScopeCluster:
-		return []string{vectorSelector(metric, scopeFilter)}
+		return []string{sel(metric, scopeFilter)}
 	case GPUTargetScopeNode:
-		return []string{buildNodeDCGMQuery(metric, target.Name, scopeFilter)}
+		return []string{buildNodeDCGMQuery(sel, metric, target.Name, scopeFilter)}
 	case GPUTargetScopeWorkload:
 		if podScope == nil || len(podScope.CurrentPods) == 0 {
 			return nil
 		}
-		return buildWorkloadDCGMQueries(metric, scopeFilter, target.Namespace, podScope.CurrentPods)
+		return buildWorkloadDCGMQueries(sel, metric, scopeFilter, target.Namespace, podScope.CurrentPods)
 	default:
 		return nil
 	}
 }
 
-func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []string) []string {
+func buildWorkloadDCGMQueries(sel selectorFunc, metric, scopeFilter, namespace string, pods []string) []string {
 	var queries []string
 	nsQuoted := strconv.Quote(namespace)
 	buildBatch := func(batch []string) string {
 		podMatcher := labelRegexMatcher("pod", batch)
 		exportedPodMatcher := labelRegexMatcher("exported_pod", batch)
-		exportedBoth := vectorSelector(metric, withScope("exported_namespace="+nsQuoted+","+exportedPodMatcher, scopeFilter))
-		exportedPodDirectNS := vectorSelector(metric, withScope(`exported_namespace="",namespace=`+nsQuoted+","+exportedPodMatcher, scopeFilter))
-		exportedNSOnly := vectorSelector(metric, withScope(`exported_pod="",exported_namespace=`+nsQuoted+","+podMatcher, scopeFilter))
-		directBoth := vectorSelector(metric, withScope(`exported_pod="",exported_namespace="",namespace=`+nsQuoted+","+podMatcher, scopeFilter))
+		exportedBoth := sel(metric, withScope("exported_namespace="+nsQuoted+","+exportedPodMatcher, scopeFilter))
+		exportedPodDirectNS := sel(metric, withScope(`exported_namespace="",namespace=`+nsQuoted+","+exportedPodMatcher, scopeFilter))
+		exportedNSOnly := sel(metric, withScope(`exported_pod="",exported_namespace=`+nsQuoted+","+podMatcher, scopeFilter))
+		directBoth := sel(metric, withScope(`exported_pod="",exported_namespace="",namespace=`+nsQuoted+","+podMatcher, scopeFilter))
 		return "(" + exportedBoth + " or " + exportedPodDirectNS + " or " + exportedNSOnly + " or " + directBoth + ")"
 	}
 	for i := 0; i < len(pods); {
@@ -839,11 +864,11 @@ func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []stri
 	return queries
 }
 
-func buildNodeDCGMQuery(metric, nodeName, scopeFilter string) string {
+func buildNodeDCGMQuery(sel selectorFunc, metric, nodeName, scopeFilter string) string {
 	quoted := strconv.Quote(nodeName)
 	branches := make([]string, len(dcgmNodeLabels))
 	for i, lbl := range dcgmNodeLabels {
-		branches[i] = vectorSelector(metric, withScope(lbl+"="+quoted, scopeFilter))
+		branches[i] = sel(metric, withScope(lbl+"="+quoted, scopeFilter))
 	}
 	return "(" + strings.Join(branches, " or ") + ")"
 }

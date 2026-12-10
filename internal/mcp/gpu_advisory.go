@@ -10,8 +10,10 @@ import (
 )
 
 // attachGPUAdvisory answers include=gpu-advisory with the same response as the
-// REST advisory routes, behind the same toggle and the same gate: get_resource
-// already read the object as the caller; this adds the matching route's checks.
+// REST advisory routes, behind the same toggle and the same per-kind gate
+// (`get nodes` for a Node; GPUWorkloadGate for a workload), on top of
+// get_resource's own read check. Like include=gpu, a target that cannot be
+// using a GPU answers no_gpu_requested without a Prometheus query.
 func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, namespace, name string) {
 	if !prometheuspkg.GPUAdvisoryEnabled() {
 		result["gpuAdvisoryError"] = "the GPU efficiency advisory is not enabled on this Radar"
@@ -20,31 +22,35 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 	var read func(*prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error)
 	var target prometheuspkg.GPUTarget
 	wantGroup, _, builtin := k8s.NamespacedBuiltinGVR(kind)
+	can := func(g, resource, ns, verb string) bool { return canReadInNamespace(ctx, g, resource, ns, verb) }
 	switch {
 	case normalizeDisplayKind(kind) == "Node" && group == "":
 		// The node GPU telemetry route's gate: `get nodes`, then `get pods` per
 		// namespace for the Pods it names.
-		if !canReadInNamespace(ctx, "", "nodes", "", "get") {
+		if !can("", "nodes", "", "get") {
 			result["gpuAdvisoryError"] = "forbidden: the GPU advisory for a Node needs permission to get Nodes"
 			return
 		}
 		target = prometheuspkg.GPUTarget{Scope: prometheuspkg.GPUTargetScopeNode, Kind: "Node", Name: name}
 		access := prometheuspkg.GPUAdvisoryNodeAccess{
-			CanReadPod: func(ns string) bool { return canReadInNamespace(ctx, "", "pods", ns, "get") },
-			CanGet:     func(g, resource, ns string) bool { return canReadInNamespace(ctx, g, resource, ns, "get") },
+			CanReadPod: func(ns string) bool { return can("", "pods", ns, "get") },
+			CanGet:     func(g, resource, ns string) bool { return can(g, resource, ns, "get") },
 		}
 		read = func(c *prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error) {
-			return c.GPUAdvisoryForNode(ctx, name, access)
+			return c.GPUAdvisoryForNode(ctx, name, access, true)
 		}
 	case prometheuspkg.CanonicalGPUWorkloadKind(kind) != "" && builtin && group == wantGroup:
-		if pinExcludesVisible(ctx, []string{namespace}) || !checkNamespaceAccess(ctx, namespace) ||
-			(normalizeDisplayKind(kind) != "Pod" && !canReadInNamespace(ctx, "", "pods", namespace, "list")) {
-			result["gpuAdvisoryError"] = "forbidden: the GPU advisory needs access to the workload's namespace and permission to list its Pods"
+		if pinExcludesVisible(ctx, []string{namespace}) || !checkNamespaceAccess(ctx, namespace) {
+			result["gpuAdvisoryError"] = "forbidden: the GPU advisory needs access to the workload's namespace"
 			return
 		}
-		target = prometheuspkg.GPUTarget{Scope: prometheuspkg.GPUTargetScopeWorkload, Kind: prometheuspkg.CanonicalGPUWorkloadKind(kind), Namespace: namespace, Name: name}
+		var refusal string
+		if target, refusal = prometheuspkg.GPUWorkloadGate(kind, namespace, name, can); refusal != "" {
+			result["gpuAdvisoryError"] = "forbidden: " + refusal
+			return
+		}
 		read = func(c *prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error) {
-			return c.GPUAdvisoryForWorkload(ctx, kind, namespace, name)
+			return c.GPUAdvisoryForWorkload(ctx, kind, namespace, name, true)
 		}
 	default:
 		result["gpuAdvisoryError"] = "gpu-advisory is available for Nodes, Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs and CronJobs"

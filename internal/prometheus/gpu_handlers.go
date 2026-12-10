@@ -252,19 +252,7 @@ func (h Routes) serveGPUTelemetry(r *http.Request, target GPUTarget, opts gpuTel
 
 func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, target GPUTarget, opts gpuTelemetryOptions) (int, any) {
 	generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
-	if client.cache != nil {
-		baseCanReadPod := opts.canReadPod
-		cache := client.cache
-		opts.canReadPod = func(ns string) bool {
-			if !cache.KindCoversNamespace("pods", ns) {
-				return false
-			}
-			if baseCanReadPod != nil {
-				return baseCanReadPod(ns)
-			}
-			return true
-		}
-	}
+	opts.canReadPod = podReadableInCache(client.cache, opts.canReadPod)
 	if opts.skipWithoutGPU {
 		if reason := gpuNotInUse(r.Context(), client.cache, target, opts.podScope); reason != "" {
 			return gpuTelemetryStatus(http.StatusOK, GPUTelemetryNoGPURequested, target, reason)
@@ -287,6 +275,18 @@ func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, tar
 		return gpuTelemetryStatus(http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
 	}
 	return http.StatusOK, resp
+}
+
+// podReadableInCache narrows canReadPod (nil allows every namespace) to the
+// namespaces the cache's Pod informer covers. The node telemetry route and the
+// node advisory both use it, so they agree on which Pods a caller may see.
+func podReadableInCache(cache *k8s.ResourceCache, canReadPod func(namespace string) bool) func(namespace string) bool {
+	if cache == nil {
+		return canReadPod
+	}
+	return func(ns string) bool {
+		return cache.KindCoversNamespace("pods", ns) && (canReadPod == nil || canReadPod(ns))
+	}
 }
 
 // gpuScopeFailure is why a workload's Pods could not be established. An empty
@@ -339,25 +339,44 @@ func resolveGPUWorkloadPodScope(ctx context.Context, cache *k8s.ResourceCache, k
 }
 
 // gpuWorkloadTarget canonicalizes the workload GPU route's kind and applies
-// its per-user gate: `get` on the kind in its namespace, plus `list pods`
-// there for controller kinds. A non-nil body is the refusal to write.
+// its per-user gate (GPUWorkloadGate) for the request's caller. A non-nil
+// body is the refusal to write.
 func gpuWorkloadTarget(r *http.Request, rawKind, namespace, name string) (GPUTarget, int, any) {
-	kind := CanonicalGPUWorkloadKind(rawKind)
-	if kind == "" {
-		status, body := gpuTelemetryError(http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
+	target, refusal := GPUWorkloadGate(rawKind, namespace, name, func(group, resource, namespace, verb string) bool {
+		return canRead(r, group, resource, namespace, verb)
+	})
+	switch {
+	case target.Kind == "":
+		status, body := gpuTelemetryError(http.StatusBadRequest, refusal)
 		return GPUTarget{}, status, body
-	}
-	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
-	if strings.EqualFold(kind, "Pod") {
-		if !canReadMetricsResource(r, kind, namespace) {
-			status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
-			return target, status, body
-		}
-	} else if !canReadMetricsResource(r, kind, namespace) || !canRead(r, "", "pods", namespace, "list") {
-		status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
+	case refusal != "":
+		status, body := gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, refusal)
 		return target, status, body
 	}
 	return target, 0, nil
+}
+
+// GPUWorkloadGate is the workload GPU routes' per-user gate, with can
+// answering for the caller: `get` on the kind in its namespace, plus
+// `list pods` there for controller kinds. It returns the canonical target and
+// "" when allowed, the reason otherwise; an unsupported kind returns an empty
+// target Kind.
+func GPUWorkloadGate(rawKind, namespace, name string, can func(group, resource, namespace, verb string) bool) (GPUTarget, string) {
+	kind := CanonicalGPUWorkloadKind(rawKind)
+	if kind == "" {
+		return GPUTarget{}, "unsupported resource kind for GPU telemetry: " + rawKind
+	}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
+	group, resource, _, ok := metricsKindResource(kind)
+	canGet := ok && can(group, resource, namespace, "get")
+	if strings.EqualFold(kind, "Pod") {
+		if !canGet {
+			return target, "GPU telemetry for a Pod requires permission to get Pods in its namespace."
+		}
+	} else if !canGet || !can("", "pods", namespace, "list") {
+		return target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace."
+	}
+	return target, ""
 }
 
 // CanonicalGPUWorkloadKind returns the canonical casing of a workload kind the

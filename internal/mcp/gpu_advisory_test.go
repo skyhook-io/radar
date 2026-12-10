@@ -79,12 +79,14 @@ func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
 	}
 
 	got := map[string]any{}
-	attachGPUAdvisory(withClusterAdmin(t, "admin"), got, "Pod", "", "ml", "train-0")
+	admin := withClusterAdmin(t, "admin")
+	getPermCache().Get("admin", nil).SetCanI("get", "", "pods", "ml", true)
+	attachGPUAdvisory(admin, got, "Pod", "", "ml", "train-0")
 	mcpResp, ok := got["gpuAdvisory"].(prometheus.GPUAdvisoryResponse)
 	if !ok {
 		t.Fatalf("result = %+v", got)
 	}
-	restResp, err := client.GPUAdvisoryForWorkload(t.Context(), "Pod", "ml", "train-0")
+	restResp, err := client.GPUAdvisoryForWorkload(t.Context(), "Pod", "ml", "train-0", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +131,11 @@ func quietGPUProm(t *testing.T, pods ...string) (string, func() int) {
 			end := time.Now().Truncate(time.Minute)
 			var vals []string
 			for ts := end.Add(-24 * time.Hour); !ts.After(end); ts = ts.Add(time.Minute) {
-				vals = append(vals, fmt.Sprintf(`[%d,"0.01"]`, ts.Unix()))
+				value := "0.01"
+				if strings.Contains(q, "timestamp(") {
+					value = fmt.Sprint(ts.Unix())
+				}
+				vals = append(vals, fmt.Sprintf(`[%d,%q]`, ts.Unix(), value))
 			}
 			var series []string
 			for i, p := range pods {
@@ -269,6 +275,7 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 	got := map[string]any{}
 	admin := withClusterAdmin(t, "admin")
 	getPermCache().Get("admin", nil).SetCanI("list", "", "pods", "ml", true)
+	getPermCache().Get("admin", nil).SetCanI("get", "apps", "deployments", "ml", true)
 	attachGPUAdvisory(admin, got, "Deployment", "apps", "ml", "trainer")
 	if got["gpuAdvisoryError"] != nil {
 		t.Fatalf("MCP: %v", got["gpuAdvisoryError"])
@@ -302,6 +309,7 @@ func TestGetResourceGPUAdvisory_PrometheusUnavailableParity(t *testing.T) {
 		got := map[string]any{}
 		ctx := withClusterAdmin(t, "admin")
 		getPermCache().Get("admin", nil).SetCanI("get", "", "nodes", "", true)
+		getPermCache().Get("admin", nil).SetCanI("get", "", "pods", "ml", true)
 		attachGPUAdvisory(ctx, got, c.kind, "", c.namespace, c.name)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
@@ -310,5 +318,72 @@ func TestGetResourceGPUAdvisory_PrometheusUnavailableParity(t *testing.T) {
 			t.Fatalf("REST %s: %d %s", c.path, rec.Code, rec.Body.String())
 		}
 		sameAdvisory(t, got["gpuAdvisory"], rest)
+	}
+}
+
+// The REST workload gate: `get` on the kind, plus `list pods` for a
+// controller. Neither stands in for the other.
+func TestGetResourceGPUAdvisory_WorkloadGateMatchesREST(t *testing.T) {
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "train-0", UID: "uid-train"},
+		Spec:       corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: gpu, Limits: gpu}}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer"}})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	_, queries := gpuAdvisoryProm(t)
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+
+	ctx := withRestrictedUser(t, "pod-lister", []string{"ml"})
+	perms := getPermCache().Get("pod-lister", nil)
+	perms.SetCanI("list", "", "pods", "ml", true)
+	perms.SetCanI("get", "apps", "deployments", "ml", false)
+	got := map[string]any{}
+	attachGPUAdvisory(ctx, got, "Deployment", "apps", "ml", "trainer")
+	if msg, _ := got["gpuAdvisoryError"].(string); !strings.HasPrefix(msg, "forbidden:") || got["gpuAdvisory"] != nil {
+		t.Fatalf("list pods without get deployments: %+v", got)
+	}
+
+	ctx = withRestrictedUser(t, "deploy-lister", []string{"ml"})
+	perms = getPermCache().Get("deploy-lister", nil)
+	perms.SetCanI("list", "apps", "deployments", "ml", true)
+	perms.SetCanI("get", "", "pods", "ml", false)
+	got = map[string]any{}
+	attachGPUAdvisory(ctx, got, "Pod", "", "ml", "train-0")
+	if msg, _ := got["gpuAdvisoryError"].(string); !strings.HasPrefix(msg, "forbidden:") || got["gpuAdvisory"] != nil {
+		t.Fatalf("Pod with only list deployments: %+v", got)
+	}
+	if n := queries(); n != 0 {
+		t.Fatalf("refused callers sent %d Prometheus queries", n)
+	}
+}
+
+// Like include=gpu, a target that cannot be using a GPU answers
+// no_gpu_requested without reading 24 hours of readings.
+func TestGetResourceGPUAdvisory_NoGPURequestedSkipsTheQuery(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "web-0", UID: "uid-web"},
+		Spec:       corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "c"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	_, queries := gpuAdvisoryProm(t)
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	admin := withClusterAdmin(t, "admin")
+	getPermCache().Get("admin", nil).SetCanI("get", "", "pods", "ml", true)
+	got := map[string]any{}
+	attachGPUAdvisory(admin, got, "Pod", "", "ml", "web-0")
+	resp, ok := got["gpuAdvisory"].(prometheus.GPUAdvisoryResponse)
+	if !ok || resp.Status != prometheus.GPUTelemetryNoGPURequested || len(resp.Devices) != 0 {
+		t.Fatalf("result = %+v", got)
+	}
+	if n := queries(); n != 0 {
+		t.Fatalf("a Pod requesting no GPU sent %d Prometheus queries", n)
 	}
 }

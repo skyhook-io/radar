@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // GPUAdvisoryMode is how the operator turned on the efficiency advisory.
@@ -78,8 +80,9 @@ type GPUAdvisoryResponse struct {
 }
 
 // GPUAdvisoryReviewedAction points at a reviewed resource action (GET
-// /api/resource-actions) the advisory's evidence supports. It has the same
-// JSON shape as an Issue's reviewed action. A pointer is not an approval:
+// /api/resource-actions) the advisory's evidence supports: the action's ID,
+// its target and the evidence codes. The JSON field names match the
+// reviewed_actions being added to Issues. A pointer is not an approval:
 // running it still takes that action's preview and execute.
 type GPUAdvisoryReviewedAction struct {
 	ActionID resourceactions.ActionID  `json:"action_id"`
@@ -127,10 +130,12 @@ type GPUAdvisoryDevice struct {
 
 // GPUAdvisoryForWorkload is the shared entry point behind the REST route and
 // MCP. It performs no per-user check: callers own the same gate as the
-// workload GPU route, because the cache is read under Radar's identity.
-// Scope failures come back as a response Status; errors are reserved for a
-// closed or changed connection and cancellation.
-func (client *Client) GPUAdvisoryForWorkload(ctx context.Context, kind, namespace, name string) (GPUAdvisoryResponse, error) {
+// workload GPU route (GPUWorkloadGate), because the cache is read under
+// Radar's identity. Scope failures come back as a response Status; errors are
+// reserved for a closed or changed connection and cancellation.
+// skipWithoutGPU answers no_gpu_requested without querying for a workload
+// that cannot be using a GPU, as include=gpu does (see gpuNotInUse).
+func (client *Client) GPUAdvisoryForWorkload(ctx context.Context, kind, namespace, name string, skipWithoutGPU bool) (GPUAdvisoryResponse, error) {
 	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: CanonicalGPUWorkloadKind(kind), Namespace: namespace, Name: name}
 	podScope, failure := resolveGPUWorkloadPodScope(ctx, client.cache, target.Kind, namespace, name)
 	if failure != nil {
@@ -140,6 +145,11 @@ func (client *Client) GPUAdvisoryForWorkload(ctx context.Context, kind, namespac
 		resp := GPUAdvisoryStatusResponse(target, failure.status, failure.reason)
 		resp.httpStatus = failure.httpStatus
 		return resp, nil
+	}
+	if skipWithoutGPU {
+		if reason := gpuNotInUse(ctx, client.cache, target, &podScope); reason != "" {
+			return GPUAdvisoryStatusResponse(target, GPUTelemetryNoGPURequested, reason), nil
+		}
 	}
 	return client.runGPUAdvisory(ctx, target, func(queryCtx context.Context, deps gpuDeps) (GPUAdvisoryResponse, error) {
 		return collectGPUAdvisory(queryCtx, deps, target, &podScope, time.Now())
@@ -158,8 +168,13 @@ type GPUAdvisoryNodeAccess struct {
 // and MCP: one decision per GPU the node's readings name. Callers own the node
 // GPU telemetry route's gate (`get nodes`); a GPU whose Pod the caller cannot
 // read answers access_denied without naming it.
-func (client *Client) GPUAdvisoryForNode(ctx context.Context, name string, access GPUAdvisoryNodeAccess) (GPUAdvisoryResponse, error) {
+func (client *Client) GPUAdvisoryForNode(ctx context.Context, name string, access GPUAdvisoryNodeAccess, skipWithoutGPU bool) (GPUAdvisoryResponse, error) {
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: name}
+	if skipWithoutGPU {
+		if reason := gpuNotInUse(ctx, client.cache, target, nil); reason != "" {
+			return GPUAdvisoryStatusResponse(target, GPUTelemetryNoGPURequested, reason), nil
+		}
+	}
 	return client.runGPUAdvisory(ctx, target, func(queryCtx context.Context, deps gpuDeps) (GPUAdvisoryResponse, error) {
 		return collectNodeGPUAdvisory(queryCtx, deps, target, access, time.Now())
 	})
@@ -201,7 +216,7 @@ func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.serveGPUAdvisory(w, r, target, func(client *Client) (GPUAdvisoryResponse, error) {
-		return client.GPUAdvisoryForWorkload(r.Context(), target.Kind, target.Namespace, target.Name)
+		return client.GPUAdvisoryForWorkload(r.Context(), target.Kind, target.Namespace, target.Name, false)
 	})
 }
 
@@ -223,7 +238,7 @@ func (h Routes) handleNodeGPUAdvisory(w http.ResponseWriter, r *http.Request) {
 		CanGet:     func(group, resource, namespace string) bool { return canRead(r, group, resource, namespace, "get") },
 	}
 	h.serveGPUAdvisory(w, r, target, func(client *Client) (GPUAdvisoryResponse, error) {
-		return client.GPUAdvisoryForNode(r.Context(), target.Name, access)
+		return client.GPUAdvisoryForNode(r.Context(), target.Name, access, false)
 	})
 }
 
@@ -291,12 +306,8 @@ func collectGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, pod
 	if err != nil || resp.Status != GPUTelemetryAvailable {
 		return resp, err
 	}
-	uids := map[string]string{}
-	for _, id := range podScope.Identities {
-		uids[id.Name] = id.UID
-	}
 	for _, dev := range tel.Devices {
-		resp.Devices = append(resp.Devices, evaluateGPUDevice(dev, deps.cache, uids, now))
+		resp.Devices = append(resp.Devices, evaluateGPUDevice(dev, deps.cache, now))
 	}
 	if gpuAdvisoryEveryGPUObserved(resp.Devices, podScope, deps.cache) {
 		resp.ReviewedActions = gpuAdvisoryScalePointer(target, resp.Devices)
@@ -306,8 +317,9 @@ func collectGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, pod
 
 // gpuAdvisoryEveryGPUObserved reports whether the devices account for every
 // accelerator the workload's current Pods request (whole GPUs, MIG slices and
-// any other kind): no Pod cut by the scope cap, and as many devices for each
-// Pod as it requests.
+// any other kind): no Pod cut by the scope cap, no Pod holding a resource
+// claim (whose devices extended resources do not count), and as many devices
+// for each Pod as it requests.
 func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope, cache *k8s.ResourceCache) bool {
 	if podScope.Partial() || len(podScope.CurrentPods) == 0 {
 		return false
@@ -320,7 +332,7 @@ func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope
 	}
 	for _, name := range podScope.CurrentPods {
 		pod := cachedPod(cache, podScope.Namespace, name)
-		if pod == nil {
+		if pod == nil || len(pod.Spec.ResourceClaims) > 0 {
 			return false
 		}
 		var requested int64
@@ -371,12 +383,7 @@ func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []GP
 // collectNodeGPUAdvisory reads every GPU on the node over the advisory window
 // with the node GPU route's Pod redaction, and evaluates each one.
 func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time) (GPUAdvisoryResponse, error) {
-	canReadPod := func(namespace string) bool {
-		if deps.cache != nil && !deps.cache.KindCoversNamespace("pods", namespace) {
-			return false
-		}
-		return access.CanReadPod(namespace)
-	}
+	canReadPod := podReadableInCache(deps.cache, access.CanReadPod)
 	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, gpuTelemetryOptions{canReadNode: true, canReadPod: canReadPod}, now)
 	if err != nil || resp.Status != GPUTelemetryAvailable {
 		return resp, err
@@ -393,9 +400,9 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 		if dev.Pod != nil {
 			dev.attributed = currentPodSamples(dev.attributed, *dev.Pod, cachedPod(deps.cache, dev.Pod.Namespace, dev.Pod.Name))
 		}
-		d := evaluateGPUDevice(dev, deps.cache, nil, now)
+		d := evaluateGPUDevice(dev, deps.cache, now)
 		if d.Fire && d.Pod != nil {
-			d.Workload = gpuPodWorkload(deps.cache, d.Pod, access.CanGet)
+			d.Workload = gpuPodWorkload(deps.cache, d.Pod, canReadPod, access.CanGet)
 		}
 		resp.Devices = append(resp.Devices, d)
 	}
@@ -444,43 +451,83 @@ func readGPUAdvisoryWindow(ctx context.Context, deps gpuDeps, target GPUTarget, 
 	return resp, tel, nil
 }
 
-// gpuPodWorkload names the controller a Pod belongs to: its own controller
-// reference, followed one hop from a ReplicaSet to its Deployment or from a
-// Job to its CronJob when the caller can get that ReplicaSet or Job.
-func gpuPodWorkload(cache *k8s.ResourceCache, ref *GPUPodRef, canGet func(group, resource, namespace string) bool) *GPUAdvisoryWorkloadRef {
-	pod := cachedPod(cache, ref.Namespace, ref.Name)
-	if pod == nil {
+// gpuPodWorkload names the controller a Pod belongs to, following its
+// controller references by UID through pkg/ownership as the caller may read
+// them: the Pod's controller, one hop further from a ReplicaSet to its
+// Deployment or from a Job to its CronJob. A hop the caller may not read is
+// still named, since the reference comes from an object it read; a hop that
+// is gone, replaced or unknown ends the walk.
+func gpuPodWorkload(cache *k8s.ResourceCache, ref *GPUPodRef, canReadPod func(namespace string) bool, canGet func(group, resource, namespace string) bool) *GPUAdvisoryWorkloadRef {
+	session, err := k8s.BeginOwnershipRead(cache)
+	if err != nil {
 		return nil
 	}
-	owner := metav1.GetControllerOf(pod)
-	if owner == nil {
+	view := ownership.NewView(session, gpuOwnershipAccess{catalog: session.Catalog(), canReadPod: canReadPod, canGet: canGet})
+	chain := view.ControllerChain(resourceid.Ref{Kind: "Pod", Namespace: ref.Namespace, Name: ref.Name})
+	if !chain.Subject.Present() || (ref.UID != "" && string(chain.Subject.Read.Object.UID) != ref.UID) {
 		return nil
 	}
-	group := resourceid.GroupFromAPIVersion(owner.APIVersion)
-	var next *metav1.OwnerReference
-	switch {
-	case group == "apps" && owner.Kind == "ReplicaSet" && cache.ReplicaSets() != nil && canGet("apps", "replicasets", pod.Namespace):
-		if rs, err := cache.ReplicaSets().ReplicaSets(pod.Namespace).Get(owner.Name); err == nil {
-			next = metav1.GetControllerOf(rs)
-		}
-	case group == "batch" && owner.Kind == "Job" && cache.Jobs() != nil && canGet("batch", "jobs", pod.Namespace):
-		if job, err := cache.Jobs().Jobs(pod.Namespace).Get(owner.Name); err == nil {
-			next = metav1.GetControllerOf(job)
-		}
+	hops := chain.Chain[1:]
+	if u := chain.UnfollowedReference; u != nil && u.State == ownership.OwnerWithheld {
+		hops = append(hops, u.Ref)
 	}
-	if next != nil {
-		owner, group = next, resourceid.GroupFromAPIVersion(next.APIVersion)
+	if len(hops) == 0 || session.ValidateCaches() != nil {
+		return nil
 	}
-	return &GPUAdvisoryWorkloadRef{Kind: owner.Kind, Group: group, Name: owner.Name}
+	w := hops[0]
+	if gk := w.GroupKind(); len(hops) > 1 && (gk == (resourceid.GroupKind{Group: "apps", Kind: "ReplicaSet"}) || gk == (resourceid.GroupKind{Group: "batch", Kind: "Job"})) {
+		w = hops[1]
+	}
+	return &GPUAdvisoryWorkloadRef{Kind: w.Kind, Group: w.Group, Name: w.Name}
 }
 
-func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, uids map[string]string, now time.Time) GPUAdvisoryDevice {
+// gpuOwnershipAccess is the node advisory's access as an ownership.Access: a
+// Pod as the GPU readings' redaction reads it, any other kind by `get`.
+type gpuOwnershipAccess struct {
+	catalog    *ownership.Catalog
+	canReadPod func(namespace string) bool
+	canGet     func(group, resource, namespace string) bool
+}
+
+func (a gpuOwnershipAccess) CanRead(kind resourceid.GroupKind, namespace string) ownership.Decision {
+	var resource string
+	if b, ok := resourceid.BuiltinForKind(kind.Kind); ok && b.Group == kind.Group {
+		resource = b.Resource
+	} else if k, ok := a.catalog.Kind(kind); ok {
+		resource = k.Resource
+	} else {
+		return ownership.Undecided
+	}
+	allowed := a.canGet(kind.Group, resource, namespace)
+	if kind == (resourceid.GroupKind{Kind: "Pod"}) {
+		allowed = a.canReadPod(namespace)
+	}
+	if allowed {
+		return ownership.Allowed
+	}
+	return ownership.Denied
+}
+
+// Namespaces is never consulted by a controller chain, which searches no
+// children.
+func (gpuOwnershipAccess) Namespaces() ([]string, bool) { return []string{}, false }
+
+// evaluateGPUDevice judges one GPU against its Pod as the cache holds it now;
+// a Pod the cache no longer holds reads as recreated.
+func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, now time.Time) GPUAdvisoryDevice {
 	in := gpuadvisory.Input{Now: now, Telemetry: gpuadvisory.TelemetryAvailable}
+	sharing := dev.Sharing
+	var created time.Time
 	if dev.Pod != nil {
-		in.LivePodUID = uids[dev.Pod.Name]
 		if pod := cachedPod(cache, dev.Pod.Namespace, dev.Pod.Name); pod != nil {
 			in.LivePodUID = string(pod.UID)
 			in.Serving = servingPod(pod)
+			created = pod.CreationTimestamp.Time
+			// A claim's device can be shared with other Pods or partitioned
+			// through opaque driver config, which the readings never show.
+			if len(pod.Spec.ResourceClaims) > 0 {
+				sharing = accelerators.SharingDRA
+			}
 		}
 	}
 	mig := dev.MIGInstanceID != "" || dev.MIGComputeInstanceID != "" || dev.MIGProfile != ""
@@ -490,7 +537,7 @@ func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, uids ma
 			GraphicsActivityPercent: s.computePercent,
 			PodUID:                  s.attr.podUID,
 			Provenance:              gpuadvisory.Provenance(s.provenance),
-			SharingMode:             dev.Sharing,
+			SharingMode:             sharing,
 			MIG:                     mig,
 			DeviceUUID:              dev.UUID,
 			Node:                    dev.Node,
@@ -499,6 +546,11 @@ func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, uids ma
 		in.Samples = append(in.Samples, sample)
 	}
 	d := gpuadvisory.Evaluate(in)
+	// The first reading may come up to MaxSampleGap after the window start, so
+	// the rules alone would pass a Pod a few minutes short of a full window.
+	if d.Fire && created.After(now.Add(-gpuadvisory.Window)) {
+		d = gpuadvisory.Decision{Reason: gpuadvisory.ReasonWindowIncomplete}
+	}
 	out := GPUAdvisoryDevice{
 		Node:                 dev.Node,
 		GPU:                  dev.GPU,
@@ -544,4 +596,118 @@ func servingPod(pod *corev1.Pod) bool {
 		l["app.kubernetes.io/part-of"] == "llminferenceservice" ||
 		l["serving.knative.dev/service"] != "" ||
 		l["ray.io/originated-from-crd"] == "RayService"
+}
+
+func scrapeTimestampSelector(metric, matchers string) string {
+	return "timestamp(" + vectorSelector(metric, matchers) + ")"
+}
+
+// dropRepeatedSamples keeps the steps whose reading was scraped within
+// gpuadvisory.ExpectedSampleInterval of the step. Where no staleness marker
+// ends a series, a range query repeats its last scrape at every step for the
+// lookback delta (5m by default), which would hide a gap and keep an old
+// reading fresh. scraped is timestamp() over the same selectors.
+func dropRepeatedSamples(series, scraped []prom.Series) []prom.Series {
+	at := make(map[string]map[int64]float64, len(scraped))
+	for _, s := range scraped {
+		m := make(map[int64]float64, len(s.DataPoints))
+		for _, dp := range s.DataPoints {
+			m[dp.Timestamp] = dp.Value
+		}
+		at[seriesIdentity(s.Labels)] = m
+	}
+	limit := gpuadvisory.ExpectedSampleInterval.Seconds()
+	out := make([]prom.Series, 0, len(series))
+	for _, s := range series {
+		times := at[seriesIdentity(s.Labels)]
+		var kept []prom.DataPoint
+		for _, dp := range s.DataPoints {
+			if ts, ok := times[dp.Timestamp]; ok && float64(dp.Timestamp)-ts <= limit {
+				kept = append(kept, dp)
+			}
+		}
+		if len(kept) > 0 {
+			s.DataPoints = kept
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// seriesIdentity keys a series by its labels without the metric name, which
+// timestamp() drops.
+func seriesIdentity(lbls map[string]string) string {
+	keys := make([]string, 0, len(lbls))
+	for k := range lbls {
+		if k != "__name__" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte(0)
+		b.WriteString(lbls[k])
+		b.WriteByte(0)
+	}
+	return b.String()
+}
+
+// markDevicesSharedOutsideWorkload marks sharing unknown on each exclusive GPU
+// of a workload read on which two Pods reported at the same timestamp, as the
+// node read does. The workload read queries only its own Pods, so this reads
+// every Pod on those GPUs; only the decision leaves here, never another Pod's
+// name or count.
+func markDevicesSharedOutsideWorkload(ctx context.Context, deps gpuDeps, view ViewScope, present []dcgmMetricSpec, devices []GPUDeviceTelemetry, opts gpuTelemetryOptions) error {
+	var uuids []string
+	for _, d := range devices {
+		if d.Sharing == accelerators.SharingExclusive && d.UUID != "" {
+			uuids = append(uuids, d.UUID)
+		}
+	}
+	if len(uuids) == 0 {
+		return nil
+	}
+	slices.Sort(uuids)
+	uuids = slices.Compact(uuids)
+	raw := map[string][]prom.Series{}
+	for _, spec := range present {
+		if spec.kind != dcgmKindCompute {
+			continue
+		}
+		filter := view.Filter(spec.name)
+		var queries []string
+		for i := 0; i < len(uuids); i += gpuPodBatchSize {
+			batch := uuids[i:min(i+gpuPodBatchSize, len(uuids))]
+			queries = append(queries, "("+vectorSelector(spec.name, withScope(labelRegexMatcher("UUID", batch), filter))+
+				" or "+vectorSelector(spec.name, withScope(`UUID="",`+labelRegexMatcher("uuid", batch), filter))+")")
+		}
+		series, err := queryDCGMSelectors(ctx, deps.q, queries, opts)
+		if err != nil {
+			return err
+		}
+		raw[spec.name] = series
+	}
+	exported := detectExportedPodTargets(raw)
+	byUUID := map[string]*rawDeviceObservation{}
+	for metric, list := range raw {
+		for _, s := range list {
+			id := extractGPUUUID(s.Labels)
+			if byUUID[id] == nil {
+				byUUID[id] = &rawDeviceObservation{byMetric: map[string][]prom.Series{}}
+			}
+			byUUID[id].byMetric[metric] = append(byUUID[id].byMetric[metric], s)
+		}
+	}
+	for i := range devices {
+		obs := byUUID[devices[i].UUID]
+		if obs == nil || devices[i].Sharing != accelerators.SharingExclusive {
+			continue
+		}
+		if shared, _, _ := inspectRawDevicePods(obs, exported, deps.cache); shared {
+			devices[i].Sharing = accelerators.SharingUnknown
+		}
+	}
+	return nil
 }

@@ -20,7 +20,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 var advisoryNow = time.Unix(1700086400, 30)
@@ -60,6 +62,10 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 		corev1.ResourceList{corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("7")})
 	tsNode := gpuNode("n1", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing", "nvidia.com/gpu.replicas": "4"}, nil,
 		corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")})
+	claimPod := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
+	claimPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptrTo("train-gpu")}}
+	youngPod := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
+	youngPod.CreationTimestamp = metav1.NewTime(advisoryNow.Truncate(time.Minute).Add(-(23*time.Hour + 50*time.Minute)))
 
 	tests := []struct {
 		name       string
@@ -115,6 +121,18 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 			wantReason: gpuadvisory.ReasonMIG,
 		},
 		{
+			name:       "Pod holding a resource claim",
+			objs:       []runtime.Object{exclusiveGPUNode("n1"), claimPod},
+			series:     []prom.Series{advisorySeries("n1", "0", uid, full)},
+			wantReason: gpuadvisory.ReasonDRA,
+		},
+		{
+			name:       "Pod created after the window start",
+			objs:       []runtime.Object{exclusiveGPUNode("n1"), youngPod},
+			series:     []prom.Series{advisorySeries("n1", "0", uid, advisoryPoints(23*time.Hour+50*time.Minute, 0, 0, nil))},
+			wantReason: gpuadvisory.ReasonWindowIncomplete,
+		},
+		{
 			name:       "serving Pod",
 			objs:       []runtime.Object{exclusiveGPUNode("n1"), servingPodObj},
 			series:     []prom.Series{advisorySeries("n1", "0", uid, full)},
@@ -166,6 +184,10 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 				t.Fatalf("collectGPUAdvisory: %v", err)
 			}
 			for _, call := range rangeCalls {
+				// The co-residency read is by device, on purpose.
+				if strings.Contains(call, `UUID=~`) {
+					continue
+				}
 				if !strings.Contains(call, `"ml"`) || !strings.Contains(call, "train-0") {
 					t.Fatalf("range query not scoped to the workload's Pods: %s", call)
 				}
@@ -281,7 +303,11 @@ func gpuAdvisoryFakeProm(t *testing.T) (*httptest.Server, func() []string) {
 			end := time.Now().Truncate(time.Minute)
 			var pts []prom.DataPoint
 			for ts := end.Add(-gpuadvisory.Window); !ts.After(end); ts = ts.Add(time.Minute) {
-				pts = append(pts, prom.DataPoint{Timestamp: ts.Unix(), Value: 0.01})
+				value := 0.01
+				if strings.Contains(q, "timestamp(") {
+					value = float64(ts.Unix())
+				}
+				pts = append(pts, prom.DataPoint{Timestamp: ts.Unix(), Value: value})
 			}
 			_, _ = w.Write([]byte(matrixJSON([]prom.Series{{
 				Labels:     map[string]string{"Hostname": "n1", "gpu": "0", "UUID": "GPU-0", "namespace": "ml", "pod": "train-0", "pod_uid": "uid-train"},
@@ -459,6 +485,7 @@ func TestGPUAdvisory_NodeRead(t *testing.T) {
 	busy := gpuPod("ml", "busy-0", "uid-b", "n1", nil, nil)
 	hidden := gpuPod("secret", "hidden-0", "uid-h", "n1", nil, nil)
 	cache := initGPUCache(t, node, trainer, rs, notebook, busy, hidden)
+	withWorkloadDiscovery(t)
 	q := advisoryQuerier(
 		podGPUSeries("ml", "trainer-abc-0", "uid-t", "0", 0.01),
 		podGPUSeries("ml", "busy-0", "uid-b", "1", 0.7),
@@ -595,5 +622,193 @@ func TestGPUAdvisory_ProvenanceNamesMatchRules(t *testing.T) {
 		if gpuadvisory.Provenance(engine) != rule {
 			t.Errorf("engine provenance %q, rules %q", engine, rule)
 		}
+	}
+}
+
+// withWorkloadDiscovery serves the workload kinds' discovery, which ownership
+// needs to resolve controller references.
+func withWorkloadDiscovery(t *testing.T) {
+	t.Helper()
+	verbs := metav1.Verbs{"get", "list", "watch"}
+	fd := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
+	fd.Resources = []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true, Verbs: verbs}}},
+		{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{
+			{Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: verbs},
+			{Name: "replicasets", Kind: "ReplicaSet", Namespaced: true, Verbs: verbs},
+		}},
+		{GroupVersion: "batch/v1", APIResources: []metav1.APIResource{
+			{Name: "jobs", Kind: "Job", Namespaced: true, Verbs: verbs},
+			{Name: "cronjobs", Kind: "CronJob", Namespaced: true, Verbs: verbs},
+		}},
+	}
+	restore, err := k8s.SetTestResourceDiscovery(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+func TestGPUAdvisory_NoScalePointerWithResourceClaims(t *testing.T) {
+	node := gpuNode("n1", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+	p0 := gpuPod("ml", "trainer-0", "uid-0", "n1", nil, nil)
+	p0.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "extra", ResourceClaimName: ptrTo("more-gpus")}}
+	cache := initGPUCache(t, node, p0)
+	scope := PodScopeFromPods("Deployment", "ml", "trainer", []*corev1.Pod{p0}, 10)
+	devices := []GPUAdvisoryDevice{{Node: "n1", GPU: "0", UUID: "GPU-n1-0", Fire: true, Pod: &GPUPodRef{Namespace: "ml", Name: "trainer-0", UID: "uid-0"}}}
+	if gpuAdvisoryEveryGPUObserved(devices, &scope, cache) {
+		t.Fatal("a Pod holding a resource claim has GPUs its extended resources do not count")
+	}
+}
+
+// A workload read queries only its own Pods; another workload's Pod reporting
+// on the same GPU at the same time must still make it shared, without naming it.
+func TestGPUAdvisory_WorkloadSeesSharingWithOtherWorkloads(t *testing.T) {
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))
+	own := advisorySeries("n1", "0", map[string]string{"pod_uid": "uid-train"}, advisoryPoints(gpuadvisory.Window, 0, 0, nil))
+	other := advisorySeries("n1", "0", map[string]string{"namespace": "team-b", "pod": "other-0", "pod_uid": "uid-other"}, advisoryPoints(3*time.Hour, 2*time.Hour, 0, nil))
+	q := &fakeGPUQuerier{
+		onInstant: func(string) (*prom.QueryResult, error) { return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil },
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if strings.Contains(query, `UUID=~"^(GPU-n1-0)$"`) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{own, other}}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{own}}, nil
+		},
+	}
+	scope, failure := resolveGPUWorkloadPodScope(context.Background(), cache, "Pod", "ml", "train-0")
+	if failure != nil {
+		t.Fatalf("scope failure: %+v", failure)
+	}
+	resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache},
+		GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "train-0"}, &scope, advisoryNow)
+	if err != nil || len(resp.Devices) != 1 {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	if d := resp.Devices[0]; d.Fire || d.Reason != gpuadvisory.ReasonSharingUnknown {
+		t.Fatalf("GPU shared with another workload = (fire=%v, %q), want %q", d.Fire, d.Reason, gpuadvisory.ReasonSharingUnknown)
+	}
+	if body, _ := json.Marshal(resp); strings.Contains(string(body), "other-0") || strings.Contains(string(body), "team-b") || strings.Contains(string(body), "uid-other") {
+		t.Fatalf("the other workload's Pod leaked: %s", body)
+	}
+}
+
+func TestGPUAdvisory_NodeReadRefusesAPodYoungerThanTheWindow(t *testing.T) {
+	pod := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
+	pod.CreationTimestamp = metav1.NewTime(advisoryNow.Truncate(time.Minute).Add(-(23*time.Hour + 50*time.Minute)))
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), pod)
+	q := advisoryQuerier(advisorySeries("n1", "0", map[string]string{"pod_uid": "uid-train"}, advisoryPoints(23*time.Hour+50*time.Minute, 0, 0, nil)))
+	resp, err := collectNodeGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"},
+		GPUAdvisoryNodeAccess{CanReadPod: func(string) bool { return true }, CanGet: func(string, string, string) bool { return true }}, advisoryNow)
+	if err != nil || len(resp.Devices) != 1 {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	if d := resp.Devices[0]; d.Fire || d.Reason != gpuadvisory.ReasonWindowIncomplete {
+		t.Fatalf("Pod created 23h50m ago = (fire=%v, %q), want %q", d.Fire, d.Reason, gpuadvisory.ReasonWindowIncomplete)
+	}
+}
+
+// Prometheus repeats a series' last scrape at every step for its lookback when
+// no staleness marker ends it, so step values alone can hide a gap or keep an
+// old reading fresh. The read checks each step's scrape time.
+func TestGPUAdvisory_RepeatedReadingsAreNotSamples(t *testing.T) {
+	end := advisoryNow.Truncate(time.Minute)
+	tests := []struct {
+		name string
+		// scrapedAt is when the reading at step ts was really scraped.
+		scrapedAt  func(ts time.Time) time.Time
+		wantReason gpuadvisory.Reason
+	}{
+		{
+			name: "a 14-minute outage repeated for 5 minutes of lookback",
+			scrapedAt: func(ts time.Time) time.Time {
+				outage := end.Add(-10 * time.Hour)
+				if ts.After(outage) && !ts.After(outage.Add(14*time.Minute)) {
+					return outage
+				}
+				return ts
+			},
+			wantReason: gpuadvisory.ReasonSampleGap,
+		},
+		{
+			name: "the exporter stopped 8 minutes ago",
+			scrapedAt: func(ts time.Time) time.Time {
+				if stop := end.Add(-8 * time.Minute); ts.After(stop) {
+					return stop
+				}
+				return ts
+			},
+			wantReason: gpuadvisory.ReasonStale,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := initGPUCache(t, exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))
+			values := advisoryPoints(gpuadvisory.Window, 0, 0, func(off time.Duration) bool {
+				// The lookback ends 5 minutes after the last real scrape.
+				ts := end.Add(-off)
+				return ts.Sub(tt.scrapedAt(ts)) > 5*time.Minute
+			})
+			var stamps []prom.DataPoint
+			for _, dp := range values {
+				stamps = append(stamps, prom.DataPoint{Timestamp: dp.Timestamp, Value: float64(tt.scrapedAt(time.Unix(dp.Timestamp, 0)).Unix())})
+			}
+			lbls := map[string]string{"pod_uid": "uid-train"}
+			var timestampQueries []string
+			q := &fakeGPUQuerier{
+				keepScrapeTimes: true,
+				onInstant:       func(string) (*prom.QueryResult, error) { return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil },
+				onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+					if strings.HasPrefix(strings.TrimLeft(query, "("), "timestamp(") {
+						timestampQueries = append(timestampQueries, query)
+						s := advisorySeries("n1", "0", lbls, stamps)
+						delete(s.Labels, "__name__")
+						return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{s}}, nil
+					}
+					s := advisorySeries("n1", "0", lbls, values)
+					s.Labels["__name__"] = dcgmMetricGREngineUtilRatio
+					return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{s}}, nil
+				},
+			}
+			scope, failure := resolveGPUWorkloadPodScope(context.Background(), cache, "Pod", "ml", "train-0")
+			if failure != nil {
+				t.Fatalf("scope failure: %+v", failure)
+			}
+			resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache},
+				GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Pod", Namespace: "ml", Name: "train-0"}, &scope, advisoryNow)
+			if err != nil || len(resp.Devices) != 1 {
+				t.Fatalf("resp = %+v err = %v", resp, err)
+			}
+			if d := resp.Devices[0]; d.Fire || d.Reason != tt.wantReason {
+				t.Fatalf("decision = (fire=%v, %q), want %q", d.Fire, d.Reason, tt.wantReason)
+			}
+			// One timestamp() per vector selector of the value query, so each
+			// reading is matched to its own scrape time.
+			if len(timestampQueries) != 1 || strings.Count(timestampQueries[0], "timestamp(") != 4 {
+				t.Fatalf("timestamp queries = %q", timestampQueries)
+			}
+		})
+	}
+}
+
+func TestGPUAdvisory_NodeReadWorkloadFollowsOwnerUIDs(t *testing.T) {
+	ctrl := true
+	pod := gpuPod("ml", "trainer-abc-0", "uid-t", "n1", nil, nil)
+	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "trainer-abc", UID: "rs-old", Controller: &ctrl}}
+	// A later ReplicaSet with the same name is not the Pod's controller.
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "trainer-abc", UID: "rs-new",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "other", UID: "d", Controller: &ctrl}}}}
+	cache := initGPUCache(t, exclusiveGPUNode("n1"), pod, rs)
+	withWorkloadDiscovery(t)
+	resp, err := collectNodeGPUAdvisory(context.Background(), gpuDeps{q: advisoryQuerier(podGPUSeries("ml", "trainer-abc-0", "uid-t", "0", 0.01)), resolve: singleClusterScopeResolver(), cache: cache},
+		GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"},
+		GPUAdvisoryNodeAccess{CanReadPod: func(string) bool { return true }, CanGet: func(string, string, string) bool { return true }}, advisoryNow)
+	if err != nil || len(resp.Devices) != 1 || !resp.Devices[0].Fire {
+		t.Fatalf("resp = %+v err = %v", resp, err)
+	}
+	if w := resp.Devices[0].Workload; w != nil {
+		t.Fatalf("workload = %+v, want none: the ReplicaSet by that name is a later one", w)
 	}
 }
