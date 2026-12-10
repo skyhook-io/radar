@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Badge } from '../ui/Badge'
+import { Tooltip } from '../ui/Tooltip'
 import { ClusterScopeNote } from '../ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '../../types/cluster-scope'
 import { formatMemoryBytes } from '../../utils/format'
@@ -114,7 +115,7 @@ function StateNotice({ input, emptyTitle }: { input: GPUTelemetryInput; emptyTit
 
 function ComputeValue({ device }: { device: GPUDeviceTelemetry }) {
   if (device.computePercent == null) {
-    return <span className="text-theme-text-tertiary" title="No compute reading was reported">not reported</span>
+    return <Tooltip content="No compute reading was reported"><span className="text-theme-text-tertiary">not reported</span></Tooltip>
   }
   return (
     <span className={device.fresh ? 'text-theme-text-primary' : 'text-theme-text-tertiary'}>
@@ -137,9 +138,11 @@ function MemoryValue({ device }: { device: GPUDeviceTelemetry }) {
 function Freshness({ device }: { device: GPUDeviceTelemetry }) {
   if (device.fresh) return null
   return (
-    <Badge severity="warning" size="sm" title="The newest reading is older than five minutes.">
-      stale · {formatAgeSeconds(device.sampleAgeSeconds)} ago
-    </Badge>
+    <Tooltip content="The newest reading is older than five minutes.">
+      <Badge severity="warning" size="sm">
+        stale · {formatAgeSeconds(device.sampleAgeSeconds)} ago
+      </Badge>
+    </Tooltip>
   )
 }
 
@@ -160,7 +163,7 @@ function Readings({ device, scopeLabel }: { device: GPUDeviceTelemetry; scopeLab
 
 function ProvenanceBadge({ provenance }: { provenance: string }) {
   const p = PROVENANCE[provenance]
-  return p ? <Badge tone="note" size="sm" title={p.title}>{p.label}</Badge> : null
+  return p ? <Tooltip content={p.title}><Badge tone="note" size="sm">{p.label}</Badge></Tooltip> : null
 }
 
 function Attribution({ device }: { device: GPUDeviceTelemetry }) {
