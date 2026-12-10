@@ -91,7 +91,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
-		"PRAGMA cache_size=-16000",  // 16MB cache (page cache lives outside Go GC heap; keep bounded for container memory limits)
+		"PRAGMA cache_size=-64000",  // 64MB cache
 		"PRAGMA busy_timeout=10000", // 10 second timeout
 		"PRAGMA temp_store=MEMORY",
 	}
