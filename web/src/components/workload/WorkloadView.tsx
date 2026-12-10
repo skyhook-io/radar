@@ -119,6 +119,7 @@ import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
+import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -369,7 +370,8 @@ function useActionsBarProps(
   cascadeEnabled: boolean,
   nodeUID: string,
   pod?: PodDebugTarget & PodEvictTarget,
-  podEvictEnabled = true,
+  reviewedActionsEnabled = true,
+  kueueWorkload?: KueueWorkloadTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -494,7 +496,8 @@ function useActionsBarProps(
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
-    podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={podEvictEnabled} />,
+    podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
+    kueueWorkloadAction: kueueWorkload && <KueueWorkloadActiveAction workload={kueueWorkload} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -992,6 +995,7 @@ export function WorkloadView({
     apiKind === 'nodes' && !effectiveGroup ? resource?.metadata?.uid ?? '' : '',
     apiKind === 'pods' && !effectiveGroup && resource?.apiVersion === 'v1' && resource?.kind === 'Pod' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     rest.active !== false && !resourceLoading && !isNotFoundError(resourceError),
+    apiKind === 'workloads' && effectiveGroup === 'kueue.x-k8s.io' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
   )
   const desktopDownload = useDesktopDownload()
 

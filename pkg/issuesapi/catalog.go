@@ -74,7 +74,7 @@ var catalogOrder = []Category{
 	// Security
 	CategoryRBACForbidden, CategoryCertificateNotReady, CategoryCertificateRenewalFailed, CategoryPodSecurityViolation,
 	// Control plane
-	CategoryTerminationStuck, CategoryNodeNotReady, CategoryAPIServiceUnavailable,
+	CategoryTerminationStuck, CategoryNodeNotReady, CategoryNodeFault, CategoryAPIServiceUnavailable,
 	CategoryNodeProvisioningFail, CategoryCrossplaneReconcile, CategoryOperatorConditionFail,
 	CategoryGitOpsResourceWarning, CategoryGitOpsSyncFailed, CategoryGitOpsRenderFailed, CategoryGitOpsSpecInvalid,
 	CategoryGitOpsOperationFailed, CategoryGitOpsOutOfSync, CategoryGitOpsHealthDegraded,
@@ -151,6 +151,7 @@ var categoryDescription = map[Category]string{
 	// Control plane
 	CategoryTerminationStuck:      "A resource is stuck Terminating past the cleanup window — a finalizer hasn't been released, often because its controller is down, missing, or failing its cleanup.",
 	CategoryNodeNotReady:          "A node is NotReady — its kubelet isn't reporting healthy, putting the pods on it at risk.",
+	CategoryNodeFault:             "A node health monitor (NVSentinel, the EKS node monitoring agent, AKS GPU health monitoring or node-problem-detector) reports a GPU, kernel or filesystem fault on the node.",
 	CategoryAPIServiceUnavailable: "An aggregated APIService is unavailable — its backing extension API server isn't responding.",
 	CategoryNodeProvisioningFail:  "Node provisioning failed — the autoscaler or Karpenter couldn't bring up a node.",
 	CategoryCrossplaneReconcile:   "A Crossplane managed or composite resource can't reconcile — its Ready or Synced condition is False.",

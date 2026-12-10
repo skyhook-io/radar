@@ -281,3 +281,21 @@ The roles and the agent admission list must come from the same chart gates.
 {{- define "radar.ownerAccessGrants" -}}
 {{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}
+
+{{/*
+Refusals for rbac.namespaces. They guard the bindings, so they run wherever
+the RBAC renders, including rbacOnly installs that have no Deployment.
+*/}}
+{{- define "radar.validateRbacNamespaces" -}}
+{{- if and (hasKey .Values.rbac "namespaces") (empty .Values.rbac.namespaces) }}
+{{- fail "rbac.namespaces is empty, so it names no namespace for Radar. List at least one namespace, or remove rbac.namespaces to give Radar cluster-wide access." }}
+{{- end }}
+{{- with .Values.rbac.namespaces }}
+{{- if and (has $.Release.Namespace .) (or $.Values.cloud.enabled (ne $.Values.auth.mode "none")) }}
+{{- fail (printf "rbac.namespaces must not include Radar's own namespace %s when auth or Radar Cloud is on: people with access there could use Radar's ServiceAccount, which can impersonate anyone. Install Radar in a namespace of its own." $.Release.Namespace) }}
+{{- end }}
+{{- if and $.Values.cloud.enabled (eq (toString $.Values.cloud.defaultRbac.nodeOps) "true") }}
+{{- fail "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false." }}
+{{- end }}
+{{- end }}
+{{- end }}

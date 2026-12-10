@@ -355,11 +355,11 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	kept := make([]issuesapi.DiagnosticFact, 0, len(facts))
 	changed := false
 	for _, fact := range facts {
-		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
+		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
 			changed = true
 			continue
 		}
-		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents {
+		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factNodeFaultAcceleratorPods || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents {
 			// issue.AffectedRefs now holds only the readable ones.
 			redacted, keep := redactAffectedRefsFact(fact, issue.AffectedRefs)
 			changed = true

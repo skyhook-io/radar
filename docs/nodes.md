@@ -15,6 +15,22 @@ Dashboard/vitals/MCP share exclusive Ready / NotReady / Cordoned / Removing buck
 
 NotReady retains its identity. Pressure/network issues have separate identities and condition-specific pod attribution. Removal delayed uses `termination_stuck`, timed from removal onset.
 
+## Health monitor faults
+
+Radar reads a closed list of node conditions written by GPU and node health monitors (`pkg/health/node_faults.go`, shared vectors in `pkg/health/testdata/node_faults.json`). Each row states which status means the fault; any other status, Unknown included, raises nothing, and conditions not on the list stay ignored.
+
+| Monitor | Conditions | Fault when | Severity |
+| --- | --- | --- | --- |
+| NVSentinel | `GpuMemWatch`, `GpuPcieWatch`, `GpuNvlinkWatch`, `GpuInforomWatch`, `GpuThermalWatch`, `GpuPowerWatch`, `GpuSmWatch`, `GpuPmuWatch`, `GpuMcuWatch`, `GpuDriverWatch`, `GpuNvswitchFatalWatch`, `SysLogsXIDError`, `SysLogsSXIDError`, `SysLogsGPUFallenOff` | True | critical |
+| EKS node monitoring agent | `AcceleratedHardwareReady` | **False** | critical |
+| AKS GPU health monitoring | `GPUMissing`, `XIDErrors` / `XIDError` | True | critical |
+| AKS GPU health monitoring | `NVLinkStatusInactive` / `NVLinkDown` | True | warning |
+| node-problem-detector | `KernelDeadlock`, `ReadonlyFilesystem` | True | critical |
+
+NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
+
+Every Pod on a faulted node shows the fault in a banner on its page, read from the Node's own Issues (`/api/issues/resource/nodes/_/{node}`), so only a caller who can read the Node sees it; for anyone else that read is refused and the page shows nothing. The Pod's own Issues and every Issues list stay as they are.
+
 ## Certificate reports
 
 RKE2 and K3s node certificate warnings appear on the Node with the original
@@ -81,10 +97,12 @@ under-requested. Reads are backed by the Pod informer's `spec.nodeName` index
 (`k8score.PodNodeNameIndex` / `ResourceCache.ReadablePodsByNode`), avoiding
 full-cluster Pod scans (O(pods-on-node) per queried store) across cluster-wide,
 single-namespace, multi-namespace partitioned, and paged Pod informers while
-enforcing the same per-namespace readiness and RBAC boundaries. The response always binds `nodeUid`, includes
-`requestingPods` (per-resource count of non-terminal bound Pods requesting a
-positive quantity), and carries explicit `podCoverage` (`pkg/resourceapi`) plus
-`certainty` (`exact`, `lower_bound`, `unknown`):
+enforcing the same per-namespace readiness and RBAC boundaries. The response
+always binds `nodeUid`, includes `requestingPods` (per-resource count of
+non-terminal bound Pods requesting a positive quantity; omitted via `omitempty`
+when 0 observed Pods request resources on an observed Node as well as when
+`certainty` is `unknown`), and carries explicit `podCoverage` (`pkg/resourceapi`)
+plus `certainty` (`exact`, `lower_bound`, `unknown`):
 
 - `exact` holds only when Pods were read across `all_namespaces` with no
   narrowing or gaps.

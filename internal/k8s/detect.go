@@ -90,6 +90,7 @@ type Detection struct {
 	ConditionalCleanup                    *issuesapi.ConditionalCleanup         `json:"-"`
 	NodeStartupCorroboration              *NodeStartupCorroboration             `json:"-"`
 	KarpenterPoolProvisioning             *KarpenterPoolProvisioning            `json:"-"`
+	KarpenterPinnedPool                   *KarpenterPinnedPoolDiagnosis         `json:"-"`
 	SchedulingBlocker                     *issuesapi.SchedulingBlocker          `json:"-"`
 	SchedulingPodUID                      string                                `json:"-"`
 	SuppressSchedulingBlockerWhenVerified bool                                  `json:"-"`
@@ -1019,6 +1020,10 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				if np.Problem == "Removal delayed" {
 					nodeOnsetAt = health.NodeLifecycle(n, now).StartedAt
 				}
+				if np.Fault != nil && !np.Fault.Since.IsZero() {
+					nodeOnsetAt = np.Fault.Since
+					nodeIssueTiming = IssueTimingFromConditionLTT(np.Fault.Since, n.CreationTimestamp.Time, "condition")
+				}
 				// Map each problem type to its own condition so issue_timing and
 				// DurationSeconds reflect the right LTT:
 				//   NotReady      → NodeReady condition
@@ -1071,6 +1076,10 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			}
 			if np.Problem != "NotReady" {
 				detection.Fingerprint = "node:" + np.Problem
+			}
+			// A namespace-filtered compose drops Node rows, so skip the Pod scan.
+			if namespace == "" && np.Fault != nil && np.Fault.Accelerator {
+				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)

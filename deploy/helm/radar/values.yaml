@@ -850,6 +850,28 @@ disableHelmWrite: false
 # if rbac.selfUpgrade is true.
 disableSelfUpgrade: false
 
+# Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and
+# the Radar Cloud bindings for people, alerts and AI. No Deployment, Service or
+# other objects. Use it in a cluster that a Radar running elsewhere reads
+# through a kubeconfig (remoteCluster.kubeconfigSecret). Radar acts as each person against the cluster it reads, so
+# their bindings have to exist there, not where the Radar pod runs. Set
+# cloud.enabled=true and the same rbac and cloud.defaultRbac choices you want
+# people to get. Requires rbac.create=true. Refuses cloud.token and
+# cloud.enrollment.key: they belong in the install where the Radar pod runs.
+rbacOnly: false
+
+# Read a different cluster from the one Radar runs in, through a kubeconfig
+# stored in a Secret in Radar's namespace. Radar then reaches that cluster only
+# through its API server. The Secret is mounted as a directory, so a rewritten
+# kubeconfig reaches Radar without a restart. See "Reading another cluster" in
+# the chart README.
+remoteCluster:
+  kubeconfigSecret:
+    # Name of the Secret. Empty: Radar reads the cluster it runs in.
+    name: ""
+    # Key in the Secret that holds the kubeconfig.
+    key: config
+
 # Additional command-line flags appended to the container args, after the ones
 # the chart derives from the values above. Use it for flags the chart does not
 # expose yet. Each entry is rendered through `tpl`, so Helm templating is

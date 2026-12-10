@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/metadata"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -113,6 +115,7 @@ func isNodeLifecycleTaint(key string) bool {
 type NodeFacts struct {
 	Name   string
 	Labels map[string]string
+	Taints []corev1.Taint
 }
 
 // MatchExpr is a node-affinity match expression (key, operator, values).
@@ -409,9 +412,16 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
+			var karpenterPinned *KarpenterPinnedPoolDiagnosis
+			var karpenterPinnedCheckedNodes bool
 			if vol == nil && len(pools) > 0 {
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
+				if karpenterProv == nil {
+					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, nodes, pools)
+				}
 			}
+			taintCause := taintToleranceCause(pod, reasons, nodes)
+			podTaintCause := taintToleranceCause(pod, reasons, nil)
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -420,6 +430,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				Reason:                     "Unschedulable",
 				Action:                     schedAction,
 				Message:                    schedMessage,
+				Cause:                      taintCause,
 				Age:                        timeutil.FormatAgeShort(ageDur),
 				AgeSeconds:                 int64(ageDur.Seconds()),
 				ResourceCreatedAt:          pod.CreationTimestamp.Time,
@@ -428,6 +439,19 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				OwnerName:                  ownerName,
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
+			}
+			// Node taints are cluster-scoped: a caller who can't list Nodes
+			// gets only what the Pod's own scheduler verdict names. Degraded
+			// is set even without the read, so a workload row folding pods
+			// with and without node-derived causes can still be degraded.
+			detection.Degraded = &issuesapi.DegradedFinding{
+				Message:          schedMessage,
+				Cause:            podTaintCause,
+				Action:           schedAction,
+				KeepSubjectOnset: true,
+			}
+			if taintCause != podTaintCause {
+				detection.RequiredReads = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
@@ -444,6 +468,22 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPoolProvisioning = karpenterProv
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
+				detection.Degraded = &issuesapi.DegradedFinding{
+					Message:          schedMessage,
+					Cause:            podTaintCause,
+					Action:           schedAction,
+					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
+				}
+			} else if karpenterPinned != nil {
+				kMsg, kCause, kAction := formatKarpenterPinnedPoolDiagnosis(karpenterPinned, total)
+				detection.Message = kMsg
+				detection.RawMessage = strings.TrimSpace(cond.Message)
+				detection.Cause = kCause
+				detection.Action = kAction
+				detection.KarpenterPinnedPool = karpenterPinned
+				detection.SuppressSchedulingBlockerWhenVerified = true
+				detection.RequiredReads = karpenterPinnedPoolRequiredReads(karpenterPinnedCheckedNodes)
 				detection.Degraded = &issuesapi.DegradedFinding{
 					Message:          schedMessage,
 					Action:           schedAction,
@@ -866,6 +906,161 @@ func actionForSchedClass(r SchedulingReason) string {
 	return ""
 }
 
+// taintToleranceCause answers, for each taint the scheduler says blocks the
+// Pod, what the Pod's own tolerations say about it: "Blocking taint
+// nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."
+// Older schedulers name the taint's key and value; newer ones say only
+// "untolerated taint(s)", so the taints come from the nodes the Pod targets
+// (its nodeSelector and required node affinity). The effect comes from those
+// nodes, and is left out when they disagree or none is known. A taint the Pod
+// already tolerates on every target node carrying it, that target nodes carry
+// only as PreferNoSchedule, or that no target node carries (the scheduler
+// checks taints before node affinity), gets no sentence.
+func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
+	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
+		return ""
+	}
+	type taintID struct{ key, value string }
+	untolerated := map[taintID]map[corev1.TaintEffect]bool{}
+	var derived []taintID
+	for _, n := range placementNodes(pod, nodes) {
+		for _, t := range n.Taints {
+			id := taintID{t.Key, t.Value}
+			effects, ok := untolerated[id]
+			if !ok {
+				effects = map[corev1.TaintEffect]bool{}
+				untolerated[id] = effects
+			}
+			if (t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectNoExecute) || tolerates(pod.Spec.Tolerations, t) {
+				continue
+			}
+			if !isNodeLifecycleTaint(t.Key) && len(effects) == 0 {
+				derived = append(derived, id)
+			}
+			effects[t.Effect] = true
+		}
+	}
+	sort.Slice(derived, func(i, j int) bool {
+		if derived[i].key != derived[j].key {
+			return derived[i].key < derived[j].key
+		}
+		return derived[i].value < derived[j].value
+	})
+
+	var blocking []corev1.Taint
+	seen := map[taintID]bool{}
+	add := func(id taintID) {
+		if !seen[id] {
+			seen[id] = true
+			blocking = append(blocking, corev1.Taint{Key: id.key, Value: id.value})
+		}
+	}
+	for _, r := range reasons {
+		if r.Class != SchedUntoleratedTaint {
+			continue
+		}
+		if r.TaintKey != "" {
+			add(taintID{r.TaintKey, r.TaintValue})
+			continue
+		}
+		for _, id := range derived {
+			add(id)
+		}
+	}
+
+	var sentences []string
+	for _, taint := range blocking {
+		effects, carried := untolerated[taintID{taint.Key, taint.Value}]
+		if (carried && len(effects) == 0) || (!carried && len(nodes) > 0) {
+			continue
+		}
+		if len(effects) == 1 {
+			for e := range effects {
+				taint.Effect = e
+			}
+		}
+		var sameKey []corev1.Toleration
+		wildcard := false
+		for _, t := range pod.Spec.Tolerations {
+			switch {
+			case t.Key == taint.Key:
+				sameKey = append(sameKey, t)
+			case t.Key == "" && t.Operator == corev1.TolerationOpExists:
+				wildcard = true
+			}
+		}
+		name := taint.Key
+		if taint.Value != "" {
+			name += "=" + taint.Value
+		}
+		if taint.Effect != "" {
+			name += ":" + string(taint.Effect)
+		}
+		lead := "Blocking taint " + name + "."
+		switch {
+		case len(effects) == 0 && (wildcard || len(sameKey) > 0):
+			// Without a node's taint, whether these tolerations match can't be told.
+			continue
+		case len(sameKey) == 0:
+			sentences = append(sentences, lead+" This Pod has no toleration for it.")
+		default:
+			described := make([]string, 0, len(sameKey))
+			for _, t := range sameKey {
+				described = append(described, describeToleration(t))
+			}
+			sentences = append(sentences, fmt.Sprintf("%s This Pod's toleration for %s doesn't match it (%s).", lead, taint.Key, strings.Join(described, "; ")))
+		}
+	}
+	if len(sentences) > maxBlockingTaintSentences {
+		sentences = append(sentences[:maxBlockingTaintSentences], fmt.Sprintf("%d more blocking taints.", len(sentences)-maxBlockingTaintSentences))
+	}
+	return strings.Join(sentences, " ")
+}
+
+const maxBlockingTaintSentences = 3
+
+// placementNodes keeps the nodes matching the Pod's nodeSelector and required
+// node affinity: taints on nodes the Pod doesn't target don't block it.
+func placementNodes(pod *corev1.Pod, nodes []NodeFacts) []NodeFacts {
+	required := nodeaffinity.GetRequiredNodeAffinity(pod)
+	var out []NodeFacts
+	for _, n := range nodes {
+		if ok, _ := required.Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Labels: n.Labels}}); ok {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// tolerates is the scheduler's toleration match. Lt/Gt are evaluated as if
+// their feature gate were on: when it is off they never tolerate, so the
+// cause only stays quiet about a taint the scheduler still rejects.
+func tolerates(tolerations []corev1.Toleration, taint corev1.Taint) bool {
+	for i := range tolerations {
+		if tolerations[i].ToleratesTaint(klog.Background(), &taint, true) {
+			return true
+		}
+	}
+	return false
+}
+
+func describeToleration(t corev1.Toleration) string {
+	op := t.Operator
+	if op == "" {
+		op = corev1.TolerationOpEqual
+	}
+	parts := []string{"operator " + string(op)}
+	if op != corev1.TolerationOpExists {
+		parts = append(parts, fmt.Sprintf("value %q", t.Value))
+	}
+	if t.Effect == "" {
+		parts = append(parts, "any effect")
+	} else {
+		parts = append(parts, "effect "+string(t.Effect))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // summarizeReasons renders the parsed predicate counts into a compact phrase.
 // When skipAffinity is set, the generic node-affinity/selector clause is
 // omitted because describeUnschedulable already emitted the resolved label.
@@ -1127,7 +1322,7 @@ func schedulingNodeFacts(cache *ResourceCache) []NodeFacts {
 	nodeList, _ := lister.List(labels.Everything())
 	facts := make([]NodeFacts, 0, len(nodeList))
 	for _, n := range nodeList {
-		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels})
+		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints})
 	}
 	return facts
 }

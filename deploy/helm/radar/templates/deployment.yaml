@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- $substrateAPI := dig "api" dict (.Values.substrate | default dict) | default dict }}
 {{- $substrateCA := dig "caConfigMap" dict $substrateAPI | default dict }}
 {{- $substrateEnabled := dig "enabled" true $substrateAPI }}
@@ -27,16 +28,8 @@
 {{- if and (eq .Values.timeline.storage "postgres") (not .Values.timeline.postgres.existingSecret) }}
 {{- fail "timeline.postgres.existingSecret is required when timeline.storage=postgres" }}
 {{- end }}
-{{- if and (hasKey .Values.rbac "namespaces") (empty .Values.rbac.namespaces) }}
-{{- fail "rbac.namespaces is empty, so it names no namespace for Radar. List at least one namespace, or remove rbac.namespaces to give Radar cluster-wide access." }}
-{{- end }}
+{{- include "radar.validateRbacNamespaces" . }}
 {{- with .Values.rbac.namespaces }}
-{{- if and (has $.Release.Namespace .) (or $.Values.cloud.enabled (ne $.Values.auth.mode "none")) }}
-{{- fail (printf "rbac.namespaces must not include Radar's own namespace %s when auth or Radar Cloud is on: people with access there could use Radar's ServiceAccount, which can impersonate anyone. Install Radar in a namespace of its own." $.Release.Namespace) }}
-{{- end }}
-{{- if and $.Values.cloud.enabled (eq (toString $.Values.cloud.defaultRbac.nodeOps) "true") }}
-{{- fail "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false." }}
-{{- end }}
 {{- range $.Values.extraArgs }}
 {{- $arg := tpl (toString .) $ }}
 {{- if regexMatch "^--?(namespace-scope|rbac-namespaces)(=|$)" $arg }}
@@ -49,6 +42,14 @@
 {{- end }}
 {{- end }}
 {{- $typedFlags := list }}
+{{- $remoteKubeconfig := dig "kubeconfigSecret" dict (.Values.remoteCluster | default dict) | default dict }}
+{{- $remoteSecret := dig "name" "" $remoteKubeconfig }}
+{{- $remoteKey := dig "key" "config" $remoteKubeconfig }}
+{{- if $remoteSecret }}
+{{- $typedFlags = append $typedFlags (list "kubeconfig" "remoteCluster.kubeconfigSecret" "--kubeconfig") }}
+{{- $typedFlags = append $typedFlags (list "kubeconfig-dir" "remoteCluster.kubeconfigSecret" "the only kubeconfig") }}
+{{- $typedFlags = append $typedFlags (list "remote-cluster" "remoteCluster.kubeconfigSecret" "--remote-cluster") }}
+{{- end }}
 {{- if .Values.disableHelmWrite }}
 {{- $typedFlags = append $typedFlags (list "disable-helm-write" "disableHelmWrite=true" "--disable-helm-write") }}
 {{- end }}
@@ -114,6 +115,12 @@
 {{- end }}
 {{- if .Values.cloud.insecureSkipVerify }}
 {{- fail "cloud.insecureSkipVerify cannot be used with cloud.enrollment: the enrollment key would be sent to an unverified server. Give the Hub's CA with cloud.caBundle instead" }}
+{{- end }}
+{{- end }}
+{{- if $remoteSecret }}
+{{- $rcTag := toString .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $rcTag) (semverCompare "<1.23.2-0" $rcTag) }}
+{{- fail (printf "remoteCluster.kubeconfigSecret requires a Radar release after 1.23.1, but image.tag pins %s, which doesn't know --remote-cluster and would not start. Unset image.tag to use the chart's version, or pin a later release." $rcTag) }}
 {{- end }}
 {{- end }}
 {{- /* Older images don't know the enrollment flags and refuse to start.
@@ -269,6 +276,10 @@ spec:
             {{- end }}
             {{- if .Values.disableHelmWrite }}
             - --disable-helm-write
+            {{- end }}
+            {{- if $remoteSecret }}
+            - --kubeconfig=/etc/radar/remote-cluster/kubeconfig
+            - --remote-cluster
             {{- end }}
             {{- if .Values.disableSelfUpgrade }}
             - --disable-self-upgrade
@@ -621,6 +632,11 @@ spec:
               mountPath: /etc/radar/cloud-ca
               readOnly: true
             {{- end }}
+            {{- if $remoteSecret }}
+            - name: remote-cluster-kubeconfig
+              mountPath: /etc/radar/remote-cluster
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -664,6 +680,14 @@ spec:
               - key: ca.crt
                 path: ca.crt
         {{- end }}
+        {{- if $remoteSecret }}
+        - name: remote-cluster-kubeconfig
+          secret:
+            secretName: {{ $remoteSecret | quote }}
+            items:
+              - key: {{ $remoteKey | quote }}
+                path: kubeconfig
+        {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -679,3 +703,4 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}

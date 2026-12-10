@@ -43,7 +43,7 @@ func runtimeLocalCaller(next http.Handler) http.Handler {
 
 func runtimeEvidenceAllowed(ctx context.Context) bool {
 	local, _ := ctx.Value(runtimeLocalCallerKey{}).(bool)
-	return local && !k8s.IsInCluster() && !cloud.Mode() && !cloud.IsAuthenticatedTunnelRequest(ctx) && auth.UserFromContext(ctx) == nil
+	return local && !k8s.RunsAsServer() && !cloud.Mode() && !cloud.IsAuthenticatedTunnelRequest(ctx) && auth.UserFromContext(ctx) == nil
 }
 
 func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input RuntimeEvidenceInput) (*mcpsdk.CallToolResult, any, error) {

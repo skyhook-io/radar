@@ -616,7 +616,7 @@ func (b *workspaceBuilder) ingestNodes() {
 			b.gpuNodeNames[node.Name] = true
 			b.extendedGPUNodeNames[node.Name] = true
 			b.observedGPUNodes++
-			if phys, exact, provable := nodePhysicalGPUs(node); provable {
+			if phys, exact, provable := NodePhysicalGPUCount(node); provable {
 				b.provablePhysical += phys
 				if exact {
 					b.provableNodes++

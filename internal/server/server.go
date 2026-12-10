@@ -343,8 +343,8 @@ func New(cfg Config) *Server {
 	s.cloudInstall = newCloudInstallManager(cfg.CloudConnect)
 	s.applicationEvidence = newApplicationEvidenceAPI()
 	s.cloudInstall.sharedListener = s.sharedListener
-	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
-	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
+	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
+	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
 
 	// Turn on AI investigations if an agent CLI is installed. Later installs are
 	// picked up by refreshAIEngine when a client asks for the agent list.
@@ -1806,7 +1806,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	// regardless of RBAC. Force it off after the namespace merge so a clean
 	// per-namespace RBAC grant can't re-enable a capability the runtime can't
 	// honor. Mirrors LocalTerminal's runtime-mode gate.
-	if k8s.IsInCluster() {
+	if k8s.RunsAsServer() {
 		caps.PortForward = false
 	}
 
@@ -5019,9 +5019,12 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 	}
 	name = decodedName
 
-	// Check if we're in-cluster mode
 	if k8s.IsInCluster() {
 		s.writeError(w, http.StatusBadRequest, "cannot switch context when running in-cluster")
+		return
+	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot switch context: this Radar reads one remote cluster, set at startup")
 		return
 	}
 
@@ -5275,6 +5278,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	if k8s.IsInCluster() {
 		s.writeError(w, http.StatusBadRequest, "cannot connect to workload cluster when running in-cluster")
+		return
+	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot connect to a workload cluster: this Radar reads one remote cluster, set at startup")
 		return
 	}
 

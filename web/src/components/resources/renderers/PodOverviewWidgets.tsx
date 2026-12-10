@@ -82,7 +82,7 @@ export function PodOverviewPrometheusCharts({
       : undefined
 
   return (
-    <section className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
+    <section className="@container/pod-charts min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Activity className="w-4 h-4 shrink-0 text-theme-text-tertiary" />
@@ -103,12 +103,12 @@ export function PodOverviewPrometheusCharts({
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 @[700px]/pod-fs:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 @[520px]/pod-charts:grid-cols-2 gap-4">
           <div className="h-[175px] rounded-lg bg-theme-elevated/40 animate-pulse" />
           <div className="h-[175px] rounded-lg bg-theme-elevated/40 animate-pulse" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 @[700px]/pod-fs:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 @[520px]/pod-charts:grid-cols-2 gap-4">
           {/* CPU Chart */}
           <div className="min-w-0 rounded-lg border border-theme-border-subtle bg-theme-base/35 p-3">
             <div className="mb-1.5 flex items-baseline justify-between gap-2">

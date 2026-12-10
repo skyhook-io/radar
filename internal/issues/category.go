@@ -3,6 +3,8 @@ package issues
 import (
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -346,6 +348,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		}
 		if in.Reason == "Removal delayed" {
 			return issuesapi.CategoryTerminationStuck
+		}
+		if _, ok := health.KnownNodeFaultCondition(corev1.NodeConditionType(in.Reason)); ok {
+			return issuesapi.CategoryNodeFault
 		}
 		return issuesapi.CategoryUnknown
 

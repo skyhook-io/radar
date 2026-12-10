@@ -114,9 +114,9 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
   const measureFullWidth = useCallback(() => {
     const el = containerRef.current
     const parent = el?.offsetParent as HTMLElement | null
-    const measured = parent ? parent.clientWidth - leftOffset : el?.clientWidth
+    const measured = parent ? parent.clientWidth - leftOffset - rightInset : el?.clientWidth
     if (measured && measured > 0) setFullWidthPx(measured)
-  }, [leftOffset])
+  }, [leftOffset, rightInset])
 
   const handleExpandIntent = useCallback(() => {
     if (expanded || transitioning) return
@@ -310,7 +310,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
                 aria-hidden
                 inert
                 className="absolute top-0 bottom-0 right-0 overflow-hidden pointer-events-none opacity-0"
-                style={{ width: fullWidthPx ?? `calc(100% - ${leftOffset}px)` }}
+                style={{ width: fullWidthPx ?? fullW }}
               >
                 {renderLayer(true, false)}
               </div>
@@ -331,7 +331,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
             key={layerExpanded ? 'expanded' : 'collapsed'}
             className="absolute top-0 bottom-0 right-0 overflow-hidden pointer-events-none"
             style={{
-              width: layerExpanded ? (fullWidthPx ?? `calc(100% - ${leftOffset}px)`) : drawerWidth,
+              width: layerExpanded ? (fullWidthPx ?? fullW) : drawerWidth,
               opacity: isIncoming ? (crossfadeArmed ? 1 : 0) : (crossfadeArmed ? 0 : 1),
               transition: `opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}`,
               willChange: 'opacity',

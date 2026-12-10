@@ -237,14 +237,14 @@ type diagnoseCapacityProvisioning struct {
 }
 
 type diagnosePoolLaunchFailure struct {
-	Pool              string                                 `json:"pool"`
-	TotalFailures     int                                    `json:"totalFailures"`
-	LaunchFailures    int                                    `json:"launchFailures,omitempty"`
-	BlockedProvisions int                                    `json:"blockedProvisions,omitempty"`
-	Reasons           []capacitymodel.PoolFailureReasonCount `json:"reasons,omitempty"`
-	LatestAt          time.Time                              `json:"latestAt,omitzero"`
-	LatestReason      string                                 `json:"latestReason,omitempty"`
-	LatestMessage     string                                 `json:"latestMessage,omitempty"`
+	Pool              string                          `json:"pool"`
+	TotalFailures     int                             `json:"totalFailures"`
+	LaunchFailures    int                             `json:"launchFailures,omitempty"`
+	BlockedProvisions int                             `json:"blockedProvisions,omitempty"`
+	Reasons           []capacityapi.ActionReasonCount `json:"reasons,omitempty"`
+	LatestAt          time.Time                       `json:"latestAt,omitzero"`
+	LatestReason      string                          `json:"latestReason,omitempty"`
+	LatestMessage     string                          `json:"latestMessage,omitempty"`
 }
 
 type diagnoseCapacityFailureEvent struct {

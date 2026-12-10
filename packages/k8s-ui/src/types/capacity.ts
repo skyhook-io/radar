@@ -377,7 +377,7 @@ export interface CapacityPoolMember {
 }
 
 export interface CapacityActionReasonCount {
-  code: string;
+  reason: string;
   count: number;
 }
 
