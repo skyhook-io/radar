@@ -419,7 +419,7 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 			<-sem
 			return deadlineErr()
 		}
-		err := client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
+		err := dispatchPodEvictionNoRetry(ctx, client, eviction)
 		<-sem
 		attempted = true
 
