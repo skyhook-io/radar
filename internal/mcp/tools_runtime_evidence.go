@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -98,11 +99,12 @@ func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input
 	return toJSONResult(result)
 }
 
-func applicationEvidenceInputSchema() *jsonschema.Schema {
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var applicationEvidenceInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[RuntimeEvidenceInput](nil)
 	if err != nil {
 		panic(err)
 	}
 	schema.Properties["application"].Enum = []any{"rabbitmq", "nats", "vault"}
 	return schema
-}
+})

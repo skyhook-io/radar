@@ -582,9 +582,10 @@ func CreateServer(cfg AppConfig) *server.Server {
 		evidenceRefs := investigationrefs.NewRegistry()
 		serverCfg.InvestigationRefs = evidenceRefs
 		if !cfg.MCPReadOnly {
-			serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			if !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured {
 				serverCfg.MCPHandler = mcppkg.NewHandler()
+			} else {
+				serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			}
 			serverCfg.MCPApplyHandler = mcppkg.NewApplyHandler()
 		}
