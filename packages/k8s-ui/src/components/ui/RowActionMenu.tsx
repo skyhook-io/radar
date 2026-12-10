@@ -146,6 +146,9 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
             onClick={(e) => {
               e.stopPropagation()
               if (item.disabled || item.pending) return
+              // Before onClick, so a dialog it opens records the trigger as
+              // its opener rather than a menu item that is about to go inert.
+              if (item.checked === undefined) returnFocus()
               item.onClick()
               // A checkbox item is a setting: the menu stays open so the
               // user sees it change and can set another.

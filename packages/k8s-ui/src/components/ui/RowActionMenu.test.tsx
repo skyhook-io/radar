@@ -84,6 +84,17 @@ describe('RowActionMenu', () => {
     expect(document.activeElement).toBe(trigger())
   })
 
+  it('in portal mode returns focus to the trigger before running a chosen item', () => {
+    let focusedOnClick: Element | null = null
+    act(() => root.render(<RowActionMenu portal items={[{ key: 'a', label: 'Act', onClick: () => { focusedOnClick = document.activeElement } }]} />))
+    act(() => trigger().click())
+    const act1 = document.body.querySelector<HTMLElement>('[role="menu"] button')!
+    act1.focus()
+    act(() => act1.click())
+    expect(focusedOnClick).toBe(trigger())
+    expect(document.activeElement).toBe(trigger())
+  })
+
   it('in portal mode returns to the trigger when Tab leaves either end of the menu', () => {
     const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')!
     const tab = (shiftKey = false) => act(() => {
