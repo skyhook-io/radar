@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import type { Issue } from '@skyhook-io/k8s-ui'
 import { ProblemsPanel } from './HomeView'
-import { uncheckedSourceLines } from '../issues/uncheckedSources'
+import { uncheckedSourceNotice } from '../issues/uncheckedSources'
 import type { IssuesResponse } from '../../api/client'
 
 vi.mock('../diagnose/LocalDiagnoseAction', () => ({ IssueDiagnoseButton: () => null, useIssueDiagnoseShown: () => true }))
@@ -21,7 +21,7 @@ function render(props: { issues?: Issue[]; unchecked?: IssuesResponse['unchecked
     <ProblemsPanel
       issues={issues}
       issueCount={issues.length}
-      uncheckedLines={uncheckedSourceLines(props.unchecked)}
+      uncheckedNotice={uncheckedSourceNotice(props.unchecked)}
       onRetryIssues={() => {}}
       visibility={props.visibility}
       hasData
@@ -80,5 +80,27 @@ describe('Home Active Issues when Radar could not read Helm releases', () => {
     })
     expect(html.split(line).length - 1).toBe(1)
     expect(html.split(generic).length - 1).toBe(1)
+  })
+})
+
+describe('Home Active Issues while Radar is still loading', () => {
+  const loading: IssuesResponse['unchecked_sources'] = [
+    { source: 'kueue', reason: 'kind_sync_pending', kinds: [{ group: 'kueue.x-k8s.io', kind: 'ClusterQueue' }] },
+  ]
+
+  it('says so in one quiet line above the rows, not as a warning', () => {
+    const html = render({ issues: [issue], unchecked: loading })
+    expect(html).toContain('Still loading')
+    expect(html).toContain('so their issues may not show yet.')
+    expect(html).toContain('loading-border')
+    expect(html).not.toContain('bg-amber-500/10')
+    expect(html).not.toContain('Why is this shown?')
+  })
+
+  it('reads an empty list as not found yet', () => {
+    const html = render({ unchecked: loading })
+    expect(html).toContain('No issues found yet')
+    expect(html).not.toContain('text-amber-500')
+    expect(html).not.toContain('No active issues')
   })
 })

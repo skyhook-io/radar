@@ -1,4 +1,160 @@
 {
+  "conditions": [
+    {
+      "type": "GpuMemWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPcieWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuNvlinkWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuInforomWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuThermalWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPowerWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuSmWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPmuWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuMcuWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuDriverWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuNvswitchFatalWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsXIDError",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsSXIDError",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsGPUFallenOff",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "AcceleratedHardwareReady",
+      "faultStatus": "False",
+      "source": "EKS node monitoring agent",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GPUMissing",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "XIDErrors",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "XIDError",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "NVLinkStatusInactive",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "degraded"
+    },
+    {
+      "type": "NVLinkDown",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "degraded"
+    },
+    {
+      "type": "KernelDeadlock",
+      "faultStatus": "True",
+      "source": "node-problem-detector",
+      "accelerator": false,
+      "level": "unhealthy"
+    },
+    {
+      "type": "ReadonlyFilesystem",
+      "faultStatus": "True",
+      "source": "node-problem-detector",
+      "accelerator": false,
+      "level": "unhealthy"
+    }
+  ],
   "vectors": [
     {
       "name": "nvsentinel-fault",

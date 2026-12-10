@@ -400,6 +400,12 @@ type DynamicCacheConfig struct {
 	// ShouldNotifySSE reports whether an update with no timeline diff should
 	// still stream as an SSE change frame through the per-client gate.
 	ShouldNotifySSE func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool
+	// SkipValueInterning, when non-nil, reports whether objects of gvr may
+	// carry inline credentials or secret material and must therefore bypass
+	// string-value interning (map keys are still interned). Evaluated once
+	// when starting an informer for gvr, in addition to the built-in secret
+	// kind-name check.
+	SkipValueInterning func(schema.GroupVersionResource) bool
 
 	// NamespaceScoped restricts informers to a single namespace.
 	NamespaceScoped bool

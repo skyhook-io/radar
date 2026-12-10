@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -297,6 +298,21 @@ type GPUDeviceTelemetry struct {
 	DistinctPodUIDs []string `json:"distinctPodUids,omitempty"`
 	// Samples is populated only when ?range= is supplied.
 	Samples []GPUSamplePoint `json:"samples,omitempty"`
+
+	// attributed carries each merged timestamp's Pod attribution for the
+	// efficiency advisory; set only by per-sample reads, never serialized.
+	attributed []gpuAttributedSample
+}
+
+// gpuAttributedSample is one merged timestamp with the attribution behind it.
+// Provenance is classified per sample, the same way the device summary
+// classifies its latest one.
+type gpuAttributedSample struct {
+	timestamp      int64
+	computePercent *float64
+	fbUsedBytes    *int64
+	attr           sampleAttribution
+	provenance     GPUAttributionProvenance
 }
 
 // GPUTelemetryResponse is the curated response returned by GPU telemetry routes.
@@ -356,7 +372,16 @@ type gpuTelemetryOptions struct {
 	// skipWithoutGPU answers GPUTelemetryNoGPURequested without querying
 	// when the target cannot be using a GPU (see gpuNotInUse).
 	skipWithoutGPU bool
+	// perSample keeps each sample's attribution on the device (attributed).
+	perSample bool
+	// queryLimit, when set, runs the read's Prometheus queries concurrently,
+	// at most cap(queryLimit) at a time; nil runs them one after another.
+	queryLimit chan struct{}
 }
+
+// errNoScrapeTimes means Prometheus answered the readings but not their scrape
+// times, so repeats cannot be told from fresh readings.
+var errNoScrapeTimes = errors.New("Prometheus returned no scrape times for these readings")
 
 type gpuQuerier interface {
 	QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error)
@@ -568,21 +593,49 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		return resp, nil
 	}
 
-	rawByMetric := make(map[string][]prom.Series, len(presentMetrics))
+	var querySpecs []dcgmMetricSpec
 	for _, spec := range presentMetrics {
+		// The advisory's rules never use framebuffer free.
+		if !opts.perSample || spec.kind != dcgmKindFBFree {
+			querySpecs = append(querySpecs, spec)
+		}
+	}
+	results := make([][]prom.Series, len(querySpecs))
+	errs := make([]error, len(querySpecs))
+	g, gctx := errgroup.WithContext(ctx)
+	if opts.queryLimit == nil {
+		g.SetLimit(1)
+	}
+	for i, spec := range querySpecs {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			results[i], errs[i] = queryTargetDCGMMetric(gctx, deps.q, spec, view.Filter(spec.name), target, opts)
+			return errs[i]
+		})
+	}
+	if werr := g.Wait(); werr != nil {
 		if ctx.Err() != nil {
 			return resp, ctx.Err()
 		}
-		series, qerr := queryTargetDCGMMetric(ctx, deps.q, spec.name, view.Filter(spec.name), target, opts)
-		if qerr != nil {
-			if ctx.Err() != nil || portforward.IsMemberClosed(ctx, qerr) || errors.Is(qerr, errDiscoverySuperseded) {
-				return resp, qerr
+		failed, qerr := "", werr
+		for i, err := range errs {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				failed, qerr = querySpecs[i].name, err
+				break
 			}
-			resp.Status = GPUTelemetryQueryFailed
-			resp.Reason = sanitizeGPUQueryError(spec.name, qerr)
-			return resp, nil
 		}
-		rawByMetric[spec.name] = series
+		if portforward.IsMemberClosed(ctx, qerr) || errors.Is(qerr, errDiscoverySuperseded) {
+			return resp, qerr
+		}
+		resp.Status = GPUTelemetryQueryFailed
+		resp.Reason = sanitizeGPUQueryError(failed, qerr)
+		return resp, nil
+	}
+	rawByMetric := make(map[string][]prom.Series, len(querySpecs))
+	for i, spec := range querySpecs {
+		rawByMetric[spec.name] = results[i]
 	}
 
 	devices, schema, computeWithheld, fbUsedWithheld := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
@@ -597,6 +650,17 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		resp.Status = GPUTelemetryNoSeriesForTarget
 		resp.Reason = noSeriesReasonForTarget(target, hadRawSeries, computeWithheld || fbUsedWithheld)
 		return resp, nil
+	}
+
+	if opts.perSample && target.Scope == GPUTargetScopeWorkload {
+		if err := markDevicesSharedOutsideWorkload(ctx, deps, view, presentMetrics, devices, opts); err != nil {
+			if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
+				return resp, err
+			}
+			resp.Status = GPUTelemetryQueryFailed
+			resp.Reason = sanitizeGPUQueryError("co-residency", err)
+			return resp, nil
+		}
 	}
 
 	resp.Status = GPUTelemetryAvailable
@@ -663,6 +727,8 @@ func sanitizeGPUQueryError(stage string, err error) string {
 		return "Prometheus returned query warnings for GPU telemetry."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "GPU telemetry query timed out."
+	case errors.Is(err, errNoScrapeTimes):
+		return errNoScrapeTimes.Error() + "."
 	}
 	var httpErr *prom.HTTPError
 	if errors.As(err, &httpErr) {
@@ -757,8 +823,27 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 	return nil, len(wildRes.Series) > 0, nil
 }
 
-func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, metric, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
-	queries := buildCuratedDCGMQueries(metric, scopeFilter, target, opts.podScope)
+// queryTargetDCGMMetric drops repeated readings only from compute metrics on
+// advisory reads: framebuffer used is evidence there, never a rule input.
+func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, spec dcgmMetricSpec, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	all, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(vectorSelector, spec.name, scopeFilter, target, opts.podScope), opts)
+	if err != nil || !opts.perSample || !opts.useRange || spec.kind != dcgmKindCompute || len(all) == 0 {
+		return all, err
+	}
+	scraped, err := queryDCGMSelectors(ctx, q, buildCuratedDCGMQueries(scrapeTimestampSelector, spec.name, scopeFilter, target, opts.podScope), opts)
+	if err != nil {
+		return nil, err
+	}
+	if len(scraped) == 0 {
+		return nil, errNoScrapeTimes
+	}
+	return dropRepeatedSamples(all, scraped), nil
+}
+
+func queryDCGMSelectors(ctx context.Context, q gpuQuerier, queries []string, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	if opts.queryLimit != nil {
+		return queryDCGMSelectorsConcurrently(ctx, q, queries, opts)
+	}
 	var all []prom.Series
 	for _, expr := range queries {
 		if ctx.Err() != nil {
@@ -781,32 +866,74 @@ func queryTargetDCGMMetric(ctx context.Context, q gpuQuerier, metric, scopeFilte
 	return all, nil
 }
 
-func buildCuratedDCGMQueries(metric, scopeFilter string, target GPUTarget, podScope *PodScope) []string {
+// queryDCGMSelectorsConcurrently runs queries under opts.queryLimit, keeping
+// their results in query order and stopping at the first error.
+func queryDCGMSelectorsConcurrently(ctx context.Context, q gpuQuerier, queries []string, opts gpuTelemetryOptions) ([]prom.Series, error) {
+	results := make([][]prom.Series, len(queries))
+	g, gctx := errgroup.WithContext(ctx)
+	for i, expr := range queries {
+		g.Go(func() error {
+			select {
+			case opts.queryLimit <- struct{}{}:
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+			defer func() { <-opts.queryLimit }()
+			var res *prom.QueryResult
+			var err error
+			if opts.useRange {
+				res, err = queryGPURange(gctx, q, expr, opts.start, opts.end, opts.step)
+			} else {
+				res, err = queryGPUInstant(gctx, q, expr, opts)
+			}
+			if err != nil {
+				return err
+			}
+			if res != nil {
+				results[i] = res.Series
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	var all []prom.Series
+	for _, r := range results {
+		all = append(all, r...)
+	}
+	return all, nil
+}
+
+// selectorFunc spells one vector selector of a curated query.
+type selectorFunc func(metric, matchers string) string
+
+func buildCuratedDCGMQueries(sel selectorFunc, metric, scopeFilter string, target GPUTarget, podScope *PodScope) []string {
 	switch target.Scope {
 	case GPUTargetScopeCluster:
-		return []string{vectorSelector(metric, scopeFilter)}
+		return []string{sel(metric, scopeFilter)}
 	case GPUTargetScopeNode:
-		return []string{buildNodeDCGMQuery(metric, target.Name, scopeFilter)}
+		return []string{buildNodeDCGMQuery(sel, metric, target.Name, scopeFilter)}
 	case GPUTargetScopeWorkload:
 		if podScope == nil || len(podScope.CurrentPods) == 0 {
 			return nil
 		}
-		return buildWorkloadDCGMQueries(metric, scopeFilter, target.Namespace, podScope.CurrentPods)
+		return buildWorkloadDCGMQueries(sel, metric, scopeFilter, target.Namespace, podScope.CurrentPods)
 	default:
 		return nil
 	}
 }
 
-func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []string) []string {
+func buildWorkloadDCGMQueries(sel selectorFunc, metric, scopeFilter, namespace string, pods []string) []string {
 	var queries []string
 	nsQuoted := strconv.Quote(namespace)
 	buildBatch := func(batch []string) string {
 		podMatcher := labelRegexMatcher("pod", batch)
 		exportedPodMatcher := labelRegexMatcher("exported_pod", batch)
-		exportedBoth := vectorSelector(metric, withScope("exported_namespace="+nsQuoted+","+exportedPodMatcher, scopeFilter))
-		exportedPodDirectNS := vectorSelector(metric, withScope(`exported_namespace="",namespace=`+nsQuoted+","+exportedPodMatcher, scopeFilter))
-		exportedNSOnly := vectorSelector(metric, withScope(`exported_pod="",exported_namespace=`+nsQuoted+","+podMatcher, scopeFilter))
-		directBoth := vectorSelector(metric, withScope(`exported_pod="",exported_namespace="",namespace=`+nsQuoted+","+podMatcher, scopeFilter))
+		exportedBoth := sel(metric, withScope("exported_namespace="+nsQuoted+","+exportedPodMatcher, scopeFilter))
+		exportedPodDirectNS := sel(metric, withScope(`exported_namespace="",namespace=`+nsQuoted+","+exportedPodMatcher, scopeFilter))
+		exportedNSOnly := sel(metric, withScope(`exported_pod="",exported_namespace=`+nsQuoted+","+podMatcher, scopeFilter))
+		directBoth := sel(metric, withScope(`exported_pod="",exported_namespace="",namespace=`+nsQuoted+","+podMatcher, scopeFilter))
 		return "(" + exportedBoth + " or " + exportedPodDirectNS + " or " + exportedNSOnly + " or " + directBoth + ")"
 	}
 	for i := 0; i < len(pods); {
@@ -822,11 +949,11 @@ func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []stri
 	return queries
 }
 
-func buildNodeDCGMQuery(metric, nodeName, scopeFilter string) string {
+func buildNodeDCGMQuery(sel selectorFunc, metric, nodeName, scopeFilter string) string {
 	quoted := strconv.Quote(nodeName)
 	branches := make([]string, len(dcgmNodeLabels))
 	for i, lbl := range dcgmNodeLabels {
-		branches[i] = vectorSelector(metric, withScope(lbl+"="+quoted, scopeFilter))
+		branches[i] = sel(metric, withScope(lbl+"="+quoted, scopeFilter))
 	}
 	return "(" + strings.Join(branches, " or ") + ")"
 }
@@ -1207,6 +1334,17 @@ func (c *gpuNormalizeCtx) buildDevice(
 			}
 		}
 
+		if c.opts.perSample {
+			prov := GPUProvenanceDeviceOnly
+			if hasAttr && !sharedPhysical {
+				if p, mismatch := classifyAttribution(attr, obs.node, c.liveNodes, c.cache); !mismatch {
+					prov = p
+				}
+			}
+			dev.attributed = append(dev.attributed, gpuAttributedSample{
+				timestamp: ts, computePercent: sp.ComputePercent, fbUsedBytes: sp.FBUsedBytes, attr: attr, provenance: prov,
+			})
+		}
 		if hasAttr {
 			latestAttr = attr
 			hasLatestAttr = true

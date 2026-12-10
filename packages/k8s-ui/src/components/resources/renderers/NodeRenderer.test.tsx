@@ -1344,3 +1344,97 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(noAllocHtml).not.toContain(' title="')
   })
 })
+
+describe('NodeRenderer health monitor faults', () => {
+  const withConditions = (...conditions: { type: string; status: string }[]) => renderToStaticMarkup(
+    <NodeRenderer data={{ ...node, status: { ...node.status, conditions } }} />,
+  )
+  const toneOf = (html: string, type: string) => {
+    const cls = html.match(new RegExp(`class="font-medium text-\\[13px\\] ([^"]*)">${type}<`))?.[1] ?? ''
+    if (cls.includes('text-red-600')) return 'fail'
+    if (cls.includes('text-amber-600')) return 'warning'
+    if (cls.includes('text-theme-text-primary')) return 'ok'
+    return 'unknown'
+  }
+
+  it('reads a known fault in its fault status with the table level', () => {
+    const html = withConditions({ type: 'GpuMemWatch', status: 'True' }, { type: 'NVLinkStatusInactive', status: 'True' }, { type: 'AcceleratedHardwareReady', status: 'False' })
+    expect(toneOf(html, 'GpuMemWatch')).toBe('fail')
+    expect(toneOf(html, 'NVLinkStatusInactive')).toBe('warning')
+    expect(toneOf(html, 'AcceleratedHardwareReady')).toBe('fail')
+    expect(html).toContain('2 failing')
+  })
+
+  it('reads the same conditions in their non-fault status as healthy', () => {
+    const html = withConditions({ type: 'GpuMemWatch', status: 'False' }, { type: 'NVLinkStatusInactive', status: 'False' }, { type: 'AcceleratedHardwareReady', status: 'True' })
+    expect(toneOf(html, 'GpuMemWatch')).toBe('ok')
+    expect(toneOf(html, 'NVLinkStatusInactive')).toBe('ok')
+    expect(toneOf(html, 'AcceleratedHardwareReady')).toBe('ok')
+    expect(html).not.toContain('failing')
+  })
+
+  it('keeps Unknown and unlisted conditions as before', () => {
+    const html = withConditions({ type: 'GpuMemWatch', status: 'Unknown' }, { type: 'MemoryPressure', status: 'True' }, { type: 'CustomProbe', status: 'True' })
+    expect(toneOf(html, 'GpuMemWatch')).toBe('unknown')
+    expect(toneOf(html, 'MemoryPressure')).toBe('fail')
+    expect(toneOf(html, 'CustomProbe')).toBe('ok')
+  })
+
+  it('names NVSentinel when it cordoned the node', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}', quarantineHealthEventIsCordoned: 'True' } }, spec: { unschedulable: true } }} />)
+    expect(html).toContain('Cordoned by NVSentinel')
+    expect(html).not.toContain('who cordoned it is not recorded')
+  })
+
+  it('ignores a leftover NVSentinel quarantine on a schedulable node', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{}' } } }} />)
+    expect(html).not.toContain('Cordoned')
+  })
+
+  it.each([
+    ['a cordon that was already there', { quarantineHealthEvent: '{}', quarantineHealthEventIsCordoned: 'True', quarantineHealthEventCordonPreExisting: 'True' }],
+    ['a quarantine that only taints', { quarantineHealthEvent: '{}' }],
+    ['an empty quarantine', { quarantineHealthEvent: '[]', quarantineHealthEventIsCordoned: 'True' }],
+  ])('does not credit NVSentinel for %s', (_name, annotations) => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations }, spec: { unschedulable: true } }} />)
+    expect(html).toContain('Cordoned')
+    expect(html).not.toContain('Cordoned by NVSentinel')
+  })
+
+  it('does not credit NVSentinel for a cordon with only its leftover cordon-by label', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, labels: { 'k8saas.nvidia.com/cordon-by': 'NVSentinel' } }, spec: { unschedulable: true } }} />)
+    expect(html).toContain('Cordoned')
+    expect(html).not.toContain('Cordoned by NVSentinel')
+  })
+})
+
+describe('NodeRenderer accelerators not allocatable', () => {
+  const gpuNode = (capacity: string, allocatable: string, key = 'nvidia.com/gpu') => ({
+    ...node,
+    status: { ...node.status, capacity: { ...node.status.capacity, [key]: capacity }, allocatable: { ...node.status.allocatable, [key]: allocatable } },
+  })
+
+  it('states devices held back from allocatable as a neutral fact', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={gpuNode('8', '6')} />)
+    expect(html).toContain('<span class="text-theme-text-tertiary"> · 2 of 8 not allocatable</span>')
+    expect(html).not.toContain('Issues Detected')
+  })
+
+  it('says nothing when every device is allocatable', () => {
+    expect(renderToStaticMarkup(<NodeRenderer data={gpuNode('8', '8')} />)).not.toContain('not allocatable')
+  })
+
+  it('applies to non-GPU accelerators and skips fractional keys', () => {
+    expect(renderToStaticMarkup(<NodeRenderer data={gpuNode('16', '12', 'aws.amazon.com/neuroncore')} />)).toContain('not allocatable')
+    expect(renderToStaticMarkup(<NodeRenderer data={gpuNode('80', '60', 'nvidia.com/gpumem')} />)).not.toContain('not allocatable')
+  })
+
+  it('states each key on its own, including MIG profiles and none allocatable', () => {
+    const mig = 'nvidia.com/mig-1g.5gb'
+    const gpu = gpuNode('8', '0')
+    const data = { ...gpu, status: { ...gpu.status, capacity: { ...gpu.status.capacity, [mig]: '7' }, allocatable: { ...gpu.status.allocatable, [mig]: '4' } } }
+    const html = renderToStaticMarkup(<NodeRenderer data={data} />)
+    expect(html).toContain(' · 8 of 8 not allocatable')
+    expect(html).toContain(' · 3 of 7 not allocatable')
+  })
+})

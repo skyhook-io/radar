@@ -47,7 +47,7 @@ func serveSecretAPI(t *testing.T, secrets map[string][]corev1.Secret, denied ...
 	}
 	srv := httptest.NewServer(http.HandlerFunc(api.serve))
 	t.Cleanup(srv.Close)
-	prev := k8s.SetTestConfig(&rest.Config{Host: srv.URL})
+	prev := k8s.SetTestConfig(&rest.Config{QPS: -1, Host: srv.URL})
 	t.Cleanup(func() { k8s.SetTestConfig(prev) })
 	return api
 }

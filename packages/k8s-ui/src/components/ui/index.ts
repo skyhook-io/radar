@@ -37,6 +37,8 @@ export { ForceDeleteConfirmDialog } from './ForceDeleteConfirmDialog'
 export { InClusterConsentDialog } from './InClusterConsentDialog'
 export { ToastProvider, useToast, showApiError, showApiSuccess, showApiNotice } from './Toast'
 export { CodeViewer } from './CodeViewer'
+export { highlightCode } from './shikiHighlighter'
+export type { HighlightCodeLang, HighlightCodeTheme, HighlightCodeOptions } from './shikiHighlighter'
 export { YamlEditor, YamlDiffEditor } from './YamlEditor'
 // Boots the self-hosted Monaco runtime (bundled editor, local workers) without
 // pulling monaco-editor into the main bundle. Anything that mounts a bare

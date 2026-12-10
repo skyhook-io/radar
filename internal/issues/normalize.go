@@ -210,6 +210,7 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		ActionSecondary:                       actionSecondary,
 		RemediationKind:                       p.RemediationKind,
 		RemediationTarget:                     p.RemediationTarget,
+		ReviewedActions:                       p.ReviewedActions,
 		OperationRetryCount:                   p.OperationRetryCount,
 		Stuck:                                 p.Stuck,
 		CapacityRelevant:                      p.CapacityRelevant,

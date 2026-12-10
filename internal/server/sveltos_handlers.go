@@ -356,7 +356,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	setTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	rels := s.relationshipsFor(r, obj)
 
 	var sumRequested []string

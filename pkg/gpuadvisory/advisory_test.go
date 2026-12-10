@@ -89,7 +89,8 @@ func TestEvaluate(t *testing.T) {
 		{name: "query failed", telemetry: TelemetryQueryFailed, samples: window(0), want: ReasonQueryFailed},
 		{name: "access denied", telemetry: TelemetryAccessDenied, samples: window(0), want: ReasonAccessDenied},
 		{name: "scope unprovable", telemetry: TelemetryScopeUnprovable, samples: window(0), want: ReasonScopeUnprovable},
-		{name: "exporter absent", telemetry: TelemetryExporterAbsent, samples: window(0), want: ReasonExporterAbsent},
+		{name: "no dcgm series", telemetry: TelemetryNoDCGMSeries, samples: window(0), want: ReasonNoDCGMSeries},
+		{name: "no gpu requested", telemetry: TelemetryNoGPURequested, samples: window(0), want: ReasonNoGPURequested},
 		{name: "no series for target", telemetry: TelemetryNoSeriesForTarget, samples: window(0), want: ReasonNoSeriesForTarget},
 		{name: "unrecognized telemetry state", telemetry: "something_new", samples: window(0), want: ReasonTelemetryUnknown},
 
@@ -104,9 +105,10 @@ func TestEvaluate(t *testing.T) {
 		{name: "unknown sharing", samples: edit(window(0), Window, sharing(accelerators.SharingUnknown)), want: ReasonSharingUnknown},
 		{name: "missing sharing mode", samples: edit(window(0), Window, sharing("")), want: ReasonSharingUnknown},
 
-		{name: "no pod_uid on samples", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenanceNameMatched }), want: ReasonNoPodUID},
-		{name: "name-matched attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenanceNameMatched }), want: ReasonNameMatched},
+		{name: "no pod_uid on samples", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenancePodLabelOnly }), want: ReasonNoPodUID},
+		{name: "pod-label-only attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenancePodLabelOnly }), want: ReasonPodLabelOnly},
 		{name: "device-only attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenanceDeviceOnly }), want: ReasonDeviceOnly},
+		{name: "idle GPU with no Pod on its readings", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenanceDeviceOnly }), want: ReasonDeviceOnly},
 		{name: "pod_uid missing earlier in the window", samples: editBefore(window(0), 2*time.Hour, func(s *Sample) { s.PodUID = "" }), want: ReasonNoPodUID},
 		{name: "latest pod_uid is not the live Pod", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = "uid-other" }), want: ReasonPodRecreated},
 

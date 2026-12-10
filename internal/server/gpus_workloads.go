@@ -11,6 +11,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/gpus"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -51,14 +54,20 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 		ownerView.Seed(ownership.Observe(podRef, pod))
 		chain := ownerView.ControllerChain(podRef)
 		rootRef := podRef
-		if len(chain.Chain) > 0 {
+		rootUID := pod.UID
+		if len(chain.Chain) > 1 {
 			rootRef = chain.Chain[len(chain.Chain)-1]
+			rootUID = ""
+			if root, _ := ownerView.References(rootRef); root.Present() {
+				rootUID = root.Read.Object.UID
+			}
 		}
 		roots[pod.Namespace+"/"+pod.Name] = GPUWorkloadRef{
 			Kind:      rootRef.Kind,
 			Group:     rootRef.Group,
 			Namespace: rootRef.Namespace,
 			Name:      rootRef.Name,
+			uid:       rootUID,
 		}
 	}
 	if session.ValidateCaches() != nil {
@@ -198,7 +207,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 		root, ok := podRoots[pod.Namespace+"/"+pod.Name]
 		if !ok {
-			root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
+			root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, uid: pod.UID}
 		}
 		rootKey := gpus.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
 		a, exists := byRoot[rootKey]
@@ -280,6 +289,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 	}
 
+	kueueByOwner := kueueWorkloadsByController(snap.kueueWorkloads)
 	rows := make([]GPUWorkloadRow, 0, len(byRoot))
 	for rootKey, a := range byRoot {
 		for _, info := range a.draClaims {
@@ -354,19 +364,23 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		case a.pending > 0 || a.unknown > 0 || len(a.issues) > 0:
 			status = GPUWorkloadStatusDegraded
 		}
+		kueueWL := kueueByOwner[kueueOwnerKey(rootKey, a.ref.uid)]
 		rows = append(rows, GPUWorkloadRow{
-			ID:          rootKey,
-			Ref:         a.ref,
-			PodCount:    a.pods,
-			RunningPods: a.running,
-			PendingPods: a.pending,
-			UnknownPods: a.unknown,
-			Status:      status,
-			Requests:    reqList,
-			Nodes:       nodePreview,
-			NodeCount:   nodeCount,
-			Issues:      a.issues,
-			allNodes:    allNodes,
+			ID:               rootKey,
+			Ref:              a.ref,
+			PodCount:         a.pods,
+			RunningPods:      a.running,
+			PendingPods:      a.pending,
+			UnknownPods:      a.unknown,
+			Status:           status,
+			Requests:         reqList,
+			Nodes:            nodePreview,
+			NodeCount:        nodeCount,
+			Issues:           a.issues,
+			UID:              a.ref.uid,
+			KueueWorkload:    kueueWL.name,
+			KueueWorkloadUID: kueueWL.uid,
+			allNodes:         allNodes,
 		})
 	}
 
@@ -391,6 +405,41 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		return rows[i].ID < rows[j].ID
 	})
 	return rows
+}
+
+// kueueWorkloadsByController maps a controller (subject key and UID, so a
+// recreated controller doesn't inherit its predecessor's Workload) to the
+// unfinished, undeleted Kueue Workload it controls, or none when it controls several.
+func kueueWorkloadsByController(workloads []*unstructured.Unstructured) map[string]kueueWorkloadID {
+	out := map[string]kueueWorkloadID{}
+	for _, wl := range workloads {
+		if wl == nil || wl.GetDeletionTimestamp() != nil || gpus.KueueWorkloadFinished(wl) {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(wl)
+		if owner == nil || owner.UID == "" {
+			continue
+		}
+		key := kueueOwnerKey(gpus.SubjectKey(resourceid.GroupFromAPIVersion(owner.APIVersion), owner.Kind, wl.GetNamespace(), owner.Name), owner.UID)
+		if _, seen := out[key]; seen {
+			out[key] = kueueWorkloadID{}
+			continue
+		}
+		out[key] = kueueWorkloadID{name: wl.GetName(), uid: wl.GetUID()}
+	}
+	return out
+}
+
+type kueueWorkloadID struct {
+	name string
+	uid  types.UID
+}
+
+func kueueOwnerKey(subjectKey string, uid types.UID) string {
+	if uid == "" {
+		return ""
+	}
+	return subjectKey + "\x00" + string(uid)
 }
 
 func countResolvedWorkloadsInNamespaces(podRoots map[string]GPUWorkloadRef, namespaces []string) int {

@@ -9,6 +9,7 @@ export interface LastInvestigation {
   id: string;
   preview: string;
   assessedAt: string;
+  issueId?: string;
 }
 
 // The newest assessment of each resource on the cluster in use. Only runs the
@@ -41,6 +42,7 @@ export function lastInvestigations(
       id: r.id,
       preview: r.preview,
       assessedAt: r.assessedAt,
+      ...(r.issueId && { issueId: r.issueId }),
     });
   }
   return out;

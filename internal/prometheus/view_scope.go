@@ -361,6 +361,12 @@ func promSeconds(d time.Duration) string {
 // or the request is invalid); the scope is then the unknown one. Every other
 // failure is the unknown state.
 func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache) (ViewScope, error) {
+	return c.resolveViewScope(ctx, req, cache, false)
+}
+
+// A measurement with explicit historic endpoints must key a scope decision to
+// the exact sample time, even if that endpoint happens to be near now.
+func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache, exactTime bool) (ViewScope, error) {
 	if c == nil {
 		return unknownViewScope(), errors.New("Prometheus client not initialized")
 	}
@@ -382,7 +388,7 @@ func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 	}
 	now := time.Now()
 	at, live := req.At, false
-	if at.IsZero() || (at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
+	if at.IsZero() || (!exactTime && at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
 		live = true
 		if at.IsZero() {
 			at = now
