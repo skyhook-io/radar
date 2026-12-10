@@ -357,8 +357,31 @@ func TestResourceCacheForEachAndFilterEvents(t *testing.T) {
 	var zero EventView
 	if zero.Name() != "" || zero.Namespace() != "" || zero.Type() != "" || zero.Reason() != "" || zero.Message() != "" ||
 		zero.InvolvedKind() != "" || zero.InvolvedNamespace() != "" || zero.InvolvedName() != "" ||
-		zero.InvolvedUID() != "" || zero.InvolvedAPIVersion() != "" || zero.ToCoreEvent() != nil {
+		zero.InvolvedUID() != "" || zero.InvolvedAPIVersion() != "" ||
+		!zero.LastTimestamp().IsZero() || zero.OccurrenceCount() != 0 || zero.ToCoreEvent() != nil {
 		t.Fatal("zero EventView returned non-zero field")
+	}
+
+	// EventView LastTimestamp and OccurrenceCount cover legacy and series Events.
+	tsLegacy := time.Date(2026, 6, 1, 12, 0, 0, 0, time.Local)
+	tsSeries := tsLegacy.Add(5 * time.Minute)
+	legacyView := NewEventView(&corev1.Event{
+		ObjectMeta:    metav1.ObjectMeta{Name: "legacy", Namespace: "ns-a", CreationTimestamp: metav1.NewTime(tsLegacy.Add(-time.Minute))},
+		LastTimestamp: metav1.NewTime(tsLegacy),
+		Count:         7,
+	})
+	compactLegacy := EventView{compact: newCompactEvent(legacyView.ToCoreEvent())}
+	if !compactLegacy.LastTimestamp().Equal(tsLegacy) || compactLegacy.OccurrenceCount() != 7 {
+		t.Fatalf("legacy EventView = (%v, %d), want (%v, 7)", compactLegacy.LastTimestamp(), compactLegacy.OccurrenceCount(), tsLegacy)
+	}
+	seriesView := NewEventView(&corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "series", Namespace: "ns-a"},
+		EventTime:  metav1.NewMicroTime(tsLegacy),
+		Series:     &corev1.EventSeries{Count: 12, LastObservedTime: metav1.NewMicroTime(tsSeries)},
+	})
+	compactSeries := EventView{compact: newCompactEvent(seriesView.ToCoreEvent())}
+	if !compactSeries.LastTimestamp().Equal(tsSeries) || compactSeries.OccurrenceCount() != 12 {
+		t.Fatalf("series EventView = (%v, %d), want (%v, 12)", compactSeries.LastTimestamp(), compactSeries.OccurrenceCount(), tsSeries)
 	}
 
 	// Unavailable Events informer returns nil cleanly.

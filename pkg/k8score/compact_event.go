@@ -487,6 +487,58 @@ func (v EventView) InvolvedAPIVersion() string {
 	return v.core.InvolvedObject.APIVersion
 }
 
+// LastTimestamp returns the Event's latest observed timestamp in local time,
+// checking Series.LastObservedTime, LastTimestamp, EventTime, and
+// CreationTimestamp in order.
+func (v EventView) LastTimestamp() time.Time {
+	if v.compact != nil {
+		if v.compact.extra != nil && v.compact.extra.series != nil && !v.compact.extra.series.LastObservedTime.IsZero() {
+			return v.compact.extra.series.LastObservedTime.Time
+		}
+		if v.compact.lastUnixNano != 0 {
+			return time.Unix(0, v.compact.lastUnixNano).Local()
+		}
+		if v.compact.eventUnixNano != 0 {
+			return time.Unix(0, v.compact.eventUnixNano).Local()
+		}
+		if v.compact.creationUnixNano != 0 {
+			return time.Unix(0, v.compact.creationUnixNano).Local()
+		}
+		return time.Time{}
+	}
+	if v.core == nil {
+		return time.Time{}
+	}
+	if v.core.Series != nil && !v.core.Series.LastObservedTime.IsZero() {
+		return v.core.Series.LastObservedTime.Time
+	}
+	if !v.core.LastTimestamp.IsZero() {
+		return v.core.LastTimestamp.Time
+	}
+	if !v.core.EventTime.Time.IsZero() {
+		return v.core.EventTime.Time
+	}
+	return v.core.CreationTimestamp.Time
+}
+
+// OccurrenceCount returns the Event's aggregate occurrence count (Series.Count
+// when set, otherwise max(Count, 1), or 0 on the zero EventView).
+func (v EventView) OccurrenceCount() int {
+	if v.compact != nil {
+		if v.compact.extra != nil && v.compact.extra.series != nil && v.compact.extra.series.Count > 0 {
+			return int(v.compact.extra.series.Count)
+		}
+		return max(int(v.compact.count), 1)
+	}
+	if v.core == nil {
+		return 0
+	}
+	if v.core.Series != nil && v.core.Series.Count > 0 {
+		return int(v.core.Series.Count)
+	}
+	return max(int(v.core.Count), 1)
+}
+
 func (v EventView) ToCoreEvent() *corev1.Event {
 	if v.compact != nil {
 		return v.compact.toCoreEvent()

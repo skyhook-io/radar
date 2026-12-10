@@ -2274,6 +2274,11 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return toJSONResult(getEventsResponseMCP{Events: []aicontext.DeduplicatedEvent{}, AccessDenied: true})
 	}
 
+	limit := 20
+	if input.Limit > 0 {
+		limit = min(input.Limit, 100)
+	}
+
 	// Filter by event type. Default keeps all types (empty eventType); dedup
 	// sorts Warning groups ahead of Normal, so the default leads with
 	// warnings while still surfacing lifecycle timeline for a healthy
@@ -2283,54 +2288,45 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return nil, nil, err
 	}
 
-	matchEvent := func(ev k8score.EventView) bool {
+	// Deduplicate directly from compact EventViews so even an unfiltered call
+	// across all namespaces never materializes *corev1.Event objects.
+	dedup := aicontext.NewEventDeduplicator(0, limit)
+	visit := func(ev k8score.EventView) bool {
 		if eventType != "" && ev.Type() != eventType {
-			return false
+			return true
 		}
 		if input.Kind != "" && !strings.EqualFold(ev.InvolvedKind(), input.Kind) {
-			return false
+			return true
 		}
 		if input.Name != "" && ev.InvolvedName() != input.Name {
-			return false
+			return true
 		}
+		dedup.Add(ev.Type(), ev.Reason(), ev.Message(), ev.LastTimestamp(), ev.OccurrenceCount(), "", "", "", "", "")
 		return true
 	}
 
-	var events []*corev1.Event
 	switch {
 	case input.Namespace != "":
-		events, err = cache.FilterEvents(input.Namespace, matchEvent)
+		err = cache.ForEachEvent(input.Namespace, visit)
 	case allowed != nil:
 		// Namespace-restricted user, no explicit pick: aggregate across allowed.
 		for _, ns := range allowed {
-			items, listErr := cache.FilterEvents(ns, matchEvent)
-			if listErr != nil {
+			if listErr := cache.ForEachEvent(ns, visit); listErr != nil {
 				err = listErr
 				break
 			}
-			events = append(events, items...)
 		}
 	default:
-		events, err = cache.FilterEvents("", matchEvent)
+		err = cache.ForEachEvent("", visit)
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list events: %w", err)
 	}
 
-	// Convert to non-pointer slice for DeduplicateEvents
-	eventValues := make([]corev1.Event, len(events))
-	for i, e := range events {
-		eventValues[i] = *e
-	}
-
-	limit := 20
-	if input.Limit > 0 {
-		limit = min(input.Limit, 100)
-	}
 	// The helper cap is the caller's limit, so the documented limit range is
 	// real (a fixed internal 20 used to make 21-100 silently unreachable),
 	// and the pre-cap total makes truncation visible instead of silent.
-	deduplicated, totalGroups := aicontext.DeduplicateEventsN(eventValues, limit)
+	deduplicated, totalGroups := dedup.FinishEvents()
 	if deduplicated == nil {
 		deduplicated = []aicontext.DeduplicatedEvent{} // "events":[], not null
 	}
