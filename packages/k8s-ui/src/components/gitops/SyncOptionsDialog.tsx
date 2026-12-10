@@ -222,7 +222,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               onChange={(e) => setRevision(e.target.value)}
               placeholder={pinsComparedRevision ? 'Last compared revision' : 'Target revision'}
               disabled={optionsDisabled || revisionDisabled}
-              className="mt-1 w-full rounded-md border border-theme-border bg-theme-base px-2 py-1.5 font-mono text-xs text-theme-text-primary outline-none placeholder:text-theme-text-tertiary focus:border-sky-500"
+              className="mt-1 w-full rounded-md border border-theme-border bg-theme-field px-2 py-1.5 font-mono text-xs text-theme-text-primary outline-none placeholder:text-theme-text-tertiary focus:border-sky-500"
             />
             <span className="mt-0.5 block text-[11px] text-theme-text-tertiary">
               {revisionDisabled

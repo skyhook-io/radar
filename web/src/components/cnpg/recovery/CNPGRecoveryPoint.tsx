@@ -12,7 +12,7 @@ import {
   type RestoreTarget,
 } from './restoreModel'
 
-const FIELD = 'rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm text-theme-text-primary'
+const FIELD = 'rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm text-theme-text-primary'
 
 function When({ point, empty }: { point?: EvidencePoint & { wal?: string }; empty: string }) {
   if (!point) return <span className="text-theme-text-tertiary">{empty}</span>
@@ -180,7 +180,7 @@ export function CNPGRecoveryPoint({
             A restore creates a separate Cluster. Choose its name, instance count and storage next.
           </p>
         </div>
-        <div className="rounded-lg border border-theme-border bg-theme-base px-3 py-2">
+        <div className="rounded-lg border border-theme-border bg-theme-well px-3 py-2">
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
             What the source holds
           </div>

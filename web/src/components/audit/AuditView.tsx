@@ -112,6 +112,7 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
       <ChecksViewTabs />
 
       <PageHeader
+        page="checks"
         icon={ShieldCheck}
         title="Best practices"
         description="Security, reliability, and efficiency best practices (NSA/CISA, CIS, Polaris, Kubescape), grouped into a remediation queue."

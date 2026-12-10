@@ -196,7 +196,7 @@ export function ImageFilesystemModal({
                 placeholder="Search files..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-theme-base border border-theme-border rounded-lg text-sm text-theme-text-primary placeholder-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full pl-10 pr-4 py-2 bg-theme-field border border-theme-border rounded-lg text-sm text-theme-text-primary placeholder-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           </div>
@@ -358,7 +358,7 @@ function DownloadConfirmation({ metadata, onConfirm, onCancel }: DownloadConfirm
       </p>
 
       {/* Image info */}
-      <div className="bg-theme-base border border-theme-border rounded-lg p-4 mb-6 w-full max-w-sm">
+      <div className="bg-theme-well border border-theme-border rounded-lg p-4 mb-6 w-full max-w-sm">
         <div className="space-y-2 text-sm">
           <div className="flex justify-between">
             <span className="text-theme-text-tertiary">Download Size:</span>
@@ -396,7 +396,7 @@ function DownloadConfirmation({ metadata, onConfirm, onCancel }: DownloadConfirm
 
       {/* Auth command for private registries */}
       {authCommand && (
-        <div className="bg-theme-base border border-amber-500/30 rounded-lg p-4 mb-6 w-full max-w-lg">
+        <div className="bg-theme-well border border-amber-500/30 rounded-lg p-4 mb-6 w-full max-w-lg">
           <div className="flex items-center gap-2 text-amber-400 text-sm mb-2">
             <Terminal className="w-4 h-4" />
             <span className="font-medium">Authentication Command</span>
@@ -500,7 +500,7 @@ function AuthenticationHelp({ image, registryType, onRetry }: AuthenticationHelp
 
       {/* Auth command */}
       {authCommand && (
-        <div className="bg-theme-base border border-amber-500/30 rounded-lg p-4 mb-4 w-full max-w-lg">
+        <div className="bg-theme-well border border-amber-500/30 rounded-lg p-4 mb-4 w-full max-w-lg">
           <div className="flex items-center gap-2 text-amber-400 text-sm mb-2">
             <Terminal className="w-4 h-4" />
             <span className="font-medium">Run this command to authenticate</span>

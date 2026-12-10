@@ -57,7 +57,7 @@ export function CNPGReportDialog({ namespace, name, onClose }: { namespace: stri
       <ul className="mb-3 list-disc space-y-0.5 pl-5 text-sm text-theme-text-secondary">
         {INCLUDED.map((i) => <li key={i}>{i}</li>)}
       </ul>
-      <div className="space-y-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2">
+      <div className="space-y-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2">
         <label className="flex items-start gap-2 text-sm text-theme-text-primary">
           <input type="checkbox" className="mt-1" checked={logs} onChange={(e) => setLogs(e.target.checked)} />
           <span>
@@ -69,7 +69,7 @@ export function CNPGReportDialog({ namespace, name, onClose }: { namespace: stri
           <div className="ml-6 space-y-2">
             <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
               Last
-              <select value={tailLines} onChange={(e) => setTailLines(Number(e.target.value))} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm text-theme-text-primary">
+              <select value={tailLines} onChange={(e) => setTailLines(Number(e.target.value))} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm text-theme-text-primary">
                 {[200, 1000, 5000, 10000].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
               </select>
               lines per container (at most 2 MiB each)

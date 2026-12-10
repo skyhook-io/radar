@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
 	listersappsv1 "k8s.io/client-go/listers/apps/v1"
@@ -90,14 +91,66 @@ func (rc *ResourceCache) Secrets() listerscorev1.SecretLister {
 	return rc.factoryFor(Secrets).Core().V1().Secrets().Lister()
 }
 
-func (rc *ResourceCache) Events() listerscorev1.EventLister {
+func (rc *ResourceCache) eventIndexer() cache.Indexer {
 	if rc == nil || !rc.isReady(Events) {
 		return nil
 	}
 	if idx := rc.indexerFor(Events); idx != nil {
-		return listerscorev1.NewEventLister(idx)
+		return idx
 	}
-	return rc.factoryFor(Events).Core().V1().Events().Lister()
+	return rc.factoryFor(Events).Core().V1().Events().Informer().GetIndexer()
+}
+
+func (rc *ResourceCache) Events() listerscorev1.EventLister {
+	idx := rc.eventIndexer()
+	if idx == nil {
+		return nil
+	}
+	return newCompactEventLister(idx)
+}
+
+// ForEachEvent visits cached Events in namespace ("" for all namespaces)
+// without materializing *corev1.Event values. Returning false from fn stops
+// iteration early. Returns nil if the Events informer is unavailable.
+func (rc *ResourceCache) ForEachEvent(namespace string, fn func(EventView) bool) error {
+	idx := rc.eventIndexer()
+	if idx == nil {
+		return nil
+	}
+	var items []any
+	if namespace == "" {
+		items = idx.List()
+	} else {
+		var err error
+		items, err = idx.ByIndex(cache.NamespaceIndex, namespace)
+		if err != nil {
+			return err
+		}
+	}
+	for _, item := range items {
+		view, ok := eventViewFromItem(item)
+		if !ok {
+			continue
+		}
+		if !fn(view) {
+			break
+		}
+	}
+	return nil
+}
+
+// FilterEvents returns materialized *corev1.Event copies only for cached
+// Events in namespace ("" for all namespaces) where match returns true.
+// Non-matching Events are inspected via EventView without heap allocation.
+func (rc *ResourceCache) FilterEvents(namespace string, match func(EventView) bool) ([]*corev1.Event, error) {
+	var out []*corev1.Event
+	err := rc.ForEachEvent(namespace, func(ev EventView) bool {
+		if match(ev) {
+			out = append(out, ev.ToCoreEvent())
+		}
+		return true
+	})
+	return out, err
 }
 
 func (rc *ResourceCache) PersistentVolumeClaims() listerscorev1.PersistentVolumeClaimLister {
@@ -343,6 +396,15 @@ func listCountInNamespace(lister any, ns string) int {
 	case listerscorev1.SecretLister:
 		items, _ := l.Secrets(ns).List(labels.Everything())
 		return len(items)
+	case compactEventLister:
+		if l.indexer == nil {
+			return 0
+		}
+		if ns == "" {
+			return len(l.indexer.ListKeys())
+		}
+		keys, _ := l.indexer.IndexKeys(cache.NamespaceIndex, ns)
+		return len(keys)
 	case listerscorev1.EventLister:
 		items, _ := l.Events(ns).List(labels.Everything())
 		return len(items)
@@ -427,6 +489,11 @@ func listCount(lister any) int {
 	case listerscorev1.SecretLister:
 		items, _ := l.List(labels.Everything())
 		return len(items)
+	case compactEventLister:
+		if l.indexer == nil {
+			return 0
+		}
+		return len(l.indexer.ListKeys())
 	case listerscorev1.EventLister:
 		items, _ := l.List(labels.Everything())
 		return len(items)
