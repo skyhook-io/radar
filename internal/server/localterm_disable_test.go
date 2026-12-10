@@ -219,7 +219,7 @@ func TestCapabilitiesAdvertiseLocalTerminalAvailability(t *testing.T) {
 	}))
 	t.Cleanup(apiServer.Close)
 
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: apiServer.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: apiServer.URL})
 	if err != nil {
 		t.Fatalf("build Kubernetes client: %v", err)
 	}
