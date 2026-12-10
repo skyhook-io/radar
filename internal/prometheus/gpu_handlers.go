@@ -189,11 +189,12 @@ func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name strin
 
 // gpuNotInUse names why target cannot be using a GPU, or returns "" when it
 // may be or Radar cannot tell. A Node needs no GPU signals (the ones
-// gpuNodeAnchors uses) on a cluster that discovery shows serves no DRA
-// ResourceSlices. A Pod
+// gpuNodeAnchors uses, plus maybeGPUNode's) on a cluster that discovery shows
+// serves no DRA ResourceSlices. A Pod
 // or workload is decided from the Pods the read would query, never from a
-// template, so a workload and its Pods cannot disagree: every one of them
-// must be cached, request no GPU and hold no resource claim.
+// template, so a workload and its Pods cannot disagree: it must have current
+// Pods, and every one of them must be cached, request no GPU and hold no
+// resource claim.
 func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget, scope *PodScope) string {
 	if cache == nil {
 		return ""
@@ -203,7 +204,7 @@ func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget
 			return ""
 		}
 		node, err := cache.Nodes().Get(target.Name)
-		if err != nil || nodeHasGPUSignals(node) {
+		if err != nil || nodeHasGPUSignals(node) || maybeGPUNode(node) {
 			return ""
 		}
 		// A missing group proves nothing when discovery failed for it.
@@ -220,11 +221,11 @@ func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget
 		return ""
 	}
 	if len(scope.CurrentPods) == 0 {
-		return "This workload has no running Pods, so Radar did not read GPU telemetry."
+		return ""
 	}
 	for _, name := range scope.CurrentPods {
 		pod, err := cache.Pods().Pods(target.Namespace).Get(name)
-		if err != nil || len(pod.Spec.ResourceClaims) > 0 {
+		if err != nil || len(pod.Spec.ResourceClaims) > 0 || podRequestsAnyGPU(pod) || podHasHAMi(pod) {
 			return ""
 		}
 		for key := range accelerators.EffectivePodAcceleratorRequests(pod) {
@@ -237,6 +238,22 @@ func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget
 		return "This Pod requests no GPU, so Radar did not read GPU telemetry."
 	}
 	return fmt.Sprintf("None of this workload's %d current Pods requests a GPU, so Radar did not read GPU telemetry.", len(scope.CurrentPods))
+}
+
+// maybeGPUNode reports signals that a Node may carry GPUs which
+// nodeHasGPUSignals does not count: GKE's accelerator label, set before the
+// device plugin advertises capacity, and HAMi's node annotations. Skipping a
+// read wrongly hides telemetry, so the skip errs wider than the engine's rule.
+func maybeGPUNode(node *corev1.Node) bool {
+	if node.Labels["cloud.google.com/gke-accelerator"] != "" {
+		return true
+	}
+	for k := range node.Annotations {
+		if strings.HasPrefix(k, "hami.io/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (h Routes) serveGPUTelemetry(r *http.Request, target GPUTarget, opts gpuTelemetryOptions) (int, any) {

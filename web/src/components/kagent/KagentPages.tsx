@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useSubstratePool, useSubstrateWorkspace, substrateErrorCode } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
 import { substratePoolPath } from '../substrate/routes'
@@ -360,6 +360,7 @@ function ReferenceLine({
 export function KagentAgentOverview({ resource, onOpen }: { resource: any; onOpen: Open }) {
   const query = useKagentWorkspace([])
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
   const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const substrateFeature = useRadarFeature('substrateWorkspace')
@@ -387,7 +388,8 @@ export function KagentAgentOverview({ resource, onOpen }: { resource: any; onOpe
   const goTab = (tab: string) => {
     const next = new URLSearchParams(params)
     next.set('tab', tab)
-    setParams(next, { replace: true })
+    // Keeps the page's history state: its return label and Collapse.
+    setParams(next, { replace: true, state: location.state })
   }
   const latest = agent.latestChange.state
   const toolsUnknown =

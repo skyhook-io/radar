@@ -1337,22 +1337,16 @@ func dashboardHelmSummaryFromReleases(releases []helm.HelmRelease) DashboardHelm
 }
 
 func (s *Server) countWarningEvents(cache *k8s.ResourceCache, namespace string) int {
-	eventLister := cache.Events()
-	if eventLister == nil {
+	if cache.Events() == nil {
 		return 0
 	}
-	var events []*corev1.Event
-	if namespace != "" {
-		events, _ = eventLister.Events(namespace).List(labels.Everything())
-	} else {
-		events, _ = eventLister.List(labels.Everything())
-	}
 	count := 0
-	for _, e := range events {
-		if e.Type == "Warning" {
+	_ = cache.ForEachEvent(namespace, func(ev k8score.EventView) bool {
+		if ev.Type() == "Warning" {
 			count++
 		}
-	}
+		return true
+	})
 	return count
 }
 

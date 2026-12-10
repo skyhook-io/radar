@@ -43,6 +43,7 @@ const DISABLED_FEATURE_VIEWS: Record<DisabledFeature, AppMainView> = {
   capacity: 'capacity',
   checks: 'checks',
   traffic: 'traffic',
+  gpus: 'gpus',
 }
 
 export function viewShortcutViews<V extends string>(

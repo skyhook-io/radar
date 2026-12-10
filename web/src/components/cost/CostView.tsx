@@ -24,7 +24,7 @@ import {
   Server,
   X,
 } from 'lucide-react'
-import { PaneLoader, FreshnessControl, PageHeader } from '@skyhook-io/k8s-ui'
+import { PaneLoader, FreshnessControl, PageArtFrame, PageHeader } from '@skyhook-io/k8s-ui'
 import { CostTrendChart } from './CostTrendChart'
 import {
   COST_HOURS_PER_MONTH,
@@ -204,33 +204,35 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
       <div className="mx-auto w-full max-w-[1920px] px-6 py-6 space-y-6">
         {/* Header */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Coins className="w-5 h-5 text-indigo-500" />
-              <h1 className="text-lg font-semibold text-theme-text-primary">Cost Insights</h1>
+          <PageArtFrame page="cost">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Coins className="w-5 h-5 text-indigo-500" />
+                <h1 className="text-lg font-semibold text-theme-text-primary">Cost Insights</h1>
+              </div>
+              <span className="text-theme-text-quaternary">·</span>
+              <button
+                onClick={() => setShowHelp(true)}
+                className="flex items-center gap-1 text-xs text-theme-text-tertiary hover:text-indigo-400 cursor-help transition-colors duration-150"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                How this works
+              </button>
+              {clusterConsoleLink && (
+                <Tooltip content={clusterConsoleLink.label}>
+                  <button
+                    type="button"
+                    onClick={() => openExternal(clusterConsoleLink.url)}
+                    className="flex items-center gap-1 text-xs text-theme-text-tertiary hover:text-accent-text transition-colors duration-150"
+                    aria-label={clusterConsoleLink.label}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Cloud console
+                  </button>
+                </Tooltip>
+              )}
             </div>
-            <span className="text-theme-text-quaternary">·</span>
-            <button
-              onClick={() => setShowHelp(true)}
-              className="flex items-center gap-1 text-xs text-theme-text-tertiary hover:text-indigo-400 cursor-help transition-colors duration-150"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              How this works
-            </button>
-            {clusterConsoleLink && (
-              <Tooltip content={clusterConsoleLink.label}>
-                <button
-                  type="button"
-                  onClick={() => openExternal(clusterConsoleLink.url)}
-                  className="flex items-center gap-1 text-xs text-theme-text-tertiary hover:text-accent-text transition-colors duration-150"
-                  aria-label={clusterConsoleLink.label}
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Cloud console
-                </button>
-              </Tooltip>
-            )}
-          </div>
+          </PageArtFrame>
           <div className="flex items-center gap-4">
             {/* Tracks the headline monthly summary (the primary query); its load
                 time is the representative freshness signal for the view. */}
@@ -439,6 +441,7 @@ function CostOverviewState({ children }: { children: React.ReactNode }) {
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[1920px] flex-col gap-4 px-6 py-6">
         <PageHeader
+          page="cost"
           icon={Coins}
           title="Cost Insights"
           description="Understand current allocation and find CPU and memory requests worth tuning."

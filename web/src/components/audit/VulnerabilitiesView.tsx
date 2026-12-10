@@ -227,7 +227,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
 
   const setSeverities = (next: VulnerabilitySeverity[]) => update((p) => (next.length > 0 ? p.set('severity', next.join(',')) : p.delete('severity')))
 
-  const header = <PageHeader icon={ShieldAlert} title="Vulnerabilities" />
+  const header = <PageHeader page="vulnerabilities" icon={ShieldAlert} title="Vulnerabilities" />
   if (isLoading && !reportsAbsent) {
     return (
       <div className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
@@ -245,7 +245,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
       <div className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
         <ChecksViewTabs />
         {/* Only here does the line under the title say what the page is for. */}
-        {noScanner ? <PageHeader icon={ShieldAlert} title="Vulnerabilities" description={PAGE_DESCRIPTION} /> : header}
+        {noScanner ? <PageHeader page="vulnerabilities" icon={ShieldAlert} title="Vulnerabilities" description={PAGE_DESCRIPTION} /> : header}
         {advisory}
         {noScanner ? <NoScannerState /> : (
           <div className="flex flex-1 items-center justify-center"><VulnerabilitiesError error={error} /></div>
@@ -305,6 +305,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
     <div aria-busy={isFetching} className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
       <ChecksViewTabs />
       <PageHeader
+        page="vulnerabilities"
         icon={ShieldAlert}
         title="Vulnerabilities"
         actions={
@@ -335,7 +336,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               value={queryDraft}
               onChange={(e) => update((p) => (e.target.value ? p.set('q', e.target.value) : p.delete('q')))}
               placeholder="Image, CVE, package or workload"
-              className="w-72 rounded-lg border border-theme-border-light bg-theme-base py-1.5 pl-9 pr-3 text-sm text-theme-text-primary placeholder-theme-text-disabled focus:outline-none focus:ring-2 focus:ring-[var(--color-radar-accent,var(--accent))]"
+              className="w-72 rounded-lg border border-theme-border-light bg-theme-field py-1.5 pl-9 pr-3 text-sm text-theme-text-primary placeholder-theme-text-disabled focus:outline-none focus:ring-2 focus:ring-[var(--color-radar-accent,var(--accent))]"
             />
           </div>
         </div>

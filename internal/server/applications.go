@@ -680,10 +680,16 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		}
 		if read.cacheable() {
 			applicationsCacheMu.Lock()
+			now := time.Now()
+			for k, e := range applicationsCache {
+				if now.Sub(e.at) >= applicationsCacheTTL {
+					delete(applicationsCache, k)
+				}
+			}
 			if len(applicationsCache) >= applicationsCacheMaxEntries {
 				evictOldestApplicationsCacheEntry()
 			}
-			applicationsCache[cacheKey] = applicationsCacheEntry{at: time.Now(), rows: rows, claims: claims}
+			applicationsCache[cacheKey] = applicationsCacheEntry{at: now, rows: rows, claims: claims}
 			applicationsCacheMu.Unlock()
 		}
 		return &applicationsResponse{Applications: rows, ArgoClaims: claims}, nil
@@ -2605,21 +2611,14 @@ func indexPodsByNamespace(cache *k8s.ResourceCache, namespaces []string) map[str
 // instead of re-scanning the whole namespace event stream.
 func indexWarningEventsByObject(cache *k8s.ResourceCache, namespaces []string, resolve func(kind, ns, name string) (string, bool)) map[string]map[string][]*corev1.Event {
 	out := map[string]map[string][]*corev1.Event{}
-	lister := cache.Events()
-	if lister == nil {
+	if cache.Events() == nil {
 		return out
 	}
 	add := func(ns string) {
-		var evs []*corev1.Event
-		if ns == "" {
-			evs, _ = lister.List(labels.Everything())
-		} else {
-			evs, _ = lister.Events(ns).List(labels.Everything())
-		}
+		evs, _ := cache.FilterEvents(ns, func(ev k8score.EventView) bool {
+			return ev.Type() == "Warning"
+		})
 		for _, e := range evs {
-			if e.Type != "Warning" {
-				continue
-			}
 			m := out[e.Namespace]
 			if m == nil {
 				m = map[string][]*corev1.Event{}

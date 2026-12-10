@@ -111,7 +111,7 @@ export function CapacityIssueEvidence({
   );
 
   return (
-    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-base/50 px-3 py-2">
+    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-well/50 px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-theme-text-secondary">
           {total} affected {total === 1 ? "resource" : "resources"}
@@ -1140,7 +1140,7 @@ export function KpiTile({
 
 export function MiniCount({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base/50 px-2.5 py-2">
+    <div className="rounded-lg border border-theme-border bg-theme-well/50 px-2.5 py-2">
       <div className="font-mono text-base font-semibold tabular-nums text-theme-text-primary">
         {value}
       </div>

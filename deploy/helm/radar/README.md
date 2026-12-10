@@ -568,6 +568,7 @@ refuses to render.
 | `httpRoute.defaultTimeout` | Optional request timeout for generated default rule; empty uses Gateway deployment default | `""` |
 | `httpRoute.rules` | HTTPRoute rules, passed through unchanged | `[]` |
 | `timeline.storage` | Timeline storage (memory/sqlite/postgres) | `memory` |
+| `timeline.historyLimit` | Events kept in the timeline with `memory` storage | `10000` |
 | `timeline.retention` | Retention (Go duration; `0` disables). Applies to sqlite and postgres. | `168h` |
 | `timeline.maxSize` | SQLite max DB + WAL size before oldest events are pruned (`0` disables). Not used for postgres. | `800Mi` |
 | `timeline.postgres.existingSecret` | Name of a Secret holding the PostgreSQL DSN (required when `storage=postgres`) | `""` |
@@ -603,7 +604,9 @@ refuses to render.
 | `resources.requests.cpu` | CPU request | `200m` |
 | `resources.requests.memory` | Memory request | `256Mi` |
 | `resources.limits.cpu` | CPU limit | `2` |
-| `resources.limits.memory` | Memory limit. Radar sets `GOMEMLIMIT` to 85% of the container's cgroup limit at startup, so the GC collects harder as it approaches the limit; set `GOMEMLIMIT` under `env` to override | `1Gi` |
+| `resources.limits.memory` | Memory limit. Radar sets `GOMEMLIMIT` to 85% of the container's cgroup limit at startup, so the GC collects harder as it approaches the limit; set `GOMEMLIMIT` under `env` to override. Memory use scales with the namespaces Radar watches (see `rbac.namespaces`) and, for `memory` timeline storage, `timeline.historyLimit` | `1Gi` |
+| `env` | Extra environment variables for the Radar container | `[]` |
+| `initContainers` | Init containers for the Radar pod. A native sidecar (`restartPolicy: Always`, Kubernetes 1.29+) can go here too | `[]` |
 
 See `values.yaml` for all configuration options.
 
@@ -922,18 +925,22 @@ retain their finite grants.
 | `certManager` | `cert-manager.io`, `acme.cert-manager.io` |
 | `cilium` | `cilium.io` |
 | `cloudnativePg` | `postgresql.cnpg.io`, `barmancloud.cnpg.io` |
-| `clusterApi` | `cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `controlplane.cluster.x-k8s.io`, `bootstrap.cluster.x-k8s.io`, `addons.cluster.x-k8s.io` |
+| `clickhouse` | `clickhouse-keeper.altinity.com`; `clickhouseinstallations`, `clickhouseinstallationtemplates` and `clickhouseoperatorconfigurations` in `clickhouse.altinity.com` only when Secrets are granted, see below |
+| `clusterApi` | `cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `controlplane.cluster.x-k8s.io`, `bootstrap.cluster.x-k8s.io`, `addons.cluster.x-k8s.io`, `ipam.cluster.x-k8s.io`, `runtime.cluster.x-k8s.io`, `clusterctl.cluster.x-k8s.io`, `operator.cluster.x-k8s.io` |
 | `contour` | `projectcontour.io` |
+| `cosi` | `objectstorage.k8s.io` |
 | `crossplane` | `crossplane.io`, `pkg.crossplane.io`, `apiextensions.crossplane.io`, `helm.crossplane.io`, `kubernetes.crossplane.io`. For Upbound provider groups (e.g. `s3.aws.upbound.io`, `compute.gcp.upbound.io`) use `additionalCrdGroups` — K8s RBAC has no apiGroup wildcards. |
 | `descheduler` | `descheduler.alpha.kubernetes.io` |
+| `envoyAiGateway` | `aigateway.envoyproxy.io` |
 | `envoyGateway` | `gateway.envoyproxy.io` |
 | `externalDns` | `externaldns.k8s.io` |
-| `externalSecrets` | `external-secrets.io` |
+| `externalSecrets` | `external-secrets.io`; `generators.external-secrets.io` (every generator except `fakes`, `generatorstates`, `clustergenerators` and `webhooks`, which are granted only when Secrets are granted, see below) |
 | `flagger` | `flagger.app` (`canaries`, `metrictemplates` only); **off by default**. Enable `rbac.crdGroups.flagger=true` for native browsing and failed-rollout Issues. |
 | `flux` | `*.toolkit.fluxcd.io`, `source.extensions.fluxcd.io` (ArtifactGenerator) |
 | `fluxOperator` | `fluxcd.controlplane.io` (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider) |
 | `k3sHelm` | `helm.cattle.io` (`helmcharts`, `helmchartconfigs` only); **off by default**, because `spec.valuesContent` and `spec.set` can carry credentials. Enable `rbac.crdGroups.k3sHelm=true` on k3s/RKE2 for the HelmChart drawers and the `k3s` badge on the releases they manage. |
-| `gatewayApi` | `gateway.networking.k8s.io` |
+| `gatekeeper` | `templates.gatekeeper.sh`, `constraints.gatekeeper.sh`, `mutations.gatekeeper.sh`, `expansion.gatekeeper.sh`, `externaldata.gatekeeper.sh`, `config.gatekeeper.sh`, `status.gatekeeper.sh`, `syncset.gatekeeper.sh`, `connection.gatekeeper.sh` |
+| `gatewayApi` | `gateway.networking.k8s.io`, `gateway.networking.x-k8s.io` |
 | `gcpMonitoring` | `monitoring.googleapis.com` |
 | `grafana` | `monitoring.grafana.com`, `tempo.grafana.com`, `loki.grafana.com`, `grafana.integreatly.org` |
 | `istio` | `networking.istio.io`, `security.istio.io` |
@@ -944,17 +951,22 @@ retain their finite grants.
 | `kubeshark` | `kubeshark.io` |
 | `kured` | `kured.io` |
 | `kyverno` | `kyverno.io`, `policies.kyverno.io`, `wgpolicyk8s.io`, `reports.kyverno.io`, `openreports.io` |
+| `loggingOperator` | `logging.banzaicloud.io` (every kind except `outputs`, `clusteroutputs`, `syslogngoutputs` and `syslogngclusteroutputs`, which are granted only when Secrets are granted, see below), `logging-extensions.banzaicloud.io` |
 | `longhorn` | `longhorn.io` (`volumes`, `engines`, `replicas`), read-only volume health; on by default. |
 | `mariadb` | `mariadb.mmontes.io` |
 | `metallb` | `metallb.io` (`ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` only; `bgppeers` only when Secrets are granted, see below) |
 | `multus` | `k8s.cni.cncf.io` (`network-attachment-definitions`) |
 | `networkPolicyApi` | `policy.networking.k8s.io` |
 | `nginx` | `nginx.org` |
+| `nodeFeatureDiscovery` | `nfd.k8s-sigs.io` |
+| `nvidia` | `nvidia.com`, `resource.nvidia.com` |
+| `objectBucket` | `objectbucket.io` |
 | `openshift` | `observability.openshift.io` |
 | `opentelemetry` | `opentelemetry.io` |
 | `prometheus` | `monitoring.coreos.com` |
 | `reflector` | `reflector.v1.k8s.emberstack.com` |
 | `reloader` | `reloader.stakater.com` |
+| `rook` | `ceph.rook.io` |
 | `sealedSecrets` | `bitnami.com` |
 | `secretsStoreCsi` | `secrets-store.csi.x-k8s.io` (`secretproviderclasses`, `secretproviderclasspodstatuses` only) |
 | `strimzi` | `strimzi.io`, `kafka.strimzi.io`, `core.strimzi.io` (`strimzipodsets` only) |
@@ -964,7 +976,7 @@ retain their finite grants.
 | `trivy` | `aquasecurity.github.io` |
 | `velero` | `velero.io` |
 | `verticalPodAutoscaler` | `autoscaling.k8s.io` |
-| `volumeSnapshots` | `snapshot.storage.k8s.io` (`volumesnapshots`, `volumesnapshotcontents`, `volumesnapshotclasses` only) |
+| `volumeSnapshots` | `snapshot.storage.k8s.io` (`volumesnapshots`, `volumesnapshotcontents`, `volumesnapshotclasses` only), `groupsnapshot.storage.k8s.io` |
 
 **VictoriaMetrics collection:** the chart grants Radar cluster-wide `get/list/watch`
 on VMAgent, VMCluster and VMSingle (`vmagents`, `vmclusters`, `vmsingles` in
@@ -990,6 +1002,19 @@ Their request headers and runtime environment values can hold inline
 credentials, so Radar reads these kinds only when the chart grants Secrets,
 and `rbac.secretAccess: none` or `manual` removes them with it. Without that grant the Agent drawer shows declared references and says which
 ones could not be read. Issues for uncollected kinds are unavailable.
+
+**External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks**
+(`generators.external-secrets.io`), **Logging operator Outputs, ClusterOutputs,
+SyslogNGOutputs and SyslogNGClusterOutputs** (`logging.banzaicloud.io`) and
+**ClickHouse installations, installation templates and operator
+configurations** (`clickhouse.altinity.com`) follow the same rule when their
+`rbac.crdGroups` option is on. A Fake returns its literal `spec.data`, a
+GeneratorState stores the value a generator produced, a Webhook can send
+literal credentials in its request headers, and a ClusterGenerator can embed
+any of them. Logging outputs take a literal `value` for every credential
+field, and ClickHouse takes plaintext user passwords. With authentication on,
+a signed-in person reads these kinds only where their own RBAC allows that
+kind, as with Secrets.
 
 **Disable groups:** `--set rbac.crdGroups.calico=false`
 
