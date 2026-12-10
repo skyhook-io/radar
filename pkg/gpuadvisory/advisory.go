@@ -63,8 +63,9 @@ const (
 	TelemetryQueryFailed           TelemetryStatus = "query_failed"
 	TelemetryAccessDenied          TelemetryStatus = "access_denied"
 	TelemetryScopeUnprovable       TelemetryStatus = "scope_unprovable"
-	TelemetryExporterAbsent        TelemetryStatus = "exporter_absent"
+	TelemetryNoDCGMSeries          TelemetryStatus = "no_dcgm_series"
 	TelemetryNoSeriesForTarget     TelemetryStatus = "no_series_for_target"
+	TelemetryNoGPURequested        TelemetryStatus = "no_gpu_requested"
 )
 
 // Provenance is how a sample was attributed to a Pod, using the telemetry
@@ -72,9 +73,9 @@ const (
 type Provenance string
 
 const (
-	ProvenanceUIDVerified Provenance = "uid_verified"
-	ProvenanceNameMatched Provenance = "name_matched"
-	ProvenanceDeviceOnly  Provenance = "device_only"
+	ProvenanceUIDVerified  Provenance = "uid_verified"
+	ProvenancePodLabelOnly Provenance = "pod_label_only"
+	ProvenanceDeviceOnly   Provenance = "device_only"
 )
 
 // Sample is one timestamped reading on the device attributed to the Pod.
@@ -117,8 +118,9 @@ const (
 	ReasonQueryFailed           Reason = Reason(TelemetryQueryFailed)
 	ReasonAccessDenied          Reason = Reason(TelemetryAccessDenied)
 	ReasonScopeUnprovable       Reason = Reason(TelemetryScopeUnprovable)
-	ReasonExporterAbsent        Reason = Reason(TelemetryExporterAbsent)
+	ReasonNoDCGMSeries          Reason = Reason(TelemetryNoDCGMSeries)
 	ReasonNoSeriesForTarget     Reason = Reason(TelemetryNoSeriesForTarget)
+	ReasonNoGPURequested        Reason = Reason(TelemetryNoGPURequested)
 	// ReasonTelemetryUnknown means Input.Telemetry was empty or not one of
 	// the engine's states.
 	ReasonTelemetryUnknown Reason = "telemetry_unknown"
@@ -135,9 +137,9 @@ const (
 
 	// ReasonNoPodUID means a reading the window depends on carries no pod_uid
 	// label, which dcgm-exporter emits only with --kubernetes-enable-pod-uid.
-	ReasonNoPodUID    Reason = "no_pod_uid"
-	ReasonNameMatched Reason = "name_matched"
-	ReasonDeviceOnly  Reason = "device_only"
+	ReasonNoPodUID     Reason = "no_pod_uid"
+	ReasonPodLabelOnly Reason = "pod_label_only"
+	ReasonDeviceOnly   Reason = "device_only"
 
 	// ReasonDeviceUnknown means a reading the window depends on carries no
 	// GPU UUID, so continuity on one physical device cannot be shown.
@@ -171,7 +173,7 @@ func Evaluate(in Input) Decision {
 	switch in.Telemetry {
 	case TelemetryAvailable:
 	case TelemetryPrometheusUnavailable, TelemetryQueryFailed, TelemetryAccessDenied,
-		TelemetryScopeUnprovable, TelemetryExporterAbsent, TelemetryNoSeriesForTarget:
+		TelemetryScopeUnprovable, TelemetryNoDCGMSeries, TelemetryNoSeriesForTarget, TelemetryNoGPURequested:
 		return suppress(Reason(in.Telemetry))
 	default:
 		return suppress(ReasonTelemetryUnknown)
@@ -304,8 +306,8 @@ func attributionReason(s Sample, livePodUID string) Reason {
 	switch {
 	case s.PodUID == "":
 		return ReasonNoPodUID
-	case s.Provenance == ProvenanceNameMatched:
-		return ReasonNameMatched
+	case s.Provenance == ProvenancePodLabelOnly:
+		return ReasonPodLabelOnly
 	case s.Provenance != ProvenanceUIDVerified:
 		return ReasonDeviceOnly
 	case s.PodUID != livePodUID:
