@@ -16,22 +16,27 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		name         string
 		cordoned     bool
 		nvsentinel   bool
+		staleLabel   bool
 		wantCordon   bool
 		drainAllowed bool
 	}{
 		{name: "schedulable", wantCordon: true, drainAllowed: true},
 		{name: "cordoned by someone else", cordoned: true, drainAllowed: true},
 		{name: "cordoned by NVSentinel", cordoned: true, nvsentinel: true},
-		{name: "schedulable with a leftover NVSentinel label", nvsentinel: true, wantCordon: true, drainAllowed: true},
+		{name: "schedulable with a leftover NVSentinel quarantine", nvsentinel: true, wantCordon: true, drainAllowed: true},
+		{name: "cordoned with only a leftover NVSentinel cordon label", cordoned: true, staleLabel: true, drainAllowed: true},
 	}
 	for _, row := range health.NodeFaultConditions {
 		for _, state := range states {
-			var labels map[string]string
+			var labels, annotations map[string]string
 			if state.nvsentinel {
+				annotations = map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}
+			}
+			if state.staleLabel {
 				labels = map[string]string{"k8saas.nvidia.com/cordon-by": "NVSentinel"}
 			}
 			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", Labels: labels, Annotations: annotations},
 				Spec:       corev1.NodeSpec{Unschedulable: state.cordoned},
 				Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
 					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},

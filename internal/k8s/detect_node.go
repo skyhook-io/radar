@@ -102,8 +102,8 @@ func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 // node reset, rebooted or replaced: NVSentinel raises conditions only for
 // fatal events and its own pipeline quarantines then drains, and EKS sets
 // AcceleratedHardwareReady=False only when a reboot or replacement is due.
-// A node NVSentinel has cordoned gets no drain, whatever the fault: its own
-// drainer is already moving the Pods.
+// A node NVSentinel has quarantined gets no drain, whatever the fault: its
+// quarantine owns the node's evacuation.
 func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
 	if fault.Level != health.LevelUnhealthy {
 		return nil
@@ -120,12 +120,13 @@ func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.Rev
 	return actions
 }
 
-// nvsentinelCordonByLabel is the label NVSentinel's fault quarantine sets when
-// it cordons a node and removes when it uncordons; this is its default prefix.
-const nvsentinelCordonByLabel = "k8saas.nvidia.com/cordon-by"
+// nvsentinelQuarantineAnnotation is how NVSentinel's runbook tells its own
+// cordon from anyone else's. Its cordon-by label is not used: the prefix is
+// configurable and the label may outlive an uncordon.
+const nvsentinelQuarantineAnnotation = "quarantineHealthEvent"
 
 func cordonedByNVSentinel(node *corev1.Node) bool {
-	_, ok := node.Labels[nvsentinelCordonByLabel]
+	_, ok := node.Annotations[nvsentinelQuarantineAnnotation]
 	return node.Spec.Unschedulable && ok
 }
 
