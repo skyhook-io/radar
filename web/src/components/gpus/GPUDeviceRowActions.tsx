@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Ban, Play } from 'lucide-react'
 import {
   RESOURCE_ACTION_IDS,
+  ReviewedActionDialog,
   RowActionMenu,
+  useReviewedActionSession,
   type ResourceActionClientAdapter,
   type RowActionItem,
 } from '@skyhook-io/k8s-ui'
@@ -15,7 +17,7 @@ import { getApiBase } from '../../api/config'
 import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
 import { ACCESS_STALE_MS } from '../resources/KueueWorkloadActiveAction'
-import { accessItemState, isReplaced, supports } from './rowActionState'
+import { accessItemState, isReplaced, supports, useDialogLifetime } from './rowActionState'
 
 export type NodeAction = 'cordon' | 'uncordon' | 'drain'
 export type StartDeviceAction = (action: NodeAction, row: GPUDeviceRow) => void
@@ -144,6 +146,52 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
 }
 
 const ICONS = { cordon: Ban, uncordon: Play, drain: AlertTriangle }
+
+/**
+ * Holds the review dialog for the GPU Devices list. The list refetches, sorts
+ * and pages its rows, so a dialog owned by a row would vanish with it — mid-run,
+ * or with an execute error that is shown only inline.
+ */
+export function useGPUDeviceActionDialog() {
+  const adapter = useResourceActionAdapter()
+  const [active, setActive] = useState<{ action: NodeAction; row: GPUDeviceRow; seq: number } | null>(null)
+  const start = useCallback<StartDeviceAction>((action, row) => setActive((prev) => ({ action, row, seq: (prev?.seq ?? 0) + 1 })), [])
+  const done = useCallback(() => setActive(null), [])
+  return {
+    start,
+    dialog: active && <CordonDialog key={active.seq} action={active.action} row={active.row} adapter={adapter} onDone={done} />,
+  }
+}
+
+function CordonDialog({ action, row, adapter, onDone }: { action: NodeAction; row: GPUDeviceRow; adapter: ResourceActionClientAdapter; onDone: () => void }) {
+  const t = useNodeTarget(row, false, adapter, true)
+  const session = useReviewedActionSession(adapter, t.identity, t.locator)
+  const cordon = action === 'cordon'
+  useDialogLifetime(!!t.identity && !!t.uid, !!session.draft, onDone, () => {
+    if (!t.identity) return
+    session.start({
+      identity: t.identity,
+      actionId: NODE_ACTION_IDS[action],
+      kind: 'nodes',
+      subjectKind: 'Node',
+      namespace: '',
+      name: t.name,
+      uid: t.uid,
+      parameters: {},
+      title: `${cordon ? 'Cordon' : 'Uncordon'} ${t.name}`,
+      fallbackEffect: cordon ? 'Mark the node unschedulable so no new Pods are placed on it.' : 'Mark the node schedulable again.',
+      confirmLabel: cordon ? 'Cordon' : 'Uncordon',
+      pendingLabel: cordon ? 'Cordoning…' : 'Uncordoning…',
+    })
+  })
+  return (
+    <ReviewedActionDialog
+      session={session}
+      adapter={adapter}
+      notes={!cordon && t.quarantined ? ['NVSentinel quarantined this node and may cordon it again while the fault lasts.'] : undefined}
+    />
+  )
+}
 
 /** Per-row node actions on the GPU Devices table. Entries the connected Radar does not offer are left out. */
 export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDeviceRow; nodeReadOnly: boolean; onStart: StartDeviceAction }) {

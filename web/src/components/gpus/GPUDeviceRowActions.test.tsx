@@ -3,11 +3,14 @@ import { act } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RESOURCE_ACTION_IDS } from '@skyhook-io/k8s-ui'
+import { MemoryRouter } from 'react-router-dom'
+import { RESOURCE_ACTION_IDS, type ResourceActionPreviewResponse } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
 import type { GPUDeviceRow } from '../../api/gpus'
-import { GPUDeviceRowActions, deviceRowActionEntries, type DeviceActionInput } from './GPUDeviceRowActions'
+import { showApiNotice, showApiSuccess } from '../ui/Toast'
+import { GPUDeviceRowActions, deviceRowActionEntries, useGPUDeviceActionDialog, type DeviceActionInput } from './GPUDeviceRowActions'
+import { GPUDevices } from './GPUDevices'
 
 vi.mock('../ui/Toast', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ui/Toast')>()
@@ -225,5 +228,183 @@ describe('GPUDeviceRowActions', () => {
     expect(item('Cordon')?.disabled || item('Cordon')?.getAttribute('aria-disabled') === 'true').toBe(true)
     expect(document.body.textContent).toContain(NO_READ)
     expect(calls).toHaveLength(0)
+  })
+})
+
+function nodePreview(actionId: string, uid: string, summary: string, before: unknown, after: unknown, extra: Partial<ResourceActionPreviewResponse> = {}): ResourceActionPreviewResponse {
+  return {
+    actionId,
+    actionVersion: 1,
+    target: { name: 'gpu-1', uid, apiVersion: 'v1' },
+    previewedAs: { user: 'alice@example.com' },
+    summary,
+    changes: [{ object: { apiVersion: 'v1', kind: 'Node', name: 'gpu-1', uid }, changeType: 'update', deltas: [{ path: '/spec/unschedulable', before, after }] }],
+    facts: {},
+    warnings: [],
+    fromPreview: { digest: `v1:sha256:${'b'.repeat(64)}`, actionVersion: 1, apiVersion: 'v1', preconditions: [{ strategy: 'resource_version', uid, resourceVersion: '7' }] },
+    ...extra,
+  }
+}
+
+function DeviceList({ rows }: { rows: GPUDeviceRow[] }) {
+  const actions = useGPUDeviceActionDialog()
+  return (
+    <>
+      {rows.map((r) => <div key={r.id}><GPUDeviceRowActions row={r} nodeReadOnly={false} onStart={actions.start} /></div>)}
+      {actions.dialog}
+    </>
+  )
+}
+
+describe('GPU Devices node action dialogs', () => {
+  let host: HTMLDivElement
+  let root: Root
+  let client: QueryClient
+  let calls: Array<{ url: string; body?: Record<string, unknown> }>
+  let originalApiBase: string
+  let nodeObject: ReturnType<typeof node>
+  let onExecute: (() => Response) | undefined
+  let devicesResponse: Record<string, unknown>
+
+  beforeEach(() => {
+    originalApiBase = getApiBase()
+    setApiBase('/api')
+    calls = []
+    nodeObject = node()
+    onExecute = undefined
+    devicesResponse = {
+      context: 'kind-gpu', generatedAt: new Date().toISOString(), discovered: true, items: [deviceRow()], total: 1, limit: 50, offset: 0,
+      hasMore: false, classes: [], coverage: { nodes: { state: 'full' } },
+    }
+    resetConnectionBindingForTest()
+    observeConnectionStatus({ connectionId: 'conn-1' })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    client.setQueryData(['connection-status'], { context: 'kind-gpu' })
+    client.setQueryData(['version-check', getApiBase()], {})
+    client.setQueryData(['capabilities'], {
+      features: { resourceActions: true, gpuWorkspace: true },
+      reviewedActions: { contractVersion: 1, actions: NODE_ACTIONS },
+    })
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ url, body })
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/cordon/preview')) return Response.json(nodePreview(RESOURCE_ACTION_IDS.nodeCordon, 'node-uid', 'Cordon Node gpu-1.', false, true))
+      if (url.endsWith('/uncordon/preview')) return Response.json(nodePreview(RESOURCE_ACTION_IDS.nodeUncordon, 'node-uid', 'Uncordon Node gpu-1.', true, false))
+      if (url.endsWith('/execute')) return onExecute?.() ?? Response.json({ executionId: body.executionId, outcome: 'applied' })
+      if (url === '/api/resources/nodes/_/gpu-1') return Response.json({ resource: nodeObject })
+      if (url.startsWith('/api/gpus/devices')) return Response.json(devicesResponse)
+      return Response.json({ error: 'not found' }, { status: 404 })
+    }))
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    host.remove()
+    document.body.replaceChildren()
+    client.clear()
+    setApiBase(originalApiBase)
+    resetConnectionBindingForTest()
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  const renderRows = (rows: GPUDeviceRow[]) =>
+    act(async () => root.render(<QueryClientProvider client={client}><DeviceList rows={rows} /></QueryClientProvider>))
+  const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+  const openMenu = () => act(async () => trigger()!.click())
+  const item = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === label)
+  const enabled = (label: string) => {
+    const b = item(label)
+    return !!b && !b.disabled && b.getAttribute('aria-disabled') !== 'true'
+  }
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const button = (label: string) => [...(dialog()?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((b) => b.textContent?.trim() === label)
+
+  async function choose(label: string) {
+    await openMenu()
+    await vi.waitFor(() => expect(enabled(label)).toBe(true))
+    await act(async () => item(label)!.click())
+  }
+
+  it('previews a cordon at once and applies it bound to the node it previewed', async () => {
+    await renderRows([deviceRow()])
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    expect(dialog()?.textContent).toContain('/spec/unschedulable')
+    expect(calls.find((c) => c.url.endsWith('/cordon/preview'))?.body).toEqual({ target: { name: 'gpu-1' }, parameters: {} })
+    await act(async () => button('Cordon')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Node cordoned'))
+    const execute = calls.find((c) => c.url.endsWith('/cordon/execute'))!.body!
+    expect(execute.target).toEqual({ name: 'gpu-1' })
+    expect(execute.fromPreview).toEqual(nodePreview(RESOURCE_ACTION_IDS.nodeCordon, 'node-uid', '', false, true).fromPreview)
+  })
+
+  it('shows the "already" message when the cordon changed nothing', async () => {
+    onExecute = () => Response.json({ executionId: calls.at(-1)!.body!.executionId, outcome: 'noop' })
+    await renderRows([deviceRow()])
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    await act(async () => button('Cordon')!.click())
+    await vi.waitFor(() => expect(showApiNotice).toHaveBeenCalledWith('Node already cordoned', undefined, 'info'))
+  })
+
+  it('notes that NVSentinel may cordon the node again when uncordoning a quarantined node', async () => {
+    nodeObject = node({ unschedulable: true, annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}' } })
+    await renderRows([deviceRow({ unschedulable: true })])
+    await choose('Uncordon')
+    await vi.waitFor(() => expect(button('Uncordon')?.disabled).toBe(false))
+    expect(dialog()?.textContent).toContain('NVSentinel quarantined this node and may cordon it again while the fault lasts.')
+  })
+
+  it('keeps the dialog open with the reason when the node was replaced', async () => {
+    onExecute = () => {
+      nodeObject = node({ uid: 'node-uid-new' })
+      return Response.json({ code: 'target_replaced', message: 'The object was replaced.', retry: 'none', dispatch: 'not_dispatched' }, { status: 409 })
+    }
+    await renderRows([deviceRow()])
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    await act(async () => button('Cordon')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url === '/api/resources/nodes/_/gpu-1').length).toBeGreaterThan(1))
+    await act(async () => {})
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Target changed'))
+    expect(dialog()).not.toBeNull()
+    expect(showApiSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps an open dialog, and can still apply it, after its row leaves the list', async () => {
+    await renderRows([deviceRow()])
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    await renderRows([])
+    expect(dialog()).not.toBeNull()
+    await act(async () => button('Cordon')!.click())
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Node cordoned'))
+    expect(dialog()).toBeNull()
+  })
+
+  it('keeps the dialog when the Devices list switches to its undiscovered screen', async () => {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/gpus/devices']}>
+            <GPUDevices onInspect={() => {}} inspected={null} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ))
+    await vi.waitFor(() => expect(trigger()).not.toBeNull())
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    devicesResponse = { ...devicesResponse, discovered: false, items: [], total: 0 }
+    await act(async () => client.invalidateQueries({ queryKey: ['gpus', 'devices'] }))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No GPUs detected'))
+    expect(dialog()).not.toBeNull()
+    expect(button('Cordon')?.disabled).toBe(false)
   })
 })
