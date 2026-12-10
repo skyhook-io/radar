@@ -19,6 +19,7 @@ import (
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 )
 
@@ -304,7 +305,7 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 	failures := map[string]capacitymodel.PoolLaunchFailureSummary{
 		"spot-flex": {
 			PoolName: "spot-flex", TotalFailures: 3, LaunchFailures: 3,
-			Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
+			Reasons: []capacityapi.ActionReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
 		},
 	}
 	reasons := []SchedulingReason{{Class: SchedInsufficientResource, Resource: "cpu", NodeCount: 4}}
@@ -375,7 +376,7 @@ func TestFormatKarpenterProvisioningDiagnosis_PartialPoolFailuresAndMultiPoolBlo
 				PoolName:       "pool-a",
 				TotalFailures:  2,
 				LaunchFailures: 2,
-				Reasons:        []capacitymodel.PoolFailureReasonCount{{Reason: "VcpuLimitExceeded", Count: 2}},
+				Reasons:        []capacityapi.ActionReasonCount{{Reason: "VcpuLimitExceeded", Count: 2}},
 			}},
 		}
 		msg, cause, _ := formatKarpenterProvisioningDiagnosis(prov, 4)
@@ -393,11 +394,11 @@ func TestFormatKarpenterProvisioningDiagnosis_PartialPoolFailuresAndMultiPoolBlo
 			LaunchFailures: []capacitymodel.PoolLaunchFailureSummary{
 				{
 					PoolName: "pool-a", TotalFailures: 1, BlockedProvisions: 1,
-					Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
+					Reasons: []capacityapi.ActionReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
 				},
 				{
 					PoolName: "pool-b", TotalFailures: 1, BlockedProvisions: 1,
-					Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
+					Reasons: []capacityapi.ActionReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
 				},
 			},
 		}
@@ -473,7 +474,7 @@ func TestMatchKarpenterProvisioning_MixedCapacityTypePoolUnpinnedKeepsSchedulerD
 	failures := map[string]capacitymodel.PoolLaunchFailureSummary{
 		"mixed-pool": {
 			PoolName: "mixed-pool", TotalFailures: 3, LaunchFailures: 3,
-			Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
+			Reasons: []capacityapi.ActionReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
 		},
 	}
 	getFailures := func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {

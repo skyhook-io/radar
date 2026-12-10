@@ -116,6 +116,12 @@ var (
 	// embedded callers inspect IsInCluster before initialization, where the
 	// historical empty-path heuristic still applies.
 	initializationStarted bool
+	// remoteCluster is set by --remote-cluster: Radar runs in a pod on one
+	// cluster and reads another through a mounted kubeconfig.
+	remoteCluster bool
+	// remoteServer is the API server remote cluster mode started on; a
+	// rewritten kubeconfig may rotate credentials but not change it.
+	remoteServer string
 )
 
 // SetEnrichedKubeconfigFromShell records that the desktop app's enrichEnv()
@@ -136,6 +142,9 @@ type InitOptions struct {
 	// current-context. Ignored when it doesn't resolve, so a stale preference
 	// can never keep Radar from starting.
 	PreferredContext ContextRef
+	// RemoteCluster reads the cluster in KubeconfigPath from a pod on another
+	// cluster. It is never inferred: a pod may point a kubeconfig at its own cluster.
+	RemoteCluster bool
 }
 
 type kubeconfigSources struct {
@@ -200,6 +209,10 @@ func doInit(opts InitOptions) error {
 		}
 	}()
 	initializationStarted = true
+	if opts.RemoteCluster && (opts.KubeconfigPath == "" || len(opts.KubeconfigDirs) > 0) {
+		return fmt.Errorf("--remote-cluster needs the remote cluster's kubeconfig as one file: pass --kubeconfig and no --kubeconfig-dir")
+	}
+	remoteCluster = opts.RemoteCluster
 
 	sources, err := resolveKubeconfigSources(opts, os.Getenv("KUBECONFIG"), homedir.HomeDir())
 	if err != nil {
@@ -370,6 +383,10 @@ func doInit(opts InitOptions) error {
 		return err
 	}
 
+	remoteServer = ""
+	if remoteCluster {
+		remoteServer = config.Host
+	}
 	newCandidateLocked(config, clients, namespaceScopeOverride)
 
 	return nil
@@ -1638,11 +1655,50 @@ func cachedNamespaceNames(rc *ResourceCache) ([]string, bool) {
 // ForceInCluster overrides in-cluster detection for testing
 var ForceInCluster bool
 
-// IsInCluster returns true if running inside a Kubernetes cluster
+// IsInCluster reports whether Radar runs inside the cluster it reads, with
+// its ServiceAccount, so that cluster's Service addresses reach it.
 func IsInCluster() bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
 	return isInClusterLocked()
+}
+
+func isRemoteCluster() bool {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return remoteCluster && !isInClusterLocked()
+}
+
+// remoteServerChanged reports whether config, prepared from a rewritten
+// kubeconfig in remote cluster mode, names another API server than the one
+// Radar started on.
+func remoteServerChanged(config *rest.Config) bool {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return remoteCluster && !isInClusterLocked() && config.Host != remoteServer
+}
+
+// MayDialServiceAddresses reports whether a Service name, ClusterIP or Pod IP
+// of the cluster Radar reads can lead to that cluster. Off-cluster it may (a
+// VPN or a routed dev cluster), so best-effort direct lanes stay. In remote
+// mode those addresses resolve on the network of the cluster Radar's pod runs
+// in, where they reach the wrong cluster.
+func MayDialServiceAddresses() bool {
+	return !isRemoteCluster()
+}
+
+// RunsAsServer reports whether Radar is a shared server in a pod rather than
+// a program on a person's own machine.
+func RunsAsServer() bool {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return isInClusterLocked() || remoteCluster
+}
+
+// FixedTarget reports whether the cluster Radar reads is fixed for the life
+// of the process, so there is no context to switch to.
+func FixedTarget() bool {
+	return RunsAsServer()
 }
 
 func isInClusterLocked() bool {
@@ -1704,8 +1760,17 @@ func extractAWSProfile(ai *clientcmdapi.AuthInfo) string {
 	return ""
 }
 
-// GetAvailableContexts returns all available contexts from the kubeconfig
+// GetAvailableContexts returns all available contexts from the kubeconfig.
+// In remote mode that is only the current one: the target is fixed.
 func GetAvailableContexts() ([]ContextInfo, error) {
+	contexts, err := availableContexts()
+	if err != nil || !isRemoteCluster() {
+		return contexts, err
+	}
+	return slices.DeleteFunc(contexts, func(c ContextInfo) bool { return !c.IsCurrent }), nil
+}
+
+func availableContexts() ([]ContextInfo, error) {
 	if IsInCluster() {
 		// In-cluster mode - only one "context" available
 		return []ContextInfo{

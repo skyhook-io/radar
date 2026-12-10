@@ -246,7 +246,7 @@ function ReachabilityBoard(props: BoardProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
+    <div className="@container/reach flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
       {/* The HTTP-path editor only makes sense when some declared route takes an
           HTTP-shaped request - a TCP-only (redis/gRPC) subject would offer a
           path field nothing would ever send. */}
@@ -282,26 +282,12 @@ function ReachabilityBoard(props: BoardProps) {
         }
       />
 
-      {/* Three columns once there is room for them. The graph is the navigation
-          surface and the inspector the reading surface, so keeping them side by
-          side preserves the click-an-edge-then-read loop; below xl the inspector
-          wraps to its own full-width row rather than being clipped. */}
-      {/* The board fills the pane. Each column scrolls on its own so a long
-          origin list or inspector never pushes the graph out of view. */}
-      {/* Always three columns. Below xl the inspector used to wrap onto its own
-          full-width row UNDER the graph, which split one diagnosis into two
-          stacked, separately-scrolling regions and left neither enough room.
-          Narrow widths tighten the two rails instead - they are a picker and a
-          reading column, and both compress better than the path does. */}
-      {/* Wider than it was: the vantage rail used to own a column of its own, and
-          that width now belongs to the two panes that carry content. */}
-      {/* The inspector is the report; the graph rarely uses its full width.
-          Starved at ~336px, sentences wrapped into fragments and the next
-          action fell below the fold. */}
-      <div className="grid min-h-0 flex-1 items-stretch grid-cols-[minmax(0,1fr)_minmax(320px,384px)] xl:grid-cols-[minmax(0,1fr)_minmax(380px,29%)]">
+      {/* Keep the graph and inspector beside each other when both have room.
+          In a narrow pane they share one vertical scroll surface. */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[760px]/reach:grid-cols-[minmax(0,1fr)_380px] @[760px]/reach:items-stretch @[760px]/reach:overflow-hidden @[1150px]/reach:grid-cols-[minmax(0,1fr)_minmax(380px,29%)]">
         {/* The vantages are IN the graph now, one node each, so the rail that
             listed them again is gone and its width belongs to the path. */}
-        <div className="relative flex min-h-0 min-w-0 flex-col">
+        <div className="relative flex min-h-[280px] min-w-0 flex-col @[760px]/reach:min-h-0">
           {/* The path picker lives ON the board, like the vantage capsules -
               both selection axes (which path x from where) belong to the same
               surface. As a full-width bar above the header it read as page
@@ -351,7 +337,7 @@ function ReachabilityBoard(props: BoardProps) {
           />
 
         </div>
-        <div className="min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
+        <div className="min-h-0 border-t border-theme-border @[760px]/reach:border-t-0 @[760px]/reach:overflow-y-auto [scrollbar-gutter:stable]">
           <InspectorPanel
             sidebar={sidebar}
             onCTA={onCTA}

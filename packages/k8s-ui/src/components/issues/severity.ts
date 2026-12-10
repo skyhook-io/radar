@@ -106,6 +106,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   certificate_renewal_failed: 'Certificate renewal failed',
   pod_security_violation: 'Pod Security blocked',
   node_not_ready: 'Node not ready',
+  node_fault: 'Node fault',
   node_provisioning_failed: 'Node provisioning failed',
   apiservice_unavailable: 'API extension unavailable',
   crossplane_reconcile_failed: 'Crossplane reconcile failed',

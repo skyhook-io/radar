@@ -483,6 +483,9 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 	if IsInCluster() {
 		return fmt.Errorf("%w: context switching is unavailable in in-cluster mode", ErrContextSwitchPreflight)
 	}
+	if isRemoteCluster() && newContext != GetContextName() {
+		return fmt.Errorf("%w: context switching is unavailable in remote cluster mode", ErrContextSwitchPreflight)
+	}
 
 	contexts, err := GetAvailableContexts()
 	if err != nil {
@@ -547,6 +550,12 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 			// Nothing has been torn down yet: the current connection still serves.
 			return fmt.Errorf("%w: failed to switch context: %w", ErrContextSwitchPreflight, err)
 		}
+	}
+	if remoteServerChanged(prepared.config) {
+		log.Printf("[ops] Remote cluster mode: refused the rewritten kubeconfig for %q, which names another API server than the one Radar started on. Restart Radar to read that cluster.", newContext)
+		errorlog.Record("context-switch", "error",
+			"stage=SwitchContext target=%q: rewritten kubeconfig names another API server, refused", newContext)
+		return fmt.Errorf("%w: the kubeconfig now names another API server than the one Radar started on; restart Radar to read it", ErrContextSwitchPreflight)
 	}
 
 	scopeOverride := savedNamespaceScopePreference(newContext)

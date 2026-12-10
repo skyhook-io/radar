@@ -122,6 +122,14 @@ export function issueTiming(issue: Issue): IssueTimingDisplay | null {
           tooltip: `The affected pod belongs to a later workload revision after an earlier healthy period. ${uncertaintyTooltip}`,
         };
       }
+      if (issue.category === 'node_fault') {
+        return {
+          kind: 'regression',
+          chip: 'fault reported',
+          meta: 'fault reported well after the node was registered',
+          tooltip: 'The health monitor has reported this condition as a fault since this time.',
+        };
+      }
       return {
         kind: 'regression',
         chip: issue.kind === 'Node' && issue.reason === 'NotReady' ? 'NotReady' : 'after healthy',

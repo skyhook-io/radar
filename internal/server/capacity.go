@@ -1001,7 +1001,7 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 			key := strings.ToLower(r.Reason)
 			entry := reasonCounts[key]
 			if entry == nil {
-				entry = &capacityapi.ActionReasonCount{Code: r.Reason}
+				entry = &capacityapi.ActionReasonCount{Reason: r.Reason}
 				reasonCounts[key] = entry
 			}
 			entry.Count += r.Count
@@ -1012,17 +1012,7 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 		for _, entry := range reasonCounts {
 			reasons = append(reasons, *entry)
 		}
-		sort.Slice(reasons, func(i, j int) bool {
-			iBlocked := strings.EqualFold(reasons[i].Code, "NoCompatibleInstanceTypes")
-			jBlocked := strings.EqualFold(reasons[j].Code, "NoCompatibleInstanceTypes")
-			if iBlocked != jBlocked {
-				return !iBlocked
-			}
-			if reasons[i].Count != reasons[j].Count {
-				return reasons[i].Count > reasons[j].Count
-			}
-			return reasons[i].Code < reasons[j].Code
-		})
+		capacitymodel.SortActionReasons(reasons)
 		action.Reasons = reasons
 	}
 	return action, true, cov

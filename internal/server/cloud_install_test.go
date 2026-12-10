@@ -531,6 +531,7 @@ func TestCloudInstallSingleFlightAndStaleFlowIDs(t *testing.T) {
 }
 
 func TestCloudInstallEndpointGating(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
 	oldMode := cloudConnectDeploymentMode
 	cloudConnectDeploymentMode = func() k8s.DeploymentMode { return k8s.DeploymentModeLocal }
 	t.Cleanup(func() { cloudConnectDeploymentMode = oldMode })

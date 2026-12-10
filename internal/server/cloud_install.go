@@ -1131,7 +1131,7 @@ var cloudConnectDeploymentMode = deploymentMode
 // endpoints still require a same-origin request.
 func (s *Server) cloudConnectDriverEnabled() bool {
 	return !cloudMode() &&
-		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal &&
+		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal && !k8s.RunsAsServer() &&
 		!s.authConfig.Enabled() &&
 		!s.cloudConnectCfg.CloudTunnelConfigured
 }

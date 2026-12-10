@@ -28,7 +28,7 @@ import {
 } from "@skyhook-io/k8s-ui/components/resources/resource-utils-kueue";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
 import {
-  isGpuCountKey,
+  isWholeOrMigGpuKey,
   isGpuResourceKey,
 } from "@skyhook-io/k8s-ui/utils/extended-resources";
 import { parseQuantityToNumber } from "@skyhook-io/k8s-ui/utils/format";
@@ -110,7 +110,7 @@ export function formatKueueGpuResources(
       if (key.startsWith("nvidia.com/mig-")) {
         return `${qty} MIG ${key.slice("nvidia.com/mig-".length)}`;
       }
-      if (isGpuCountKey(key)) {
+      if (isWholeOrMigGpuKey(key)) {
         return `${qty} ${key}`;
       }
       return `${formatQuantity(key, raw)} ${key}`;
@@ -252,7 +252,7 @@ function formatKueueAllResources(
       if (key.startsWith("nvidia.com/mig-")) {
         return `${qty} MIG ${key.slice("nvidia.com/mig-".length)}`;
       }
-      if (isGpuCountKey(key)) {
+      if (isWholeOrMigGpuKey(key)) {
         return `${qty} ${key}`;
       }
       return `${formatQuantity(key, raw)} ${key}`;
