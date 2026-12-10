@@ -63,7 +63,7 @@ groups Radar doesn't recognize, since they may be your own.
 
 Straight to `usage.radarhq.io`. Radar has no third-party trackers. The
 receiver rejects anything that isn't a report like the one above, and stores
-each report in our product analytics (PostHog) under a new random ID, without
+each report in our product analytics under a new random ID, without
 your IP address or its location. It is not used for sales.
 
 The same host has one other address, `usage.radarhq.io/poll`, for the in-app
