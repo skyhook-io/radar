@@ -56,6 +56,7 @@ func TestCloudHandshakeHeadersClusterCAFingerprints(t *testing.T) {
 		{name: "inline data takes precedence", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile, CAData: first}}, want: []string{firstFingerprint}},
 		{name: "insecure TLS", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{Insecure: true, CAData: first}}},
 		{name: "unreadable file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile + ".missing"}}},
+		{name: "directory instead of a file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Dir(caFile)}}},
 		{name: "no connection"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
