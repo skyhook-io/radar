@@ -151,12 +151,10 @@ func TestPodDeviceIssuesMatchAcrossRESTAndMCP(t *testing.T) {
 
 	pluginRow := row{Category: "device_unhealthy", Severity: "critical",
 		Message: "Container trainer: nvidia.com/gpu device GPU-1 is Unhealthy.",
-		Cause:   "Container trainer: nvidia.com/gpu device GPU-1 is Unhealthy. The kubelet reports this from the node's device plugin or DRA driver.",
 		Action:  "Recreate the Pod so it gets healthy devices, and check the node's device plugin and any GPU health monitor.",
 		Nodes:   []string{"Node/gpu-1"}}
 	draRow := row{Category: "device_unhealthy", Severity: "critical",
 		Message: "Container trainer: claim:gpu/single device gpu.nvidia.com/pool-a/gpu-0 is Unhealthy (ECC error count exceeded threshold).",
-		Cause:   "Container trainer: claim:gpu/single device gpu.nvidia.com/pool-a/gpu-0 is Unhealthy (ECC error count exceeded threshold). The kubelet reports this from the node's device plugin or DRA driver.",
 		Action:  "Check the ResourceClaim, the node's DRA driver and any GPU health monitor. Recreating the Pod can get the same device back unless the device is tainted, and a claim other Pods share keeps its device.",
 		Nodes:   []string{"Node/gpu-2"}}
 	check("unhealthy", map[string]row{"ml/plugin-trainer": pluginRow, "ml/dra-trainer": draRow})

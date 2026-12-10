@@ -52,3 +52,21 @@ func TestDeviceUnhealthyKeepsReasonOverForbiddenDriverMessage(t *testing.T) {
 		t.Fatalf("got %+v, want a device_unhealthy row with its cause and node", out)
 	}
 }
+
+// Pods of one workload on different GPUs share their next step, so the
+// grouped row keeps it even though each Pod's message names its own device.
+func TestDeviceUnhealthyGroupKeepsNextStep(t *testing.T) {
+	const action = "Recreate the Pod so it gets healthy devices, and check the node's device plugin and any GPU health monitor."
+	det := func(pod, gpu string) k8s.Detection {
+		return k8s.Detection{
+			Kind: "Pod", Namespace: "ml", Name: pod, Severity: "critical", Reason: k8s.PodDeviceUnhealthyReason,
+			Message: "Container trainer: nvidia.com/gpu device " + gpu + " is Unhealthy.", MessageSource: issuesapi.MessageSourceRadar,
+			Action: action, DeviceNode: "gpu-1", OwnerGroup: "batch", OwnerKind: "Job", OwnerName: "train", OnsetUnknown: true,
+		}
+	}
+	p := &fakeProvider{problems: []k8s.Detection{det("train-a", "GPU-1"), det("train-b", "GPU-2")}}
+	grouped := Compose(p, Filters{Limit: NoLimit, Grouped: true})
+	if len(grouped) != 1 || grouped[0].Action != action {
+		t.Fatalf("grouped = %+v, want one row keeping the shared next step", grouped)
+	}
+}

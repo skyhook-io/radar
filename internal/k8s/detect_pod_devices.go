@@ -35,8 +35,6 @@ func podDeviceProblem(cache *ResourceCache, pod *corev1.Pod, now time.Time) (Det
 		}
 		parts = append(parts, part)
 	}
-	// The open Issue shows the cause in place of the message, so the cause
-	// carries the device facts.
 	message := strings.Join(parts, ". ") + "."
 	// The kubelet withholds an Unhealthy device-plugin device from the node's
 	// allocatable, so a new Pod gets another one. The DRA allocator does not
@@ -59,7 +57,6 @@ func podDeviceProblem(cache *ResourceCache, pod *corev1.Pod, now time.Time) (Det
 		Reason:            PodDeviceUnhealthyReason,
 		Message:           message,
 		MessageSource:     issuesapi.MessageSourceRadar,
-		Cause:             message + " The kubelet reports this from the node's device plugin or DRA driver.",
 		Action:            strings.Join(actions, " "),
 		DeviceNode:        pod.Spec.NodeName,
 		Age:               timeutil.FormatAgeShort(age),
