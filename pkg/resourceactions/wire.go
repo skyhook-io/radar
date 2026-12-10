@@ -396,8 +396,8 @@ const (
 	// RemainingPDBBlocked: every eviction attempt was refused by a
 	// PodDisruptionBudget until the deadline; no eviction landed.
 	RemainingPDBBlocked RemainingState = "pdb_blocked"
-	// RemainingTerminating: the eviction was accepted and the Pod, already
-	// being deleted, was still on the node at the deadline.
+	// RemainingTerminating: the drain evicted the Pod or found it already
+	// being deleted, and it was still being deleted on the node at the deadline.
 	RemainingTerminating RemainingState = "terminating"
 	// RemainingLeftInPlace: the chosen options skip the Pod; Reason says why.
 	RemainingLeftInPlace RemainingState = "left_in_place"

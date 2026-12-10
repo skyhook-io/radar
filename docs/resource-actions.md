@@ -254,7 +254,7 @@ Response objects are additive-only and response enums on the wire (including err
 ```
 
 - `remaining` is sorted by namespace and name and capped at 100 entries; `remainingTotal` is the full count.
-- `state` is an open enum. Drain emits `pdb_blocked` (every eviction attempt was refused with a `policy/v1` `DisruptionBudget` cause until the deadline, so no eviction landed), `terminating` (the eviction was accepted and the Pod, already being deleted, was still on the node at the deadline), `left_in_place` (the chosen options skip the Pod; `reason` is Radar's own text) and `not_attempted` (the deadline passed before the eviction was sent). Treat an unknown `state` as "this object remains".
+- `state` is an open enum. Drain emits `pdb_blocked` (every eviction attempt was refused with a `policy/v1` `DisruptionBudget` cause until the deadline, so no eviction landed), `terminating` (the drain evicted the Pod or found it already being deleted, and it was still being deleted on the node at the deadline), `left_in_place` (the chosen options skip the Pod; `reason` is Radar's own text) and `not_attempted` (the deadline passed before the eviction was sent). Treat an unknown `state` as "this object remains".
 - No Kubernetes error text appears in `partial`.
 - `retry: reapprove` means the next step is a fresh preview and a fresh approval, never a resend. Clients that require `dispatch: not_dispatched` before reapproving, as the v1 rules say, see an unknown dispatch value and keep treating the result as `unknown`.
 
