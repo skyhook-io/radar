@@ -336,8 +336,8 @@ async function fetchGPUBody<T>(path: string, signal: AbortSignal, base: string):
 
 // query_failed (also sent as 200) says nothing about the GPUs, so it is an error:
 // the last good readings stay on screen under the failed-refresh notice.
-async function fetchGPUTelemetry(path: string, signal: AbortSignal, base: string): Promise<GPUTelemetryResponse> {
-  const body = await fetchGPUBody<GPUTelemetryResponse>(path, signal, base)
+async function fetchGPUTelemetry<T extends { status: string; reason?: string; error?: string } = GPUTelemetryResponse>(path: string, signal: AbortSignal, base: string): Promise<T> {
+  const body = await fetchGPUBody<T>(path, signal, base)
   if (body.status === 'query_failed') throw new Error(body.reason || body.error || 'GPU activity unavailable')
   return body
 }
@@ -376,7 +376,7 @@ function useGPUAdvisory(path: string, enabled: boolean) {
   const on = capabilities?.gpuAdvisory === true && support === 'supported'
   const query = useQuery<GPUAdvisoryResponse>({
     queryKey: ['gpu-advisory', base, path, ...gatedKey],
-    queryFn: ({ signal }) => guard(() => fetchGPUBody<GPUAdvisoryResponse>(path, signal, base)),
+    queryFn: ({ signal }) => guard(() => fetchGPUTelemetry<GPUAdvisoryResponse>(path, signal, base)),
     enabled: enabled && on,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,

@@ -230,6 +230,8 @@ export interface GPUAdvisoryTarget {
 
 export interface NodeGPUAdvisoryInput {
   data?: GPUAdvisoryResponse
+  /** Shown when a later advisory refresh failed and data is the last good answer. */
+  refreshNotice?: ReactNode
   /** Also say why each GPU did not fire (the operator's validation mode). */
   showReasons?: boolean
   onOpenTarget?: (target: GPUAdvisoryTarget) => void
@@ -242,16 +244,20 @@ function samePod(a: GPUPodRef | undefined, b: GPUPodRef | undefined): boolean {
   return Boolean(b) && a.namespace === b?.namespace && a.name === b.name && (!a.uid || !b.uid || a.uid === b.uid)
 }
 
+function sameDevice(d: GPUAdvisoryDevice, device: GPUDeviceTelemetry): boolean {
+  return d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu) &&
+    d.migInstanceId === device.migInstanceId && d.migComputeInstanceId === device.migComputeInstanceId && samePod(d.pod, device.pod)
+}
+
 function advisoryFor(device: GPUDeviceTelemetry, advisory: NodeGPUAdvisoryInput | undefined): GPUAdvisoryDevice | undefined {
   if (advisory?.data?.status !== 'available') return undefined
-  return advisory.data.devices.find((d) => d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu) &&
-    d.migInstanceId === device.migInstanceId && d.migComputeInstanceId === device.migComputeInstanceId && samePod(d.pod, device.pod))
+  return advisory.data.devices.find((d) => sameDevice(d, device))
 }
 
 function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDevice; advisory: GPUAdvisoryResponse; input: NodeGPUAdvisoryInput }) {
   const window = `${Math.round(advisory.windowSeconds / 3600)}h`
   if (!device.fire) {
-    if (!input.showReasons || device.reason === 'no_pod_uid') return null
+    if (!input.showReasons) return null
     return <p className="mt-1 text-xs text-theme-text-secondary">No advisory: {advisoryReasonText(device.reason, device, window, advisory.thresholdPercent)}</p>
   }
   const pod = device.pod
@@ -290,6 +296,7 @@ export function NodeGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetry
   return (
     <div className="space-y-2">
       {input.refreshNotice}
+      {advisory?.refreshNotice}
       <PartialNote reason={data.reason} />
       {advisoryData?.devices.some((d) => d.reason === 'no_pod_uid') && <PodUIDSetupHint />}
       {devices.map((device) => {
@@ -321,9 +328,13 @@ export function NodeGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetry
 
 export interface GPUAdvisoryInput {
   data?: GPUAdvisoryResponse
+  /** Shown when a later advisory refresh failed and data is the last good answer. */
+  refreshNotice?: ReactNode
+  /** data is the last good answer after a failed refresh: no scale pointer. */
+  stale?: boolean
   /** The workload's kind, named by the scale pointer when the advisory carries one. */
   scaleKind?: string
-  /** Opens the tab where the workload's scale action lives. */
+  /** Opens the tab where the workload's scale action lives; omit when the caller cannot scale it. */
   onOpenScale?: () => void
   /** Also say why each GPU did not fire (the operator's validation mode). */
   showReasons?: boolean
@@ -349,6 +360,7 @@ function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevic
     case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
     case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
     case 'access_denied': return 'Its Pod is outside your access.'
+    case 'no_pod_uid': return 'no Pod UID on readings.'
     default: return 'Radar could not judge this GPU.'
   }
 }
@@ -376,19 +388,26 @@ function PodUIDSetupHint() {
   )
 }
 
-/** The efficiency advisory: whether each GPU has been compute-quiet for the whole window. */
-function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
+/**
+ * The efficiency advisory: whether each GPU has been compute-quiet for the
+ * whole window. It refreshes less often than readings, so only decisions about
+ * a GPU and Pod the current readings still show are rendered.
+ */
+function GPUAdvisorySection({ advisory, devices }: { advisory: GPUAdvisoryInput; devices: GPUDeviceTelemetry[] }) {
   const data = advisory.data
   if (data?.status !== 'available' || data.devices.length === 0) return null
   const hours = Math.round(data.windowSeconds / 3600)
   const window = `${hours}h`
   const threshold = data.thresholdPercent
-  const needsPodUID = data.devices.some((d) => d.reason === 'no_pod_uid')
-  const shown = data.devices.filter((d) => d.fire || (advisory.showReasons && d.reason !== 'no_pod_uid'))
+  const current = data.devices.filter((d) => devices.some((device) => sameDevice(d, device)))
+  const needsPodUID = current.some((d) => d.reason === 'no_pod_uid')
+  const shown = current.filter((d) => d.fire || advisory.showReasons)
   if (!needsPodUID && shown.length === 0) return null
+  const canScale = Boolean(data.reviewed_actions?.length) && !advisory.stale && current.length === data.devices.length
   return (
     <section aria-label="GPU efficiency advisory" className="space-y-2">
       <h4 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Efficiency advisory</h4>
+      {advisory.refreshNotice}
       {needsPodUID && <PodUIDSetupHint />}
       {shown.map((device) => (
         <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.pod?.uid ?? ''}`} className="card-inner text-xs" data-advisory={device.fire ? 'fire' : device.reason}>
@@ -407,7 +426,7 @@ function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
           )}
         </div>
       ))}
-      {Boolean(data.reviewed_actions?.length) && advisory.scaleKind && advisory.onOpenScale && (
+      {canScale && advisory.scaleKind && advisory.onOpenScale && (
         <p className="text-xs text-theme-text-secondary">
           If this {advisory.scaleKind} is no longer needed, scaling it to 0 releases its GPUs.{' '}
           <button type="button" className="btn-secondary px-2 py-0.5 text-xs" onClick={advisory.onOpenScale}>Scale on Overview</button>
@@ -477,7 +496,7 @@ export function WorkloadGPUTelemetryStrip({ input, advisory }: { input: GPUTelem
           </div>
         )
       })}
-      {advisory && <GPUAdvisorySection advisory={advisory} />}
+      {advisory && <GPUAdvisorySection advisory={advisory} devices={devices} />}
       <SourceLine />
     </div>
   )

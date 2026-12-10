@@ -20,7 +20,7 @@ const gpuDeployment = {
   spec: { template: { spec: { containers: [{ name: 'c', resources: { limits: { 'nvidia.com/gpu': '1' } } }] } } },
 }
 
-async function mount(radar: 'supported' | 'older', resource: unknown, telemetry: () => Response, opts: { caps?: Record<string, unknown>; advisory?: () => Response } = {}) {
+async function mount(radar: 'supported' | 'older', resource: unknown, telemetry: () => Response, opts: { caps?: Record<string, unknown>; advisory?: () => Response; onOpenScale?: () => void } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/review/api')
   const requests: string[] = []
@@ -39,7 +39,7 @@ async function mount(radar: 'supported' | 'older', resource: unknown, telemetry:
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <WorkloadGPUTelemetry kind="Deployment" namespace="ml" name="trainer" resource={resource} />
+        <WorkloadGPUTelemetry kind="Deployment" namespace="ml" name="trainer" resource={resource} onOpenScale={opts.onOpenScale} />
       </QueryClientProvider>,
     )
   })
@@ -237,7 +237,8 @@ it.each([
   ['on (or an older Radar that only knows on)', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, false],
   ['validation', { gpuAdvisory: true, gpuAdvisoryValidation: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, true],
 ])('in %s mode, why other GPUs did not fire is shown: %s', async (_mode, caps, reasons) => {
-  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), { caps, advisory: () => json(mixedAdvisory) })
+  const telemetry = { ...quietTelemetry, devices: [...quietTelemetry.devices, { ...quietTelemetry.devices[0], gpu: '1', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computePercent: 60 }] }
+  const m = await mount('supported', gpuDeployment, () => json(telemetry), { caps, advisory: () => json(mixedAdvisory) })
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
     expect(m.host.textContent?.includes('No advisory:')).toBe(reasons)
@@ -254,6 +255,26 @@ it('reads and shows the advisory once the operator turns it on', async () => {
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
     expect(advisoryRequests(m)).toEqual(['/c/review/api/prometheus/gpu/workloads/Deployment/ml/trainer/advisory'])
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each([200, 502])('a failed advisory refresh (HTTP %i) keeps the last decision under a notice and drops the scale pointer', async (status) => {
+  let fail = false
+  const pointer = { ...firedAdvisory, reviewed_actions: [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }] }
+  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
+    caps: { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } },
+    advisory: () => (fail ? json({ ...queryFailedBody, windowSeconds: 86400, thresholdPercent: 5 }, status) : json(pointer)),
+    onOpenScale: () => {},
+  })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Scale on Overview'))
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-advisory'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Last refresh failed: Prometheus query timed out'))
+    expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h')
+    expect(m.host.textContent).not.toContain('Scale on Overview')
   } finally {
     m.unmount()
   }

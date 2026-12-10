@@ -330,13 +330,44 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'activity_above_threshold' })]) })).not.toContain('Efficiency advisory')
   })
 
-  it('says what to configure when readings carry no pod_uid, in either mode', () => {
-    expect(withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]) })).toContain('--kubernetes-enable-pod-uid')
+  it('says what to configure when readings carry no pod_uid, in either mode, and names the GPU in validation', () => {
+    const on = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]) })
+    expect(on).toContain('--kubernetes-enable-pod-uid')
+    expect(on).not.toContain('No advisory:')
     const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]), showReasons: true })
     expect(html).toContain('GPU efficiency advisories need Pod UIDs on GPU readings')
     expect(html).toContain('--kubernetes-enable-pod-uid')
     expect(html).toContain('dcgmExporter.env')
-    expect(html).not.toContain('No advisory:')
+    expect(html).toContain('trainer-0 · GPU 0 on gpu-node-1')
+    expect(html).toContain('No advisory: no Pod UID on readings.')
+  })
+
+  it('shows only decisions about a GPU and Pod the current readings show', () => {
+    const replaced = withAdvisory({ data: advisoryResponse([advisoryDevice({ fire: true, pod: { namespace: 'ml', name: 'trainer-0', uid: 'uid-old' } })]) })
+    expect(replaced).not.toContain('Compute-quiet')
+    const elsewhere = withAdvisory({ data: advisoryResponse([advisoryDevice({ fire: true, gpu: '3', uuid: 'GPU-zzzz' })]) })
+    expect(elsewhere).not.toContain('Compute-quiet')
+  })
+
+  it('drops the scale pointer when part of the advice no longer matches the readings', () => {
+    const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
+    const gone = advisoryDevice({ fire: true, gpu: '1', uuid: 'GPU-gone', pod: { namespace: 'ml', name: 'trainer-1', uid: 'uid-2' } })
+    const html = withAdvisory({ data: advisoryResponse([fired, gone], { reviewed_actions: pointer }), scaleKind: 'Deployment', onOpenScale: () => {} })
+    expect(html).toContain('Compute-quiet')
+    expect(html).not.toContain('Scale on Overview')
+  })
+
+  it('says a refresh failed and drops the scale pointer while the advice is stale', () => {
+    const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
+    const html = withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), stale: true, refreshNotice: <p>Last refresh failed</p>, scaleKind: 'Deployment', onOpenScale: () => {} })
+    expect(html).toContain('Last refresh failed')
+    expect(html).toContain('Compute-quiet')
+    expect(html).not.toContain('Scale on Overview')
+  })
+
+  it('has no scale control for a caller who cannot scale', () => {
+    const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
+    expect(withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), scaleKind: 'Deployment' })).not.toContain('Scale on Overview')
   })
 
   it('adds nothing when the advisory read is not available', () => {
@@ -393,13 +424,17 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
     expect(html).toContain('older than five minutes')
   })
 
-  it('shows the Pod UID setup hint once, in either mode', () => {
+  it('shows the Pod UID setup hint once, in either mode, and a line per GPU in validation', () => {
     const noUID = [advisoryDevice({ uuid: 'GPU-aaaa', reason: 'no_pod_uid' }), { ...busy, reason: 'no_pod_uid' }]
     for (const showReasons of [false, true]) {
       const html = withNodeAdvisory({ data: nodeAdvisory(noUID), showReasons })
       expect(html.split('--kubernetes-enable-pod-uid').length).toBe(2)
-      expect(html).not.toContain('No advisory:')
+      expect(html.split('No advisory: no Pod UID on readings.').length).toBe(showReasons ? 3 : 1)
     }
+  })
+
+  it('says a refresh of the advisory failed', () => {
+    expect(withNodeAdvisory({ data: nodeAdvisory([quiet, busy]), refreshNotice: <p>Last refresh failed</p> })).toContain('Last refresh failed')
   })
 
   it('adds nothing when the advisory read is not available', () => {

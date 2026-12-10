@@ -73,7 +73,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
         ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message, refreshNotice: <RefreshFailedNotice queries={[gpuQuery]} />, updatedAt: gpuQuery.dataUpdatedAt }
         : undefined}
       gpuAdvisory={gpuAdvisory.on
-        ? { data: gpuAdvisory.data, showReasons: gpuAdvisory.validation, onOpenTarget: (target) => navigate(relatedResourcePath(target)) }
+        ? { data: gpuAdvisory.data, refreshNotice: <RefreshFailedNotice queries={[gpuAdvisory]} />, showReasons: gpuAdvisory.validation, onOpenTarget: (target) => navigate(relatedResourcePath(target)) }
         : undefined}
     />
   )
