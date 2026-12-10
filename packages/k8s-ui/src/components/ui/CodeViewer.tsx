@@ -346,7 +346,7 @@ export function CodeViewer({
 
       {/* Search bar */}
       {searchOpen && (
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-surface border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
+        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-raised border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
           <Search className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
           <Input
             ref={searchInputRef}

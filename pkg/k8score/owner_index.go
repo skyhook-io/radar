@@ -122,7 +122,7 @@ func (rc *ResourceCache) ReadableIndexedObjects(resource string, namespaces []st
 	}
 	out := make([]apiruntime.Object, 0, len(hits))
 	for _, item := range hits {
-		if obj, ok := item.(apiruntime.Object); ok {
+		if obj, ok := unwrapCachedObject(item); ok {
 			out = append(out, obj)
 		}
 	}

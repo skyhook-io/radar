@@ -87,7 +87,7 @@ export function GitOpsGraphFilterRail({
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Filter resources..."
-            className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+            className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
           />
         </div>
       </div>
@@ -100,7 +100,7 @@ export function GitOpsGraphFilterRail({
               onClick={() => onPresetChange(value)}
               className={`rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
                 preset === value
-                  ? 'bg-skyhook-500 text-white'
+                  ? 'bg-skyhook-500 text-on-brand'
                   : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
               }`}
             >

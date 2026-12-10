@@ -42,6 +42,7 @@ import { CNPGOperatorBanner } from './CNPGOperatorBanner'
 import { cnpgClusterFullPath, cnpgDimensionPath, cnpgDimensionTabLabel, cnpgWithinDetail } from './paths'
 import { cnpgScreenPath } from './routes'
 import { currentPageLabel, issuesPathForSubject } from '../../utils/page-links'
+import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { CNPGRestoreProgress } from './recovery/CNPGRestoreProgress'
 import { restoreBackupDeclared } from './recovery/restoreModel'
 import { useConnection } from '../../context/ConnectionContext'
@@ -81,6 +82,7 @@ function BaseBackupFact({ runtime }: { runtime: CNPGRuntimeResponse | undefined 
 
 function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: SummaryContext) {
   const navigate = useCNPGNavigate()
+  const drawerState = useFromDrawerState()
   const location = useLocation()
   const { connection } = useConnection()
   // The workspace is read for the object's own namespace: an explicitly opened
@@ -108,7 +110,7 @@ function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: 
   const go = (path: string) => {
     const inPlace = context === 'expanded' ? cnpgWithinDetail(location.pathname, location.search, path) : null
     if (inPlace) navigate(inPlace, { replace: true, state: location.state })
-    else navigate(path, { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } })
+    else navigate(path, { state: context === 'drawer' ? drawerState(connection.context || undefined) : { returnLabel: currentPageLabel(), returnCtx: connection.context } })
   }
   return (
     <div>
@@ -148,34 +150,6 @@ function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: 
         initialProblemsExpanded={context === 'expanded' && new URLSearchParams(location.search).get('problems') === 'all'}
         dimensions={dimensions}
         operationalFacts={<BaseBackupFact runtime={runtime.data} />}
-        actions={
-          context === 'drawer'
-            ? [
-                {
-                  label: 'Open cluster',
-                  primary: true,
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-                {
-                  label: 'Logs',
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined, 'logs'), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-                {
-                  label: 'Backups',
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined, 'backups'), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-              ]
-            : undefined
-        }
       />
       {operatorConditions}
     </div>

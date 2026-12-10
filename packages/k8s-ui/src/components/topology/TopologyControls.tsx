@@ -137,7 +137,7 @@ export function TopologyControls({
             onKeyDown={onGroupMenuKey}
             inert={!groupOpen}
             className={clsx(
-              'absolute right-0 top-full mt-1 z-50 min-w-[160px] origin-top-right rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+              'absolute right-0 top-full mt-1 z-50 min-w-[160px] origin-top-right rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               groupShown ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !groupOpen && 'pointer-events-none',
@@ -168,7 +168,7 @@ export function TopologyControls({
           onClick={() => onViewModeChange('resources')}
           className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
             viewMode === 'resources'
-              ? 'bg-skyhook-600 text-white'
+              ? 'bg-skyhook-600 text-on-brand'
               : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
           }`}
         >
@@ -201,7 +201,7 @@ export function TopologyControls({
             onClick={() => onViewModeChange('traffic')}
             className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
               viewMode === 'traffic'
-                ? 'bg-skyhook-600 text-white'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
           >
@@ -213,7 +213,7 @@ export function TopologyControls({
             onClick={() => onViewModeChange('fleet')}
             className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
               viewMode === 'fleet'
-                ? 'bg-skyhook-600 text-white'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
             title="Cluster API fleet view — shows only CAPI resources and nodes"

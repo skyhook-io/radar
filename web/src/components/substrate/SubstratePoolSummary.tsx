@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
-import { Unlink } from 'lucide-react'
-import { Badge, CertaintyGlyph, DimensionValue, FactGrid, FactRow, FactSource, FactValue, Tooltip, WorkspaceCard, WorkspaceProblemCallout, formatDuration, toneFillClass, toneTextClass, type NavigateToResource, type StatusTone } from '@skyhook-io/k8s-ui'
+import { Unlink, Server } from 'lucide-react'
+import { AlertBanner, Badge, CertaintyGlyph, DimensionValue, FactGrid, FactRow, FactSource, FactValue, Tooltip, WorkspaceCard, WorkspaceProblemCallout, formatDuration, objectActionClass, toneFillClass, toneTextClass, type NavigateToResource, type StatusTone } from '@skyhook-io/k8s-ui'
+import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { getWorkerPoolStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { substrateErrorCode, useSubstratePool, type SubstratePool, type SubstrateRef, type SubstrateWorkerRow } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
@@ -31,7 +32,7 @@ type WorkerActor = NonNullable<SubstrateWorkerRow['actors']>[number]
  * workspace, its page from anywhere else (the Resources list's drawer).
  */
 export function useOpenActor() {
-  const { pathname } = useLocation()
+  const { pathname, state } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
@@ -40,7 +41,7 @@ export function useOpenActor() {
       const p = new URLSearchParams(params)
       p.set(ACTOR_DRAWER_PARAM, encodeActorParam(ref))
       p.delete('drawer')
-      setParams(p, { replace: true })
+      setParams(p, { replace: true, state })
     } else {
       navigate(substrateActorPath(ref, connection.context || undefined))
     }
@@ -372,8 +373,10 @@ export function SubstratePoolSummary({
   onNavigate?: NavigateToResource
 }) {
   const query = useSubstratePool({ namespace, name })
+  const { state: pageState } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useWorkspaceNavigate()
+  const drawerState = useFromDrawerState()
   const { connection } = useConnection()
   const openActor = useOpenActor()
   const code = substrateErrorCode(query.error)
@@ -390,7 +393,7 @@ export function SubstratePoolSummary({
     const p = new URLSearchParams(params)
     if (tab === 'overview') p.delete('tab')
     else p.set('tab', tab)
-    setParams(p, { replace: true })
+    setParams(p, { replace: true, state: pageState })
   }
   const drawer = context === 'drawer'
   const desired = resource.spec?.replicas
@@ -404,6 +407,11 @@ export function SubstratePoolSummary({
     : !data ? poolReadFailure(query.error, namespace)
     : data.apiTier.state !== 'connected' ? tierReading(data.apiTier).detail
     : coverageReason(workerRead, 'workers')
+  // In the drawer an unread Substrate API is said once, above the facts, not on every row.
+  const unreadOnce = drawer && !query.isLoading && (!data || data.apiTier.state !== 'connected')
+  const rowReadState = unreadOnce ? undefined : readState
+  const openPoolTab = (tab: string) => navigate(substratePoolPath({ namespace, name }, connection.context || undefined, tab), { state: drawerState(connection.context || undefined) })
+  const openTabHere = drawer ? openPoolTab : openTab
   return (
     <div className="space-y-4 p-4">
       {data && <RefreshFailedNotice queries={[query]} />}
@@ -415,15 +423,12 @@ export function SubstratePoolSummary({
         rawDetail: shortfallDetails ? undefined : rawDetail, rawDetailLabel: 'Details',
         origin: { label: controllerFinding ? 'WorkerPool controller status' : 'Kubernetes and Substrate' },
       }} />}
-      {drawer && <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-brand px-3 py-1 text-sm" onClick={() => navigate(substratePoolPath({ namespace, name }, connection.context || undefined))}>Open pool</button>
-        <button type="button" className="btn-secondary px-3 py-1 text-sm" onClick={() => navigate(substratePoolPath({ namespace, name }, connection.context || undefined, 'workers'))}>Workers</button>
-      </div>}
+      {unreadOnce && <AlertBanner variant="info" className="mb-0" title={data ? 'Substrate’s API wasn’t read' : 'This pool wasn’t read'} message={readState} />}
       <WorkspaceCard framed={!drawer} title="At a glance">
         <FactGrid>
           <FactRow label="Provisioning">
             <DimensionValue tone={k?.health === 'unhealthy' ? 'unhealthy' : k?.health === 'healthy' && (!observed || observed.ready === replicas) ? 'healthy' : (k?.health === 'degraded' || (observed && replicas !== undefined && observed.ready < replicas)) ? 'degraded' : 'unknown'}
-              source={<>{observed ? `Pods observed by Radar: ${observed.created} present, ${observed.ready} ready${observed.terminating ? `, ${observed.terminating} terminating` : ''}` : query.isLoading ? 'Reading Pod counts…' : !data ? readState
+              source={<>{observed ? `Pods observed by Radar: ${observed.created} present, ${observed.ready} ready${observed.terminating ? `, ${observed.terminating} terminating` : ''}` : query.isLoading ? 'Reading Pod counts…' : !data ? rowReadState
                 : data.podRead === 'denied' ? `Requires list on pods in ${namespace}` : data.podRead === 'uncollected' ? 'Worker Pods are not collected' : 'WorkerPool not read'}
                 {observed && replicas !== undefined && observed.ready !== replicas && ' · Counts differ from the controller’s status'}</>}>
               {desired === undefined ? 'Desired workers unreported' : `${desired} desired by spec`}
@@ -432,8 +437,8 @@ export function SubstratePoolSummary({
           </FactRow>
           <FactRow label="Registration">
             <DimensionValue tone={!workers || partial ? 'unknown' : finding ? attentionTone(finding) : workers.active > 0 ? 'healthy' : 'neutral'}
-              source={workers ? partial ? coverageReason(workerRead, 'workers') : 'Worker registrations from Substrate' : readState}
-              linkLabel="Workers" onOpen={drawer ? undefined : () => openTab('workers')}>
+              source={workers ? partial ? coverageReason(workerRead, 'workers') : 'Worker registrations from Substrate' : rowReadState}
+              linkLabel="Workers" onOpen={() => openTabHere('workers')}>
               {workers && (!partial || workers.total > 0)
                 ? <>{partial ? '≥' : ''}{workers.total} registered · {partial && workers.active === 0 ? 'accepting actors unknown' : `${partial ? '≥' : ''}${workers.active} accepting actors`}</>
                 : 'Unknown'}
@@ -441,13 +446,13 @@ export function SubstratePoolSummary({
           </FactRow>
           <FactRow label="Placement capacity">
             <DimensionValue tone={!placement || partial ? 'unknown' : finding ? attentionTone(finding) : data?.pool.capacity === 'free' ? 'healthy' : 'unknown'}
-              source={!placement ? readState : <>{partial ? coverageReason(workerRead, 'workers') : 'Slots on active workers · actor CPU and memory can limit placement'}{offActive > 0 && ` · +${offActive} on non-active workers`}</>} linkLabel="Workers" onOpen={drawer ? undefined : () => openTab('workers')}>
+              source={!placement ? rowReadState : <>{partial ? coverageReason(workerRead, 'workers') : 'Slots on active workers · actor CPU and memory can limit placement'}{offActive > 0 && ` · +${offActive} on non-active workers`}</>} linkLabel="Workers" onOpen={() => openTabHere('workers')}>
               {data ? <SlotsCell p={data.pool} connected={data.apiTier.state === 'connected'} actorsPartial={actorsPartial} inline /> : <Unread>Unknown</Unread>}
             </DimensionValue>
           </FactRow>
           <FactRow label="Template matches">
             <DimensionValue tone={data?.templates && !coverageInPart(data.coverage.templates) ? 'neutral' : 'unknown'}
-              source={data?.templates ? coverageInPart(data.coverage.templates) ? coverageReason(data.coverage.templates, 'templates') : 'Template selectors matched against this pool’s labels' : data ? coverageReason(data.coverage.templates, 'templates') : readState}
+              source={data?.templates ? coverageInPart(data.coverage.templates) ? coverageReason(data.coverage.templates, 'templates') : 'Template selectors matched against this pool’s labels' : data ? coverageReason(data.coverage.templates, 'templates') : rowReadState}
               linkLabel="All templates" onOpen={() => navigate(SUBSTRATE_SCREENS.templates.path)}>
               {data?.templates && (!coverageInPart(data.coverage.templates) || data.templates.length > 0)
                 ? <>{coverageInPart(data.coverage.templates) && <CertaintyGlyph certainty="lower_bound" title="Some templates could not be read" />} {data.templates.length} label-matched</>
@@ -457,7 +462,7 @@ export function SubstratePoolSummary({
               {data.templates.map((t) => <button type="button" key={`${t.atespace}/${t.name}`} onClick={() => navigate(substrateTemplatePath(t, connection.context || undefined))} className="btn-secondary px-2 py-0.5 font-mono text-xs">{t.atespace}/{t.name}</button>)}
             </div>}
           </FactRow>
-          <FactRow label="Delivery metrics"><CapacityVerdict namespace={namespace} name={name} onOpenMetrics={drawer ? undefined : () => openTab('metrics')} /></FactRow>
+          <FactRow label="Delivery metrics"><CapacityVerdict namespace={namespace} name={name} onOpenMetrics={() => openTabHere('metrics')} /></FactRow>
         </FactGrid>
         {data && data.coverage.pools.state !== 'full' && <p className="mt-2 text-xs text-theme-text-tertiary">{coverageLabel(data.coverage.pools)}</p>}
       </WorkspaceCard>
@@ -485,5 +490,16 @@ export function PoolHeaderBadge({ resource }: { resource: any }) {
     <Tooltip content={[r.meaning, r.kubernetes && `Kubernetes: ${r.kubernetes}.`].filter(Boolean).join(' ')}>
       <span><Badge severity={r.severity} size="sm" className="whitespace-nowrap">{r.label}</Badge></span>
     </Tooltip>
+  )
+}
+
+/** The drawer's way to the pool's workers; the header's expand icon already opens the pool page. */
+export function PoolDrawerActions({ resource }: { resource: any }) {
+  const navigate = useWorkspaceNavigate()
+  const drawerState = useFromDrawerState()
+  const { connection } = useConnection()
+  const ref = { namespace: resource?.metadata?.namespace ?? '', name: resource?.metadata?.name ?? '' }
+  return (
+    <button type="button" className={objectActionClass('open')} onClick={() => navigate(substratePoolPath(ref, connection.context || undefined, 'workers'), { state: drawerState(connection.context || undefined) })}><Server className="h-3.5 w-3.5" />Workers</button>
   )
 }

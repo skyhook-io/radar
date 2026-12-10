@@ -526,7 +526,7 @@ export function ReviewedActionContent({
               )}
               {draft.isPreviewing && <div className="text-xs text-theme-text-secondary">Preparing preview…</div>}
               {!draft.isPreviewing && deltas.length > 0 && (
-                <div className="rounded-lg border border-theme-border bg-theme-base/60 p-2.5 text-xs">
+                <div className="rounded-lg border border-theme-border bg-theme-well/60 p-2.5 text-xs">
                   <div className="mb-1.5 font-medium text-theme-text-secondary">Planned changes</div>
                   <ul className="space-y-1 font-mono text-[11.5px] text-theme-text-primary">
                     {deltas.map((d, idx) => (
