@@ -12,6 +12,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 |------|---------|-------------|
 | `--kubeconfig` | `~/.kube/config` | Path to primary kubeconfig file |
 | `--kubeconfig-dir` | | Comma-separated directories containing additional kubeconfig files |
+| `--remote-cluster` | `false` | Read the cluster in `--kubeconfig` from a pod that runs on another cluster. Radar reaches it only through its API server, never by Service address, and turns off port forwarding, the local terminal and context switching. Requires `--kubeconfig` with one file. Helm: `remoteCluster.kubeconfigSecret`, see [Reading another cluster](../deploy/helm/radar/README.md#reading-another-cluster) |
 | `--namespace` | (context namespace) | Initial namespace filter (supports multi-select in the UI; also used as RBAC fallback for namespace-scoped users). Unset, Radar uses your saved pick, then the kubeconfig context's namespace, then all namespaces ([Namespace Picker](#namespace-picker)) |
 | `--namespaces` | (context namespace) | Initial namespace filters as a comma-separated list, e.g. `--namespaces ns1,ns2,ns3`. Use this when your identity can list resources in specific namespaces but cannot list namespaces cluster-wide. |
 | `--namespace-scope` | `false` | Pin namespaced informer caches to a **single** namespace for large clusters (scoping to multiple namespaces is not supported yet). Requires `--namespace`, a kubeconfig context namespace, or a saved local single-namespace pick. Local mode can rebuild the cache when switching namespaces; auth/cloud mode locks the shared cache to the startup namespace. |
@@ -538,7 +539,7 @@ When Radar runs inside a Kubernetes pod, Kubernetes automatically sets the `KUBE
 
 However, **explicit kubeconfig takes precedence**. If you set `KUBECONFIG` or pass `--kubeconfig`, Radar uses that instead of in-cluster config. Configured directories also prevent in-cluster detection. This allows you to:
 
-- Run Radar inside a pod but connect to a different cluster
+- Run Radar inside a pod but connect to a different cluster (add `--remote-cluster` so Radar never dials that cluster's Service addresses, which resolve in the pod's own cluster)
 - Use specific credentials instead of the pod's service account
 - Test with a custom kubeconfig while developing inside a cluster
 

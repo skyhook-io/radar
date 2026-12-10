@@ -52,7 +52,7 @@ import {
   type StatusTone,
 } from "@skyhook-io/k8s-ui";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
-import { isGpuCountKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
+import { isWholeOrMigGpuKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
 import {
   formatCPUString,
   formatMemoryString,
@@ -310,7 +310,7 @@ function labeledQuantity(resource: string, value: string): string {
   const quantity = formatQuantity(resource, value);
   if (resource === "cpu" || resource === "memory") return quantity;
   if (resource === "pods") return `${quantity} ${quantity === "1" ? "pod" : "pods"}`;
-  if (isGpuCountKey(resource)) return `gpu ${quantity}`;
+  if (isWholeOrMigGpuKey(resource)) return `gpu ${quantity}`;
   return `${resource} ${quantity}`;
 }
 
@@ -484,7 +484,7 @@ export function formatActionReasons(
 ): string {
   if (!reasons || reasons.length === 0) return "";
   const shown = maxReasons > 0 ? reasons.slice(0, maxReasons) : reasons;
-  const parts = shown.map((r) => (r.count > 1 ? `${r.code} ×${r.count}` : r.code));
+  const parts = shown.map((r) => (r.count > 1 ? `${r.reason} ×${r.count}` : r.reason));
   if (reasons.length > shown.length) {
     parts.push(`+${reasons.length - shown.length} more`);
   }

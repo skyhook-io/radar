@@ -306,7 +306,8 @@ export function PodFullscreenOverview({
 
         {/* ── 4-Tile Glance Strip aligned pixel-for-pixel with the 2-column body below ── */}
         <div className="grid grid-cols-1 gap-4 @[840px]/pod-fs:grid-cols-[minmax(0,1fr)_360px] @[1280px]/pod-fs:grid-cols-[minmax(0,1fr)_400px] @[1800px]/pod-fs:grid-cols-[minmax(0,1fr)_440px]">
-          <div className="grid grid-cols-1 @[520px]/pod-fs:grid-cols-3 gap-3 min-w-0">
+          <div className="@container/pod-tiles min-w-0">
+          <div className="grid grid-cols-1 @[380px]/pod-tiles:grid-cols-2 @[520px]/pod-tiles:grid-cols-3 gap-3 min-w-0">
             {/* Tile 1: Status & Readiness */}
             <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
               <div className="flex items-center justify-between gap-2">
@@ -455,6 +456,7 @@ export function PodFullscreenOverview({
                 </div>
               )}
             </div>
+          </div>
           </div>
 
           {/* Tile 4: Placement & Network (aligned directly over the right rail) */}

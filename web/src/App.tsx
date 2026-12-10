@@ -159,7 +159,7 @@ type ExtendedMainView = AppMainView
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations', 'workload'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -2038,18 +2038,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
     <DrawerHostProvider value={drawerHost}>
-    {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
-        the outer minimum must include it (176px pinned / 56px collapsed) or the
-        content column (min-w-0, shrinkable) would fall below the old desktop
-        floor at small windows. Embedded mode has no rail → plain 800.
-        Phones get a 360px floor instead (the narrowest current phones): the
-        content column clips horizontally, so the 800px floor hid the right half
-        of every view with no way to scroll to it. Views without a phone layout
-        scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
+    {/* Keep the desktop content floor for views that depend on it. Full-screen
+        resource details and embedded investigations use the available width.
+        On phones, views without a phone layout can scroll inside the shell. */}
     <div
       className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
+      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (isMobile && mainView === 'issues')
+        ? 0
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (

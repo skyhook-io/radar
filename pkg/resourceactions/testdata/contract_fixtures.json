@@ -548,6 +548,32 @@
         "observe": false
       },
       {
+        "id": "kueue.x-k8s.io/Workload/resume",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kueue.x-k8s.io/Workload/stop",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "stop",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "kustomize.toolkit.fluxcd.io/Kustomization/reconcile",
         "actionVersion": 1,
         "family": "fluxcd",

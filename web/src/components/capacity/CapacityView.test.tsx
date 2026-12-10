@@ -2777,7 +2777,7 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
             code: "pool_launches_failing",
             count: 1,
             highestSeverity: "warning",
-            reasons: [{ code: "VcpuLimitExceeded", count: 4 }],
+            reasons: [{ reason: "VcpuLimitExceeded", count: 4 }],
             pools: [gpuPoolRef],
             truncated: false,
           },
@@ -2802,5 +2802,135 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
     expect(html.indexOf("Pool launches failing")).toBeLessThan(
       html.indexOf("Pool without nodes"),
     );
+  });
+
+  it("shows up to 6 scheduling bar rows without collapsing a single orphan row, and collapses 7+ rows to 5", () => {
+    const makeScheduling = (resources: Record<string, string>) => ({
+      allocatable: quantity(resources),
+      scheduledRequests: quantity(
+        Object.fromEntries(Object.keys(resources).map((k) => [k, "1"])),
+      ),
+    });
+
+    const sixResources = {
+      cpu: "64",
+      memory: "256Gi",
+      "nvidia.com/gpu": "8",
+      "ephemeral-storage": "500Gi",
+      "hugepages-2Mi": "4Gi",
+      "example.com/fpga": "2",
+    };
+    const sixData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling(sixResources),
+      },
+    });
+    const sixHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sixData),
+    );
+    expect(sixHtml).not.toContain("more resource");
+    expect(sixHtml).toContain("hugepages-2Mi");
+
+    const sevenData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "z.example.com/extra": "4",
+        }),
+      },
+    });
+    const sevenHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sevenData),
+    );
+    expect(sevenHtml).toContain("+2 more resources");
+    expect(sevenHtml.indexOf("+2 more resources")).toBeLessThan(
+      sevenHtml.indexOf("hugepages-2Mi"),
+    );
+
+    // Interactive expand/collapse keeps the same Disclosure button mounted so
+    // keyboard focus is preserved and aria-expanded/aria-controls stay wired.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(["capacity", "overview"], sevenData);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      const toggle = Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.includes("+2 more resources"),
+      );
+      expect(toggle).toBeDefined();
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      const controlsId = toggle?.getAttribute("aria-controls");
+      expect(controlsId).toBeTruthy();
+      const panel = container.querySelector<HTMLElement>(`[id="${controlsId}"]`);
+      expect(panel).not.toBeNull();
+      // Overflow panel follows the trigger in DOM reading order so screen-reader
+      // users advancing from the button land directly on the newly revealed rows.
+      expect(
+        toggle!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(panel?.textContent).toContain("hugepages-2Mi");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
+
+      toggle?.focus();
+      expect(document.activeElement).toBe(toggle);
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle?.textContent).toContain("Hide 2 resources");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(false);
+
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle?.textContent).toContain("+2 more resources");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+
+    // A resource with active pending demand ranked past VISIBLE_ROW_LIMIT (here
+    // nvidia.com/mig-1g.5gb at index 5 after cpu, memory, gpu, and two earlier
+    // extended resources) stays visible above the fold while the 2 non-pending
+    // overflow rows (ephemeral-storage, hugepages-2Mi) fold behind "+2 more resources".
+    const pendingBelowFoldData = overview({
+      summary: {
+        ...overview().summary,
+        aggregateDemand: quantity({ "nvidia.com/mig-1g.5gb": "3" }),
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "a.example.com/nic": "4",
+          "nvidia.com/mig-1g.5gb": "0",
+        }),
+      },
+    });
+    const pendingHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], pendingBelowFoldData),
+    );
+    const toggleIdx = pendingHtml.indexOf("+2 more resources");
+    expect(toggleIdx).toBeGreaterThan(-1);
+    expect(pendingHtml).toContain("pending demand");
+    expect(pendingHtml.indexOf("nvidia.com/mig-1g.5gb")).toBeLessThan(toggleIdx);
+    expect(pendingHtml.indexOf("hugepages-2Mi")).toBeGreaterThan(toggleIdx);
   });
 });

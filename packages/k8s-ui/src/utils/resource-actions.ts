@@ -35,6 +35,8 @@ export const RESOURCE_ACTION_IDS = {
   daemonSetRollback: 'apps/DaemonSet/rollback',
   cronJobTrigger: 'batch/CronJob/trigger',
   podEvict: 'core/Pod/evict',
+  kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
+  kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
 } as const satisfies Record<string, KnownResourceActionID>
 
 const COVERED_ACTION_ID_SET = new Set<string>(Object.values(RESOURCE_ACTION_IDS))

@@ -25,6 +25,8 @@ type scalarActionSpec struct {
 	discoverCRD bool
 	scale       bool
 	boolTarget  bool
+	// omittedBool is what an absent boolean field means; Kueue defaults spec.active to true.
+	omittedBool bool
 	checkTarget func(live *unstructured.Unstructured, targetDesc string) error
 }
 
@@ -47,6 +49,8 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true},
 		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false},
+		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
+		{id: pkgactions.ActionKueueWorkloadResume, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: true, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 	}
 
 	for _, fk := range gitops.FluxKinds() {
@@ -81,6 +85,18 @@ func registerScalarActions(e *Engine) error {
 		}
 		if err := e.Register(def); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+var kueueWorkloadActivePath = []string{"spec", "active"}
+
+func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string) error {
+	conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
+	for _, c := range conditions {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Finished" && m["status"] == "True" {
+			return ErrActionNotApplicable(targetDesc+" has finished", nil)
 		}
 	}
 	return nil
@@ -169,9 +185,12 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			summary = scalarScaleSummary(def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), int64(scaleParams.Replicas))
 		} else {
 			after = sp.boolTarget
-			val, _, readErr := readBoolField(live.Object, sp.fieldPath...)
+			val, found, readErr := readBoolField(live.Object, sp.fieldPath...)
 			if readErr != nil {
 				return nil, ErrActionNotApplicable(fmt.Sprintf("%s has an unreadable %s field", targetDesc, ptr), readErr)
+			}
+			if !found {
+				val = sp.omittedBool
 			}
 			before = val
 			summary = scalarBoolSummary(def.Key, call.Target.Namespace, call.Target.Name, val, sp.boolTarget)
@@ -227,7 +246,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 		if err != nil {
 			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
-		if !confirmScalarStored(updated, st.targetUID, st.path, st.after, sp.scale) {
+		if !confirmScalarStored(updated, st.targetUID, st.path, st.after, sp.scale, sp.omittedBool) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the write for "+targetDesc+" but did not confirm the expected stored value", nil)
 		}
 		return &ExecuteResult{
@@ -239,7 +258,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 	return def, nil
 }
 
-func confirmScalarStored(updated *unstructured.Unstructured, expectedUID string, path []string, want any, isScale bool) bool {
+func confirmScalarStored(updated *unstructured.Unstructured, expectedUID string, path []string, want any, isScale, omittedBool bool) bool {
 	if updated == nil || string(updated.GetUID()) != expectedUID {
 		return false
 	}
@@ -247,7 +266,10 @@ func confirmScalarStored(updated *unstructured.Unstructured, expectedUID string,
 		got, found, err := readInt64Field(updated.Object, path...)
 		return err == nil && found && got == want.(int64)
 	}
-	got, _, err := readBoolField(updated.Object, path...)
+	got, found, err := readBoolField(updated.Object, path...)
+	if !found {
+		got = omittedBool
+	}
 	return err == nil && got == want.(bool)
 }
 
@@ -302,6 +324,10 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 			return fmt.Sprintf("Notification delivery for Alert %s/%s is already paused", namespace, name)
 		case pkgactions.ActionFluxAlertResume:
 			return fmt.Sprintf("Notification delivery for Alert %s/%s is already active", namespace, name)
+		case pkgactions.ActionKueueWorkloadStop:
+			return fmt.Sprintf("%s is already stopped (spec.active=false)", targetDesc)
+		case pkgactions.ActionKueueWorkloadResume:
+			return fmt.Sprintf("%s is already active (spec.active=true)", targetDesc)
 		default:
 			return fmt.Sprintf("%s is already in the requested state (%s)", targetDesc, key.Verb)
 		}
@@ -323,6 +349,10 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 		return fmt.Sprintf("Pause notification delivery for Alert %s/%s", namespace, name)
 	case pkgactions.ActionFluxAlertResume:
 		return fmt.Sprintf("Resume notification delivery for Alert %s/%s", namespace, name)
+	case pkgactions.ActionKueueWorkloadStop:
+		return fmt.Sprintf("Stop %s by setting spec.active=false; Kueue evicts it if admitted and holds it until resumed", targetDesc)
+	case pkgactions.ActionKueueWorkloadResume:
+		return fmt.Sprintf("Resume %s by setting spec.active=true so Kueue can queue and admit it again", targetDesc)
 	default:
 		switch key.Verb {
 		case "suspend":

@@ -13,6 +13,7 @@ const (
 	FamilyRolloutDelivery  Family = "rollout-delivery"
 	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyFluxCD           Family = "fluxcd"
+	FamilyKueue            Family = "kueue"
 	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
 )
@@ -47,6 +48,8 @@ const (
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
 	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionKueueWorkloadResume         ActionID = "kueue.x-k8s.io/Workload/resume"
+	ActionKueueWorkloadStop           ActionID = "kueue.x-k8s.io/Workload/stop"
 	ActionFluxKustomizationReconcile  ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
 	ActionFluxKustomizationResume     ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/resume"
 	ActionFluxKustomizationSuspend    ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/suspend"
@@ -129,6 +132,8 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionKueueWorkloadResume, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionKueueWorkloadStop, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},

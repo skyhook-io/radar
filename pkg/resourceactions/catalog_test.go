@@ -39,6 +39,8 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxHelmReleaseReconcile,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
+		ActionKueueWorkloadResume,
+		ActionKueueWorkloadStop,
 		ActionFluxKustomizationReconcile,
 		ActionFluxKustomizationResume,
 		ActionFluxKustomizationSuspend,
@@ -60,13 +62,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 48 {
-		t.Fatalf("wantIDs count = %d, want 48", len(wantIDs))
+	if len(wantIDs) != 50 {
+		t.Fatalf("wantIDs count = %d, want 50", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 48 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/48", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 50 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/50", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {

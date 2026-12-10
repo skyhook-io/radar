@@ -497,6 +497,21 @@ func SetTestLocalMode() func() {
 	}
 }
 
+// SetTestRemoteMode makes Radar report remote cluster mode and returns a restore func.
+func SetTestRemoteMode() func() {
+	restoreLocal := SetTestLocalMode()
+	clientMu.Lock()
+	previous := remoteCluster
+	remoteCluster = true
+	clientMu.Unlock()
+	return func() {
+		clientMu.Lock()
+		remoteCluster = previous
+		clientMu.Unlock()
+		restoreLocal()
+	}
+}
+
 // SetTestRegistryEntry is a test-only helper that registers one context in the
 // isolated-load registry, so callers can exercise resolution against a
 // multi-kubeconfig layout. Returns a restore func.
@@ -815,6 +830,8 @@ func ResetTestState() {
 	activeSourceName = ""
 	activeSourceConfig = nil
 	initializationStarted = false
+	remoteCluster = false
+	remoteServer = ""
 	kubeconfigDirectoryFileCount = 0
 	kubeconfigDirectoryPaths = nil
 	kubeconfigEnvWasIgnored = false
