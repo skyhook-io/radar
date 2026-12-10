@@ -352,7 +352,7 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 	case pkgactions.ActionKueueWorkloadStop:
 		return fmt.Sprintf("Stop %s by setting spec.active=false; Kueue evicts it if admitted and holds it until resumed", targetDesc)
 	case pkgactions.ActionKueueWorkloadResume:
-		return fmt.Sprintf("Resume %s by setting spec.active=true so Kueue can queue and admit it again", targetDesc)
+		return fmt.Sprintf("Resume %s by setting spec.active=true so Kueue can queue and admit it again; admission can start its pods right away and, under its ClusterQueue preemption rules, evict other Workloads", targetDesc)
 	default:
 		switch key.Verb {
 		case "suspend":
