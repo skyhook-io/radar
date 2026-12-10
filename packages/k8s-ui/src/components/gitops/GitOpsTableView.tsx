@@ -650,7 +650,7 @@ export function GitOpsTableView({
       key: 'suspended',
       label: 'Suspended',
       value: statusSummary.suspended,
-      tone: 'warning',
+      tone: 'info',
       active: automationFilters.size === 1 && automationFilters.has('suspended'),
       apply: () => filters.setSet('automation', ['suspended']),
       clear: () => filters.setSet('automation', []),
@@ -1041,7 +1041,7 @@ function GitOpsFilterSidebar({
         <GitOpsFilterSection icon={CircleDot} title="Automation (Sync policy)">
           <GitOpsFacetButton label="Auto-sync" count={automationCounts.auto} active={automationFilters.has('auto')} onClick={() => onToggleAutomation('auto')} />
           <GitOpsFacetButton label="Auto-sync off" count={automationCounts.manual} active={automationFilters.has('manual')} onClick={() => onToggleAutomation('manual')} />
-          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="warning" onClick={() => onToggleAutomation('suspended')} />
+          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="info" onClick={() => onToggleAutomation('suspended')} />
         </GitOpsFilterSection>
 
         {terminatingCount > 0 && (
@@ -2020,7 +2020,7 @@ function pendingFor(startedAt?: string): string {
 
 export function normalizeArgoApplication(resource: any): GitOpsRow {
   const status = getGitOpsResourceStatus('applications', resource)
-  const dest = resource.spec?.destination?.server ?? resource.spec?.destination?.name ?? ''
+  const dest = resource.spec?.destination?.server || resource.spec?.destination?.name || ''
   // history?.length on the SAME optional-chain so a missing history
   // doesn't crash on `.length`. Argo populates status before history
   // on freshly-created Applications (between create and first sync),
@@ -2145,12 +2145,21 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
   }
 }
 
+function fluxDestination(resource: any): string {
+  const secretName = resource.spec?.kubeConfig?.secretRef?.name
+  if (secretName) return `remote (${secretName})`
+  if (resource.spec?.kubeConfig) return 'remote'
+  return 'in-cluster'
+}
+
 export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<string, string>): GitOpsRow {
   const status = getGitOpsResourceStatus('kustomizations', resource)
   const lastApply = getFluxLastApply(resource)
-  const sourceName = resource.spec?.sourceRef?.name ?? ''
-  const sourceKind = resource.spec?.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = resource.spec?.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`) || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2171,7 +2180,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
     targetRevision: resource.status?.lastAppliedRevision ?? resource.status?.lastAttemptedRevision ?? '',
     path: resource.spec?.path ?? '',
     chart: '',
-    destination: 'in-cluster',
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastApply?.time ?? getFluxLastStatusChange(resource) ?? '',
@@ -2189,10 +2198,15 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const status = getGitOpsResourceStatus('helmreleases', resource)
   const deployedRelease = getFluxDeployedRelease(resource)
   const lastDeployed = deployedRelease?.chartVersion ? deployedRelease.lastDeployed : undefined
+  // spec.chartRef points straight at an OCIRepository or HelmChart and
+  // replaces spec.chart; either one may name a source in another namespace.
+  const chartRef = resource.spec?.chartRef
   const chartSpec = resource.spec?.chart?.spec ?? {}
-  const sourceName = chartSpec.sourceRef?.name ?? ''
-  const sourceKind = chartSpec.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = chartRef?.name ? chartRef : chartSpec.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`) || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2212,8 +2226,8 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
     repository,
     targetRevision: getFluxHelmChartVersion(resource) || resource.status?.lastAttemptedRevision || '',
     path: '',
-    chart: chartSpec.chart ?? '',
-    destination: 'in-cluster',
+    chart: chartRef?.name ? '' : (chartSpec.chart ?? ''),
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastDeployed ?? getFluxLastStatusChange(resource) ?? '',
