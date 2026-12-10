@@ -215,6 +215,52 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 	writeGPUTelemetry(w, status, body)
 }
 
+func gpuClusterSummaryStatus(httpStatus int, status GPUTelemetryState, reason string) (int, GPUClusterSummaryResponse) {
+	resp := GPUClusterSummaryResponse{
+		Status:      status,
+		Reason:      reason,
+		Schema:      GPUSchemaNone,
+		EvaluatedAt: time.Now().Unix(),
+		Buckets:     []GPUTelemetryBucket{},
+	}
+	if httpStatus >= 400 {
+		resp.Error = reason
+	}
+	return httpStatus, resp
+}
+
+// handleClusterGPUTelemetrySummary serves GET /api/prometheus/gpu/cluster-summary:
+// an instant-only, bounded O(buckets) cluster summary reusing the exact same
+// RBAC gate as handleClusterGPUTelemetry (all-namespace `list pods` plus
+// cluster-scoped `list nodes`). Range parameters (`range`, `start`, `end`) are
+// rejected with HTTP 400 so summary calls never fan out historical range queries.
+func (h Routes) handleClusterGPUTelemetrySummary(w http.ResponseWriter, r *http.Request) {
+	target := GPUTarget{Scope: GPUTargetScopeCluster}
+	if !canReadClusterWideMetrics(r) || !canRead(r, "", "nodes", "", "list") {
+		status, body := gpuClusterSummaryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
+		writeJSON(w, status, body)
+		return
+	}
+	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("range")) != "" || strings.TrimSpace(q.Get("start")) != "" || strings.TrimSpace(q.Get("end")) != "" {
+		status, body := gpuTelemetryError(http.StatusBadRequest, "cluster GPU telemetry summary is instant-only and does not accept range, start, or end parameters")
+		writeGPUTelemetry(w, status, body)
+		return
+	}
+	opts := gpuTelemetryOptions{
+		now:         time.Now(),
+		canReadNode: true,
+		canReadPod: func(namespace string) bool {
+			return canRead(r, "", "pods", namespace, "get")
+		},
+	}
+	status, body := h.serveGPUTelemetry(r, target, opts)
+	if resp, ok := body.(GPUTelemetryResponse); ok {
+		body = SummarizeClusterGPUTelemetry(resp)
+	}
+	writeGPUTelemetry(w, status, body)
+}
+
 // GPUTelemetryFor answers the Node route (namespace ignored) or the workload
 // route for one target as an instant read, through the same handler and gate,
 // for the caller on ctx, and returns the route's JSON body.

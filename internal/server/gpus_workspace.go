@@ -47,8 +47,9 @@ type GPUWorkloadsScopeSummary struct {
 // a minimal discovery-only check for PrimaryNavRail visibility with early
 // positive exit and without issue composition, ownership walks, or telemetry.
 type GPUWorkspaceSidebarResponse struct {
-	Context    string `json:"context"`
-	Discovered bool   `json:"discovered"`
+	Context    string           `json:"context"`
+	Discovered bool             `json:"discovered"`
+	Presence   gpus.GPUPresence `json:"presence"`
 }
 
 // GPUPrometheusStatus carries the coarse Prometheus backend connectivity check
@@ -137,6 +138,29 @@ type GPUWorkspaceResponse struct {
 	WorkloadsInScope         *GPUWorkloadsScopeSummary           `json:"workloadsInScope,omitempty"`
 	Holders                  *GPUOverviewHolders                 `json:"holders,omitempty"`
 	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
+	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
+	UnresolvedDemand         bool                                `json:"unresolvedDemand,omitempty"`
+}
+
+// GPUFleetSummaryResponse is GET /api/gpus/fleet-summary:
+// a compact, K8s-only cluster GPU summary for multi-cluster fleet aggregation
+// without Prometheus probes, stack DaemonSets, DeviceRows, Holders, or the
+// per-item attention[] wire body.
+type GPUFleetSummaryResponse struct {
+	Context                  string                              `json:"context"`
+	GeneratedAt              time.Time                           `json:"generatedAt"`
+	Discovered               bool                                `json:"discovered"`
+	Presence                 gpus.GPUPresence                    `json:"presence"`
+	DiscoverySources         []gpus.DiscoverySource              `json:"discoverySources"`
+	ForcedNamespace          string                              `json:"forcedNamespace,omitempty"`
+	Coverage                 map[string]integration.KindCoverage `json:"coverage"`
+	PhysicalInventory        gpus.PhysicalGPUInventory           `json:"physicalInventory"`
+	Classes                  []gpus.AcceleratorClass             `json:"classes"`
+	AttentionTotal           int                                 `json:"attentionTotal"`
+	AttentionLowerBound      bool                                `json:"attentionLowerBound"`
+	DeviceAttentionCount     int                                 `json:"deviceAttentionCount"`
+	WorkloadAttentionCount   int                                 `json:"workloadAttentionCount"`
+	Waiting                  gpus.WaitingSummary                 `json:"waiting"`
 	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
 	UnresolvedDemand         bool                                `json:"unresolvedDemand,omitempty"`
 }
@@ -330,23 +354,24 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 	if !ok {
 		return nil, false, false
 	}
-	resp := func(discovered bool) (*GPUWorkspaceSidebarResponse, bool, bool) {
+	resp := func(discovered bool, presence gpus.GPUPresence) (*GPUWorkspaceSidebarResponse, bool, bool) {
 		return &GPUWorkspaceSidebarResponse{
 			Context:    snap.clusterContext,
 			Discovered: discovered,
+			Presence:   presence,
 		}, snap.stillCurrent(r.Context()), true
 	}
 
 	// 1. Nodes (cheapest check; early exit on first positive GPU allocatable or capacity).
-	nodes, _, _ := s.readGPUNodes(r, snap.cache)
+	nodes, nodesState, _ := s.readGPUNodes(r, snap.cache)
 	if gpus.HasGPUEvidence(gpus.WorkspaceInput{Nodes: nodes}) {
-		return resp(true)
+		return resp(true, gpus.GPUPresencePositive)
 	}
 
 	// 2. Active Pods requesting GPUs.
-	pods, _, _ := s.readGPUPods(r, snap.cache, snap.clusterScope)
+	pods, podsState, _ := s.readGPUPods(r, snap.cache, snap.clusterScope)
 	if gpus.HasGPUEvidence(gpus.WorkspaceInput{Pods: pods}) {
-		return resp(true)
+		return resp(true, gpus.GPUPresencePositive)
 	}
 
 	// 3. Optional DRA ResourceSlices (current pool generation), allocated DRA
@@ -354,18 +379,38 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 	budget := newSyncBudget(r.Context())
 	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
 
-	slicesList, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
-	if gpus.HasGPUEvidence(gpus.WorkspaceInput{ResourceSlices: slicesList, IncludeIncompleteDRA: true}) {
-		return resp(true)
+	slicesList, slicesState, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
+	parsedDRA := gpus.ParseDRASlices(slicesList)
+	if parsedDRA.HasSlices() {
+		return resp(true, gpus.GPUPresencePositive)
 	}
 
-	claims, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
+	claims, claimsState, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
 	if gpus.HasGPUEvidence(gpus.WorkspaceInput{ResourceClaims: claims}) {
-		return resp(true)
+		return resp(true, gpus.GPUPresencePositive)
 	}
 
-	kueueWorkloads, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
-	return resp(gpus.HasGPUEvidence(gpus.WorkspaceInput{KueueWorkloads: kueueWorkloads}))
+	kueueWorkloads, kueueState, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
+	if gpus.HasGPUEvidence(gpus.WorkspaceInput{KueueWorkloads: kueueWorkloads}) {
+		return resp(true, gpus.GPUPresencePositive)
+	}
+
+	// Keep the sidebar rail open while a GPU DRA pool is still publishing slices
+	// (discovered=true), while reporting presence="unchecked" until devices
+	// finish publishing, unresolved DRA demand clears, or all 5 evidence kinds
+	// are verified empty.
+	presence := gpus.ComputePresence(gpus.WorkspaceInput{
+		NodesState:          nodesState,
+		Pods:                pods,
+		PodsState:           podsState,
+		ResourceSlicesState: slicesState,
+		ParsedDRA:           parsedDRA,
+		ResourceClaims:      claims,
+		ResourceClaimsState: claimsState,
+		KueueWorkloads:      kueueWorkloads,
+		KueueWorkloadsState: kueueState,
+	})
+	return resp(parsedDRA.Incomplete, presence)
 }
 
 // loadGPUClusterSnapshot captures cluster sources once and builds the model.
@@ -754,31 +799,9 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		holders = computeGPUOverviewHolders(snap, snap.resolvedRoots, selectedNamespaces, holdersLowerBound)
 	}
 
-	nodesReadable := snap.nodesState == gpus.SourceFull || snap.nodesState == gpus.SourcePartial
-	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
-	// /capacity/demand only renders actionable Karpenter demand when Karpenter
-	// NodePools are discovered AND readable by the caller (and not watch-denied
-	// in the cache). Read discovery + existing cache observation only — never
-	// start a Karpenter watch from the GPU read path. On Karpenter-less or
-	// denied clusters, the UI falls back to /capacity Overview instead of
-	// landing on a "Karpenter not detected" or 403 screen.
-	capacityDemandAccessible := false
-	if snap.model.Discovered && snap.discovery != nil && s.canRead(r, "", "nodes", "", "list") {
-		if gvr, found := snap.discovery.GetGVRWithGroup(karpenterNodePoolKind, karpenterGroup); found && s.canListNodePools(r) {
-			watchDenied := snap.dynamicCache != nil && snap.dynamicCache.Observation(gvr).State == k8score.DynamicObservationDenied
-			capacityDemandAccessible = !watchDenied
-		}
-	}
+	classes, nodeReadOnly := s.projectGPUClassesForCaller(r, snap)
+	capacityDemandAccessible := s.gpuCapacityDemandAccessible(r, snap)
 	unresolvedDemand := snap.hasClusterUnresolvedDRADemand()
-	classes := snap.model.Classes
-	if nodeReadOnly && len(classes) > 0 {
-		trimmed := make([]gpus.AcceleratorClass, len(classes))
-		copy(trimmed, classes)
-		for i := range trimmed {
-			trimmed[i].SingleNodeName = ""
-		}
-		classes = trimmed
-	}
 
 	resp := GPUWorkspaceResponse{
 		Context:                  snap.clusterContext,
@@ -808,6 +831,100 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, resp)
+}
+
+// projectGPUClassesForCaller returns classes with SingleNodeName redacted when
+// the caller can list Nodes (nodesReadable) but lacks get Nodes (nodeReadOnly),
+// so Overview and fleet-summary enforce identical Node-get redaction.
+func (s *Server) projectGPUClassesForCaller(r *http.Request, snap *gpuClusterSnapshot) ([]gpus.AcceleratorClass, bool) {
+	nodesReadable := snap.nodesState == gpus.SourceFull || snap.nodesState == gpus.SourcePartial
+	nodeReadOnly := nodesReadable && !s.canRead(r, "", "nodes", "", "get")
+	classes := snap.model.Classes
+	if nodeReadOnly && len(classes) > 0 {
+		trimmed := make([]gpus.AcceleratorClass, len(classes))
+		copy(trimmed, classes)
+		for i := range trimmed {
+			trimmed[i].SingleNodeName = ""
+		}
+		classes = trimmed
+	}
+	return classes, nodeReadOnly
+}
+
+// gpuCapacityDemandAccessible reports whether /capacity/demand renders
+// actionable Karpenter demand for this caller (Karpenter NodePools discovered,
+// caller can list Nodes and NodePools, and watch is not denied). Never starts
+// a Karpenter watch from the GPU read path.
+func (s *Server) gpuCapacityDemandAccessible(r *http.Request, snap *gpuClusterSnapshot) bool {
+	if !snap.model.Discovered || snap.discovery == nil || !s.canRead(r, "", "nodes", "", "list") {
+		return false
+	}
+	gvr, found := snap.discovery.GetGVRWithGroup(karpenterNodePoolKind, karpenterGroup)
+	if !found || !s.canListNodePools(r) {
+		return false
+	}
+	watchDenied := snap.dynamicCache != nil && snap.dynamicCache.Observation(gvr).State == k8score.DynamicObservationDenied
+	return !watchDenied
+}
+
+// handleGPUsFleetSummary serves GET /api/gpus/fleet-summary:
+// a compact, K8s-only cluster GPU summary for multi-cluster fleet aggregation
+// without Prometheus probes, stack DaemonSets, DeviceRows, Holders, or the
+// per-item attention[] wire body.
+func (s *Server) handleGPUsFleetSummary(w http.ResponseWriter, r *http.Request) {
+	if !s.requireConnected(w) {
+		return
+	}
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
+		includeTelemetry: false,
+		includeStack:     false,
+		resolveRoots:     true,
+		includeDevices:   false,
+		skipAttention:    false,
+	})
+	if !ok {
+		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
+		return
+	}
+	if !coherent {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
+
+	classes, _ := s.projectGPUClassesForCaller(r, snap)
+	resp := GPUFleetSummaryResponse{
+		Context:                  snap.clusterContext,
+		GeneratedAt:              time.Now().UTC(),
+		Discovered:               snap.model.Discovered,
+		Presence:                 snap.model.Presence,
+		DiscoverySources:         snap.model.DiscoverySources,
+		ForcedNamespace:          snap.forcedNamespace,
+		Coverage:                 compactGPUCoverage(snap.coverage),
+		PhysicalInventory:        snap.model.PhysicalInventory,
+		Classes:                  classes,
+		AttentionTotal:           snap.model.AttentionTotal,
+		AttentionLowerBound:      snap.model.AttentionLowerBound,
+		DeviceAttentionCount:     snap.model.DeviceAttentionCount,
+		WorkloadAttentionCount:   snap.model.WorkloadAttentionCount,
+		Waiting:                  snap.model.Waiting,
+		CapacityDemandAccessible: s.gpuCapacityDemandAccessible(r, snap),
+		UnresolvedDemand:         snap.hasClusterUnresolvedDRADemand(),
+	}
+	if !snap.stillCurrent(r.Context()) {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+// compactGPUCoverage strips per-namespace allow/deny/uncached lists so
+// GET /api/gpus/fleet-summary stays O(1) in namespace count on large clusters.
+func compactGPUCoverage(src map[string]integration.KindCoverage) map[string]integration.KindCoverage {
+	out := make(map[string]integration.KindCoverage, len(src))
+	for k, v := range src {
+		out[k] = integration.KindCoverage{State: v.State}
+	}
+	return out
 }
 
 // handleGPUsDevices serves GET /api/gpus/devices?class=&q=&limit=&offset=:

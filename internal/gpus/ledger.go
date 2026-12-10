@@ -765,6 +765,18 @@ func (b *workspaceBuilder) finalizeDiscoveryAndPhysicalInventory() {
 		return b.model.DiscoverySources[i] < b.model.DiscoverySources[j]
 	})
 	b.model.Discovered = b.hasGPU
+	unresolvedDRADemand := b.hasUnresolvedKueueDRAAwaiting ||
+		len(b.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(b.model.UnresolvedBoundDRAPodNamespaces) > 0
+	b.model.Presence = presenceFromCoverage(
+		b.hasGPU,
+		b.in.NodesState,
+		b.in.PodsState,
+		b.in.ResourceSlicesState,
+		b.in.ResourceClaimsState,
+		b.in.KueueWorkloadsState,
+		b.draIncomplete || unresolvedDRADemand,
+	)
 
 	// Physical GPU inventory certainty. Omit node tallies when Nodes are
 	// unreadable so denied clusters never serialize zero GPU nodes. Never claim

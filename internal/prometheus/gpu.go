@@ -125,6 +125,17 @@ const (
 	GPUTargetScopeWorkload GPUTargetScope = "workload"
 )
 
+// GPUMeasurementUnit names the granularity of a DCGM telemetry device row inside
+// a cluster summary bucket so physical GPUs, MIG slices, and MIG compute
+// instances are never mixed into one rollup bucket.
+type GPUMeasurementUnit string
+
+const (
+	GPUMeasurementUnitPhysicalGPU        GPUMeasurementUnit = "physical_gpu"
+	GPUMeasurementUnitMIGSlice           GPUMeasurementUnit = "mig_slice"
+	GPUMeasurementUnitMIGComputeInstance GPUMeasurementUnit = "mig_compute_instance"
+)
+
 const (
 	dcgmMetricGREngineUtilRatio = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
 	dcgmMetricGREngineActive    = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
@@ -341,6 +352,52 @@ type GPUTelemetryResponse struct {
 
 	// Devices is always a non-null JSON array.
 	Devices []GPUDeviceTelemetry `json:"devices"`
+}
+
+// GPUTelemetryBucket aggregates instant GPU telemetry rows sharing one
+// homogeneous (product, sharing, migProfile, measurementUnit, computeMetricFamily)
+// key so multi-cluster rollups compute exact count-weighted means without
+// blending incompatible metric families or measurement granularities.
+type GPUTelemetryBucket struct {
+	Product             string                   `json:"product,omitempty"`
+	Sharing             accelerators.SharingMode `json:"sharing"`
+	MIGProfile          string                   `json:"migProfile,omitempty"`
+	MeasurementUnit     GPUMeasurementUnit       `json:"measurementUnit"`
+	ComputeMetricFamily GPUMetricFamily          `json:"computeMetricFamily,omitempty"`
+	ObservedCount       int                      `json:"observedCount"`
+	FreshComputeCount   int                      `json:"freshComputeCount"`
+	StaleCount          int                      `json:"staleCount"`
+	PodScopedCount      int                      `json:"podScopedCount"`
+	DeviceScopedCount   int                      `json:"deviceScopedCount"`
+	ComputePercentSum   float64                  `json:"computePercentSum"`
+	FBUsedBytes         int64                    `json:"fbUsedBytes"`
+	FBTotalBytes        int64                    `json:"fbTotalBytes"`
+	FBMeasuredCount     int                      `json:"fbMeasuredCount"`
+}
+
+// GPUClusterSummaryResponse is the bounded O(buckets) cluster-wide instant
+// DCGM telemetry summary returned by GET /api/prometheus/gpu/cluster-summary.
+// Callers must inspect Status before interpreting Buckets or device counts;
+// non-available responses carry Schema="none", Buckets=[], and omit
+// ObservedPhysicalDeviceCount.
+//
+// ObservedPhysicalDeviceCount counts distinct physical GPUs, whereas
+// TotalDevices, FreshDevices, StaleDevices, and PodAccessWithheldCount count
+// observed GPUDeviceTelemetry rows (including MIG slices and MIG compute
+// instances).
+type GPUClusterSummaryResponse struct {
+	Status                      GPUTelemetryState    `json:"status"`
+	Reason                      string               `json:"reason,omitempty"`
+	Error                       string               `json:"error,omitempty"`
+	Schema                      GPUTelemetrySchema   `json:"schema"`
+	ClusterScope                *ClusterScope        `json:"clusterScope,omitempty"`
+	EvaluatedAt                 int64                `json:"evaluatedAt"`
+	ObservedPhysicalDeviceCount *int                 `json:"observedPhysicalDeviceCount,omitempty"`
+	FreshDevices                int                  `json:"freshDevices"`
+	StaleDevices                int                  `json:"staleDevices"`
+	TotalDevices                int                  `json:"totalDevices"`
+	PodAccessWithheldCount      int                  `json:"podAccessWithheldCount"`
+	Buckets                     []GPUTelemetryBucket `json:"buckets"`
 }
 
 type gpuTelemetryOptions struct {
@@ -2232,4 +2289,114 @@ func compareNumericString(a, b string) int {
 		return ai - bi
 	}
 	return strings.Compare(a, b)
+}
+
+type gpuSummaryBucketKey struct {
+	product             string
+	sharing             accelerators.SharingMode
+	migProfile          string
+	measurementUnit     GPUMeasurementUnit
+	computeMetricFamily GPUMetricFamily
+}
+
+func gpuDeviceMeasurementUnit(d GPUDeviceTelemetry) GPUMeasurementUnit {
+	if strings.TrimSpace(d.MIGComputeInstanceID) != "" {
+		return GPUMeasurementUnitMIGComputeInstance
+	}
+	if strings.TrimSpace(d.MIGProfile) != "" || strings.TrimSpace(d.MIGInstanceID) != "" {
+		return GPUMeasurementUnitMIGSlice
+	}
+	return GPUMeasurementUnitPhysicalGPU
+}
+
+// SummarizeClusterGPUTelemetry projects an instant cluster GPUTelemetryResponse
+// into a bounded O(buckets) GPUClusterSummaryResponse keyed by
+// (product, sharing, migProfile, measurementUnit, computeMetricFamily).
+func SummarizeClusterGPUTelemetry(resp GPUTelemetryResponse) GPUClusterSummaryResponse {
+	out := GPUClusterSummaryResponse{
+		Status:       resp.Status,
+		Reason:       resp.Reason,
+		Error:        resp.Error,
+		Schema:       resp.Schema,
+		ClusterScope: resp.ClusterScope,
+		EvaluatedAt:  resp.EvaluatedAt,
+		Buckets:      []GPUTelemetryBucket{},
+	}
+	if resp.Status != GPUTelemetryAvailable {
+		return out
+	}
+	if resp.ObservedPhysicalDeviceCount != nil {
+		n := *resp.ObservedPhysicalDeviceCount
+		out.ObservedPhysicalDeviceCount = &n
+	}
+	out.TotalDevices = len(resp.Devices)
+	byKey := make(map[gpuSummaryBucketKey]*GPUTelemetryBucket)
+	for _, d := range resp.Devices {
+		key := gpuSummaryBucketKey{
+			product:             accelerators.HumanizeProductName(d.ModelName),
+			sharing:             d.Sharing,
+			migProfile:          strings.TrimSpace(d.MIGProfile),
+			measurementUnit:     gpuDeviceMeasurementUnit(d),
+			computeMetricFamily: d.ComputeMetricFamily,
+		}
+		b, ok := byKey[key]
+		if !ok {
+			b = &GPUTelemetryBucket{
+				Product:             key.product,
+				Sharing:             key.sharing,
+				MIGProfile:          key.migProfile,
+				MeasurementUnit:     key.measurementUnit,
+				ComputeMetricFamily: key.computeMetricFamily,
+			}
+			byKey[key] = b
+		}
+		b.ObservedCount++
+		if d.Fresh {
+			out.FreshDevices++
+			if d.ComputePercent != nil && !math.IsNaN(*d.ComputePercent) && !math.IsInf(*d.ComputePercent, 0) {
+				b.FreshComputeCount++
+				b.ComputePercentSum += *d.ComputePercent
+			}
+			if d.FBUsedBytes != nil && d.FBTotalBytes != nil && *d.FBTotalBytes > 0 {
+				b.FBUsedBytes += *d.FBUsedBytes
+				b.FBTotalBytes += *d.FBTotalBytes
+				b.FBMeasuredCount++
+			}
+		} else {
+			out.StaleDevices++
+			b.StaleCount++
+		}
+		if d.ReadingScope == GPUReadingScopePod {
+			b.PodScopedCount++
+		} else {
+			b.DeviceScopedCount++
+		}
+		if d.PodAccessWithheld {
+			out.PodAccessWithheldCount++
+		}
+	}
+	if len(byKey) == 0 {
+		return out
+	}
+	buckets := make([]GPUTelemetryBucket, 0, len(byKey))
+	for _, b := range byKey {
+		buckets = append(buckets, *b)
+	}
+	sort.Slice(buckets, func(i, j int) bool {
+		if buckets[i].Product != buckets[j].Product {
+			return buckets[i].Product < buckets[j].Product
+		}
+		if buckets[i].Sharing != buckets[j].Sharing {
+			return buckets[i].Sharing < buckets[j].Sharing
+		}
+		if buckets[i].MIGProfile != buckets[j].MIGProfile {
+			return buckets[i].MIGProfile < buckets[j].MIGProfile
+		}
+		if buckets[i].MeasurementUnit != buckets[j].MeasurementUnit {
+			return buckets[i].MeasurementUnit < buckets[j].MeasurementUnit
+		}
+		return buckets[i].ComputeMetricFamily < buckets[j].ComputeMetricFamily
+	})
+	out.Buckets = buckets
+	return out
 }

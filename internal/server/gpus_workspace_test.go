@@ -345,22 +345,22 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 
 	s := newTestServer(t)
 
-	// Dedicated sidebar DTO carries only {context, discovered} and omits full-view fields.
+	// Dedicated sidebar DTO carries only {context, discovered, presence} and omits full-view fields.
 	sidebar, sidebarBody := getGPUsJSONRaw[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
 	var sidebarRaw map[string]json.RawMessage
 	if err := json.Unmarshal(sidebarBody, &sidebarRaw); err != nil {
 		t.Fatalf("decode sidebar raw: %v", err)
 	}
-	if len(sidebarRaw) != 2 {
-		t.Errorf("sidebar DTO must contain exactly 2 keys (context, discovered), got %s", string(sidebarBody))
+	if len(sidebarRaw) != 3 {
+		t.Errorf("sidebar DTO must contain exactly 3 keys (context, discovered, presence), got %s", string(sidebarBody))
 	}
 	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "prometheus", "holders", "workloadsInScope", "coverage", "discoverySources"} {
 		if _, present := sidebarRaw[forbidden]; present {
 			t.Errorf("sidebar DTO must omit %q, got %s", forbidden, string(sidebarRaw[forbidden]))
 		}
 	}
-	if !sidebar.Discovered {
-		t.Fatalf("expected early-exit discovered=true in sidebar DTO, got %+v", sidebar)
+	if !sidebar.Discovered || sidebar.Presence != gpus.GPUPresencePositive {
+		t.Fatalf("expected early-exit discovered=true presence=positive in sidebar DTO, got %+v", sidebar)
 	}
 
 	// Fetch full workspace to get the L4 class ID, then filter workloads by that class.
@@ -2391,6 +2391,290 @@ func TestGPUsWorkspaceStackRBACAndEmptySlice(t *testing.T) {
 	if respEmpty.Stack == nil || len(*respEmpty.Stack) != 0 || !strings.Contains(string(emptyBody), `"stack":[]`) {
 		t.Errorf("readable cluster with no recognized GPU DaemonSets must return empty stack [], got %s", string(emptyBody))
 	}
+}
+
+func TestGPUsFleetSummaryAndSidebarPresence(t *testing.T) {
+	t.Run("SingleNodeName redaction on list-without-get matches Overview and omits heavy wire fields", func(t *testing.T) {
+		node := gpuTestNode(
+			"gpu-single-h100",
+			map[string]string{
+				"nvidia.com/gpu.product": "NVIDIA-H100-80GB-HBM3",
+				"nvidia.com/gpu.count":   "8",
+			},
+			map[string]string{"nvidia.com/gpu": "8"},
+			false, // NotReady -> device attention issue
+		)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+		pendingPod := gpuTestPod("ml", "train-pending", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "4"}, nil)
+		pendingPod.Status.Conditions = []corev1.PodCondition{{
+			Type:   corev1.PodScheduled,
+			Status: corev1.ConditionFalse,
+			Reason: corev1.PodReasonUnschedulable,
+		}}
+
+		seedGPUsTestCluster(t, []runtime.Object{node, ns, pendingPod}, nil)
+		s := newAuthServer(auth.Config{Mode: "proxy"})
+
+		// Caller with full access (list + get nodes): SingleNodeName is populated.
+		fullPerms := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		fullPerms.SetCanI("list", "", "nodes", "", true)
+		fullPerms.SetCanI("get", "", "nodes", "", true)
+		fullPerms.SetCanI("list", "", "pods", "", true)
+		fullPerms.SetCanI("get", "", "pods", "", true)
+		s.seedUserPerms("full-gpu-reader", nil, fullPerms)
+
+		// Caller with list nodes WITHOUT get nodes: SingleNodeName MUST be redacted.
+		listOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		listOnlyPerms.SetCanI("list", "", "nodes", "", true)
+		listOnlyPerms.SetCanI("get", "", "nodes", "", false)
+		listOnlyPerms.SetCanI("list", "", "pods", "", true)
+		listOnlyPerms.SetCanI("get", "", "pods", "", true)
+		s.seedUserPerms("list-only-nodes", nil, listOnlyPerms)
+
+		overviewFull := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-gpu-reader"}))
+		summaryFull, summaryFullBody := getGPUsJSONRaw[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "full-gpu-reader"}))
+
+		if !summaryFull.Discovered || summaryFull.Presence != gpus.GPUPresencePositive {
+			t.Fatalf("full fleet-summary discovered=%v presence=%q, want true/positive", summaryFull.Discovered, summaryFull.Presence)
+		}
+		if len(summaryFull.Classes) != 1 || summaryFull.Classes[0].SingleNodeName != "gpu-single-h100" {
+			t.Fatalf("full fleet-summary classes = %+v, want SingleNodeName=gpu-single-h100", summaryFull.Classes)
+		}
+		// Exact parity with Overview for attention counts, physical inventory, waiting, and capacityDemandAccessible.
+		if summaryFull.AttentionTotal != overviewFull.AttentionTotal ||
+			summaryFull.AttentionLowerBound != overviewFull.AttentionLowerBound ||
+			summaryFull.DeviceAttentionCount != overviewFull.DeviceAttentionCount ||
+			summaryFull.WorkloadAttentionCount != overviewFull.WorkloadAttentionCount ||
+			summaryFull.AttentionTotal == 0 {
+			t.Errorf("attention parity mismatch: summary=(total=%d lower=%v dev=%d wl=%d) overview=(total=%d lower=%v dev=%d wl=%d)",
+				summaryFull.AttentionTotal, summaryFull.AttentionLowerBound, summaryFull.DeviceAttentionCount, summaryFull.WorkloadAttentionCount,
+				overviewFull.AttentionTotal, overviewFull.AttentionLowerBound, overviewFull.DeviceAttentionCount, overviewFull.WorkloadAttentionCount)
+		}
+		if summaryFull.PhysicalInventory.Total.Certainty != overviewFull.PhysicalInventory.Total.Certainty ||
+			summaryFull.PhysicalInventory.Total.Value == nil || *summaryFull.PhysicalInventory.Total.Value != 8 {
+			t.Errorf("physicalInventory = %+v, want exact 8 matching overview %+v", summaryFull.PhysicalInventory, overviewFull.PhysicalInventory)
+		}
+		if summaryFull.Waiting.UnscheduledGPUPods.Value == nil || *summaryFull.Waiting.UnscheduledGPUPods.Value != 1 {
+			t.Errorf("waiting.unscheduledGpuPods = %+v, want 1", summaryFull.Waiting.UnscheduledGPUPods)
+		}
+		// Compact wire contract: must omit attention[], holders, prometheus, stack, workloadsInScope.
+		var raw map[string]any
+		if err := json.Unmarshal(summaryFullBody, &raw); err != nil {
+			t.Fatalf("unmarshal raw fleet-summary: %v", err)
+		}
+		for _, forbidden := range []string{"attention", "holders", "prometheus", "stack", "workloadsInScope"} {
+			if _, exists := raw[forbidden]; exists {
+				t.Errorf("fleet-summary wire payload must omit %q, got body=%s", forbidden, string(summaryFullBody))
+			}
+		}
+
+		// List-without-get caller: SingleNodeName redacted identically on Overview and fleet-summary.
+		overviewListOnly := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "list-only-nodes"}))
+		summaryListOnly := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "list-only-nodes"}))
+		if !overviewListOnly.NodeReadOnly || len(overviewListOnly.Classes) != 1 || overviewListOnly.Classes[0].SingleNodeName != "" {
+			t.Fatalf("overview list-without-get must redact SingleNodeName, got nodeReadOnly=%v classes=%+v", overviewListOnly.NodeReadOnly, overviewListOnly.Classes)
+		}
+		if len(summaryListOnly.Classes) != 1 || summaryListOnly.Classes[0].SingleNodeName != "" {
+			t.Fatalf("fleet-summary list-without-get must redact SingleNodeName, got classes=%+v", summaryListOnly.Classes)
+		}
+
+		// Sidebar probe agrees on positive presence.
+		sidebar := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "full-gpu-reader"}))
+		if !sidebar.Discovered || sidebar.Presence != gpus.GPUPresencePositive {
+			t.Errorf("sidebar = %+v, want discovered=true presence=positive", sidebar)
+		}
+	})
+
+	t.Run("presence distinguishes checked_empty vs unchecked vs positive across sidebar and fleet-summary", func(t *testing.T) {
+		cpuNode := gpuTestNode("cpu-1", nil, nil, true)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+		cpuPod := gpuTestPod("default", "web-0", "cpu-1", corev1.PodRunning, nil, nil)
+		seedGPUsTestCluster(t, []runtime.Object{cpuNode, ns, cpuPod}, nil)
+		s := newAuthServer(auth.Config{Mode: "proxy"})
+
+		// 1. Full cluster visibility on CPU-only cluster -> checked_empty on both routes.
+		fullPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		fullPerms.SetCanI("list", "", "nodes", "", true)
+		fullPerms.SetCanI("list", "", "pods", "", true)
+		s.seedUserPerms("full-cpu", nil, fullPerms)
+
+		sbEmpty := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "full-cpu"}))
+		fsEmpty := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "full-cpu"}))
+		if sbEmpty.Discovered || sbEmpty.Presence != gpus.GPUPresenceCheckedEmpty {
+			t.Errorf("CPU-only sidebar = %+v, want discovered=false presence=checked_empty", sbEmpty)
+		}
+		if fsEmpty.Discovered || fsEmpty.Presence != gpus.GPUPresenceCheckedEmpty {
+			t.Errorf("CPU-only fleet-summary = %+v, want discovered=false presence=checked_empty", fsEmpty)
+		}
+
+		// 2. Nodes denied on CPU-only cluster -> unchecked on both routes.
+		nodesDeniedPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		nodesDeniedPerms.SetCanI("list", "", "nodes", "", false)
+		nodesDeniedPerms.SetCanI("list", "", "pods", "", true)
+		s.seedUserPerms("nodes-denied", nil, nodesDeniedPerms)
+
+		sbNodesDenied := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "nodes-denied"}))
+		fsNodesDenied := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "nodes-denied"}))
+		if sbNodesDenied.Discovered || sbNodesDenied.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("nodes-denied sidebar = %+v, want discovered=false presence=unchecked", sbNodesDenied)
+		}
+		if fsNodesDenied.Discovered || fsNodesDenied.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("nodes-denied fleet-summary = %+v, want discovered=false presence=unchecked", fsNodesDenied)
+		}
+
+		// 3. Partial namespace pods access on CPU-only cluster -> unchecked on both routes.
+		partialPodsPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		partialPodsPerms.SetCanI("list", "", "nodes", "", true)
+		partialPodsPerms.SetCanI("list", "", "pods", "", false)
+		partialPodsPerms.SetCanI("list", "", "pods", "default", true)
+		s.seedUserPerms("partial-pods", nil, partialPodsPerms)
+
+		sbPartial := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "partial-pods"}))
+		fsPartial, fsPartialBody := getGPUsJSONRaw[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "partial-pods"}))
+		if sbPartial.Discovered || sbPartial.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("partial-pods sidebar = %+v, want discovered=false presence=unchecked", sbPartial)
+		}
+		if fsPartial.Discovered || fsPartial.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("partial-pods fleet-summary = %+v, want discovered=false presence=unchecked", fsPartial)
+		}
+		// Compact coverage: fleet-summary must strip per-namespace lists so large clusters stay bounded.
+		if fsPartial.Coverage["pods"].State != integration.KindCoveragePartial ||
+			len(fsPartial.Coverage["pods"].AllowedNamespaces) != 0 ||
+			len(fsPartial.Coverage["pods"].DeniedNamespaces) != 0 ||
+			len(fsPartial.Coverage["pods"].UncachedNamespaces) != 0 ||
+			strings.Contains(string(fsPartialBody), `"allowedNamespaces"`) ||
+			strings.Contains(string(fsPartialBody), `"deniedNamespaces"`) ||
+			strings.Contains(string(fsPartialBody), `"uncachedNamespaces"`) {
+			t.Errorf("fleet-summary coverage must carry only state without namespace lists, got %s", string(fsPartialBody))
+		}
+
+		// 3b. Scaled-to-zero DRA cluster: pending Pod referencing an unallocated ResourceClaim
+		// (all 5 kinds readable as full) must report unresolvedDemand=true and presence=unchecked
+		// on both ?view=sidebar and /api/gpus/fleet-summary (never contradicting checked_empty).
+		draClaimKind := k8s.APIResource{Group: "resource.k8s.io", Version: "v1", Kind: "ResourceClaim", Name: "resourceclaims", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}
+		draSliceKind := k8s.APIResource{Group: "resource.k8s.io", Version: "v1", Kind: "ResourceSlice", Name: "resourceslices", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}}
+		claimName := "pending-gpu-claim"
+		draPendingPod := gpuTestPod("default", "dra-waiter", "", corev1.PodPending, nil, nil)
+		draPendingPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}}
+		unallocClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": claimName, "namespace": "default"},
+		}}
+		seedGPUsTestCluster(t, []runtime.Object{cpuNode, ns, draPendingPod}, []k8s.APIResource{draSliceKind, draClaimKind}, unallocClaim)
+		fullDRAPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		fullDRAPerms.SetCanI("list", "", "nodes", "", true)
+		fullDRAPerms.SetCanI("list", "", "pods", "", true)
+		fullDRAPerms.SetCanI("list", "resource.k8s.io", "resourceslices", "", true)
+		fullDRAPerms.SetCanI("list", "resource.k8s.io", "resourceclaims", "", true)
+		s.seedUserPerms("full-dra", nil, fullDRAPerms)
+
+		sbUnres := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "full-dra"}))
+		fsUnres := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "full-dra"}))
+		if sbUnres.Discovered || sbUnres.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("unresolved DRA demand sidebar = %+v, want discovered=false presence=unchecked", sbUnres)
+		}
+		if fsUnres.Discovered || !fsUnres.UnresolvedDemand || fsUnres.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("unresolved DRA demand fleet-summary = %+v, want discovered=false unresolvedDemand=true presence=unchecked", fsUnres)
+		}
+
+		// 4. Incomplete DRA pool (1 of 2 slices, no devices yet):
+		// sidebar keeps discovered=true (rail stays open mid-rollout) with presence=unchecked;
+		// fleet-summary reports discovered=false with presence=unchecked.
+		incompleteSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "slice-rolling-1"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "dra-rolling",
+				"pool":     map[string]any{"name": "dra-rolling", "generation": int64(2), "resourceSliceCount": int64(2)},
+			},
+		}}
+		seedGPUsTestCluster(t, []runtime.Object{cpuNode, ns, cpuPod}, []k8s.APIResource{draSliceKind}, incompleteSlice)
+		draPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		draPerms.SetCanI("list", "", "nodes", "", true)
+		draPerms.SetCanI("list", "", "pods", "", true)
+		draPerms.SetCanI("list", "resource.k8s.io", "resourceslices", "", true)
+		s.seedUserPerms("dra-reader", nil, draPerms)
+
+		sbInc := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "dra-reader"}))
+		fsInc := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "dra-reader"}))
+		if !sbInc.Discovered || sbInc.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("incomplete DRA sidebar = %+v, want discovered=true presence=unchecked", sbInc)
+		}
+		if fsInc.Discovered || fsInc.Presence != gpus.GPUPresenceUnchecked {
+			t.Errorf("incomplete DRA fleet-summary = %+v, want discovered=false presence=unchecked", fsInc)
+		}
+
+		// 5. Populated DRA ResourceSlice -> positive on both routes.
+		populatedSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "slice-gpu-1"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "dra-gpu",
+				"pool":     map[string]any{"name": "dra-gpu", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "gpu-0"}},
+			},
+		}}
+		seedGPUsTestCluster(t, []runtime.Object{cpuNode, ns, cpuPod}, []k8s.APIResource{draSliceKind}, populatedSlice)
+		sbPos := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "dra-reader"}))
+		fsPos := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "dra-reader"}))
+		if !sbPos.Discovered || sbPos.Presence != gpus.GPUPresencePositive {
+			t.Errorf("populated DRA sidebar = %+v, want discovered=true presence=positive", sbPos)
+		}
+		if !fsPos.Discovered || fsPos.Presence != gpus.GPUPresencePositive {
+			t.Errorf("populated DRA fleet-summary = %+v, want discovered=true presence=positive", fsPos)
+		}
+
+		// 6. Kueue Workload GPU evidence (no GPU nodes/pods/DRA) -> positive on both routes.
+		kueueKind := k8s.APIResource{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Workload", Name: "workloads", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}
+		kueueWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-gpu", "namespace": "default"},
+			"spec": map[string]any{
+				"podSets": []any{
+					map[string]any{
+						"name":  "workers",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{
+									map[string]any{"name": "c", "resources": map[string]any{"requests": map[string]any{"nvidia.com/gpu": "2"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}}
+		seedGPUsTestCluster(t, []runtime.Object{cpuNode, ns, cpuPod}, []k8s.APIResource{kueueKind}, kueueWL)
+		kueuePerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		kueuePerms.SetCanI("list", "", "nodes", "", true)
+		kueuePerms.SetCanI("list", "", "pods", "", true)
+		kueuePerms.SetCanI("list", "kueue.x-k8s.io", "workloads", "", true)
+		s.seedUserPerms("kueue-reader", nil, kueuePerms)
+
+		sbKueue := getGPUsJSON[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?view=sidebar", &auth.User{Username: "kueue-reader"}))
+		fsKueue := getGPUsJSON[GPUFleetSummaryResponse](t, s.handleGPUsFleetSummary, requestWithUser(http.MethodGet, "/api/gpus/fleet-summary", &auth.User{Username: "kueue-reader"}))
+		if !sbKueue.Discovered || sbKueue.Presence != gpus.GPUPresencePositive {
+			t.Errorf("kueue GPU sidebar = %+v, want discovered=true presence=positive", sbKueue)
+		}
+		if !fsKueue.Discovered || fsKueue.Presence != gpus.GPUPresencePositive {
+			t.Errorf("kueue GPU fleet-summary = %+v, want discovered=true presence=positive", fsKueue)
+		}
+
+		// 7. Route registration check on full server router.
+		srv := New(Config{DevMode: true})
+		rec := httptest.NewRecorder()
+		srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gpus/fleet-summary", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/gpus/fleet-summary via router status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func getGPUsJSONRaw[T any](t *testing.T, handler http.HandlerFunc, req *http.Request) (T, []byte) {

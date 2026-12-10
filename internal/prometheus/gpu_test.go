@@ -3092,3 +3092,396 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 	})
 }
+
+func TestGPU_ClusterSummary(t *testing.T) {
+	floatPtr := func(v float64) *float64 { return &v }
+	int64Ptr := func(v int64) *int64 { return &v }
+	intPtr := func(v int) *int { return &v }
+
+	t.Run("SummarizeClusterGPUTelemetry_buckets_units_families_freshness_and_560_MIG_devices", func(t *testing.T) {
+		devices := make([]GPUDeviceTelemetry, 0, 566)
+		// 560 fresh MIG slices across 80 physical A100 GPUs (7 slices/GPU) -> 1 bounded bucket.
+		for g := 0; g < 80; g++ {
+			for s := 0; s < 7; s++ {
+				devices = append(devices, GPUDeviceTelemetry{
+					Node:                fmt.Sprintf("a100-node-%02d", g/8),
+					GPU:                 fmt.Sprintf("%d", g%8),
+					UUID:                fmt.Sprintf("GPU-A100-%03d", g),
+					ModelName:           "NVIDIA-A100-SXM4-80GB",
+					MIGInstanceID:       fmt.Sprintf("%d", s+1),
+					MIGProfile:          "1g.10gb",
+					Sharing:             accelerators.SharingMIG,
+					ReadingScope:        GPUReadingScopePod,
+					Provenance:          GPUProvenanceUIDVerified,
+					ComputePercent:      floatPtr(25.0),
+					ComputeMetricFamily: GPUMetricGREngineUtilRatio,
+					FBUsedBytes:         int64Ptr(4 * 1024 * 1024 * 1024),
+					FBTotalBytes:        int64Ptr(10 * 1024 * 1024 * 1024),
+					Fresh:               true,
+				})
+			}
+		}
+		// GPU_I_ID-only MIG slice (no MIGProfile, no MIGComputeInstanceID) -> measurementUnit="mig_slice".
+		devices = append(devices, GPUDeviceTelemetry{
+			Node:                "a100-id-only",
+			GPU:                 "0",
+			UUID:                "GPU-ID-ONLY",
+			ModelName:           "NVIDIA-A100-SXM4-80GB",
+			MIGInstanceID:       "3",
+			Sharing:             accelerators.SharingMIG,
+			ReadingScope:        GPUReadingScopeDevice,
+			Provenance:          GPUProvenanceDeviceOnly,
+			PodAccessWithheld:   true,
+			ComputePercent:      floatPtr(40.0),
+			ComputeMetricFamily: GPUMetricGREngineActive,
+			Fresh:               true,
+		})
+		// MIG compute instance (MIGComputeInstanceID != "") -> measurementUnit="mig_compute_instance".
+		devices = append(devices, GPUDeviceTelemetry{
+			Node:                 "a100-ci",
+			GPU:                  "0",
+			UUID:                 "GPU-CI",
+			ModelName:            "NVIDIA-A100-SXM4-80GB",
+			MIGInstanceID:        "1",
+			MIGComputeInstanceID: "0",
+			MIGProfile:           "1g.10gb",
+			Sharing:              accelerators.SharingMIG,
+			ReadingScope:         GPUReadingScopePod,
+			Provenance:           GPUProvenanceUIDVerified,
+			ComputePercent:       floatPtr(50.0),
+			ComputeMetricFamily:  GPUMetricGREngineUtilRatio,
+			Fresh:                true,
+		})
+		// Physical H100s with TWO distinct computeMetricFamilies + one stale + one unpaired FBUsed-only.
+		devices = append(devices,
+			GPUDeviceTelemetry{
+				Node:                "h100-1",
+				GPU:                 "0",
+				UUID:                "GPU-H100-0",
+				ModelName:           "NVIDIA H100 80GB HBM3",
+				Sharing:             accelerators.SharingExclusive,
+				ReadingScope:        GPUReadingScopePod,
+				ComputePercent:      floatPtr(80.0),
+				ComputeMetricFamily: GPUMetricGREngineUtilRatio,
+				FBUsedBytes:         int64Ptr(60_000_000_000),
+				FBTotalBytes:        int64Ptr(80_000_000_000),
+				Fresh:               true,
+			},
+			// Same bucket as GPU-H100-0, but stale: must NOT add to freshComputeCount, computePercentSum, or FB totals.
+			GPUDeviceTelemetry{
+				Node:                "h100-1",
+				GPU:                 "1",
+				UUID:                "GPU-H100-1",
+				ModelName:           "NVIDIA H100 80GB HBM3",
+				Sharing:             accelerators.SharingExclusive,
+				ReadingScope:        GPUReadingScopeDevice,
+				ComputePercent:      floatPtr(99.0),
+				ComputeMetricFamily: GPUMetricGREngineUtilRatio,
+				FBUsedBytes:         int64Ptr(70_000_000_000),
+				FBTotalBytes:        int64Ptr(80_000_000_000),
+				Fresh:               false,
+			},
+			// Different computeMetricFamily (dev_gpu_util) + unpaired FBUsedBytes (FBTotalBytes nil) -> separate bucket, fbMeasuredCount=0.
+			GPUDeviceTelemetry{
+				Node:                "h100-2",
+				GPU:                 "0",
+				UUID:                "GPU-H100-2",
+				ModelName:           "NVIDIA H100 80GB HBM3",
+				Sharing:             accelerators.SharingExclusive,
+				ReadingScope:        GPUReadingScopePod,
+				ComputePercent:      floatPtr(20.0),
+				ComputeMetricFamily: GPUMetricDevGPUUtil,
+				FBUsedBytes:         int64Ptr(50_000_000_000),
+				FBTotalBytes:        nil,
+				Fresh:               true,
+			},
+		)
+
+		summary := SummarizeClusterGPUTelemetry(GPUTelemetryResponse{
+			Status:                      GPUTelemetryAvailable,
+			Schema:                      GPUSchemaMixed,
+			EvaluatedAt:                 1_700_000_100,
+			ObservedPhysicalDeviceCount: intPtr(85),
+			Devices:                     devices,
+		})
+
+		if summary.Status != GPUTelemetryAvailable || summary.Schema != GPUSchemaMixed {
+			t.Fatalf("unexpected status/schema: %+v", summary)
+		}
+		if summary.ObservedPhysicalDeviceCount == nil || *summary.ObservedPhysicalDeviceCount != 85 {
+			t.Fatalf("observedPhysicalDeviceCount = %v, want 85", summary.ObservedPhysicalDeviceCount)
+		}
+		if summary.TotalDevices != 565 || summary.FreshDevices != 564 || summary.StaleDevices != 1 || summary.PodAccessWithheldCount != 1 {
+			t.Fatalf("summary device totals = (total=%d fresh=%d stale=%d withheld=%d), want (565, 564, 1, 1)",
+				summary.TotalDevices, summary.FreshDevices, summary.StaleDevices, summary.PodAccessWithheldCount)
+		}
+		if len(summary.Buckets) != 5 {
+			t.Fatalf("expected 5 bounded buckets for 565 devices, got %d: %+v", len(summary.Buckets), summary.Buckets)
+		}
+		// Wire payload must stay tiny (< 4 KB even for 560+ MIG devices).
+		wire, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("marshal summary: %v", err)
+		}
+		if len(wire) >= 4096 {
+			t.Fatalf("summary payload too large for 565 devices: %d bytes", len(wire))
+		}
+
+		byKey := map[gpuSummaryBucketKey]GPUTelemetryBucket{}
+		for _, b := range summary.Buckets {
+			byKey[gpuSummaryBucketKey{
+				product:             b.Product,
+				sharing:             b.Sharing,
+				migProfile:          b.MIGProfile,
+				measurementUnit:     b.MeasurementUnit,
+				computeMetricFamily: b.ComputeMetricFamily,
+			}] = b
+		}
+
+		// 1. 560 MIG slices collapsed into 1 bucket with exact humanized product name.
+		mig560, ok := byKey[gpuSummaryBucketKey{
+			product:             "NVIDIA A100 SXM4 80GB",
+			sharing:             accelerators.SharingMIG,
+			migProfile:          "1g.10gb",
+			measurementUnit:     GPUMeasurementUnitMIGSlice,
+			computeMetricFamily: GPUMetricGREngineUtilRatio,
+		}]
+		if !ok || mig560.ObservedCount != 560 || mig560.FreshComputeCount != 560 || mig560.StaleCount != 0 ||
+			mig560.PodScopedCount != 560 || mig560.DeviceScopedCount != 0 ||
+			mig560.ComputePercentSum != 560*25.0 || mig560.FBMeasuredCount != 560 ||
+			mig560.FBUsedBytes != 560*4*1024*1024*1024 || mig560.FBTotalBytes != 560*10*1024*1024*1024 {
+			t.Errorf("560-MIG bucket mismatch: %+v", mig560)
+		}
+
+		// 2. GPU_I_ID-only MIG slice (empty MIGProfile) classified as mig_slice.
+		idOnly, ok := byKey[gpuSummaryBucketKey{
+			product:             "NVIDIA A100 SXM4 80GB",
+			sharing:             accelerators.SharingMIG,
+			migProfile:          "",
+			measurementUnit:     GPUMeasurementUnitMIGSlice,
+			computeMetricFamily: GPUMetricGREngineActive,
+		}]
+		if !ok || idOnly.ObservedCount != 1 || idOnly.FreshComputeCount != 1 || idOnly.DeviceScopedCount != 1 || idOnly.ComputePercentSum != 40.0 {
+			t.Errorf("GPU_I_ID-only mig_slice bucket mismatch: %+v", idOnly)
+		}
+
+		// 3. MIG compute instance kept separate from mig_slice.
+		migCI, ok := byKey[gpuSummaryBucketKey{
+			product:             "NVIDIA A100 SXM4 80GB",
+			sharing:             accelerators.SharingMIG,
+			migProfile:          "1g.10gb",
+			measurementUnit:     GPUMeasurementUnitMIGComputeInstance,
+			computeMetricFamily: GPUMetricGREngineUtilRatio,
+		}]
+		if !ok || migCI.ObservedCount != 1 || migCI.FreshComputeCount != 1 || migCI.ComputePercentSum != 50.0 {
+			t.Errorf("mig_compute_instance bucket mismatch: %+v", migCI)
+		}
+
+		// 4. H100 gr_engine_util_ratio bucket: 1 fresh + 1 stale; stale excluded from compute & FB sums.
+		h100GR, ok := byKey[gpuSummaryBucketKey{
+			product:             "NVIDIA H100 80GB HBM3",
+			sharing:             accelerators.SharingExclusive,
+			measurementUnit:     GPUMeasurementUnitPhysicalGPU,
+			computeMetricFamily: GPUMetricGREngineUtilRatio,
+		}]
+		if !ok || h100GR.ObservedCount != 2 || h100GR.FreshComputeCount != 1 || h100GR.StaleCount != 1 ||
+			h100GR.PodScopedCount != 1 || h100GR.DeviceScopedCount != 1 ||
+			h100GR.ComputePercentSum != 80.0 || h100GR.FBMeasuredCount != 1 ||
+			h100GR.FBUsedBytes != 60_000_000_000 || h100GR.FBTotalBytes != 80_000_000_000 {
+			t.Errorf("H100 gr_engine_util_ratio bucket mismatch: %+v", h100GR)
+		}
+
+		// 5. H100 dev_gpu_util kept separate from gr_engine_util_ratio; unpaired FBUsed excluded.
+		h100Dev, ok := byKey[gpuSummaryBucketKey{
+			product:             "NVIDIA H100 80GB HBM3",
+			sharing:             accelerators.SharingExclusive,
+			measurementUnit:     GPUMeasurementUnitPhysicalGPU,
+			computeMetricFamily: GPUMetricDevGPUUtil,
+		}]
+		if !ok || h100Dev.ObservedCount != 1 || h100Dev.FreshComputeCount != 1 || h100Dev.ComputePercentSum != 20.0 ||
+			h100Dev.FBMeasuredCount != 0 || h100Dev.FBUsedBytes != 0 || h100Dev.FBTotalBytes != 0 {
+			t.Errorf("H100 dev_gpu_util bucket mismatch: %+v", h100Dev)
+		}
+	})
+
+	t.Run("non_available_states_emit_empty_buckets_and_omit_observedPhysicalDeviceCount", func(t *testing.T) {
+		summary := SummarizeClusterGPUTelemetry(GPUTelemetryResponse{
+			Status:       GPUTelemetryScopeUnprovable,
+			Reason:       "cluster identity could not be proven",
+			Schema:       GPUSchemaNone,
+			ClusterScope: &ClusterScope{State: ViewScopeSeveralClusters, Note: "ambiguous multi-cluster store"},
+			EvaluatedAt:  1_700_000_000,
+			Devices:      []GPUDeviceTelemetry{},
+		})
+		wire, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("marshal non-available summary: %v", err)
+		}
+		if summary.ObservedPhysicalDeviceCount != nil || strings.Contains(string(wire), `"observedPhysicalDeviceCount"`) {
+			t.Errorf("non-available summary must omit observedPhysicalDeviceCount: %s", string(wire))
+		}
+		if !strings.Contains(string(wire), `"buckets":[]`) {
+			t.Errorf("non-available summary must serialize empty buckets array: %s", string(wire))
+		}
+	})
+
+	t.Run("HTTP_handler_RBAC_instant_only_and_DRA_devices", func(t *testing.T) {
+		// Include BOTH an extended-resource GPU node AND a DRA-only node (zero nvidia.com/gpu capacity on Node).
+		extNode := gpuNode("gpu-ext-1", "1", map[string]string{
+			"nvidia.com/gpu.count":   "1",
+			"nvidia.com/gpu.product": "NVIDIA-H100-80GB-HBM3",
+		}, nil, nil)
+		draNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpu-dra-1"},
+			Status: corev1.NodeStatus{
+				Capacity:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")},
+				Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")},
+			},
+		}
+		podAlpha := gpuPod("alpha", "train-0", "uid-alpha", "gpu-ext-1", nil, nil)
+		podBeta := gpuPod("beta", "secret-0", "uid-beta", "gpu-dra-1", nil, nil)
+		if err := k8s.InitTestResourceCache(fake.NewClientset(extNode, draNode, podAlpha, podBeta)); err != nil {
+			t.Fatalf("InitTestResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestState)
+
+		nowSec := time.Now().Unix() - 10
+		var mu sync.Mutex
+		var seenPaths []string
+		fakeProm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			q := r.Form.Get("query")
+			if r.URL.Path == "/api/v1/query" && q == "up" {
+				_, _ = w.Write([]byte(authProbeBody))
+				return
+			}
+			mu.Lock()
+			seenPaths = append(seenPaths, r.URL.Path)
+			mu.Unlock()
+			if strings.HasPrefix(q, "label_replace(") && strings.Contains(q, dcgmPresenceTagLabel) {
+				fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
+					`{"metric":{"radar_dcgm_metric":"%s"},"value":[%d,"1"]},`+
+					`{"metric":{"radar_dcgm_metric":"%s"},"value":[%d,"1"]}`+
+					`]}}`, dcgmMetricGREngineUtilRatio, nowSec, dcgmMetricDevGPUUtil, nowSec)
+				return
+			}
+			if strings.HasPrefix(q, "label_replace(") {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+				return
+			}
+			if strings.Contains(q, dcgmMetricGREngineUtilRatio) {
+				fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
+					`{"metric":{"hostname":"gpu-ext-1","gpu":"0","UUID":"GPU-EXT-0","modelName":"NVIDIA-H100-80GB-HBM3","namespace":"alpha","pod":"train-0","pod_uid":"uid-alpha"},"value":[%d,"0.65"]}`+
+					`]}}`, nowSec)
+				return
+			}
+			if strings.Contains(q, dcgmMetricDevGPUUtil) {
+				fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
+					`{"metric":{"hostname":"gpu-dra-1","gpu":"0","UUID":"GPU-DRA-0","modelName":"NVIDIA-B200","namespace":"beta","pod":"secret-0","pod_uid":"uid-beta"},"value":[%d,"42"]}`+
+					`]}}`, nowSec)
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}))
+		t.Cleanup(fakeProm.Close)
+
+		client := NewClient(nil, nil, "gpu-summary-http-test", nil, false, k8s.GetResourceCache())
+		client.Configure(fakeProm.URL, nil)
+		t.Cleanup(func() { _ = client.Close() })
+		h := metricsRouter(client)
+
+		// 1. Namespace-scoped caller (lacks all-namespace list pods or list nodes) -> 403 + zero Prometheus queries.
+		recordingGate(t, func(c gateCall) bool {
+			return c.namespace == "alpha" && c.resource == "pods"
+		})
+		for _, path := range []string{"/prometheus/gpu/cluster-summary", "/prometheus/gpu/cluster-summary?range=1h"} {
+			rec := getMetrics(t, h, path)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s namespace-scoped status = %d, want 403", path, rec.Code)
+			}
+			var denied GPUClusterSummaryResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &denied); err != nil {
+				t.Fatalf("decode denied summary: %v", err)
+			}
+			if denied.Status != GPUTelemetryAccessDenied || denied.Error == "" || denied.ObservedPhysicalDeviceCount != nil || denied.Buckets == nil || len(denied.Buckets) != 0 {
+				t.Fatalf("unexpected denied summary: %+v", denied)
+			}
+		}
+		mu.Lock()
+		if len(seenPaths) != 0 {
+			t.Fatalf("denied caller sent %d Prometheus requests: %v", len(seenPaths), seenPaths)
+		}
+		mu.Unlock()
+
+		// 2. Authorized cluster-wide caller (with get pods only in alpha, NOT beta):
+		//    - range/start/end rejected with 400 and zero Prometheus queries.
+		recordingGate(t, func(c gateCall) bool {
+			if c.resource == "nodes" && c.verb == "list" && c.namespace == "" {
+				return true
+			}
+			if c.resource == "pods" && c.verb == "list" && c.namespace == "" {
+				return true
+			}
+			return c.resource == "pods" && c.verb == "get" && c.namespace == "alpha"
+		})
+		for _, badPath := range []string{
+			"/prometheus/gpu/cluster-summary?range=1h",
+			"/prometheus/gpu/cluster-summary?start=1700000000",
+			"/prometheus/gpu/cluster-summary?end=1700003600",
+		} {
+			rec := getMetrics(t, h, badPath)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s status = %d, want 400: %s", badPath, rec.Code, rec.Body.String())
+			}
+		}
+		mu.Lock()
+		if len(seenPaths) != 0 {
+			t.Fatalf("400 range requests must not hit Prometheus, saw: %v", seenPaths)
+		}
+		mu.Unlock()
+
+		// 3. Valid instant request: returns both extended-resource H100 and DRA B200 in separate buckets,
+		//    counts withheld beta Pod, and issues ZERO query_range calls.
+		rec := getMetrics(t, h, "/prometheus/gpu/cluster-summary")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cluster-summary status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		var resp GPUClusterSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode cluster-summary: %v", err)
+		}
+		if resp.Status != GPUTelemetryAvailable || resp.Schema != GPUSchemaMixed {
+			t.Fatalf("cluster-summary status/schema = %q/%q, want available/mixed", resp.Status, resp.Schema)
+		}
+		if resp.ObservedPhysicalDeviceCount == nil || *resp.ObservedPhysicalDeviceCount != 2 {
+			t.Fatalf("observedPhysicalDeviceCount = %v, want 2 (extended + DRA)", resp.ObservedPhysicalDeviceCount)
+		}
+		if resp.TotalDevices != 2 || resp.FreshDevices != 2 || resp.StaleDevices != 0 || resp.PodAccessWithheldCount != 1 {
+			t.Fatalf("summary counts = (total=%d fresh=%d stale=%d withheld=%d), want (2, 2, 0, 1)",
+				resp.TotalDevices, resp.FreshDevices, resp.StaleDevices, resp.PodAccessWithheldCount)
+		}
+		if len(resp.Buckets) != 2 {
+			t.Fatalf("expected 2 buckets (H100 + DRA B200), got %+v", resp.Buckets)
+		}
+		// Sorted alphabetically by Product: "NVIDIA B200" before "NVIDIA H100 80GB HBM3".
+		draBucket := resp.Buckets[0]
+		if draBucket.Product != "NVIDIA B200" || draBucket.MeasurementUnit != GPUMeasurementUnitPhysicalGPU ||
+			draBucket.ComputeMetricFamily != GPUMetricDevGPUUtil || draBucket.ObservedCount != 1 ||
+			draBucket.FreshComputeCount != 1 || draBucket.ComputePercentSum != 42.0 || draBucket.DeviceScopedCount != 1 {
+			t.Errorf("DRA B200 bucket mismatch (beta pod redacted -> deviceScopedCount=1): %+v", draBucket)
+		}
+		extBucket := resp.Buckets[1]
+		if extBucket.Product != "NVIDIA H100 80GB HBM3" || extBucket.Sharing != accelerators.SharingExclusive ||
+			extBucket.MeasurementUnit != GPUMeasurementUnitPhysicalGPU || extBucket.ComputeMetricFamily != GPUMetricGREngineUtilRatio ||
+			extBucket.ObservedCount != 1 || extBucket.FreshComputeCount != 1 || extBucket.ComputePercentSum != 65.0 || extBucket.PodScopedCount != 1 {
+			t.Errorf("extended H100 bucket mismatch: %+v", extBucket)
+		}
+		mu.Lock()
+		for _, p := range seenPaths {
+			if strings.Contains(p, "query_range") {
+				t.Errorf("cluster-summary must be instant-only, saw range request path %q", p)
+			}
+		}
+		mu.Unlock()
+	})
+}
