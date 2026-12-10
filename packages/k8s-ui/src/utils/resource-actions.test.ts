@@ -42,6 +42,9 @@ describe('deriveResourceActionId', () => {
     [{ kind: 'pods', group: '', verb: 'evict' as const }, 'core/Pod/evict'],
     [{ kind: 'Pod', group: 'core', verb: 'evict' as const }, 'core/Pod/evict'],
     [{ kind: 'pods', apiVersion: 'v1', verb: 'evict' as const }, 'core/Pod/evict'],
+    [{ kind: 'nodes', group: '', verb: 'cordon' as const }, 'core/Node/cordon'],
+    [{ kind: 'Node', apiVersion: 'v1', verb: 'uncordon' as const }, 'core/Node/uncordon'],
+    [{ kind: 'nodes', group: 'core', verb: 'drain' as const }, 'core/Node/drain'],
   ])('derives exact action ID %j -> %s', (input, expected) => {
     expect(deriveResourceActionId(input)).toBe(expected)
   })
@@ -57,6 +60,8 @@ describe('deriveResourceActionId', () => {
     { kind: 'daemonsets', group: 'apps', verb: 'scale' as const },
     { kind: 'jobs', group: 'batch', verb: 'suspend' as const },
     { kind: 'pods', group: 'vendor.io', verb: 'evict' as const },
+    { kind: 'nodes', group: 'vendor.io', verb: 'drain' as const },
+    { kind: 'nodes', group: '', verb: 'evict' as const },
   ])('returns null for colliding or uncovered target %j', (input) => {
     expect(deriveResourceActionId(input)).toBeNull()
   })

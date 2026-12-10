@@ -57,6 +57,8 @@ const CANONICAL_KIND_BY_NAME: Record<string, { group: string; kind: string }> = 
   cronjobs: { group: 'batch', kind: 'CronJob' },
   pod: { group: '', kind: 'Pod' },
   pods: { group: '', kind: 'Pod' },
+  node: { group: '', kind: 'Node' },
+  nodes: { group: '', kind: 'Node' },
 }
 
 export interface DeriveResourceActionIdInput {
