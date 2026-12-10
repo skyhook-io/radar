@@ -288,20 +288,25 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
           <Readings device={device} />
         </div>
       ))}
-      {sharedDevices.map((device) => (
-        <div key={deviceKey(device)} className="card-inner" data-reading-scope="device">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-semibold text-theme-text-primary">{deviceName(device)} on {device.node}</span>
-            <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
-            <Freshness device={device} />
+      {sharedDevices.map((device) => {
+        const slice = !!(device.migInstanceId || device.migProfile)
+        return (
+          <div key={deviceKey(device)} className="card-inner" data-reading-scope="device">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold text-theme-text-primary">{deviceName(device)} on {device.node}</span>
+              <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
+              <Freshness device={device} />
+            </div>
+            <p className="mt-1 text-xs text-theme-text-secondary">
+              {slice
+                ? 'This MIG slice is shared, so its reading covers the whole slice. Radar does not split it between the Pods that use it.'
+                : 'This GPU is shared, so its reading covers the whole device. Radar does not split it between the Pods that use it.'}
+            </p>
+            <Attribution device={device} />
+            <Readings device={device} scopeLabel={slice ? ' · whole slice' : ' · whole device'} />
           </div>
-          <p className="mt-1 text-xs text-theme-text-secondary">
-            This GPU is shared, so its reading covers the whole device. Radar does not split it between the Pods that use it.
-          </p>
-          <Attribution device={device} />
-          <Readings device={device} scopeLabel=" · whole device" />
-        </div>
-      ))}
+        )
+      })}
       <SourceLine />
     </div>
   )

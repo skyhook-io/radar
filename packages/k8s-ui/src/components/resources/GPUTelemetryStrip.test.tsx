@@ -197,6 +197,19 @@ describe('WorkloadGPUTelemetryStrip', () => {
     expect(html).not.toContain('30%')
   })
 
+  it('says whole slice, not whole device, on a shared MIG slice', () => {
+    const html = workload(response({
+      target, pods: 2,
+      devices: [device({
+        sharing: 'time_sliced', migInstanceId: '3', migProfile: '1g.10gb', readingScope: 'device', provenance: 'device_only', pod: undefined,
+        coResidentPods: [{ namespace: 'ml', name: 'trainer-0' }, { namespace: 'ml', name: 'trainer-1' }],
+      })],
+    }))
+    expect(html).toContain('This MIG slice is shared, so its reading covers the whole slice')
+    expect(html).toContain('Compute · whole slice')
+    expect(html).not.toContain('whole device')
+  })
+
   it('warns that a Pod reading may include other Pods when sharing is unconfirmed', () => {
     expect(workload(response({ target, pods: 1, devices: [device({ sharing: 'unknown' })] }))).toContain('could not confirm this GPU is unshared')
     expect(workload(response({ target, pods: 1, devices: [device()] }))).not.toContain('could not confirm')
