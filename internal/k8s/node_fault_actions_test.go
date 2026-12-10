@@ -13,24 +13,29 @@ import (
 
 func TestNodeFaultReviewedActions(t *testing.T) {
 	states := []struct {
-		name         string
-		cordoned     bool
-		nvsentinel   bool
-		staleLabel   bool
-		wantCordon   bool
-		drainAllowed bool
+		name            string
+		cordoned        bool
+		nvsentinel      bool
+		staleLabel      bool
+		emptyQuarantine bool
+		wantCordon      bool
+		drainAllowed    bool
 	}{
 		{name: "schedulable", wantCordon: true, drainAllowed: true},
 		{name: "cordoned by someone else", cordoned: true, drainAllowed: true},
 		{name: "cordoned by NVSentinel", cordoned: true, nvsentinel: true},
 		{name: "schedulable with a leftover NVSentinel quarantine", nvsentinel: true, wantCordon: true, drainAllowed: true},
 		{name: "cordoned with only a leftover NVSentinel cordon label", cordoned: true, staleLabel: true, drainAllowed: true},
+		{name: "cordoned with an empty NVSentinel quarantine", cordoned: true, emptyQuarantine: true, drainAllowed: true},
 	}
 	for _, row := range health.NodeFaultConditions {
 		for _, state := range states {
 			var labels, annotations map[string]string
 			if state.nvsentinel {
 				annotations = map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}
+			}
+			if state.emptyQuarantine {
+				annotations = map[string]string{"quarantineHealthEvent": "[]"}
 			}
 			if state.staleLabel {
 				labels = map[string]string{"k8saas.nvidia.com/cordon-by": "NVSentinel"}
@@ -84,10 +89,17 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 	for name, node := range removing {
 		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}, {Type: "GpuMemWatch", Status: corev1.ConditionTrue}}
 		problems := DetectNodeProblems([]*corev1.Node{node})
+		faults := 0
 		for _, p := range problems {
+			if p.Fault != nil {
+				faults++
+			}
 			if p.ReviewedActions != nil {
 				t.Errorf("node removed by %s: %s carries actions %+v", name, p.Problem, p.ReviewedActions)
 			}
+		}
+		if faults != 1 {
+			t.Errorf("node removed by %s: %d fault problems, want 1", name, faults)
 		}
 	}
 

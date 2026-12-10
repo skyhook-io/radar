@@ -104,8 +104,8 @@ func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 // AcceleratedHardwareReady=False only when a reboot or replacement is due.
 // A node NVSentinel has quarantined gets no drain, whatever the fault: its
 // quarantine owns the node's evacuation. A node being removed gets neither:
-// cordon's preview refuses a terminating node, and a drain would race the
-// remover's own.
+// its remover already keeps new Pods off it (cordon's preview refuses a
+// deleted node outright), and a drain would race the remover's own.
 func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
 	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).Removing {
 		return nil
@@ -127,9 +127,10 @@ func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.Rev
 // configurable and the label may outlive an uncordon.
 const nvsentinelQuarantineAnnotation = "quarantineHealthEvent"
 
+// NVSentinel treats an empty or "[]" value as no quarantine.
 func cordonedByNVSentinel(node *corev1.Node) bool {
-	_, ok := node.Annotations[nvsentinelQuarantineAnnotation]
-	return node.Spec.Unschedulable && ok
+	v := strings.TrimSpace(node.Annotations[nvsentinelQuarantineAnnotation])
+	return node.Spec.Unschedulable && v != "" && v != "[]"
 }
 
 // VersionSkew describes a detected minor version skew across cluster nodes.
