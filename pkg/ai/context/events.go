@@ -158,82 +158,128 @@ func DeduplicateEventsWithObjects(events []corev1.Event, objectCap, groupCap int
 	return deduplicateEventGroups(events, objectCap, groupCap)
 }
 
-func deduplicateEventGroups(events []corev1.Event, objectCap, groupCap int) ([]DeduplicatedEventGroup, int) {
-	if len(events) == 0 {
+// EventDeduplicator aggregates Events incrementally without requiring callers
+// to materialize a slice of corev1.Event values up front.
+type EventDeduplicator struct {
+	objectCap int
+	groupCap  int
+	groups    map[eventKey]*DeduplicatedEventGroup
+	objects   map[eventKey]map[eventObjectIdentity]objectSighting
+	order     []eventKey
+}
+
+// NewEventDeduplicator returns an incremental Event deduplicator. objectCap <= 0
+// disables per-group object tracking; groupCap <= 0 uses maxDeduplicatedEvents.
+func NewEventDeduplicator(objectCap, groupCap int) *EventDeduplicator {
+	return &EventDeduplicator{
+		objectCap: objectCap,
+		groupCap:  groupCap,
+		groups:    make(map[eventKey]*DeduplicatedEventGroup),
+		objects:   make(map[eventKey]map[eventObjectIdentity]objectSighting),
+	}
+}
+
+// AddEvent records one corev1.Event into the deduplicator.
+func (d *EventDeduplicator) AddEvent(ev *corev1.Event) {
+	if ev == nil {
+		return
+	}
+	d.Add(
+		ev.Type,
+		ev.Reason,
+		ev.Message,
+		eventLastTimestamp(ev),
+		eventOccurrenceCount(ev),
+		ev.InvolvedObject.Kind,
+		ev.InvolvedObject.APIVersion,
+		ev.InvolvedObject.Namespace,
+		ev.InvolvedObject.Name,
+		string(ev.InvolvedObject.UID),
+	)
+}
+
+// Add records one Event's fields directly into the deduplicator without
+// requiring a materialized corev1.Event.
+func (d *EventDeduplicator) Add(evType, reason, message string, last time.Time, evCount int, involvedKind, involvedAPIVersion, involvedNamespace, involvedName, involvedUID string) {
+	key := eventKey{
+		Reason:            reason,
+		NormalizedMessage: normalizeMessage(message),
+		Type:              evType,
+	}
+
+	if existing, ok := d.groups[key]; ok {
+		existing.Count += evCount
+		if last.After(existing.LastTimestamp) {
+			existing.LastTimestamp = last
+			existing.Message = message // keep the most recent actual message
+		} else if last.Equal(existing.LastTimestamp) && message < existing.Message {
+			existing.Message = message // deterministic representative on exact ties
+		}
+	} else {
+		d.groups[key] = &DeduplicatedEventGroup{DeduplicatedEvent: DeduplicatedEvent{
+			Reason:        reason,
+			Message:       message,
+			Type:          evType,
+			Count:         evCount,
+			LastTimestamp: last,
+		}}
+		d.order = append(d.order, key)
+	}
+
+	// Both kind AND name required — legacy Event validation doesn't
+	// reliably enforce either, and a partial ref ("Pod/shop/" or
+	// "/shop/foo") is not a usable identity.
+	if d.objectCap > 0 && involvedKind != "" && involvedName != "" {
+		ref := EventObjectRef{
+			Kind:       involvedKind,
+			APIVersion: involvedAPIVersion,
+			Namespace:  involvedNamespace,
+			Name:       involvedName,
+		}
+		var id eventObjectIdentity
+		if involvedUID != "" {
+			id = eventObjectIdentity{UID: involvedUID}
+		} else {
+			id = eventObjectIdentity{
+				Kind:      involvedKind,
+				Group:     resourceid.GroupFromAPIVersion(involvedAPIVersion),
+				Namespace: involvedNamespace,
+				Name:      involvedName,
+			}
+		}
+		seen := d.objects[key]
+		if seen == nil {
+			seen = make(map[eventObjectIdentity]objectSighting)
+			d.objects[key] = seen
+		}
+		prev, existed := seen[id]
+		if !existed || last.After(prev.Last) {
+			// Carry a known apiVersion across sightings — emitters are
+			// inconsistent about populating it, and losing it would
+			// mislabel the object's API group downstream.
+			if existed && ref.APIVersion == "" && prev.Ref.APIVersion != "" {
+				ref.APIVersion = prev.Ref.APIVersion
+			}
+			seen[id] = objectSighting{Ref: ref, Last: last}
+		} else if existed && prev.Ref.APIVersion == "" && ref.APIVersion != "" {
+			prev.Ref.APIVersion = ref.APIVersion
+			seen[id] = prev
+		}
+	}
+}
+
+// Finish sorts and caps the accumulated groups, returning the groups and the
+// pre-cap distinct group total.
+func (d *EventDeduplicator) Finish() ([]DeduplicatedEventGroup, int) {
+	if len(d.groups) == 0 {
 		return nil, 0
 	}
 
-	groups := make(map[eventKey]*DeduplicatedEventGroup)
-	objects := make(map[eventKey]map[eventObjectIdentity]objectSighting)
-	order := make([]eventKey, 0)
-
-	for i := range events {
-		ev := &events[i]
-		key := eventKey{
-			Reason:            ev.Reason,
-			NormalizedMessage: normalizeMessage(ev.Message),
-			Type:              ev.Type,
-		}
-
-		last := eventLastTimestamp(ev)
-		evCount := eventOccurrenceCount(ev)
-
-		if existing, ok := groups[key]; ok {
-			existing.Count += evCount
-			if last.After(existing.LastTimestamp) {
-				existing.LastTimestamp = last
-				existing.Message = ev.Message // keep the most recent actual message
-			} else if last.Equal(existing.LastTimestamp) && ev.Message < existing.Message {
-				existing.Message = ev.Message // deterministic representative on exact ties
-			}
-		} else {
-			groups[key] = &DeduplicatedEventGroup{DeduplicatedEvent: DeduplicatedEvent{
-				Reason:        ev.Reason,
-				Message:       ev.Message,
-				Type:          ev.Type,
-				Count:         evCount,
-				LastTimestamp: last,
-			}}
-			order = append(order, key)
-		}
-
-		// Both kind AND name required — legacy Event validation doesn't
-		// reliably enforce either, and a partial ref ("Pod/shop/" or
-		// "/shop/foo") is not a usable identity.
-		if objectCap > 0 && ev.InvolvedObject.Kind != "" && ev.InvolvedObject.Name != "" {
-			ref := EventObjectRef{
-				Kind:       ev.InvolvedObject.Kind,
-				APIVersion: ev.InvolvedObject.APIVersion,
-				Namespace:  ev.InvolvedObject.Namespace,
-				Name:       ev.InvolvedObject.Name,
-			}
-			id := identityForInvolvedObject(&ev.InvolvedObject)
-			seen := objects[key]
-			if seen == nil {
-				seen = make(map[eventObjectIdentity]objectSighting)
-				objects[key] = seen
-			}
-			prev, existed := seen[id]
-			if !existed || last.After(prev.Last) {
-				// Carry a known apiVersion across sightings — emitters are
-				// inconsistent about populating it, and losing it would
-				// mislabel the object's API group downstream.
-				if existed && ref.APIVersion == "" && prev.Ref.APIVersion != "" {
-					ref.APIVersion = prev.Ref.APIVersion
-				}
-				seen[id] = objectSighting{Ref: ref, Last: last}
-			} else if existed && prev.Ref.APIVersion == "" && ref.APIVersion != "" {
-				prev.Ref.APIVersion = ref.APIVersion
-				seen[id] = prev
-			}
-		}
-	}
-
-	result := make([]DeduplicatedEventGroup, 0, len(groups))
-	for _, key := range order {
-		g := *groups[key]
-		if objectCap > 0 {
-			g.Objects, g.ObjectCount, g.ObjectsTruncated = selectGroupObjects(objects[key], objectCap)
+	result := make([]DeduplicatedEventGroup, 0, len(d.groups))
+	for _, key := range d.order {
+		g := *d.groups[key]
+		if d.objectCap > 0 {
+			g.Objects, g.ObjectCount, g.ObjectsTruncated = selectGroupObjects(d.objects[key], d.objectCap)
 		}
 		result = append(result, g)
 	}
@@ -266,6 +312,7 @@ func deduplicateEventGroups(events []corev1.Event, objectCap, groupCap int) ([]D
 	})
 
 	total := len(result)
+	groupCap := d.groupCap
 	if groupCap <= 0 {
 		groupCap = maxDeduplicatedEvents
 	}
@@ -274,6 +321,30 @@ func deduplicateEventGroups(events []corev1.Event, objectCap, groupCap int) ([]D
 	}
 
 	return result, total
+}
+
+// FinishEvents returns the flattened DeduplicatedEvent slice and pre-cap total.
+func (d *EventDeduplicator) FinishEvents() ([]DeduplicatedEvent, int) {
+	groups, total := d.Finish()
+	if len(groups) == 0 {
+		return nil, total
+	}
+	result := make([]DeduplicatedEvent, len(groups))
+	for i := range groups {
+		result[i] = groups[i].DeduplicatedEvent
+	}
+	return result, total
+}
+
+func deduplicateEventGroups(events []corev1.Event, objectCap, groupCap int) ([]DeduplicatedEventGroup, int) {
+	if len(events) == 0 {
+		return nil, 0
+	}
+	d := NewEventDeduplicator(objectCap, groupCap)
+	for i := range events {
+		d.AddEvent(&events[i])
+	}
+	return d.Finish()
 }
 
 // eventObjectIdentity is the dedup key for involved objects. UID is the
@@ -289,20 +360,6 @@ type eventObjectIdentity struct {
 	Group     string
 	Namespace string
 	Name      string
-}
-
-// identityForInvolvedObject builds the dedup key: UID alone when present,
-// else the kind/group/namespace/name fallback.
-func identityForInvolvedObject(obj *corev1.ObjectReference) eventObjectIdentity {
-	if obj.UID != "" {
-		return eventObjectIdentity{UID: string(obj.UID)}
-	}
-	return eventObjectIdentity{
-		Kind:      obj.Kind,
-		Group:     resourceid.GroupFromAPIVersion(obj.APIVersion),
-		Namespace: obj.Namespace,
-		Name:      obj.Name,
-	}
 }
 
 // objectSighting keeps the most recent full ref observed for one identity.

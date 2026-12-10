@@ -1358,12 +1358,9 @@ func detectAdmissionFailures(cache *ResourceCache, namespace string) []Detection
 	if cache.Events() == nil {
 		return detectAdmissionConditionProblems(cache, namespace, map[string]bool{})
 	}
-	var events []*corev1.Event
-	if namespace != "" {
-		events, _ = cache.Events().Events(namespace).List(labels.Everything())
-	} else {
-		events, _ = cache.Events().List(labels.Everything())
-	}
+	events, _ := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		return ev.Reason() == "FailedCreate"
+	})
 
 	now := time.Now()
 	// One row per blocked controller, showing the CURRENT blocker. A workload
@@ -1924,14 +1921,16 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 		return nil
 	}
 
-	var events []*corev1.Event
-	if eventLister := cache.Events(); eventLister != nil {
-		if namespace != "" {
-			events, _ = eventLister.Events(namespace).List(labels.Everything())
-		} else {
-			events, _ = eventLister.List(labels.Everything())
+	events, _ := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		if ev.InvolvedKind() != "Pod" {
+			return false
 		}
-	}
+		if _, isStuck := stuck[ev.InvolvedNamespace()+"/"+ev.InvolvedName()]; !isStuck {
+			return false
+		}
+		_, ok := classifyPostBindFailure(ev.Reason(), ev.Message())
+		return ok
+	})
 
 	// One row per stuck pod, showing the CURRENT blocker. The kubelet
 	// re-emits a post-bind event per retry and the active cause can change
@@ -2253,7 +2252,13 @@ func rolloutMultiAttachCause(cache *ResourceCache, d *appsv1.Deployment) string 
 	if schedDesiredReplicas(d.Spec.Replicas) != 1 || cache == nil || cache.Events() == nil || cache.Pods() == nil {
 		return ""
 	}
-	events, _ := cache.Events().Events(d.Namespace).List(labels.Everything())
+	events, _ := cache.FilterEvents(d.Namespace, func(ev k8score.EventView) bool {
+		if ev.InvolvedKind() != "Pod" || ev.Reason() != "FailedAttachVolume" {
+			return false
+		}
+		reason, ok := classifyPostBindFailure(ev.Reason(), ev.Message())
+		return ok && reason == "VolumeMultiAttach"
+	})
 	for _, e := range events {
 		if e.InvolvedObject.Kind != "Pod" {
 			continue
