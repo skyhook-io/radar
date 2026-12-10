@@ -58,7 +58,7 @@ func secretsPlan(secretAccess string) string {
 	case "none":
 		return "none collected (the release sets rbac.secretAccess: none)"
 	case "manual":
-		return "read only where you granted Radar's ServiceAccount access (the release sets rbac.secretAccess: manual)"
+		return "read only where you grant Radar access yourself (the release sets rbac.secretAccess: manual)"
 	}
 	return "read wherever the chart's RBAC grants it, cluster-wide by default, and each person sees only the ones their own access allows; rbac.secretAccess none or manual limits Radar's reads (chart 1.23.0 and later)"
 }
