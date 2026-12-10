@@ -36,9 +36,9 @@ export function DimensionValue({
   children: ReactNode
   source?: ReactNode
 } & ({ linkLabel: string; onOpen?: () => void } | { linkLabel?: never; onOpen?: never })) {
-  // A block row, not an inline-flex one: a shrink-to-fit container resolved a
-  // percentage max-width against the text's own width and wrapped short
-  // values mid-word ("Unknow / n").
+  // Keep this a block row: a shrink-to-fit wrapper resolves the value's
+  // percentage max-width against its own text width and splits short values
+  // mid-word.
   return (
     <div className="flex items-start gap-2">
       <StatusDot tone={tone} className="mt-[calc((1lh-0.375rem)/2)] shrink-0" />

@@ -419,7 +419,7 @@ export function SubstratePoolSummary({
         rawDetail: shortfallDetails ? undefined : rawDetail, rawDetailLabel: 'Details',
         origin: { label: controllerFinding ? 'WorkerPool controller status' : 'Kubernetes and Substrate' },
       }} />}
-      {unreadOnce && <AlertBanner variant="info" className="mb-0" title="Substrate’s API wasn’t read" message={readState} />}
+      {unreadOnce && <AlertBanner variant="info" className="mb-0" title={data ? 'Substrate’s API wasn’t read' : 'This pool wasn’t read'} message={readState} />}
       <WorkspaceCard framed={!drawer} title="At a glance">
         <FactGrid>
           <FactRow label="Provisioning">
