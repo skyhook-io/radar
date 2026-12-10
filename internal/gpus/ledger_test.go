@@ -2580,3 +2580,254 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 		}
 	})
 }
+
+func TestComputePresence(t *testing.T) {
+	checkedEmptyInput := func() WorkspaceInput {
+		return WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("cpu-1", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{makePod("default", "web-0", "cpu-1", corev1.PodRunning, nil)},
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceNotInstalled,
+			ResourceClaimsState: SourceNotInstalled,
+			KueueWorkloadsState: SourceNotInstalled,
+		}
+	}
+
+	t.Run("checked_empty when all 5 sources checked and empty (notInstalled or full)", func(t *testing.T) {
+		in := checkedEmptyInput()
+		if got := ComputePresence(in); got != GPUPresenceCheckedEmpty {
+			t.Fatalf("ComputePresence(notInstalled) = %q, want %q", got, GPUPresenceCheckedEmpty)
+		}
+		if got := BuildWorkspace(in).Presence; got != GPUPresenceCheckedEmpty {
+			t.Fatalf("BuildWorkspace().Presence = %q, want %q", got, GPUPresenceCheckedEmpty)
+		}
+
+		in.ResourceSlicesState = SourceFull
+		in.ResourceClaimsState = SourceFull
+		in.KueueWorkloadsState = SourceFull
+		if got := ComputePresence(in); got != GPUPresenceCheckedEmpty {
+			t.Fatalf("ComputePresence(all full empty) = %q, want %q", got, GPUPresenceCheckedEmpty)
+		}
+	})
+
+	t.Run("checked_empty for non-GPU accelerator only (TPU/Neuron)", func(t *testing.T) {
+		in := checkedEmptyInput()
+		in.Nodes = []*corev1.Node{makeNode("tpu-1", nil, nil, map[string]string{"google.com/tpu": "4"}, true)}
+		if got := ComputePresence(in); got != GPUPresenceCheckedEmpty {
+			t.Fatalf("TPU-only cluster presence = %q, want %q", got, GPUPresenceCheckedEmpty)
+		}
+		if got := BuildWorkspace(in).Presence; got != GPUPresenceCheckedEmpty {
+			t.Fatalf("TPU-only BuildWorkspace().Presence = %q, want %q", got, GPUPresenceCheckedEmpty)
+		}
+	})
+
+	t.Run("positive across each of the 5 evidence kinds even when other kinds denied", func(t *testing.T) {
+		// 1. Node evidence
+		nodeIn := WorkspaceInput{
+			Nodes:      []*corev1.Node{makeNode("gpu-1", nil, nil, map[string]string{"nvidia.com/gpu": "1"}, true)},
+			NodesState: SourceFull,
+			PodsState:  SourceDenied,
+		}
+		if got := ComputePresence(nodeIn); got != GPUPresencePositive {
+			t.Errorf("node evidence presence = %q, want positive", got)
+		}
+		if got := BuildWorkspace(nodeIn).Presence; got != GPUPresencePositive {
+			t.Errorf("node evidence model presence = %q, want positive", got)
+		}
+
+		// 2. Pod evidence
+		podIn := WorkspaceInput{
+			NodesState: SourceDenied,
+			Pods:       []*corev1.Pod{makePod("ml", "train-0", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"})},
+			PodsState:  SourcePartial,
+		}
+		if got := ComputePresence(podIn); got != GPUPresencePositive {
+			t.Errorf("pod evidence presence = %q, want positive", got)
+		}
+
+		// 3. DRA ResourceSlice evidence
+		draSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "slice-gpu-1"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "dra-1",
+				"pool":     map[string]any{"name": "dra-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "gpu-0"}},
+			},
+		}}
+		sliceIn := checkedEmptyInput()
+		sliceIn.ResourceSlices = []*unstructured.Unstructured{draSlice}
+		sliceIn.ResourceSlicesState = SourceFull
+		if got := ComputePresence(sliceIn); got != GPUPresencePositive {
+			t.Errorf("DRA slice evidence presence = %q, want positive", got)
+		}
+
+		// 4. DRA ResourceClaim evidence
+		draClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": "claim-gpu", "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{
+							map[string]any{"driver": "gpu.nvidia.com", "pool": "dra-1", "device": "gpu-0"},
+						},
+					},
+				},
+			},
+		}}
+		claimIn := checkedEmptyInput()
+		claimIn.ResourceClaims = []*unstructured.Unstructured{draClaim}
+		claimIn.ResourceClaimsState = SourceFull
+		if got := ComputePresence(claimIn); got != GPUPresencePositive {
+			t.Errorf("DRA claim evidence presence = %q, want positive", got)
+		}
+
+		// 5. Kueue Workload evidence
+		kueueWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-gpu", "namespace": "ml"},
+			"spec": map[string]any{
+				"podSets": []any{
+					map[string]any{
+						"name":  "main",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{
+									map[string]any{"name": "c", "resources": map[string]any{"requests": map[string]any{"nvidia.com/gpu": "1"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}}
+		kueueIn := checkedEmptyInput()
+		kueueIn.KueueWorkloads = []*unstructured.Unstructured{kueueWL}
+		kueueIn.KueueWorkloadsState = SourceFull
+		if got := ComputePresence(kueueIn); got != GPUPresencePositive {
+			t.Errorf("Kueue workload evidence presence = %q, want positive", got)
+		}
+	})
+
+	t.Run("unchecked when any evidence kind is denied, partial, syncing, uncached, error, or incomplete DRA", func(t *testing.T) {
+		nonCheckedStates := []SourceState{SourceDenied, SourcePartial, SourceSyncing, SourceUncached, SourceError, ""}
+		for _, st := range nonCheckedStates {
+			in := checkedEmptyInput()
+			in.NodesState = st
+			if got := ComputePresence(in); got != GPUPresenceUnchecked {
+				t.Errorf("NodesState=%q presence = %q, want unchecked", st, got)
+			}
+
+			in = checkedEmptyInput()
+			in.PodsState = st
+			if got := ComputePresence(in); got != GPUPresenceUnchecked {
+				t.Errorf("PodsState=%q presence = %q, want unchecked", st, got)
+			}
+
+			in = checkedEmptyInput()
+			in.ResourceSlicesState = st
+			if got := ComputePresence(in); got != GPUPresenceUnchecked {
+				t.Errorf("ResourceSlicesState=%q presence = %q, want unchecked", st, got)
+			}
+
+			in = checkedEmptyInput()
+			in.ResourceClaimsState = st
+			if got := ComputePresence(in); got != GPUPresenceUnchecked {
+				t.Errorf("ResourceClaimsState=%q presence = %q, want unchecked", st, got)
+			}
+
+			in = checkedEmptyInput()
+			in.KueueWorkloadsState = st
+			if got := ComputePresence(in); got != GPUPresenceUnchecked {
+				t.Errorf("KueueWorkloadsState=%q presence = %q, want unchecked", st, got)
+			}
+		}
+
+		// Core kinds (Nodes/Pods) cannot be notInstalled for checked_empty.
+		in := checkedEmptyInput()
+		in.NodesState = SourceNotInstalled
+		if got := ComputePresence(in); got != GPUPresenceUnchecked {
+			t.Errorf("NodesState=notInstalled presence = %q, want unchecked", got)
+		}
+		in = checkedEmptyInput()
+		in.PodsState = SourceNotInstalled
+		if got := ComputePresence(in); got != GPUPresenceUnchecked {
+			t.Errorf("PodsState=notInstalled presence = %q, want unchecked", got)
+		}
+
+		// Incomplete DRA pool with 0 populated devices must be unchecked even if
+		// IncludeIncompleteDRA=true and ResourceSlicesState=full.
+		incompleteSlice := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceSlice",
+			"metadata":   map[string]any{"name": "slice-counters-1"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "dra-rolling",
+				"pool":     map[string]any{"name": "dra-rolling", "generation": int64(2), "resourceSliceCount": int64(2)},
+			},
+		}}
+		in = checkedEmptyInput()
+		in.ResourceSlices = []*unstructured.Unstructured{incompleteSlice}
+		in.ResourceSlicesState = SourceFull
+		in.IncludeIncompleteDRA = true
+		if got := ComputePresence(in); got != GPUPresenceUnchecked {
+			t.Errorf("incomplete DRA pool presence = %q, want unchecked", got)
+		}
+		if got := BuildWorkspace(in).Presence; got != GPUPresenceUnchecked {
+			t.Errorf("incomplete DRA pool BuildWorkspace().Presence = %q, want unchecked", got)
+		}
+
+		// Pending Pod with an unallocated DRA ResourceClaim (scaled-to-zero DRA cluster):
+		// must report unchecked rather than contradicting unresolvedDemand=true with checked_empty.
+		claimName := "pending-dra-claim"
+		draPendingPod := makePod("ml", "dra-waiter", "", corev1.PodPending, nil)
+		draPendingPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: &claimName}}
+		unallocClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": claimName, "namespace": "ml"},
+		}}
+		in = checkedEmptyInput()
+		in.Pods = []*corev1.Pod{draPendingPod}
+		in.ResourceSlicesState = SourceFull
+		in.ResourceClaims = []*unstructured.Unstructured{unallocClaim}
+		in.ResourceClaimsState = SourceFull
+		if got := ComputePresence(in); got != GPUPresenceUnchecked {
+			t.Errorf("unresolved DRA pod claim presence = %q, want unchecked", got)
+		}
+		if got := BuildWorkspace(in).Presence; got != GPUPresenceUnchecked {
+			t.Errorf("unresolved DRA pod claim BuildWorkspace().Presence = %q, want unchecked", got)
+		}
+
+		// Once that claim is positively allocated to a non-GPU driver, presence returns to checked_empty.
+		nonGPUClaim := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": claimName, "namespace": "ml"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{
+							map[string]any{"driver": "nic.example.io", "pool": "p1", "device": "eth0"},
+						},
+					},
+				},
+			},
+		}}
+		in.ResourceClaims = []*unstructured.Unstructured{nonGPUClaim}
+		if got := ComputePresence(in); got != GPUPresenceCheckedEmpty {
+			t.Errorf("allocated non-GPU DRA claim presence = %q, want checked_empty", got)
+		}
+		if got := BuildWorkspace(in).Presence; got != GPUPresenceCheckedEmpty {
+			t.Errorf("allocated non-GPU DRA claim BuildWorkspace().Presence = %q, want checked_empty", got)
+		}
+	})
+}

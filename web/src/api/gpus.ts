@@ -38,6 +38,8 @@ export type DiscoverySource =
   | 'resourceSlices'
   | 'resourceClaims'
 
+export type GPUPresence = 'positive' | 'checked_empty' | 'unchecked'
+
 export type AttentionSeverity = 'critical' | 'warning'
 export type AttentionCategory = 'device' | 'workload'
 
@@ -216,6 +218,7 @@ export interface GPUWorkloadsScopeSummary {
 export interface GPUWorkspaceSidebarResponse {
   context: string
   discovered: boolean
+  presence?: GPUPresence
 }
 
 export interface GPUWorkspaceResponse {
@@ -312,15 +315,23 @@ export interface GPUWorkloadsResponse {
   coverage: Record<string, WorkspaceKindCoverage>
 }
 
+/**
+ * Shared gate for all curated GPU surfaces (workspace, DCGM telemetry, and
+ * future GPU advisory hooks): false when the embedding host disabled `'gpus'`.
+ */
+export function useGPUsFeatureEnabled(): boolean {
+  return !useIsFeatureDisabled('gpus')
+}
+
 export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   return useQuery<GPUWorkspaceSidebarResponse>({
     queryKey: ['gpus', 'sidebar', base, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal, base)),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 60_000,
     refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
@@ -332,7 +343,7 @@ export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...namespaces].sort().join(',')
@@ -343,7 +354,7 @@ export function useGPUWorkspace(
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -356,7 +367,7 @@ export function useGPUDevices(
   params: { classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const classId = params.classId?.trim() || ''
@@ -374,7 +385,7 @@ export function useGPUDevices(
         qs.set('offset', String(offset))
         return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -393,7 +404,7 @@ export function useGPUWorkloads(
   params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...params.namespaces].sort().join(',')
@@ -413,7 +424,7 @@ export function useGPUWorkloads(
         qs.set('offset', String(offset))
         return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -446,9 +457,10 @@ async function fetchGPUTelemetry(path: string, signal: AbortSignal, base: string
 }
 
 function useGPUTelemetry(path: string, enabled: boolean) {
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuTelemetry')
   const base = getApiBase()
-  const supported = support === 'supported'
+  const supported = gpusEnabled && support === 'supported'
   const query = useQuery<GPUTelemetryResponse>({
     queryKey: ['gpu-telemetry', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(path, signal, base)),

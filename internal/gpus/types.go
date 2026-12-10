@@ -34,6 +34,26 @@ const (
 	DiscoveryResourceClaims DiscoverySource = "resourceClaims"
 )
 
+// GPUPresence is the single Radar-owned GPU discovery presence state shared by
+// GET /api/gpus/workspace?view=sidebar and GET /api/gpus/fleet-summary.
+type GPUPresence string
+
+const (
+	// GPUPresencePositive means at least one positive GPU evidence source
+	// (Nodes, Pods, populated DRA ResourceSlices, allocated DRA ResourceClaims,
+	// or active Kueue Workloads) was observed within the caller's access scope.
+	GPUPresencePositive GPUPresence = "positive"
+	// GPUPresenceCheckedEmpty means zero positive GPU evidence was observed AND
+	// all 5 evidence kinds were completely checked (Nodes and Pods full; optional
+	// DRA ResourceSlices, DRA ResourceClaims, and Kueue Workloads full or
+	// notInstalled) with no incomplete DRA pool.
+	GPUPresenceCheckedEmpty GPUPresence = "checked_empty"
+	// GPUPresenceUnchecked means zero positive GPU evidence was observed, but at
+	// least one evidence kind was denied, partial, syncing, uncached, error, or
+	// had an incomplete DRA pool publication.
+	GPUPresenceUnchecked GPUPresence = "unchecked"
+)
+
 // AttentionCategory classifies a GPU attention item by subject scope.
 type AttentionCategory string
 
@@ -224,6 +244,7 @@ type WorkspaceInput struct {
 // and /api/gpus/devices.
 type WorkspaceModel struct {
 	Discovered             bool
+	Presence               GPUPresence
 	DiscoverySources       []DiscoverySource
 	PhysicalInventory      PhysicalGPUInventory
 	Classes                []AcceleratorClass
@@ -331,4 +352,84 @@ func HasGPUEvidence(in WorkspaceInput) bool {
 		}
 	}
 	return false
+}
+
+// ComputePresence returns the single Radar-owned GPUPresence state for in:
+//   - "positive" when strict GPU evidence exists across Nodes, Pods, populated
+//     DRA ResourceSlices, allocated DRA ResourceClaims, or active Kueue Workloads
+//     (never promoting an incomplete-only DRA pool with zero devices to positive).
+//   - "checked_empty" when no positive GPU evidence exists AND all 5 evidence
+//     kinds were completely checked (Nodes/Pods full; optional DRA ResourceSlices,
+//     DRA ResourceClaims, and Kueue Workloads full or notInstalled) with no
+//     incomplete DRA pool and no unresolved DRA Pod or Kueue Workload demand.
+//   - "unchecked" otherwise.
+func ComputePresence(in WorkspaceInput) GPUPresence {
+	strictIn := in
+	strictIn.IncludeIncompleteDRA = false
+	if HasGPUEvidence(strictIn) {
+		return GPUPresencePositive
+	}
+	draIncomplete := false
+	if in.ParsedDRA != nil {
+		draIncomplete = in.ParsedDRA.Incomplete
+	} else if len(in.ResourceSlices) > 0 {
+		draIncomplete = ParseDRASlices(in.ResourceSlices).Incomplete
+	}
+	return presenceFromCoverage(
+		false,
+		in.NodesState,
+		in.PodsState,
+		in.ResourceSlicesState,
+		in.ResourceClaimsState,
+		in.KueueWorkloadsState,
+		draIncomplete || hasUnresolvedDRADemand(in),
+	)
+}
+
+func hasUnresolvedDRADemand(in WorkspaceInput) bool {
+	// Invoked only when HasGPUEvidence is false, so no allocated GPU claims or
+	// GPU-requesting Kueue Workloads are present.
+	allocatedNonGPU := make(map[string]bool, len(in.ResourceClaims))
+	for _, claim := range in.ResourceClaims {
+		if claim != nil && draClaimAllocatedNonGPU(claim) {
+			allocatedNonGPU[claim.GetNamespace()+"/"+claim.GetName()] = true
+		}
+	}
+	for _, pod := range in.Pods {
+		if pod == nil || isTerminalPod(pod) {
+			continue
+		}
+		if podHasUnresolvedDRAClaim(pod, allocatedNonGPU, nil) ||
+			podHasUnresolvedDeviceClassKey(pod, allocatedNonGPU, nil) {
+			return true
+		}
+	}
+	for _, wl := range in.KueueWorkloads {
+		if _, _, unresolvedDRAAwaiting := kueueWorkloadGPUState(wl); unresolvedDRAAwaiting {
+			return true
+		}
+	}
+	return false
+}
+
+func presenceFromCoverage(discovered bool, nodesState, podsState, slicesState, claimsState, kueueState SourceState, draUnresolved bool) GPUPresence {
+	if discovered {
+		return GPUPresencePositive
+	}
+	if nodesState != SourceFull || podsState != SourceFull {
+		return GPUPresenceUnchecked
+	}
+	if !optionalSourceChecked(slicesState) ||
+		!optionalSourceChecked(claimsState) ||
+		!optionalSourceChecked(kueueState) {
+		return GPUPresenceUnchecked
+	}
+	if draUnresolved {
+		return GPUPresenceUnchecked
+	}
+	return GPUPresenceCheckedEmpty
+}
+
+func optionalSourceChecked(state SourceState) bool {
+	return state == SourceFull || state == SourceNotInstalled
 }
