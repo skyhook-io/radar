@@ -103,7 +103,7 @@ import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { useSveltosOverview } from '../../api/sveltos'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { combinedListStatus, lowerBound } from '../../api/resourceLists'
+import { combinedListStatus, lowerBound, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
@@ -302,8 +302,11 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
+      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasArgoFluxRowResource)
       return {
-        coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasArgoFluxRowResource),
+        coverageStatus,
+        // With namespaces picked, the user's pick narrowed the rows, not their access.
+        userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage),
         rows: [
           ...applications.map((r) => normalizeArgoApplication(r)),
           ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
@@ -416,6 +419,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     return [...new Set([...base, ...extra])]
   }, [countsQuery.data?.unavailable, sveltosUnsupported, hasSveltosClusterProfiles, hasSveltosNamespacedProfiles])
   const combinedError = rowsQuery.error ?? (!hasArgoFluxRowResource && sveltosActive ? sveltosOverview.error : null)
+  // Only the Argo CD and Flux read reports whether the caller's access narrowed it.
+  const emptyInUserNamespaces = rowsQuery.data?.userAccess === true && !sveltosActive
 
   const syncDialogRow = combinedRows.find((row) => row.id === syncDialogRowId)
   const activeSyncDialog = useActiveSyncDialog(syncDialogRow ? syncSelection : null)
@@ -467,12 +472,14 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     if (!hasActiveGitOpsRowResource || combinedError) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching || (sveltosActive && sveltosOverview.isFetching)) return
     if (combinedRows.length > 0) { setColdRetrying(false); return }
+    // Radar read every namespace this person can see, so empty is the answer.
+    if (emptyInUserNamespaces) { setColdRetrying(false); return }
     if (coldRetriesRef.current >= 4) { setColdRetrying(false); return }
     setColdRetrying(true)
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [combinedRows.length, rowsQuery.isFetching, sveltosActive, sveltosOverview.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource])
+  }, [combinedRows.length, rowsQuery.isFetching, sveltosActive, sveltosOverview.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource, emptyInUserNamespaces])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
     if (row.tool === 'sveltos') return
@@ -606,6 +613,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
+        emptyStateTitle={emptyInUserNamespaces ? 'No GitOps resources in your namespaces' : undefined}
+        emptyStateBody={emptyInUserNamespaces ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />
@@ -1491,3 +1500,4 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
     </div>
   )
 }
+

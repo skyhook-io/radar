@@ -49,7 +49,8 @@ func TestCAFingerprints(t *testing.T) {
 		{name: "multi-cert bundle", bundle: bytes.Join([][]byte{garbage, certs[0], other, invalid, certs[1], certs[0]}, nil), want: pair},
 		{name: "reordered bundle", bundle: bytes.Join([][]byte{certs[1], certs[0]}, nil), want: pair},
 		{name: "garbage only", bundle: bytes.Join([][]byte{garbage, other, invalid}, nil)},
-		{name: "cap at 16 distinct certificates", bundle: bytes.Join(append([][]byte{certs[0]}, certs...), nil), want: slices.Sorted(slices.Values(fingerprints[:16]))},
+		{name: "16 distinct certificates with a repeat", bundle: bytes.Join(append([][]byte{certs[0]}, certs[:16]...), nil), want: slices.Sorted(slices.Values(fingerprints[:16]))},
+		{name: "more than 16 distinct certificates reports nothing", bundle: bytes.Join(certs, nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := CAFingerprints(tc.bundle); !slices.Equal(got, tc.want) {

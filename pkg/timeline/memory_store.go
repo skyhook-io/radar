@@ -7,15 +7,90 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unique"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
+
+type labelKV struct {
+	k string
+	v string
+}
+
+func internTimelineStr(s string) string {
+	if s == "" {
+		return ""
+	}
+	return unique.Make(s).Value()
+}
+
+func packLabels(m map[string]string) []labelKV {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]labelKV, 0, len(m))
+	for k, v := range m {
+		out = append(out, labelKV{k: internTimelineStr(k), v: internTimelineStr(v)})
+	}
+	return out
+}
+
+func unpackLabels(kvs []labelKV) map[string]string {
+	if len(kvs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(kvs))
+	for _, kv := range kvs {
+		out[kv.k] = kv.v
+	}
+	return out
+}
+
+// storedEvent holds a TimelineEvent with its Labels map replaced by a compact
+// interned key-value slice (~200-300 B saved per event vs per-event map headers
+// and buckets). event.Labels is always nil in the ring; filters never read
+// Labels, so Query/Identities match directly against &rec.event with zero
+// allocations and unpack labels only for matched result rows.
+type storedEvent struct {
+	event  TimelineEvent
+	labels []labelKV
+}
+
+func packEvent(ev TimelineEvent) storedEvent {
+	labels := packLabels(ev.Labels)
+	ev.Labels = nil
+	ev.ClusterContext = internTimelineStr(ev.ClusterContext)
+	ev.APIVersion = internTimelineStr(ev.APIVersion)
+	ev.Kind = internTimelineStr(ev.Kind)
+	ev.Namespace = internTimelineStr(ev.Namespace)
+	ev.Source = EventSource(internTimelineStr(string(ev.Source)))
+	ev.EventType = EventType(internTimelineStr(string(ev.EventType)))
+	ev.Reason = internTimelineStr(ev.Reason)
+	ev.HealthState = HealthState(internTimelineStr(string(ev.HealthState)))
+	ev.OwnerEvidence = OwnerEvidence(internTimelineStr(string(ev.OwnerEvidence)))
+	if ev.Owner != nil {
+		o := *ev.Owner
+		o.Kind = internTimelineStr(o.Kind)
+		o.APIVersion = internTimelineStr(o.APIVersion)
+		ev.Owner = &o
+	}
+	return storedEvent{
+		event:  ev,
+		labels: labels,
+	}
+}
+
+func (se *storedEvent) toTimelineEvent() TimelineEvent {
+	ev := se.event
+	ev.Labels = unpackLabels(se.labels)
+	return ev
+}
 
 // MemoryStore is an in-memory implementation of EventStore using a ring buffer.
 // Suitable for local development and testing. Events are lost on restart.
 type MemoryStore struct {
 	closed        atomic.Bool
-	records       []TimelineEvent
+	records       []storedEvent
 	maxSize       int
 	head          int // next write position
 	count         int
@@ -43,7 +118,7 @@ func NewMemoryStore(maxSize int) *MemoryStore {
 		maxSize = 1000
 	}
 	return &MemoryStore{
-		records:       make([]TimelineEvent, maxSize),
+		records:       make([]storedEvent, 0, min(maxSize, 64)),
 		maxSize:       maxSize,
 		index:         make(map[string]int),
 		seenResources: make(map[string]bool),
@@ -87,30 +162,32 @@ func (m *MemoryStore) AppendBatch(ctx context.Context, events []TimelineEvent) e
 // same first-observed timestamp).
 func (m *MemoryStore) appendLocked(event TimelineEvent) {
 	if event.ID != "" {
-		if idx, ok := m.index[event.ID]; ok && m.records[idx].ID == event.ID {
+		if idx, ok := m.index[event.ID]; ok && m.records[idx].event.ID == event.ID {
 			// K8s Events bump count/message on the same uid, but an out-of-order
 			// older revision must not clobber a newer one.
-			if event.Source == SourceK8sEvent && m.records[idx].Source == SourceK8sEvent && !event.Timestamp.Before(m.records[idx].Timestamp) {
+			oldRec := &m.records[idx]
+			if event.Source == SourceK8sEvent && oldRec.event.Source == SourceK8sEvent && !event.Timestamp.Before(oldRec.event.Timestamp) {
 				// A bump that lost its enrichment (tombstone expired, object gone
 				// from the live cache) must not erase what the row already knows;
 				// a bump that carries enrichment wins as the fresher truth.
-				old := m.records[idx]
 				if event.CreatedAt == nil {
-					event.CreatedAt = old.CreatedAt
+					event.CreatedAt = oldRec.event.CreatedAt
 				}
 				if !OwnerReplacesOnUpsert(event) {
-					event.Owner, event.OwnerEvidence = old.Owner, old.OwnerEvidence
+					event.Owner, event.OwnerEvidence = oldRec.event.Owner, oldRec.event.OwnerEvidence
 				}
-				if event.Labels == nil {
-					event.Labels = old.Labels
-				}
+				preservedLabels := oldRec.labels
 				// Vacate the old slot and re-append at head. Queries iterate by
 				// ring position (newest insert first), so updating in place would
 				// leave a count-bump buried at its stale recency; moving it to
 				// head reflects the fresh timestamp. Keeps one live row per id.
-				m.records[idx] = TimelineEvent{}
+				m.records[idx] = storedEvent{}
 				delete(m.index, event.ID)
-				m.writeAtHead(event)
+				if event.Labels == nil {
+					m.writePackedAtHead(event, preservedLabels)
+				} else {
+					m.writeAtHead(event)
+				}
 			}
 			return
 		}
@@ -119,27 +196,57 @@ func (m *MemoryStore) appendLocked(event TimelineEvent) {
 	m.writeAtHead(event)
 }
 
-// writeAtHead writes event at the head slot, advancing the ring. count tracks
-// the window span behind head (holes left by upsert vacating are counted here
-// and skipped on read), so the oldest live row is never scanned past.
 func (m *MemoryStore) writeAtHead(event TimelineEvent) {
+	m.writePackedAtHead(event, packLabels(event.Labels))
+}
+
+// writePackedAtHead writes event at the head slot, advancing the ring. count
+// tracks the window span behind head (holes left by upsert vacating are counted
+// here and skipped on read), so the oldest live row is never scanned past.
+func (m *MemoryStore) writePackedAtHead(event TimelineEvent, labels []labelKV) {
+	m.lastSeq++
+	event.Seq = m.lastSeq
+	event.Labels = nil
+	packed := packEvent(event)
+	packed.labels = labels
+
+	if len(m.records) < m.maxSize {
+		if len(m.records) == cap(m.records) {
+			var newCap int
+			if cap(m.records) < 1024 {
+				newCap = min(m.maxSize, max(64, cap(m.records)*2))
+			} else {
+				newCap = min(m.maxSize, cap(m.records)+cap(m.records)/2)
+			}
+			grown := make([]storedEvent, len(m.records), newCap)
+			copy(grown, m.records)
+			m.records = grown
+		}
+		slot := len(m.records)
+		m.records = append(m.records, packed)
+		if packed.event.ID != "" {
+			m.index[packed.event.ID] = slot
+		}
+		m.count = len(m.records)
+		m.head = m.count % m.maxSize
+		return
+	}
+
 	// Drop the slot's current occupant from the index before overwriting it,
 	// so a wrapped-over id can't leave a dangling mapping.
-	if evicted := m.records[m.head]; evicted.ID != "" {
+	if evicted := m.records[m.head]; evicted.event.ID != "" {
 		m.eventsEvicted = true
-		if evicted.Timestamp.After(m.evictedThrough) {
-			m.evictedThrough = evicted.Timestamp
+		if evicted.event.Timestamp.After(m.evictedThrough) {
+			m.evictedThrough = evicted.event.Timestamp
 		}
-		if idx, ok := m.index[evicted.ID]; ok && idx == m.head {
-			delete(m.index, evicted.ID)
+		if idx, ok := m.index[evicted.event.ID]; ok && idx == m.head {
+			delete(m.index, evicted.event.ID)
 		}
 	}
 
-	m.lastSeq++
-	event.Seq = m.lastSeq
-	m.records[m.head] = event
-	if event.ID != "" {
-		m.index[event.ID] = m.head
+	m.records[m.head] = packed
+	if packed.event.ID != "" {
+		m.index[packed.event.ID] = m.head
 	}
 	m.head = (m.head + 1) % m.maxSize
 	if m.count < m.maxSize {
@@ -184,22 +291,23 @@ func (m *MemoryStore) Query(ctx context.Context, opts QueryOptions) ([]TimelineE
 	// newest-first in arrival order unless ascending sequence order is explicit.
 	deltaAscending := opts.SeqPaging || opts.SinceSeq > 0 || opts.SequenceOrder == SequenceOrderAscending
 
+	ringLen := len(m.records)
 	for i := 0; i < m.count && len(results) < limit; i++ {
 		var idx int
 		if deltaAscending {
-			idx = (m.head - m.count + i + m.maxSize) % m.maxSize
+			idx = (m.head - m.count + i + ringLen) % ringLen
 		} else {
-			idx = (m.head - 1 - i + m.maxSize) % m.maxSize
+			idx = (m.head - 1 - i + ringLen) % ringLen
 		}
-		event := m.records[idx]
+		rec := &m.records[idx]
 
 		// Skip empty records
-		if event.ID == "" {
+		if rec.event.ID == "" {
 			continue
 		}
 
-		// Apply filters
-		if !m.matchesFilters(&event, opts, cf) {
+		// Apply filters directly against the stored event (filters never read Labels).
+		if !m.matchesFilters(&rec.event, opts, cf) {
 			continue
 		}
 
@@ -209,7 +317,7 @@ func (m *MemoryStore) Query(ctx context.Context, opts QueryOptions) ([]TimelineE
 			continue
 		}
 
-		results = append(results, event)
+		results = append(results, rec.toTimelineEvent())
 	}
 
 	return results, nil
@@ -217,15 +325,15 @@ func (m *MemoryStore) Query(ctx context.Context, opts QueryOptions) ([]TimelineE
 
 // GetEvent retrieves a single event by ID
 func (m *MemoryStore) GetEvent(ctx context.Context, id string) (*TimelineEvent, error) {
+	if id == "" {
+		return nil, nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	for i := 0; i < m.count; i++ {
-		idx := (m.head - 1 - i + m.maxSize) % m.maxSize
-		if m.records[idx].ID == id {
-			event := m.records[idx]
-			return &event, nil
-		}
+	if idx, ok := m.index[id]; ok && idx >= 0 && idx < len(m.records) && m.records[idx].event.ID == id {
+		event := m.records[idx].toTimelineEvent()
+		return &event, nil
 	}
 	return nil, nil
 }
@@ -263,25 +371,25 @@ func (m *MemoryStore) Stats() StoreStats {
 	// count is the ring window span, which can include holes left by upsert
 	// vacating a slot — count live records instead of reporting the span.
 	var total int64
+	ringLen := len(m.records)
 	for i := 0; i < m.count; i++ {
-		idx := (m.head - 1 - i + m.maxSize) % m.maxSize
-		if m.records[idx].ID == "" {
+		idx := (m.head - 1 - i + ringLen) % ringLen
+		ev := &m.records[idx].event
+		if ev.ID == "" {
 			continue
 		}
 		total++
-		ts := m.records[idx].Timestamp
-		seq := m.records[idx].Seq
-		if newest.IsZero() || ts.After(newest) {
-			newest = ts
+		if newest.IsZero() || ev.Timestamp.After(newest) {
+			newest = ev.Timestamp
 		}
-		if oldest.IsZero() || ts.Before(oldest) {
-			oldest = ts
+		if oldest.IsZero() || ev.Timestamp.Before(oldest) {
+			oldest = ev.Timestamp
 		}
-		if oldestSeq == 0 || seq < oldestSeq {
-			oldestSeq = seq
+		if oldestSeq == 0 || ev.Seq < oldestSeq {
+			oldestSeq = ev.Seq
 		}
-		if seq > newestSeq {
-			newestSeq = seq
+		if ev.Seq > newestSeq {
+			newestSeq = ev.Seq
 		}
 	}
 
@@ -333,17 +441,18 @@ func (m *MemoryStore) OwnedUIDs(ctx context.Context, clusterContext string, owne
 	defer m.mu.RUnlock()
 	seen := map[string]bool{}
 	var out []string
+	ringLen := len(m.records)
 	for i := 0; i < m.count && len(out) < limit; i++ {
-		event := &m.records[(m.head-1-i+m.maxSize)%m.maxSize]
-		if event.ID == "" || event.UID == "" || event.Owner == nil || !owners[event.Owner.UID] {
+		ev := &m.records[(m.head-1-i+ringLen)%ringLen].event
+		if ev.ID == "" || ev.UID == "" || ev.Owner == nil || !owners[ev.Owner.UID] {
 			continue
 		}
-		if clusterContext != "" && event.ClusterContext != clusterContext {
+		if clusterContext != "" && ev.ClusterContext != clusterContext {
 			continue
 		}
-		if !seen[event.UID] {
-			seen[event.UID] = true
-			out = append(out, event.UID)
+		if !seen[ev.UID] {
+			seen[ev.UID] = true
+			out = append(out, ev.UID)
 		}
 	}
 	return out, nil
@@ -358,14 +467,15 @@ func (m *MemoryStore) Identities(ctx context.Context, q IdentityQuery, limit int
 	defer m.mu.RUnlock()
 	seen := map[Identity]bool{}
 	var out []Identity
+	ringLen := len(m.records)
 	for i := 0; i < m.count && len(out) < limit; i++ {
-		event := &m.records[(m.head-1-i+m.maxSize)%m.maxSize]
-		if event.ID == "" || !q.Matches(event) {
+		ev := &m.records[(m.head-1-i+ringLen)%ringLen].event
+		if ev.ID == "" || !q.Matches(ev) {
 			continue
 		}
-		id := Identity{APIVersion: event.APIVersion, Kind: event.Kind, Name: event.Name, UID: event.UID}
-		if event.Owner != nil {
-			id.OwnerUID = event.Owner.UID
+		id := Identity{APIVersion: ev.APIVersion, Kind: ev.Kind, Name: ev.Name, UID: ev.UID}
+		if ev.Owner != nil {
+			id.OwnerUID = ev.Owner.UID
 		}
 		if !seen[id] {
 			seen[id] = true

@@ -61,8 +61,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 16 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(16)
+  it('covers all 18 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(18)
     for (const id of Object.values(RESOURCE_ACTION_IDS)) {
       expect(parseResourceActionId(id)).not.toBeNull()
     }

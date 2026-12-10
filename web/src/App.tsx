@@ -81,7 +81,8 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
@@ -159,7 +160,7 @@ type ExtendedMainView = AppMainView
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'gpus', 'investigations', 'workload'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -381,6 +382,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
   const location = useLocation()
+  const clearLocalGPUWorkloadsScope = useCallback((nextNamespaces?: string[]) => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('ns') && !params.has('scope')) return
+    params.delete('ns')
+    params.delete('scope')
+    if (nextNamespaces !== undefined) {
+      if (nextNamespaces.length > 0) params.set('namespaces', nextNamespaces.join(','))
+      else params.delete('namespaces')
+    }
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location.pathname, location.search, location.hash, location.state, navigate])
   const navigationType = useNavigationType()
   const [searchParams, setSearchParams] = useSearchParams()
   const capabilities = useCapabilitiesContext()
@@ -597,6 +609,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const { data: gpuDiscovery } = useGPUSidebarDiscovery({
+    enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
+  })
+  const showGPUsInNav = !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
@@ -1186,6 +1204,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const kagentInvalidationPendingRef = useRef(false)
   const sveltosProfileInvalidationPendingRef = useRef(false)
   const sveltosClusterInvalidationPendingRef = useRef(false)
+  const gpusInvalidationPendingRef = useRef(false)
+  const gpusDiscoveryInvalidationPendingRef = useRef(false)
+  const mainViewRef = useRef(mainView)
+  mainViewRef.current = mainView
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1234,6 +1256,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
+    if (
+      mainViewRef.current === 'gpus' &&
+      (event.kind === 'Node' ||
+        (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+        event.group === 'kueue.x-k8s.io' ||
+        event.group === 'resource.k8s.io')
+    ) {
+      gpusInvalidationPendingRef.current = true
+    }
+    if (structural && (event.kind === 'Node' || event.group === 'resource.k8s.io')) {
+      gpusDiscoveryInvalidationPendingRef.current = true
+    }
 
     const fast = fastInvalidationRef.current
     if (capiCluster) {
@@ -1333,6 +1367,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         if (sveltosClusterInvalidationPendingRef.current) {
           sveltosClusterInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster'] })
+        }
+        if (gpusInvalidationPendingRef.current) {
+          gpusInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'devices'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workloads'] })
+        }
+        if (gpusDiscoveryInvalidationPendingRef.current) {
+          gpusDiscoveryInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
@@ -1761,16 +1805,32 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
-  // Update URL query params when state changes (path is handled by setMainView)
-  // Read from window.location.search (not React Router's searchParams) to preserve
-  // params set by child components via window.history.replaceState (e.g., kind from ResourcesView).
+  const prevUrlSyncSearchRef = useRef(location.search)
+
+  // Update URL query params when state changes (path is handled by setMainView).
+  // Under BrowserRouter, read window.location.search to preserve params set via
+  // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
+  // hosts, MemoryRouter, or /gpus (which uses router search exclusively), read
+  // React Router's location.search so host URLs never wipe local params.
   useEffect(() => {
     // Don't write (and revert) the URL while state is still catching up to a
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
+    // changed both pathname and ?namespaces= in the same commit, let the URL→state
+    // effect below adopt the destination's namespaces instead of overwriting the
+    // new URL with the previous view's stale namespaces state.
+    if (location.search !== prevUrlSyncSearchRef.current) {
+      const incomingNs = namespacesFromSearch(new URLSearchParams(location.search)).join(',')
+      if (incomingNs !== namespacesKey) return
+    }
+    const useRouterSearch =
+      navCustomization.embedded ||
+      mainView === 'gpus' ||
+      stripBasename(window.location.pathname) !== location.pathname
+    const currentSearch = useRouterSearch ? location.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 
@@ -1793,6 +1853,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    prevUrlSyncSearchRef.current = location.search
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
@@ -2055,18 +2116,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
     <DrawerHostProvider value={drawerHost}>
-    {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
-        the outer minimum must include it (176px pinned / 56px collapsed) or the
-        content column (min-w-0, shrinkable) would fall below the old desktop
-        floor at small windows. Embedded mode has no rail → plain 800.
-        Phones get a 360px floor instead (the narrowest current phones): the
-        content column clips horizontally, so the 800px floor hid the right half
-        of every view with no way to scroll to it. Views without a phone layout
-        scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
+    {/* Keep the desktop content floor for views that depend on it. Full-screen
+        resource details and embedded investigations use the available width.
+        On phones, views without a phone layout can scroll inside the shell. */}
     <div
       className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
+      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
+        ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2075,6 +2131,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={handlePrimaryNavigate}
           pinned={navRailEffectivePinned}
           onTogglePinned={toggleNavRailPinned}
+          showGPUs={showGPUsInNav}
           showPinToggle={!railForcedSlim}
           onOpenSettings={() => openSettings()}
           accountSlot={<UserMenu variant="rail" pinned={navRailEffectivePinned} />}
@@ -2108,7 +2165,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 variant="segment"
                 disabled={namespaceFilter.disabled}
                 disabledTooltip={namespaceFilter.tooltip}
-                onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
+                onApply={
+                  mainView === 'issues'
+                    ? clearLinkedIssue
+                    : mainView === 'gpus'
+                      ? () => clearLocalGPUWorkloadsScope()
+                      : undefined
+                }
               />
             </ScopePill>
             {/* Connection status: a fixed-size dot (state in the tooltip), an
@@ -2178,12 +2241,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSwitchContext={commandSwitch.requestSwitch}
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
+              if (mainView === 'gpus') clearLocalGPUWorkloadsScope(ns)
               setNamespaces(ns)
               setActiveNamespace.mutate({ namespaces: ns })
             }}
             onToggleTheme={toggleTheme}
             onShowDiagnostics={() => setShowDiagnostics(true)}
             onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            showGPUs={showGPUsInNav}
             onOpenCommunity={() => openExternal(COMMUNITY_SLACK_URL)}
             onOpenResource={(hit) => navigateToResourceList(searchHitToSelectedResource(hit))}
           />

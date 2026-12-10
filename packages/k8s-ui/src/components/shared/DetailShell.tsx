@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { clsx } from 'clsx'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 
@@ -68,9 +68,98 @@ export function DetailShell<TId extends string = string>({
   children,
 }: DetailShellProps<TId>) {
   const isPhone = usePhoneLayout()
-  const wrapTabControls = wrapTabStripEnd && !isPhone
+
+  // A tab that wants the screen (Logs) swaps the header for the host's compact
+  // identity on a phone, so its content gets the rest of the height.
+  const phoneCompact = isPhone && compactIdentity != null && !!tabs.find((t) => !t.hidden && t.id === activeTab)?.phoneCompactHeader
+
+  return (
+    <div className="@container/detail-shell flex flex-col h-full w-full bg-theme-base">
+      {/* Header */}
+      <div className="shrink-0 border-b border-theme-border bg-theme-base">
+        {!compactHeader && (
+          <>
+            {breadcrumb && <div className="px-6 pt-2.5 phone:px-4">{breadcrumb}</div>}
+            {/* Narrow detail panes wrap: the identity takes the row beside the back
+                button and the actions drop below it. */}
+            <div className={clsx('px-6 flex items-start gap-4 @max-[540px]/detail-shell:px-4 @max-[540px]/detail-shell:flex-wrap @max-[540px]/detail-shell:gap-x-3 @max-[540px]/detail-shell:gap-y-2', wrapHeader && 'flex-wrap gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
+              {nav}
+              {/* Wrapping on, the identity's basis is its one-line width, so the
+                  actions move below whenever the whole title line would not fit
+                  beside them — never squeezing the name to keep them up. */}
+              <div className={clsx('min-w-0 @max-[540px]/detail-shell:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
+              {!phoneCompact && headerActions && (
+                <div className={clsx(
+                  'ml-auto items-center gap-4 @max-[540px]/detail-shell:flex @max-[540px]/detail-shell:flex-wrap',
+                  wrapHeader ? 'flex shrink-0 @max-[540px]/detail-shell:shrink' : 'contents',
+                )}>{headerActions}</div>
+              )}
+            </div>
+            {subheader && !phoneCompact && <div className="-mt-1 px-6 pb-3 phone:px-4">{subheader}</div>}
+          </>
+        )}
+
+        {/* Tabs (left) + scope controls / actions (right) */}
+        <DetailTabStrip
+          tabs={tabs}
+          activeTab={activeTab}
+          onTabChange={onTabChange}
+          end={(scopeControls || tabStripEnd) ? (
+            <>
+              {scopeControls}
+              {tabStripEnd}
+            </>
+          ) : undefined}
+          wrapEnd={wrapTabStripEnd}
+          className={compactHeader ? 'px-0' : 'border-t border-theme-border px-6 @max-[540px]/detail-shell:px-4'}
+        />
+      </div>
+
+      {overlay}
+
+      {/* Tab content */}
+      <div className="flex-1 overflow-hidden relative">{children}</div>
+    </div>
+  )
+}
+
+export interface DetailTabStripProps<TId extends string = string> {
+  tabs: readonly DetailShellTab<TId>[]
+  activeTab: TId
+  onTabChange: (id: TId) => void
+  ariaLabel?: string
+  /** Optional content placed between the tablist and trailing controls. */
+  center?: ReactNode
+  /** Trailing controls group aligned to the end of the row. */
+  end?: ReactNode
+  /** Give trailing controls their own row when they would squeeze the tabs. */
+  wrapEnd?: boolean
+  /** Row styling (borders, background, horizontal padding, gaps). */
+  className?: string
+}
+
+export function DetailTabStrip<TId extends string = string>({
+  tabs,
+  activeTab,
+  onTabChange,
+  ariaLabel,
+  center,
+  end,
+  wrapEnd = false,
+  className,
+}: DetailTabStripProps<TId>) {
+  const isPhone = usePhoneLayout()
+  const wrapControls = wrapEnd && !isPhone
   const visibleTabs = tabs.filter((t) => !t.hidden)
-  const { stripRef, compact } = useCompactTabs(visibleTabs.map((t) => `${t.id}:${t.label}:${!!t.badge}`).join('|'), wrapTabControls)
+  const hasCenter = center != null && center !== false
+  const hasEnd = end != null && end !== false
+  const endRef = useRef<HTMLDivElement>(null)
+  const { stripRef, compact } = useCompactTabs(
+    visibleTabs.map((t) => `${t.id}:${t.label}:${!!t.badge}`).join('|'),
+    wrapControls,
+    hasEnd,
+    endRef,
+  )
 
   useLayoutEffect(() => {
     const strip = stripRef.current
@@ -82,55 +171,38 @@ export function DetailShell<TId extends string = string>({
     }
   }, [activeTab, compact])
 
-  // A tab that wants the screen (Logs) swaps the header for the host's compact
-  // identity on a phone, so its content gets the rest of the height.
-  const phoneCompact = isPhone && compactIdentity != null && !!visibleTabs.find((t) => t.id === activeTab)?.phoneCompactHeader
-
   return (
-    <div className="flex flex-col h-full w-full bg-theme-base">
-      {/* Header */}
-      <div className="shrink-0 border-b border-theme-border bg-theme-base">
-        {!compactHeader && (
-          <>
-            {breadcrumb && <div className="px-6 pt-2.5 phone:px-4">{breadcrumb}</div>}
-            {/* Phones always wrap: the identity takes the row beside the back
-                button and the actions drop below it. */}
-            <div className={clsx('px-6 flex items-start gap-4 phone:px-4 phone:flex-wrap phone:gap-x-3 phone:gap-y-2', wrapHeader && 'flex-wrap gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
-              {nav}
-              {/* Wrapping on, the identity's basis is its one-line width, so the
-                  actions move below whenever the whole title line would not fit
-                  beside them — never squeezing the name to keep them up. */}
-              <div className={clsx('min-w-0 phone:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
-              {phoneCompact ? null : wrapHeader ? <div className="ml-auto flex shrink-0 items-center gap-4">{headerActions}</div> : headerActions}
-            </div>
-            {subheader && !phoneCompact && <div className="-mt-1 px-6 pb-3 phone:px-4">{subheader}</div>}
-          </>
+    <div className={clsx('flex items-center @max-[540px]/detail-shell:flex-wrap', wrapControls && 'flex-wrap', className)}>
+      <div
+        ref={stripRef}
+        className={clsx(
+          'flex min-w-0 overflow-x-auto @max-[540px]/detail-shell:basis-full',
+          !hasCenter && (wrapControls ? 'max-w-full flex-[1_0_max-content]' : 'flex-auto'),
+          compact ? 'gap-0' : 'gap-1',
         )}
-
-        {/* Tabs (left) + scope controls / actions (right) */}
-        <div className={clsx('flex items-center phone:flex-wrap', wrapTabControls && 'flex-wrap', compactHeader ? 'px-0' : 'border-t border-theme-border px-6 phone:px-4')}>
-          <div ref={stripRef} className={clsx('flex min-w-0 overflow-x-auto phone:basis-full', wrapTabControls ? 'max-w-full flex-[1_0_max-content]' : 'flex-auto', compact ? 'gap-0' : 'gap-1')} role="tablist">
-            {visibleTabs.map((t) => (
-              <DetailShellTabButton key={t.id} active={activeTab === t.id} compact={compact} onClick={() => onTabChange(t.id)}>
-                {!compact && t.icon}
-                {t.label}
-                {t.badge}
-              </DetailShellTabButton>
-            ))}
-          </div>
-          {(scopeControls || tabStripEnd) && (
-            <div className={clsx('ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pl-2 phone:py-2', wrapTabControls && 'max-w-full flex-[0_0_max-content]')}>
-              {scopeControls}
-              {tabStripEnd}
-            </div>
-          )}
-        </div>
+        role="tablist"
+        aria-label={ariaLabel}
+      >
+        {visibleTabs.map((t) => (
+          <DetailTabButton key={t.id} active={activeTab === t.id} compact={compact} onClick={() => onTabChange(t.id)}>
+            {!compact && t.icon}
+            {t.label}
+            {t.badge}
+          </DetailTabButton>
+        ))}
       </div>
-
-      {overlay}
-
-      {/* Tab content */}
-      <div className="flex-1 overflow-hidden relative">{children}</div>
+      {center}
+      {hasEnd && (
+        <div
+          ref={endRef}
+          className={clsx(
+            'ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pl-2 @max-[540px]/detail-shell:py-2',
+            wrapControls && 'max-w-full flex-[0_0_max-content]',
+          )}
+        >
+          {end}
+        </div>
+      )}
     </div>
   )
 }
@@ -141,7 +213,12 @@ export function DetailShell<TId extends string = string>({
  * keep their look. The width the strip needs with icons is measured while it
  * shows them, so toggling cannot oscillate.
  */
-function useCompactTabs(tabsKey: string, wrapControls: boolean) {
+function useCompactTabs(
+  tabsKey: string,
+  wrapControls: boolean,
+  hasEnd: boolean,
+  endRef: RefObject<HTMLDivElement | null>,
+) {
   const stripRef = useRef<HTMLDivElement>(null)
   const needed = useRef(0)
   const [compact, setCompact] = useState(false)
@@ -153,7 +230,7 @@ function useCompactTabs(tabsKey: string, wrapControls: boolean) {
     const el = stripRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const row = wrapControls ? el.parentElement : null
-    const controls = row && el.nextElementSibling
+    const controls = row ? endRef.current : null
     const childWidth = () => [...el.children].reduce((sum, child) => sum + child.getBoundingClientRect().width, 0)
     let previousWidth = childWidth()
     let followActive = true
@@ -178,7 +255,9 @@ function useCompactTabs(tabsKey: string, wrapControls: boolean) {
         // Otherwise moving the controls down can undo compaction on resize.
         const style = getComputedStyle(row)
         const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-        available = row.clientWidth - padding - (controls?.getBoundingClientRect().width ?? 0)
+        const visibleSiblings = [...row.children].filter((child) => child !== el && child.getBoundingClientRect().width > 0).length
+        const gap = (parseFloat(style.columnGap) || 0) * visibleSiblings
+        available = row.clientWidth - padding - (controls?.getBoundingClientRect().width ?? 0) - gap
       }
       const next = needed.current > available + 1
       setCompact((prev) => (prev === next ? prev : next))
@@ -197,11 +276,18 @@ function useCompactTabs(tabsKey: string, wrapControls: boolean) {
     for (const child of el.children) ro.observe(child)
     el.addEventListener('scroll', onScroll)
     return () => { ro.disconnect(); el.removeEventListener('scroll', onScroll) }
-  }, [compact, tabsKey, wrapControls])
+  }, [compact, tabsKey, wrapControls, hasEnd, endRef])
   return { stripRef, compact }
 }
 
-function DetailShellTabButton({ active, compact, onClick, children }: { active: boolean; compact: boolean; onClick: () => void; children: ReactNode }) {
+export interface DetailTabButtonProps {
+  active: boolean
+  compact?: boolean
+  onClick: () => void
+  children: ReactNode
+}
+
+export function DetailTabButton({ active, compact = false, onClick, children }: DetailTabButtonProps) {
   return (
     <button
       type="button"

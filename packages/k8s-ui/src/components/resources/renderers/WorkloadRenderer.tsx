@@ -155,7 +155,9 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
   const scaleMode = resolveReviewedActionMode(resourceActionAdapter, scaleActionId)
   const scaleUnknown = scaleMode === 'unknown'
-  const hasScaleAction = scaleMode !== 'legacy' || !!onScale
+  // onScale's presence is the permission signal in every mode, as for the
+  // actions bar's callbacks; a reviewed scale never calls it.
+  const hasScaleAction = !!onScale
   const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
   const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
   const scaleDisabledReason = isScaleBlocked

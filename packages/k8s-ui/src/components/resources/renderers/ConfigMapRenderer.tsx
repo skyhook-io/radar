@@ -67,7 +67,7 @@ export function ConfigMapRenderer({ data, relationships, onNavigate }: ConfigMap
   return (
     <>
       <ReflectorSummary data={data} reflection={relationships?.reflection} onNavigate={onNavigate} />
-      <Section title={`Data (${dataEntries.length + binaryDataKeys.length} keys)`} defaultExpanded>
+      <Section title={`Data (${dataEntries.length + binaryDataKeys.length} keys)`} defaultExpanded contentClassName="">
         <div className="space-y-3">
           {/* Short values: compact table */}
           {shortEntries.length > 0 && (
@@ -95,17 +95,21 @@ export function ConfigMapRenderer({ data, relationships, onNavigate }: ConfigMap
             </table>
           )}
 
-          {/* Long/multiline values: expandable code blocks */}
-          {longEntries.map(([key, value]) => {
-            const isLarge = value.length > 500
-            return (
-              <ExpandableSection key={key} title={`${key} (${formatBytes(value.length)})`} defaultExpanded={!isLarge}>
-                <pre className="bg-theme-base rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-60 whitespace-pre-wrap">
-                  {value}
-                </pre>
-              </ExpandableSection>
-            )
-          })}
+          {/* Long/multiline values: indent nested disclosure chevrons under parent Section */}
+          {longEntries.length > 0 && (
+            <div className="pl-4 space-y-2">
+              {longEntries.map(([key, value]) => {
+                const isLarge = value.length > 500
+                return (
+                  <ExpandableSection key={key} title={`${key} (${formatBytes(value.length)})`} defaultExpanded={!isLarge}>
+                    <pre className="bg-theme-base rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-60 whitespace-pre-wrap">
+                      {value}
+                    </pre>
+                  </ExpandableSection>
+                )
+              })}
+            </div>
+          )}
 
           {binaryDataKeys.map((key) => (
             <div key={key} className="text-sm text-theme-text-secondary">

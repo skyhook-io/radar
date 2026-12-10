@@ -141,7 +141,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
         </div>
       )}
 
-      <Section title="Data" defaultExpanded>
+      <Section title="Data" defaultExpanded contentClassName="">
         <div className="space-y-2">
           {dataKeys.map((key) => {
             const decoded = decodeBase64(data.data[key])

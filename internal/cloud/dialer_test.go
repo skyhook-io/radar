@@ -56,12 +56,13 @@ func TestCloudHandshakeHeadersClusterCAFingerprints(t *testing.T) {
 		{name: "inline data takes precedence", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile, CAData: first}}, want: []string{firstFingerprint}},
 		{name: "insecure TLS", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{Insecure: true, CAData: first}}},
 		{name: "unreadable file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile + ".missing"}}},
+		{name: "directory instead of a file", config: &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Dir(caFile)}}},
 		{name: "no connection"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			headers := cloudHandshakeHeaders(Config{
 				APIServerURL:          apiServerURL,
-				ClusterCAFingerprints: DiscoverClusterCAFingerprints(tt.config),
+				ClusterCAFingerprints: func() []string { return DiscoverClusterCAFingerprints(tt.config) },
 			}, false)
 			if got := headers.Values(caHeader); !slices.Equal(got, tt.want) {
 				t.Fatalf("%s = %q, want %q", caHeader, got, tt.want)
@@ -71,6 +72,26 @@ func TestCloudHandshakeHeadersClusterCAFingerprints(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("re-reads rotated CA file on reconnect handshake", func(t *testing.T) {
+		rotFile := filepath.Join(t.TempDir(), "rotated-ca.crt")
+		if err := os.WriteFile(rotFile, first, 0600); err != nil {
+			t.Fatal(err)
+		}
+		restCfg := &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: rotFile}}
+		cfg := Config{
+			ClusterCAFingerprints: func() []string { return DiscoverClusterCAFingerprints(restCfg) },
+		}
+		if got := cloudHandshakeHeaders(cfg, false).Values(caHeader); !slices.Equal(got, []string{firstFingerprint}) {
+			t.Fatalf("initial handshake %s = %q, want [%q]", caHeader, got, firstFingerprint)
+		}
+		if err := os.WriteFile(rotFile, bundle, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := cloudHandshakeHeaders(cfg, false).Values(caHeader); !slices.Equal(got, []string{strings.Join(sorted, ",")}) {
+			t.Fatalf("rotated reconnect handshake %s = %q, want [%q]", caHeader, got, strings.Join(sorted, ","))
+		}
+	})
 }
 
 func TestCloudHandshakeHeadersAlwaysAdvertiseSelfUpgradeCapability(t *testing.T) {

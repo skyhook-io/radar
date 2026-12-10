@@ -123,6 +123,7 @@ export function SectionTable<T>({
   rowKey,
   rowResource,
   onInspect,
+  onRowClick,
   inspected,
   empty,
   minWidth = 760,
@@ -138,6 +139,7 @@ export function SectionTable<T>({
   rowKey: (row: T) => string
   rowResource?: (row: T) => SelectedResource | null
   onInspect?: (resource: SelectedResource) => void
+  onRowClick?: (row: T) => void
   inspected?: SelectedResource | null
   empty: ReactNode
   minWidth?: number
@@ -175,7 +177,11 @@ export function SectionTable<T>({
                 {rows.map((row) => {
                   const res = rowResource?.(row) ?? null
                   const active = !!res && sameSelectedResource(inspected, res)
-                  const open = res && onInspect ? () => onInspect(res) : undefined
+                  const open = onRowClick
+                    ? () => onRowClick(row)
+                    : res && onInspect
+                      ? () => onInspect(res)
+                      : undefined
                   return (
                     <tr
                       key={rowKey(row)}

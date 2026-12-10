@@ -58,6 +58,10 @@ export function diagnosticFactLabel(type: string): string {
       return 'Affected resources';
     case 'tls_certificate_consumers':
       return 'Used for TLS by';
+    case 'device_node':
+      return 'Node';
+    case 'node_fault_accelerator_pods':
+      return 'GPU pods on this node';
     case 'kueue_admission':
       return 'Kueue admission';
     case 'kueue_queue':
@@ -72,6 +76,9 @@ export function diagnosticFactLabel(type: string): string {
       return 'Admission check';
     case 'kueue_provisioning_request':
       return 'Provisioning request';
+    case 'karpenter_pool_provisioning':
+    case 'karpenter_pinned_pool':
+      return 'Karpenter NodePool';
     default:
       return type.replace(/_/g, ' ');
   }

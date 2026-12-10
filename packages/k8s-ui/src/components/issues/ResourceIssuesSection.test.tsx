@@ -172,3 +172,26 @@ it.each(['Cluster', 'Deployment'])('wraps compact scheduling causes aggregated u
   expect(regular).toContain('Unschedulable')
   expect(regular).not.toContain('both nodes have reached their Pod limit')
 })
+
+it('uses compact drawer geometry and subtle severity wash when collapsed, and keeps regular queue cards neutral', () => {
+  const critical: Issue = { ...issue, severity: 'critical', reason: 'BackoffLimitExceeded', message: 'Job has reached the specified backoff limit' }
+  const warning: Issue = { ...issue, severity: 'warning', reason: 'MissingService', message: 'Service does not exist' }
+
+  const compactCrit = renderToString(<IssueRow issue={critical} compact open={false} onToggle={() => {}} />)
+  expect(compactCrit).toContain('rounded-lg')
+  expect(compactCrit).toContain('bg-red-50/45')
+  expect(compactCrit).toContain('line-clamp-2')
+  expect(compactCrit).toContain('BackoffLimitExceeded')
+
+  const compactWarn = renderToString(<IssueRow issue={warning} compact open={false} onToggle={() => {}} />)
+  expect(compactWarn).toContain('bg-amber-50/50')
+
+  const compactOpen = renderToString(<IssueRow issue={critical} compact open onToggle={() => {}} />)
+  expect(compactOpen).toContain('bg-theme-surface')
+  expect(compactOpen).not.toContain('bg-red-50/45')
+
+  const regular = renderToString(<IssueRow issue={critical} open={false} onToggle={() => {}} />)
+  expect(regular).toContain('rounded-xl')
+  expect(regular).toContain('bg-theme-surface')
+  expect(regular).not.toContain('bg-red-50/45')
+})

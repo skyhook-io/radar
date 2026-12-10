@@ -1,0 +1,93 @@
+{
+  "status": "available",
+  "target": {
+    "scope": "node",
+    "kind": "Node",
+    "name": "radar-gpu-metrics-demo-worker"
+  },
+  "schema": "openmetrics",
+  "clusterScope": {
+    "state": "unlabeled",
+    "note": "Radar couldn't confirm these metrics belong to this exact cluster (no cluster label it could check)."
+  },
+  "evaluatedAt": 1796869670,
+  "observedPhysicalDeviceCount": 3,
+  "devices": [
+    {
+      "node": "radar-gpu-metrics-demo-worker",
+      "gpu": "0",
+      "device": "nvidia0",
+      "uuid": "GPU-00000000-0000-4000-8000-0000000001a0",
+      "modelName": "NVIDIA H100 80GB HBM3",
+      "sharing": "exclusive",
+      "readingScope": "pod",
+      "provenance": "uid_verified",
+      "pod": {
+        "namespace": "radar-gpu-demo",
+        "name": "train-uid",
+        "uid": "09b06f0c-13aa-4251-9bf5-cfefa9f88b63"
+      },
+      "computePercent": 83,
+      "computeMetricFamily": "gr_engine_util_ratio",
+      "fbUsedBytes": 64424509440,
+      "fbFreeBytes": 21096300544,
+      "fbTotalBytes": 85520809984,
+      "lastSampleTimestamp": 1796869670,
+      "firstSampleTimestamp": 1796869670,
+      "sampleAgeSeconds": 0,
+      "fresh": true,
+      "sampleCount": 1,
+      "distinctPodUids": [
+        "09b06f0c-13aa-4251-9bf5-cfefa9f88b63"
+      ]
+    },
+    {
+      "node": "radar-gpu-metrics-demo-worker",
+      "gpu": "1",
+      "device": "nvidia1",
+      "uuid": "GPU-00000000-0000-4000-8000-0000000001a1",
+      "modelName": "NVIDIA H100 80GB HBM3",
+      "sharing": "exclusive",
+      "readingScope": "pod",
+      "provenance": "pod_label_only",
+      "pod": {
+        "namespace": "radar-gpu-demo",
+        "name": "infer-name"
+      },
+      "computePercent": 42,
+      "computeMetricFamily": "gr_engine_util_ratio",
+      "fbUsedBytes": 17179869184,
+      "fbFreeBytes": 68340940800,
+      "fbTotalBytes": 85520809984,
+      "lastSampleTimestamp": 1796869670,
+      "firstSampleTimestamp": 1796869670,
+      "sampleAgeSeconds": 0,
+      "fresh": true,
+      "sampleCount": 1
+    },
+    {
+      "node": "radar-gpu-metrics-demo-worker",
+      "gpu": "2",
+      "device": "nvidia2",
+      "uuid": "GPU-00000000-0000-4000-8000-0000000001a2",
+      "modelName": "NVIDIA H100 80GB HBM3",
+      "sharing": "exclusive",
+      "readingScope": "pod",
+      "provenance": "pod_label_only",
+      "pod": {
+        "namespace": "radar-gpu-demo",
+        "name": "idle-zero"
+      },
+      "computePercent": 0,
+      "computeMetricFamily": "gr_engine_util_ratio",
+      "fbUsedBytes": 524288000,
+      "fbFreeBytes": 84996521984,
+      "fbTotalBytes": 85520809984,
+      "lastSampleTimestamp": 1796869670,
+      "firstSampleTimestamp": 1796869670,
+      "sampleAgeSeconds": 0,
+      "fresh": true,
+      "sampleCount": 1
+    }
+  ]
+}
