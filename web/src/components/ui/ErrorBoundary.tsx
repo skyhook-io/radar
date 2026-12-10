@@ -19,6 +19,8 @@ interface Props {
   overlay?: boolean
   /** Optional dismiss callback invoked when closing an overlay error card. */
   onDismiss?: () => void
+  /** For overlays kept mounted during exit animations: reopening (false -> true) clears a prior error/dismissal. */
+  active?: boolean
 }
 
 interface State {
@@ -26,6 +28,7 @@ interface State {
   error: Error | null
   dismissed: boolean
   resetKey: string | number
+  prevActive: boolean | undefined
 }
 
 function isChunkLoadError(error: Error | null): boolean {
@@ -37,15 +40,23 @@ function isChunkLoadError(error: Error | null): boolean {
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false, error: null, dismissed: false, resetKey: this.props.resetKey }
+  state: State = { hasError: false, error: null, dismissed: false, resetKey: this.props.resetKey, prevActive: this.props.active }
 
   static getDerivedStateFromError(error: Error): Pick<State, 'hasError' | 'error' | 'dismissed'> {
     return { hasError: true, error, dismissed: false }
   }
 
   static getDerivedStateFromProps(props: Props, state: State): State | null {
-    if (Object.is(props.resetKey, state.resetKey)) return null
-    return { hasError: false, error: null, dismissed: false, resetKey: props.resetKey }
+    if (!Object.is(props.resetKey, state.resetKey)) {
+      return { hasError: false, error: null, dismissed: false, resetKey: props.resetKey, prevActive: props.active }
+    }
+    if (props.active === true && state.prevActive === false && state.hasError) {
+      return { hasError: false, error: null, dismissed: false, resetKey: props.resetKey, prevActive: true }
+    }
+    if (props.active !== state.prevActive) {
+      return { ...state, prevActive: props.active }
+    }
+    return null
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {

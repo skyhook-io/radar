@@ -6,11 +6,12 @@ import { ErrorBoundary } from './ErrorBoundary'
 // that only latched would keep the fallback on screen for the rest of the
 // session. These drive the lifecycle hooks directly - a caught error needs a
 // real render loop, which the SSR-string tests used elsewhere here cannot give.
-const caught = (resetKey: string) => ({
+const caught = (resetKey: string, prevActive?: boolean) => ({
   hasError: true,
   error: new Error("Cannot read properties of undefined (reading 'nodeCount')"),
   dismissed: false,
   resetKey,
+  prevActive,
 })
 
 describe('ErrorBoundary reset', () => {
@@ -20,6 +21,7 @@ describe('ErrorBoundary reset', () => {
       error: null,
       dismissed: false,
       resetKey: '/topology',
+      prevActive: undefined,
     })
   })
 
@@ -56,15 +58,16 @@ describe('ErrorBoundary reset', () => {
     })
   })
 
-  it('keeps hasError latched on dismiss so rejected lazy children do not rethrow', () => {
+  it('keeps hasError latched on dismiss and resets when an animated overlay reopens', () => {
     let dismissedCalled = false
     const boundary = new ErrorBoundary({
       children: 'child',
-      resetKey: 'settings:open',
+      resetKey: 'default/app',
       overlay: true,
+      active: true,
       onDismiss: () => { dismissedCalled = true },
     })
-    boundary.state = caught('settings:open')
+    boundary.state = caught('default/app', true)
     boundary.setState = (updater: any) => {
       const patch = typeof updater === 'function' ? updater(boundary.state, boundary.props) : updater
       boundary.state = { ...boundary.state, ...patch }
@@ -75,5 +78,27 @@ describe('ErrorBoundary reset', () => {
     expect(boundary.state.hasError).toBe(true)
     expect(boundary.state.dismissed).toBe(true)
     expect(boundary.render()).toBeNull()
+
+    // Exit animation (active: true -> false) keeps error + dismissal latched.
+    const closing = ErrorBoundary.getDerivedStateFromProps(
+      { children: 'child', resetKey: 'default/app', overlay: true, active: false },
+      boundary.state,
+    )
+    expect(closing?.hasError).toBe(true)
+    expect(closing?.dismissed).toBe(true)
+    expect(closing?.prevActive).toBe(false)
+
+    // Reopening the same overlay (active: false -> true) during exit clears both.
+    const reopened = ErrorBoundary.getDerivedStateFromProps(
+      { children: 'child', resetKey: 'default/app', overlay: true, active: true },
+      closing!,
+    )
+    expect(reopened).toEqual({
+      hasError: false,
+      error: null,
+      dismissed: false,
+      resetKey: 'default/app',
+      prevActive: true,
+    })
   })
 })

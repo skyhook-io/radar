@@ -2701,6 +2701,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <LazyOverlay
           resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
           usageLabel="ResourceDrawer"
+          active={resourceDrawer.isOpen}
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
@@ -2764,13 +2765,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (() => {
         const closeHelmDrawer = () => {
           setSelectedHelmRelease(null)
-          const params = new URLSearchParams(window.location.search)
+          const params = new URLSearchParams(searchParams)
           params.delete('release')
           params.delete('releaseStorage')
           setSearchParams(params, { replace: true })
         }
         return (
-        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" onDismiss={closeHelmDrawer}>
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={helmDrawer.isOpen} onDismiss={closeHelmDrawer}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
@@ -2862,14 +2863,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {/* Keyboard shortcut help overlay */}
       {helpOverlay.shouldRender && (
-        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" onDismiss={() => setShowHelp(false)}>
+        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={helpOverlay.isOpen} onDismiss={() => setShowHelp(false)}>
           <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
         </LazyOverlay>
       )}
 
       {/* Diagnostics overlay */}
       {diagnosticsOverlay.shouldRender && (
-        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
+        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={diagnosticsOverlay.isOpen} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
           <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
         </LazyOverlay>
       )}
@@ -2927,18 +2928,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 function LazyOverlay({
   resetKey,
   usageLabel,
+  active,
   onDismiss,
   fallback = null,
   children,
 }: {
   resetKey: string
   usageLabel?: string
+  active?: boolean
   onDismiss?: () => void
   fallback?: ReactNode
   children: ReactNode
 }) {
   return (
-    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel} overlay onDismiss={onDismiss}>
+    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel} overlay active={active} onDismiss={onDismiss}>
       <Suspense fallback={fallback}>{children}</Suspense>
     </ErrorBoundary>
   )
