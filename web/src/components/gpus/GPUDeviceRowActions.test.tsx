@@ -512,6 +512,25 @@ describe('GPU Devices node action dialogs', () => {
     expect(dialog()).not.toBeNull()
   })
 
+  it('blocks an open Drain when NVSentinel quarantines the node, and an open Cordon when the node starts being removed', async () => {
+    await openDrain()
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
+    nodeObject = node({ annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}' } })
+    await act(async () => client.invalidateQueries({ queryKey: ['resource', 'nodes'] }))
+    await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(true))
+    expect(dialog()?.textContent).toContain(QUARANTINED)
+    await act(async () => button('Cancel')!.click())
+
+    nodeObject = node()
+    await act(async () => client.invalidateQueries({ queryKey: ['resource', 'nodes'] }))
+    await choose('Cordon')
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(false))
+    nodeObject = node({ taints: [{ key: 'karpenter.sh/disrupted', effect: 'NoSchedule' }] })
+    await act(async () => client.invalidateQueries({ queryKey: ['resource', 'nodes'] }))
+    await vi.waitFor(() => expect(button('Cordon')?.disabled).toBe(true))
+    expect(dialog()?.textContent).toContain(REMOVING)
+  })
+
   it.each([
     ['missing', () => undefined],
     ['malformed', () => ({ node: 'gpu-1', pods: 'nope' })],

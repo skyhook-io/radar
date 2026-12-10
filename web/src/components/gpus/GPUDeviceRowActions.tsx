@@ -65,6 +65,10 @@ export interface DeviceActionEntry {
 
 const disabled = (disabledReason: string) => ({ disabled: true, disabledReason })
 
+const REMOVING_REASON = 'This node is being removed; its remover keeps Pods off it and drains it.'
+// A second drain would race NVSentinel's own node-drainer.
+const QUARANTINED_REASON = 'NVSentinel quarantined this node; its node-drainer evacuates it.'
+
 /** The menu entries for one Devices row, from what the row, the node read and the access checks say. */
 export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEntry[] {
   const data = input.node.data
@@ -82,9 +86,8 @@ export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEn
     if (input.nodeReadOnly) return { ...entry, ...disabled("You don't have permission to read this node.") }
     if (input.node.pending || input.node.error) return { ...entry, ...accessItemState(input.node.pending, undefined, input.node.error, action) }
     if (replaced) return { ...entry, ...disabled('A different node now has this name. Wait for the list to refresh.') }
-    if (removing) return { ...entry, ...disabled('This node is being removed; its remover keeps Pods off it and drains it.') }
-    // A second drain would race NVSentinel's own node-drainer.
-    if (action === 'drain' && quarantined) return { ...entry, ...disabled("NVSentinel quarantined this node; its node-drainer evacuates it.") }
+    if (removing) return { ...entry, ...disabled(REMOVING_REASON) }
+    if (action === 'drain' && quarantined) return { ...entry, ...disabled(QUARANTINED_REASON) }
     return { ...entry, ...accessItemState(access.pending, access.value, false, action, 'this node') }
   })
 }
@@ -127,6 +130,7 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
     available,
     resource,
     quarantined: nvsentinelQuarantineActive(resource.data?.metadata?.annotations),
+    removing: !!resource.data && getNodeLifecycle(resource.data).removing,
     locator,
     // The session follows whatever node now has the name, so a refusal
     // because it was replaced stays on screen; the run itself binds `uid`.
@@ -194,6 +198,7 @@ function CordonDialog({ action, row, adapter, onDone }: { action: NodeAction; ro
     <ReviewedActionDialog
       session={session}
       adapter={adapter}
+      incompleteReason={t.removing ? REMOVING_REASON : undefined}
       notes={!cordon && t.quarantined ? ['NVSentinel quarantined this node and may cordon it again while the fault lasts.'] : undefined}
     />
   )
@@ -277,13 +282,18 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
   const draft = session.draft
   const plan = readDrainPlan(draft?.preview?.detail)
   const unreadable = !!draft?.preview && !plan
-  const incompleteReason = !draft?.preview
-    ? undefined
-    : unreadable
-      ? 'Could not read the drain plan'
-      : !planMatches(plan, t.name, options)
-        ? 'Waiting for a plan with these options'
-        : undefined
+  // The node may change while the dialog is open; the menu's guards still hold.
+  const incompleteReason = t.removing
+    ? REMOVING_REASON
+    : t.quarantined
+      ? QUARANTINED_REASON
+      : !draft?.preview
+        ? undefined
+        : unreadable
+          ? 'Could not read the drain plan'
+          : !planMatches(plan, t.name, options)
+            ? 'Waiting for a plan with these options'
+            : undefined
   const changeOptions = (next: DrainDialogOptions) => {
     if (session.isExecuting) return
     setOptions(next)
