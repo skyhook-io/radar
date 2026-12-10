@@ -8,7 +8,6 @@ set:
   auth.mode: proxy
   rbac.helm: true
   rbac.secrets: true
-  rbac.podExec: true
   rbac.portForward: true
   rbac.metrics: true
   rbac.selfUpgrade: true

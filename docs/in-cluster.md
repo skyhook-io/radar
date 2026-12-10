@@ -498,7 +498,7 @@ Enable features as needed:
 # values.yaml
 rbac:
   secrets: false      # Keep disabled unless needed
-  podExec: true       # Enable terminal feature
+  podExec: true       # Enable terminal feature (without auth)
   podLogs: true       # Enable log viewer (default)
   portForward: true   # Enable port forwarding
   helm: false         # Enable Helm write operations (broad permissions)
@@ -644,7 +644,7 @@ part of the deployment boundary.
 
 2. **RBAC scope**: The default ClusterRole grants cluster-wide read access. For namespace-restricted access, set `rbac.create: false` and create a custom Role/RoleBinding. Radar will gracefully adapt to the available permissions.
 
-3. **Privileged features**: Terminal (`podExec`) and port forwarding grant significant access. Only enable these in trusted environments or when using [per-user authentication](authentication.md).
+3. **Privileged features**: Terminal (`podExec`) and port forwarding give Radar's ServiceAccount significant access, which everyone who reaches an unauthenticated Radar uses. Only enable them in trusted environments. With [per-user authentication](authentication.md), shells run with each person's own access, so `podExec` isn't needed.
 
 4. **Network access**: Consider using NetworkPolicies to restrict which pods can reach Radar.
 
