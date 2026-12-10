@@ -25,6 +25,8 @@ export function isKueueWorkloadActionEligible(wl: KueueWorkloadTarget | undefine
   return !wl.status?.conditions?.some((c) => c.type === 'Finished' && c.status === 'True')
 }
 
+export const ACCESS_STALE_MS = 15_000
+
 export function kueueWorkloadAccessKey(
   actionId: string,
   namespace: string,
@@ -36,39 +38,45 @@ export function kueueWorkloadAccessKey(
   return ['resource-action-access', actionId, base, connection ?? '', namespace, name, uid] as const
 }
 
-export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }: {
-  workload: KueueWorkloadTarget
-  adapter: ResourceActionClientAdapter
-  enabled?: boolean
-}) {
+export function useKueueWorkloadActiveAction(
+  workload: KueueWorkloadTarget,
+  adapter: ResourceActionClientAdapter,
+  enabled = true,
+  stopSuccessMessage?: string,
+  /** The UID the user reviewed. The run binds it, while the session follows
+   *  the current object so a refusal because it was replaced stays on screen. */
+  boundUid?: string,
+) {
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const namespace = workload.metadata?.namespace?.trim() ?? ''
   const name = workload.metadata?.name?.trim() ?? ''
-  const uid = workload.metadata?.uid?.trim() ?? ''
+  const currentUid = workload.metadata?.uid?.trim() ?? ''
+  const replaced = !!boundUid && !!currentUid && currentUid !== boundUid
+  const uid = boundUid || currentUid
   // Kueue defaults an omitted spec.active to true.
   const stopping = workload.spec?.active !== false
   const actionId = stopping ? RESOURCE_ACTION_IDS.kueueWorkloadStop : RESOURCE_ACTION_IDS.kueueWorkloadResume
   const supported = adapter.support === 'supported' && adapter.supportsAction(actionId)
-  const queryEnabled = enabled && supported && isKueueWorkloadActionEligible(workload)
+  const queryEnabled = enabled && supported && !replaced && isKueueWorkloadActionEligible(workload)
 
   const access = useQuery({
     queryKey: kueueWorkloadAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
     queryFn: async ({ signal }) => (await checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
     enabled: queryEnabled,
-    staleTime: 15_000,
+    staleTime: ACCESS_STALE_MS,
     retry: false,
   })
   const canOffer = queryEnabled && access.data === 'allowed'
 
   const locator = enabled && namespace && name ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name]) : null
-  const identity = locator && uid ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, uid]) : null
+  const identity = locator && currentUid ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, currentUid]) : null
   const session = useReviewedActionSession(adapter, identity, locator)
   const slot = stopping ? 'stop' : 'resume'
 
   const openDialog = () => {
-    if (!identity) return
+    if (!identity || replaced) return
     session.start({
       slot,
       identity,
@@ -78,6 +86,7 @@ export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }:
       namespace,
       name,
       uid,
+      successMessage: stopping && stopSuccessMessage ? () => stopSuccessMessage : undefined,
       title: stopping ? `Stop Workload ${name}` : `Resume Workload ${name}`,
       fallbackEffect: stopping
         ? 'Deactivates this Kueue Workload. If it is admitted, Kueue evicts it and its pods stop; it stays out of the queue until resumed.'
@@ -88,24 +97,45 @@ export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }:
     })
   }
 
-  if (!session.draft && !canOffer) return null
-  const Icon = stopping ? Square : Play
+  return {
+    stopping,
+    checking: queryEnabled && access.isPending,
+    access: access.data,
+    recheckAccess: () => {
+      if (queryEnabled && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
+    },
+    canOffer,
+    busy: session.isBusy(slot),
+    openDialog,
+    dialog: <ReviewedActionDialog session={session} adapter={adapter} />,
+    dialogOpen: !!session.draft,
+  }
+}
+
+export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }: {
+  workload: KueueWorkloadTarget
+  adapter: ResourceActionClientAdapter
+  enabled?: boolean
+}) {
+  const action = useKueueWorkloadActiveAction(workload, adapter, enabled)
+  if (!action.dialogOpen && !action.canOffer) return null
+  const Icon = action.stopping ? Square : Play
 
   return (
     <>
-      {canOffer && (
+      {action.canOffer && (
         <button
           type="button"
-          onClick={openDialog}
-          disabled={session.isBusy(slot)}
-          aria-busy={session.isBusy(slot)}
+          onClick={action.openDialog}
+          disabled={action.busy}
+          aria-busy={action.busy}
           className="btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <Icon className="h-3.5 w-3.5" />
-          {stopping ? 'Stop' : 'Resume'}
+          {action.stopping ? 'Stop' : 'Resume'}
         </button>
       )}
-      <ReviewedActionDialog session={session} adapter={adapter} />
+      {action.dialog}
     </>
   )
 }
