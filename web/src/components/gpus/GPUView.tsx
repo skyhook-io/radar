@@ -5,6 +5,8 @@ import { useRadarFeature } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { RefreshFailedNotice, ScreenBody } from '../workspace/layout'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
 import { NavTab, NavTabs } from '../ui/NavTabs'
@@ -23,7 +25,15 @@ const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
  * (node/DRA inventory grouped by class), and Workloads (root GPU workloads
  * following the Namespace Picker).
  */
-export function GPUView({
+export function GPUView(props: WorkspaceScreenProps) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
+  if (gpusDisabled) {
+    return <FeatureUnavailableState feature="GPUs" />
+  }
+  return <GPUViewContent {...props} />
+}
+
+function GPUViewContent({
   namespaces,
   selectedResource,
   onOpenResource,

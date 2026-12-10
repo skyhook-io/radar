@@ -608,11 +608,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
   const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
   const { data: gpuDiscovery } = useGPUSidebarDiscovery({
-    enabled: showNavRail && gpuWorkspaceFeature.support !== 'unsupported',
+    enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
   })
-  const showGPUsInNav = gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
+  const showGPUsInNav = !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
