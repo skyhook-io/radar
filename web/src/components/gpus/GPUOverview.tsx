@@ -543,24 +543,38 @@ function ClassAllocationRow({
 
       {hasStatusBadges && (
         <div className="flex flex-wrap items-center gap-1.5">
+          {row.attentionCount > 0 ? (
+            attentionLowerBound ? (
+              <Tooltip content="At least this many GPU issues observed for this class; cluster visibility is partial.">
+                <span>
+                  <Badge severity="warning" size="sm">
+                    <span className="inline-flex items-center gap-1">
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>
+                        ≥{row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                      </span>
+                    </span>
+                  </Badge>
+                </span>
+              </Tooltip>
+            ) : (
+              <Badge severity="warning" size="sm">
+                <span className="inline-flex items-center gap-1">
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>
+                    {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+                  </span>
+                </span>
+              </Badge>
+            )
+          ) : null}
+
           {excessAboveAllocatable > 0 && (
             <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
               <span>
                 <Badge severity="warning" size="sm">
                   {excessLowerBound ? '≥' : ''}
                   {excessAboveAllocatable.toLocaleString()} above node allocatable
-                </Badge>
-              </span>
-            </Tooltip>
-          )}
-
-          {fragmentedMaxNode !== null && (
-            <Tooltip
-              content={`Free ${displayUnitLabel} are split across nodes; the most free on any single Ready, schedulable node is ${fragmentedMaxNode.toLocaleString()}. Placement still depends on taints and selectors.`}
-            >
-              <span>
-                <Badge tone="note" size="sm">
-                  up to {fragmentedMaxNode.toLocaleString()} free/node
                 </Badge>
               </span>
             </Tooltip>
@@ -575,6 +589,38 @@ function ClassAllocationRow({
               </span>
             </Tooltip>
           ) : null}
+
+          {row.poolDuplicate ? (
+            <Tooltip content="DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool until the duplicate names are resolved.">
+              <span>
+                <Badge severity="warning" size="sm">
+                  Duplicate device names
+                </Badge>
+              </span>
+            </Tooltip>
+          ) : null}
+
+          {row.notAllocatable && row.notAllocatable > 0 ? (
+            <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
+              <span>
+                <Badge tone="note" size="sm">
+                  {row.notAllocatable} {notAllocUnitLabel} not allocatable
+                </Badge>
+              </span>
+            </Tooltip>
+          ) : null}
+
+          {fragmentedMaxNode !== null && (
+            <Tooltip
+              content={`Free ${displayUnitLabel} are split across nodes; the most free on any single Ready, schedulable node is ${fragmentedMaxNode.toLocaleString()}. Placement still depends on taints and selectors.`}
+            >
+              <span>
+                <Badge tone="note" size="sm">
+                  up to {fragmentedMaxNode.toLocaleString()} free/node
+                </Badge>
+              </span>
+            </Tooltip>
+          )}
 
           {row.taintedCount && row.taintedCount > 0 ? (
             row.unquantified ? (
@@ -602,25 +648,7 @@ function ClassAllocationRow({
             )
           ) : null}
 
-          {row.notAllocatable && row.notAllocatable > 0 ? (
-            <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
-              <span>
-                <Badge tone="note" size="sm">
-                  {row.notAllocatable} {notAllocUnitLabel} not allocatable
-                </Badge>
-              </span>
-            </Tooltip>
-          ) : null}
-
-          {row.poolDuplicate ? (
-            <Tooltip content="DRA pool declares duplicate device names in its winning generation — Kubernetes rejects allocation from that pool until the duplicate names are resolved.">
-              <span>
-                <Badge severity="warning" size="sm">
-                  Duplicate device names
-                </Badge>
-              </span>
-            </Tooltip>
-          ) : row.poolIncomplete ? (
+          {!row.poolDuplicate && row.poolIncomplete ? (
             <Tooltip content="DRA pool publication is incomplete — Kubernetes withholds allocation from that pool until all ResourceSlices in the pool publish.">
               <span>
                 <Badge tone="note" size="sm">
@@ -628,32 +656,6 @@ function ClassAllocationRow({
                 </Badge>
               </span>
             </Tooltip>
-          ) : null}
-
-          {row.attentionCount > 0 ? (
-            attentionLowerBound ? (
-              <Tooltip content="At least this many GPU issues observed for this class; cluster visibility is partial.">
-                <span>
-                  <Badge severity="warning" size="sm">
-                    <span className="inline-flex items-center gap-1">
-                      <AlertTriangle className="h-3 w-3" />
-                      <span>
-                        ≥{row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
-                      </span>
-                    </span>
-                  </Badge>
-                </span>
-              </Tooltip>
-            ) : (
-              <Badge severity="warning" size="sm">
-                <span className="inline-flex items-center gap-1">
-                  <AlertTriangle className="h-3 w-3" />
-                  <span>
-                    {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
-                  </span>
-                </span>
-              </Badge>
-            )
           ) : null}
         </div>
       )}
@@ -1218,6 +1220,12 @@ export function GPUOverview({
             </div>
           </Tooltip>
 
+          {fragmentationNote && (
+            <p className="mt-1 text-[11px] font-normal text-amber-700 dark:text-amber-400/90">
+              {fragmentationNote}
+            </p>
+          )}
+
           {metaItems.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
               {metaItems.map((item, idx) => (
@@ -1227,12 +1235,6 @@ export function GPUOverview({
                 </Fragment>
               ))}
             </div>
-          )}
-
-          {fragmentationNote && (
-            <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-              {fragmentationNote}
-            </p>
           )}
         </button>
 
