@@ -263,6 +263,20 @@ func TestContentSharerRotation(t *testing.T) {
 	}
 }
 
+func TestContentSharerRotatesByKeyBytes(t *testing.T) {
+	s := newContentSharer()
+	s.generationBytes = 64
+	for i := range 20 {
+		s.stringMap('n', map[string]string{"pool": fmt.Sprintf("pool-%02d", i)})
+		if s.currentBytes >= s.generationBytes {
+			t.Fatalf("current generation holds %d key bytes; want it rotated below %d", s.currentBytes, s.generationBytes)
+		}
+	}
+	if len(s.previous) == 0 || len(s.current)+len(s.previous) >= 20 {
+		t.Fatalf("table holds %d+%d entries after 20 inserts; want byte-triggered rotation", len(s.current), len(s.previous))
+	}
+}
+
 func TestContentSharerConcurrentShareAndRead(t *testing.T) {
 	s := newContentSharer()
 	var mu sync.Mutex

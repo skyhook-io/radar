@@ -40,15 +40,20 @@ const (
 // fills (by entries or key bytes), it becomes the previous one, so a value no
 // Pod uses any more is dropped after at most two rotations.
 type contentSharer struct {
-	mu           sync.RWMutex
-	current      map[string]any
-	currentBytes int
-	previous     map[string]any
-	generation   int
+	mu              sync.RWMutex
+	current         map[string]any
+	currentBytes    int
+	previous        map[string]any
+	generation      int
+	generationBytes int
 }
 
 func newContentSharer() *contentSharer {
-	return &contentSharer{current: make(map[string]any), generation: sharedContentGeneration}
+	return &contentSharer{
+		current:         make(map[string]any),
+		generation:      sharedContentGeneration,
+		generationBytes: sharedContentGenerationBytes,
+	}
 }
 
 // canonical returns the shared value equal to v, making v the shared value if
@@ -73,7 +78,7 @@ func canonical[T any](s *contentSharer, key []byte, v T, equal func(a, b T) bool
 	}
 	s.current[string(key)] = v
 	s.currentBytes += len(key)
-	if len(s.current) >= s.generation || s.currentBytes >= sharedContentGenerationBytes {
+	if len(s.current) >= s.generation || s.currentBytes >= s.generationBytes {
 		s.previous = s.current
 		s.current = make(map[string]any)
 		s.currentBytes = 0
@@ -215,7 +220,7 @@ func (s *contentSharer) tolerations(ts []corev1.Toleration) []corev1.Toleration 
 // token volume every Pod gets. Its key is the protobuf encoding, which encodes
 // a nil and an empty slice alike; the equality check tells them apart.
 func (s *contentSharer) projected(p *corev1.ProjectedVolumeSource) *corev1.ProjectedVolumeSource {
-	if p == nil || p.Size()+1 > maxSharedKeyBytes || hasResourceFieldRef(p) {
+	if p == nil || hasResourceFieldRef(p) || p.Size()+1 > maxSharedKeyBytes {
 		return p
 	}
 	data, err := p.Marshal()
