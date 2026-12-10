@@ -93,8 +93,26 @@ rbac:
   # resource types, since Helm charts can create any kind of Kubernetes resource
   # and Helm runs as that ServiceAccount there.
   # Auth or cloud mode: Helm runs as the signed-in user, so the ServiceAccount gets no
-  # write grant; this only adds the Helm add-on roles for the Cloud owner/member tiers.
-  # Automatically enables secrets read access (needed for Helm release storage).
+  # write grant. Instead the chart renders two ClusterRoles for people. With
+  # cloud.enabled and cloud.defaultRbac.create it binds them cluster-wide (with
+  # rbac.namespaces, in each listed namespace, where the Namespace object itself
+  # stays writable); with auth alone you bind them yourself:
+  #   radar-helm, to owner and member: create/update/patch/delete on CRDs,
+  #     Namespaces, StorageClasses, CSIDrivers, VolumeAttachments,
+  #     PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Deleting a
+  #     CRD deletes every object of that kind; deleting a Namespace deletes
+  #     everything in it.
+  #   radar-helm-admin, to owner only: the same verbs on Roles, ClusterRoles and
+  #     their bindings, webhook configurations, ValidatingAdmissionPolicies and
+  #     their bindings, and APIServices. No bind or escalate, so RBAC writes
+  #     can't grant what the owner lacks, but a mutating webhook can rewrite
+  #     Pods as they are created, kube-system too unless the provider protects
+  #     it, and validating webhook and policy writes can remove those admission
+  #     controls: treat owners as cluster administrators.
+  # With rbac.secretAccess=auto this also turns on Secret read for Radar's
+  # ServiceAccount (Helm stores releases in Secrets); auth and cloud mode turn it
+  # on anyway. With none or manual it grants no Secret read, and without auth or
+  # cloud the chart refuses rbac.helm.
   helm: false
 
   # Allow reading secrets (shows secrets in the resource list, and backs the
@@ -590,12 +608,22 @@ cloud:
   #
   # Defaults map Cloud's tiers onto standard K8s ClusterRoles. These are
   # ClusterRoleBindings (not namespace-scoped RoleBindings), so the grant
-  # applies in EVERY namespace:
+  # applies in EVERY namespace (unless rbac.namespaces is set):
   #   radar:owner   → "admin"  (full read+write in every namespace, including
-  #                            RBAC within namespaces; no writes on cluster-
-  #                            scoped resources like Nodes, CRDs, ClusterRoles)
-  #   radar:member  → "edit"   (read+write on standard resources, no RBAC)
+  #                            RBAC within namespaces. admin itself has no
+  #                            writes on cluster-scoped resources like Nodes,
+  #                            CRDs, ClusterRoles, but rbac.helm adds CRD,
+  #                            Namespace, RBAC and webhook writes, and nodeOps
+  #                            below adds node patch)
+  #   radar:member  → "edit"   (read+write on standard resources, no RBAC;
+  #                            rbac.helm adds CRD and Namespace writes)
   #   radar:viewer  → "view"   (read-only)
+  #
+  # admin and edit let a person run Pods as, or impersonate, any
+  # ServiceAccount in each namespace they apply to, so owners and members can
+  # do whatever those ServiceAccounts can. Without rbac.namespaces that
+  # includes kube-system and Radar's own namespace, whose ServiceAccount can
+  # impersonate any user or group.
   #
   # These are starting-point grants, not "fallbacks that kick in when the
   # user has nothing else" — K8s RBAC is strictly ADDITIVE. Operator bindings
