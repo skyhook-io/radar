@@ -3,14 +3,17 @@ import { useSearchParams } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import {
   Badge,
+  RadarUpgradeNote,
   StatusDot,
   SearchBox,
   TruncatedText,
   formatUpdatedAgo,
+  useDebouncedValue,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
 import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
+import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import {
   FilterChips,
@@ -23,9 +26,16 @@ import {
   namespaceChip,
   type TableColumn,
 } from '../workspace/layout'
-import { coverageLabel } from '../workspace/coverage'
+import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
 import { GPUWorkloadRowActions, useGPUWorkloadActionDialog } from './GPUWorkloadRowActions'
-import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText, useRetriableLoadError } from './shared'
+import {
+  GPUUndiscoveredState,
+  ListSkeleton,
+  LoadErrorState,
+  OffsetPager,
+  pageRangeText,
+  useRetriableLoadError,
+} from './shared'
 
 const PAGE_SIZE = 50
 
@@ -54,11 +64,19 @@ export function GPUWorkloads({
 }: GPUWorkloadsProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
+  const localNamespace = (params.get('ns') ?? '').trim()
+  const localScopeAll = !localNamespace && params.get('scope') === 'all'
   const [search, setSearch] = useState('')
   const rowActions = useGPUWorkloadActionDialog()
+  const debouncedSearch = useDebouncedValue(search, 250, (v) => v === '')
   const [offsetState, setOffset] = useState(0)
 
-  const scopeKey = `${[...namespaces].sort().join(',')}\0${classFilter}`
+  const effectiveNamespaces = useMemo(
+    () => (localNamespace ? [localNamespace] : localScopeAll ? [] : namespaces),
+    [localNamespace, localScopeAll, namespaces],
+  )
+
+  const scopeKey = `${[...effectiveNamespaces].sort().join(',')}\0${classFilter}`
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey)
   let offset = offsetState
   if (prevScopeKey !== scopeKey) {
@@ -68,9 +86,9 @@ export function GPUWorkloads({
   }
 
   const query = useGPUWorkloads({
-    namespaces,
+    namespaces: effectiveNamespaces,
     classId: classFilter || undefined,
-    q: search || undefined,
+    q: debouncedSearch.trim() || undefined,
     limit: PAGE_SIZE,
     offset,
   })
@@ -82,16 +100,49 @@ export function GPUWorkloads({
     setOffset(0)
   }
 
+  const clearLocalScope = () => {
+    const next = new URLSearchParams(params)
+    next.delete('ns')
+    next.delete('scope')
+    setParams(next, { replace: true })
+    setOffset(0)
+  }
+
+  const showAllNamespaces = () => {
+    if (localNamespace) {
+      const next = new URLSearchParams(params)
+      next.delete('ns')
+      if (namespaces.length > 0) {
+        next.set('scope', 'all')
+      }
+      setParams(next, { replace: true })
+      setOffset(0)
+      return
+    }
+    onClearNamespaces()
+  }
+
   const data = query.data
   const activeClass = useMemo(
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
   const loadError = useRetriableLoadError(query, `${getApiBase()}\0${scopeKey}\0${search}\0${offset}`)
-  const singleNamespacePicked = namespaces.length === 1
+  if (query.isError && !data && query.error instanceof RadarFeatureUnsupportedError) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <RadarUpgradeNote requirement={query.error.radarUpgrade} />
+      </div>
+    )
+  }
+  const singleNamespacePicked = effectiveNamespaces.length === 1
 
   const chips = [
-    ...namespaceChip(namespaces, onClearNamespaces),
+    ...(localNamespace
+      ? [{ label: `Namespace: ${localNamespace}`, onClear: clearLocalScope }]
+      : localScopeAll && namespaces.length > 0
+        ? [{ label: 'Scope: All namespaces', onClear: clearLocalScope }]
+        : namespaceChip(namespaces, onClearNamespaces)),
     ...(classFilter
       ? [{ label: `Class: ${activeClass?.product ?? classFilter}`, onClear: clearClassFilter }]
       : []),
@@ -103,12 +154,24 @@ export function GPUWorkloads({
   // allowedNamespaces (cluster-wide partial reads omit deniedNamespaces).
   const podsCoverage = data?.coverage.pods
   const claimsCoverage = data?.coverage.resourceClaims
+
+  if (data && data.discovered === false) {
+    return (
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <GPUUndiscoveredState
+          coverage={data.coverage}
+          unresolvedDemand={Boolean(data.unresolvedDemand)}
+        />
+      </ScreenBody>
+    )
+  }
   const claimsReadableForSelection =
     !claimsCoverage ||
     claimsCoverage.state === 'notInstalled' ||
     claimsCoverage.state === 'full' ||
     (claimsCoverage.state === 'partial' &&
-      namespaces.every(
+      effectiveNamespaces.every(
         (ns) =>
           (claimsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
           !claimsCoverage.deniedNamespaces?.includes(ns) &&
@@ -118,7 +181,7 @@ export function GPUWorkloads({
     claimsReadableForSelection &&
     (podsCoverage?.state === 'full' ||
       (podsCoverage?.state === 'partial' &&
-        namespaces.every(
+        effectiveNamespaces.every(
           (ns) =>
             (podsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
             !podsCoverage.deniedNamespaces?.includes(ns) &&
@@ -128,34 +191,38 @@ export function GPUWorkloads({
   if (
     data &&
     data.total === 0 &&
-    namespaces.length > 0 &&
+    effectiveNamespaces.length > 0 &&
     selectedNamespacesReadable &&
+    !data.unresolvedDemand &&
     !search.trim() &&
     !classFilter
   ) {
     const nsText =
-      namespaces.length === 1
-        ? `namespace ${namespaces[0]}`
-        : `namespaces ${namespaces.join(', ')}`
+      effectiveNamespaces.length === 1
+        ? `namespace ${effectiveNamespaces[0]}`
+        : `namespaces ${effectiveNamespaces.join(', ')}`
     const detail =
       data.visibleTotal > 0
-        ? `There ${data.visibleTotal === 1 ? 'is' : 'are'} ${data.visibleTotal} active GPU ${data.visibleTotal === 1 ? 'workload' : 'workloads'} in other namespaces you can read. Hardware supply on the Overview stays cluster-wide.`
-        : 'No active Pods are currently requesting GPUs in this namespace or other readable namespaces.'
+        ? `There ${data.visibleTotal === 1 ? 'is' : 'are'} ${data.visibleTotal} active GPU ${data.visibleTotal === 1 ? 'workload' : 'workloads'} observed in other readable namespaces. Hardware supply on the Overview stays cluster-wide.`
+        : 'No active Pods are currently requesting GPUs in this namespace, and none were observed in other readable namespaces.'
     return (
-      <ScreenEmptyState
-        icon={Cpu}
-        title={`No GPU workloads in ${nsText}`}
-        detail={detail}
-        action={
-          <button
-            type="button"
-            onClick={onClearNamespaces}
-            className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
-          >
-            Show all namespaces
-          </button>
-        }
-      />
+      <ScreenBody>
+        <RefreshFailedNotice queries={[query]} />
+        <ScreenEmptyState
+          icon={Cpu}
+          title={`No GPU workloads in ${nsText}`}
+          detail={detail}
+          action={
+            <button
+              type="button"
+              onClick={showAllNamespaces}
+              className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+            >
+              Show all namespaces
+            </button>
+          }
+        />
+      </ScreenBody>
     )
   }
 
@@ -198,7 +265,7 @@ export function GPUWorkloads({
         <div className="space-y-0.5">
           {row.requests.map((req) => (
             <div
-              key={`${req.classId ?? ''}:${req.resourceKey}`}
+              key={req.id}
               className="font-mono text-xs text-theme-text-primary tabular-nums"
             >
               <span>
@@ -255,12 +322,25 @@ export function GPUWorkloads({
     },
   ]
 
-  const podsPartialOrDenied =
-    data?.coverage.pods?.state === 'partial' || data?.coverage.pods?.state === 'denied'
-  const claimsIncomplete =
-    Boolean(claimsCoverage) &&
-    claimsCoverage?.state !== 'full' &&
-    claimsCoverage?.state !== 'notInstalled'
+  const podsIncomplete = Boolean(
+    podsCoverage?.state && INCOMPLETE_COVERAGE_STATES.has(podsCoverage.state),
+  )
+  const claimsIncomplete = Boolean(
+    claimsCoverage?.state && INCOMPLETE_COVERAGE_STATES.has(claimsCoverage.state),
+  )
+  const hasFilters = Boolean(search.trim() || classFilter)
+  const emptyWorkloadsMessage =
+    podsCoverage?.state === 'syncing' || claimsCoverage?.state === 'syncing'
+      ? 'GPU workloads are still syncing — Pods or DRA ResourceClaims are still loading.'
+      : podsIncomplete || claimsIncomplete
+        ? hasFilters
+          ? 'No visible GPU workloads match this filter; workload visibility is limited with your current access or cache scope.'
+          : 'GPU workload visibility is unavailable or incomplete with your current access or cache scope.'
+        : data?.unresolvedDemand
+          ? 'No resolved GPU workloads match this filter yet; active Pods with unresolved DRA claims are present in this scope.'
+          : hasFilters
+            ? 'No active GPU workloads match this filter.'
+            : 'No active GPU workloads.'
 
   return (
     <ScreenBody>
@@ -280,7 +360,7 @@ export function GPUWorkloads({
 
       <RefreshFailedNotice queries={[query]} />
 
-      {podsPartialOrDenied && data && (
+      {podsIncomplete && data && (
         <Notice>
           Pod visibility is limited ({coverageLabel(data.coverage.pods)}); workloads in unread
           namespaces are not shown.
@@ -294,6 +374,13 @@ export function GPUWorkloads({
         </Notice>
       )}
 
+      {data?.unresolvedDemand && (
+        <Notice>
+          One or more active Pods in this scope reference unresolved DRA claims or DeviceClasses
+          whose GPU device type is not yet resolved, so workload counts are lower bounds.
+        </Notice>
+      )}
+
       <div className="flex flex-wrap items-center gap-2.5">
         <SearchBox
           value={search}
@@ -303,7 +390,7 @@ export function GPUWorkloads({
           }}
           scope="resources"
           shortcutId="gpu-workloads-search"
-          placeholder="Filter workloads, namespaces, or nodes…"
+          placeholder="Filter workloads…"
           ariaLabel="Filter GPU workloads"
           className="w-full max-w-xs"
         />
@@ -342,7 +429,7 @@ export function GPUWorkloads({
           empty={
             data && data.offset > 0 && data.total > 0
               ? 'No GPU workloads on this page.'
-              : 'No active GPU workloads match this filter.'
+              : emptyWorkloadsMessage
           }
           minWidth={780}
         />

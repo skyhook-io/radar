@@ -73,18 +73,20 @@ type reasonQueueCount struct {
 }
 
 type reasonAccumulator struct {
-	state            resourcecontext.KueueAdmissionCode
-	attention        resourcecontext.KueueAttention
-	stale            bool
-	count            int
-	sampleMessage    string
-	declared         corev1.ResourceList
-	declaredCount    int
-	declaredComplete bool
-	reserved         corev1.ResourceList
-	reservedCount    int
-	reservedComplete bool
-	queues           map[string]*reasonQueueCount
+	state              resourcecontext.KueueAdmissionCode
+	attention          resourcecontext.KueueAttention
+	stale              bool
+	count              int
+	sampleMessage      string
+	declared           corev1.ResourceList
+	declaredCount      int
+	declaredComplete   bool
+	declaredFromStatus bool
+	declaredFromSpec   bool
+	reserved           corev1.ResourceList
+	reservedCount      int
+	reservedComplete   bool
+	queues             map[string]*reasonQueueCount
 }
 
 type admittedWorkloadEntry struct {
@@ -109,11 +111,6 @@ func isCapacityPendingPod(pod *corev1.Pod) bool {
 		pod.DeletionTimestamp == nil &&
 		!isDaemonSetPod(pod) &&
 		!isSchedulingGatedPod(pod)
-}
-
-func isKueueAdmissionCheckRejected(admission resourcecontext.KueueAdmissionState) bool {
-	return admission.State == resourcecontext.KueueAdmissionCheckRejected ||
-		(admission.Blocker != nil && admission.Blocker.Code == resourcecontext.KueueAdmissionCheckRejected)
 }
 
 // BuildKueueAdmissionDemandSummary builds the lightweight count-only Kueue
@@ -149,7 +146,7 @@ func BuildKueueAdmissionDemandSummary(input KueueAdmissionInput) capacityapi.Kue
 		if !ok || classified.Variant || classified.Deleting || classified.Phase == resourcecontext.KueuePhaseFinished {
 			continue
 		}
-		if classified.AwaitingAdmission() && !isKueueAdmissionCheckRejected(classified.Admission) {
+		if classified.ActivelyAwaitingAdmission() {
 			count++
 		}
 	}
@@ -194,6 +191,8 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	unreservedAwaitingCount := 0
 	awaitingDeclared := corev1.ResourceList{}
 	awaitingDeclaredComplete := true
+	awaitingDeclaredFromStatus := false
+	awaitingDeclaredFromSpec := false
 	awaitingReserved := corev1.ResourceList{}
 	awaitingReservedComplete := true
 
@@ -229,7 +228,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 		case admission.Inactive != nil:
 			deactivated.Count++
 			fact := admission.Inactive
-			accumulateReason(deactivatedReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, false, nil, false, reasonQueueForAdmission(w, admission.Stale, clusterQueueRef, localQueueRef))
+			accumulateReason(deactivatedReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, false, false, nil, false, reasonQueueForAdmission(w, admission.Stale, clusterQueueRef, localQueueRef))
 			deactivatedRows = append(deactivatedRows, capacityapi.KueueAdmissionWorkload{
 				Workload:               wlIdentity,
 				Phase:                  classified.Phase,
@@ -255,7 +254,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				podsReadyStatus: prStatus,
 			})
 
-		case classified.AwaitingAdmission() && isKueueAdmissionCheckRejected(admission):
+		case classified.AwaitingAdmission() && classified.AdmissionCheckRejected():
 			rejected.Count++
 			// When QuotaReserved=True and Evicted=True overlap with a rejected
 			// AdmissionCheck, the classifier keeps the rejected check in Blocker
@@ -269,7 +268,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				admission.Attention = resourcecontext.KueueAttentionActionNeeded
 				admission.Stale = admission.Blocker.Stale
 			}
-			accumulateReason(rejectedReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, false, nil, false, reasonQueueForAdmission(w, admission.Stale, clusterQueueRef, localQueueRef))
+			accumulateReason(rejectedReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, false, false, nil, false, reasonQueueForAdmission(w, admission.Stale, clusterQueueRef, localQueueRef))
 			rejectedRows = append(rejectedRows, capacityapi.KueueAdmissionWorkload{
 				Workload:               wlIdentity,
 				Phase:                  classified.Phase,
@@ -313,10 +312,19 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 					obs := QuantityObservation(reserved, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
 					row.ReservedQuota = &obs
 				}
-				accumulateReason(awaitingReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, true, reserved, reservedKnown, reasonQueue)
+				accumulateReason(awaitingReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, false, true, reserved, reservedKnown, reasonQueue)
 			} else {
 				unreservedAwaitingCount++
-				declared, declaredKnown := workloadDeclaredRequests(w)
+				// Only trust status.resourceRequests when a fresh Kueue
+				// scheduler cycle evaluated the Workload; controller-reconciled
+				// verdicts (stopped/missing queues, gates) update QuotaReserved
+				// without recalculating status.resourceRequests.
+				declared, declaredKnown, declaredFromStatus := workloadEffectiveDeclaredRequests(w, classified.StatusRequestsFresh)
+				if declaredFromStatus {
+					awaitingDeclaredFromStatus = true
+				} else {
+					awaitingDeclaredFromSpec = true
+				}
 				if !declaredKnown {
 					awaitingDeclaredComplete = false
 				}
@@ -328,10 +336,14 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 					if !declaredKnown {
 						rowCertainty = capacityapi.CertaintyLowerBound
 					}
-					obs := QuantityObservation(declared, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.spec.podSets")
+					rowSource := "kueue.workloads.spec.podSets"
+					if declaredFromStatus {
+						rowSource = "kueue.workloads.status.resourceRequests"
+					}
+					obs := QuantityObservation(declared, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, rowSource)
 					row.DeclaredDemand = &obs
 				}
-				accumulateReason(awaitingReasons, admission.State, admission.Attention, admission.Stale, fact, true, declared, declaredKnown, false, nil, false, reasonQueue)
+				accumulateReason(awaitingReasons, admission.State, admission.Attention, admission.Stale, fact, true, declared, declaredKnown, declaredFromStatus, false, nil, false, reasonQueue)
 			}
 			awaitingRows = append(awaitingRows, row)
 		}
@@ -342,7 +354,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 		if !awaitingDeclaredComplete {
 			certainty = capacityapi.CertaintyLowerBound
 		}
-		obs := QuantityObservation(awaitingDeclared, certainty, capacityapi.GranularityAggregateNotBinpacked, input.GeneratedAt, "kueue.workloads.spec.podSets")
+		obs := QuantityObservation(awaitingDeclared, certainty, capacityapi.GranularityAggregateNotBinpacked, input.GeneratedAt, declaredDemandSources(awaitingDeclaredFromStatus, awaitingDeclaredFromSpec)...)
 		awaiting.DeclaredDemand = &obs
 	}
 	if awaiting.QuotaReservedCount > 0 && (len(awaitingReserved) > 0 || !awaitingReservedComplete) {
@@ -533,6 +545,7 @@ func accumulateReason(
 	declaredApplies bool,
 	declared corev1.ResourceList,
 	declaredKnown bool,
+	declaredFromStatus bool,
 	reservedApplies bool,
 	reserved corev1.ResourceList,
 	reservedKnown bool,
@@ -568,6 +581,11 @@ func accumulateReason(
 	}
 	if declaredApplies {
 		acc.declaredCount++
+		if declaredFromStatus {
+			acc.declaredFromStatus = true
+		} else {
+			acc.declaredFromSpec = true
+		}
 		if !declaredKnown {
 			acc.declaredComplete = false
 		}
@@ -625,7 +643,7 @@ func finalizeReasonBuckets(buckets map[reasonKey]*reasonAccumulator, baseCertain
 			if !acc.declaredComplete {
 				certainty = capacityapi.CertaintyLowerBound
 			}
-			obs := QuantityObservation(acc.declared, certainty, capacityapi.GranularityAggregateNotBinpacked, generatedAt, "kueue.workloads.spec.podSets")
+			obs := QuantityObservation(acc.declared, certainty, capacityapi.GranularityAggregateNotBinpacked, generatedAt, declaredDemandSources(acc.declaredFromStatus, acc.declaredFromSpec)...)
 			bucket.DeclaredDemand = &obs
 		}
 		if acc.reservedCount > 0 && (len(acc.reserved) > 0 || !acc.reservedComplete) {
@@ -963,9 +981,70 @@ func matchPodToAdmittedWorkload(
 	return nil, false, true
 }
 
+func declaredDemandSources(fromStatus, fromSpec bool) []string {
+	switch {
+	case fromStatus && fromSpec:
+		return []string{"kueue.workloads.status.resourceRequests", "kueue.workloads.spec.podSets"}
+	case fromStatus:
+		return []string{"kueue.workloads.status.resourceRequests"}
+	default:
+		return []string{"kueue.workloads.spec.podSets"}
+	}
+}
+
+// workloadEffectiveDeclaredRequests prefers Kueue's scheduler-propagated
+// status.resourceRequests when present and fresh (capturing RuntimeClass
+// overhead, LimitRange defaults, resourceTransformations, DRA logical
+// resources, and reclaimablePods), falling back to spec.podSets when absent or
+// stale.
+func workloadEffectiveDeclaredRequests(w *unstructured.Unstructured, allowStatus bool) (corev1.ResourceList, bool, bool) {
+	if allowStatus {
+		if res, present, complete := workloadStatusResourceRequests(w); present {
+			return res, complete, true
+		}
+	}
+	res, complete := workloadDeclaredRequests(w)
+	return res, complete, false
+}
+
+// workloadStatusResourceRequests sums Kueue's status.resourceRequests[].resources
+// (each PodSetRequest entry already carries the PodSet's total effective request
+// after count multiplication, reclaimablePods, overhead, LimitRange defaults,
+// resourceTransformations, and DRA logical resources).
+func workloadStatusResourceRequests(w *unstructured.Unstructured) (corev1.ResourceList, bool, bool) {
+	rawReqs, found, _ := unstructured.NestedSlice(w.Object, "status", "resourceRequests")
+	if !found || len(rawReqs) == 0 {
+		return nil, false, false
+	}
+	total := corev1.ResourceList{}
+	complete := true
+	for _, item := range rawReqs {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			complete = false
+			continue
+		}
+		rawResources, present := entry["resources"]
+		if !present || rawResources == nil {
+			continue
+		}
+		resMap, ok := rawResources.(map[string]any)
+		if !ok {
+			complete = false
+			continue
+		}
+		if !addUnstructuredResourceMap(total, resMap) {
+			complete = false
+		}
+	}
+	return total, true, complete
+}
+
 // workloadDeclaredRequests computes the total declared resource requests of a
 // Kueue Workload consistently from spec.podSets using the same
-// component-helpers/resource.PodRequests helper Capacity uses for Pods.
+// component-helpers/resource.PodRequests helper Capacity uses for Pods,
+// matching Kueue's KEP-2837 pod-level limit->request defaulting and
+// max(PodRequests, AggregateContainerRequests) + Overhead guard.
 func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList, bool) {
 	rawPodSets, found, _ := unstructured.NestedSlice(w.Object, "spec", "podSets")
 	if !found || len(rawPodSets) == 0 {
@@ -1007,10 +1086,23 @@ func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList
 			continue
 		}
 		applyContainerLimitRequestDefaults(&podSpec)
-		perPod := resourcehelper.PodRequests(&corev1.Pod{Spec: podSpec}, resourcehelper.PodResourcesOptions{
+		pod := &corev1.Pod{Spec: podSpec}
+		opts := resourcehelper.PodResourcesOptions{
 			UseStatusResources: false,
 			InPlacePodLevelResourcesVerticalScalingEnabled: true,
-		})
+		}
+		exclOpts := opts
+		exclOpts.ExcludeOverhead = true
+		perPod := resourcehelper.PodRequests(pod, exclOpts)
+		containerReqs := resourcehelper.AggregateContainerRequests(pod, opts)
+		for name, qty := range containerReqs {
+			if cur, ok := perPod[name]; !ok || qty.Cmp(cur) > 0 {
+				perPod[name] = qty.DeepCopy()
+			}
+		}
+		if len(podSpec.Overhead) > 0 {
+			addResources(perPod, podSpec.Overhead)
+		}
 		delete(perPod, corev1.ResourcePods)
 		addResources(total, multiplyResourceList(perPod, count))
 	}
@@ -1018,26 +1110,30 @@ func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList
 }
 
 // applyContainerLimitRequestDefaults mirrors Kubernetes Pod defaulting for
-// pod templates: when a container specifies a limit without a matching request
-// (standard for GPU extended resources), Kubernetes defaults request = limit.
+// pod templates: when a container or pod-level Resources (KEP-2837) specifies
+// a limit without a matching request (standard for GPU extended resources),
+// Kubernetes defaults request = limit.
 func applyContainerLimitRequestDefaults(spec *corev1.PodSpec) {
-	fill := func(containers []corev1.Container) {
-		for i := range containers {
-			if len(containers[i].Resources.Limits) == 0 {
-				continue
-			}
-			if containers[i].Resources.Requests == nil {
-				containers[i].Resources.Requests = corev1.ResourceList{}
-			}
-			for name, limit := range containers[i].Resources.Limits {
-				if _, exists := containers[i].Resources.Requests[name]; !exists {
-					containers[i].Resources.Requests[name] = limit.DeepCopy()
-				}
+	fillRes := func(res *corev1.ResourceRequirements) {
+		if res == nil || len(res.Limits) == 0 {
+			return
+		}
+		if res.Requests == nil {
+			res.Requests = corev1.ResourceList{}
+		}
+		for name, limit := range res.Limits {
+			if _, exists := res.Requests[name]; !exists {
+				res.Requests[name] = limit.DeepCopy()
 			}
 		}
 	}
-	fill(spec.Containers)
-	fill(spec.InitContainers)
+	for i := range spec.Containers {
+		fillRes(&spec.Containers[i].Resources)
+	}
+	for i := range spec.InitContainers {
+		fillRes(&spec.InitContainers[i].Resources)
+	}
+	fillRes(spec.Resources)
 }
 
 // workloadReservedQuota sums Kueue's status.admission.podSetAssignments[].resourceUsage

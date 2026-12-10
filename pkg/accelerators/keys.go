@@ -50,34 +50,6 @@ const (
 	SharingUnknown    SharingMode = "unknown"
 )
 
-// DiscoverySource names one positive GPU evidence source observed by the caller.
-type DiscoverySource string
-
-const (
-	DiscoveryNodes          DiscoverySource = "nodes"
-	DiscoveryPods           DiscoverySource = "pods"
-	DiscoveryKueueWorkloads DiscoverySource = "kueueWorkloads"
-	DiscoveryResourceSlices DiscoverySource = "resourceSlices"
-	DiscoveryResourceClaims DiscoverySource = "resourceClaims"
-)
-
-// AttentionCategory classifies a GPU attention item by subject scope.
-type AttentionCategory string
-
-const (
-	AttentionDevice   AttentionCategory = "device"
-	AttentionWorkload AttentionCategory = "workload"
-)
-
-// TelemetryState describes the observable Prometheus / GPU telemetry state.
-type TelemetryState string
-
-const (
-	TelemetryPrometheusUnavailable TelemetryState = "prometheus_unavailable"
-	TelemetryNotQueried            TelemetryState = "not_queried"
-	TelemetryConfiguredFailed      TelemetryState = "configured_failed"
-)
-
 // Certainty aliases Radar's shared certainty vocabulary from pkg/capacityapi.
 type Certainty = capacityapi.Certainty
 
@@ -108,13 +80,26 @@ func UnknownCount() CountFact {
 	return CountFact{Value: nil, Certainty: CertaintyUnknown}
 }
 
+// draDeviceClassResourcePrefix is Kubernetes's native extended-resource prefix
+// for DRA DeviceClasses (e.g. deviceclass.resource.kubernetes.io/<className>).
+// DeviceClass names do not prove which DRA driver backs them without reading
+// DeviceClass objects, so these keys are treated as unresolved DRA demand until
+// allocation rather than exact GPU inventory/demand.
+const draDeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
+
+// IsDRADeviceClassKey reports whether key uses Kubernetes's native extended-resource
+// prefix for DRA DeviceClasses (deviceclass.resource.kubernetes.io/*).
+func IsDRADeviceClassKey(key string) bool {
+	return strings.HasPrefix(key, draDeviceClassResourcePrefix)
+}
+
 // IsGPUCountKey reports whether an extended resource key represents a
 // count-like GPU resource (whole GPUs, MIG slices, time-sliced/MPS shared GPUs,
 // HAMi vGPUs, or discrete Intel GPU device keys). Fractional dimensions
 // (gpu.intel.com/millicores, memory.max, tiles; nvidia.com/gpumem, gpucores)
-// return false.
+// and unverified DRA DeviceClass keys return false.
 func IsGPUCountKey(key string) bool {
-	if key == "" {
+	if key == "" || strings.HasPrefix(key, draDeviceClassResourcePrefix) {
 		return false
 	}
 	if strings.HasSuffix(key, "/gpu") {
@@ -178,22 +163,6 @@ func ParseMIGProfile(key string) (string, bool) {
 	return profile, true
 }
 
-// IsGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
-// device driver. IMEX / Compute Domain channel drivers (compute-domain.nvidia.com)
-// are excluded because they advertise fabric channels rather than GPUs.
-func IsGPUDRADriver(driver string) bool {
-	d := strings.ToLower(strings.TrimSpace(driver))
-	switch d {
-	case "gpu.nvidia.com",
-		"dra.nvidia.com",
-		"gpu.amd.com",
-		"gpu.intel.com":
-		return true
-	default:
-		return false
-	}
-}
-
 // VendorForKey returns a display vendor label for a resource key or DRA driver.
 // Unrecognized domain-qualified keys return their domain prefix; keys without a
 // domain return "Unknown".
@@ -244,9 +213,24 @@ func DefaultUnitForKey(key string) Unit {
 		return UnitGaudiCard
 	case strings.HasPrefix(key, "dra:"):
 		return UnitDRADevice
-	default:
+	case strings.HasPrefix(key, draDeviceClassResourcePrefix):
+		return UnitUnknown
+	case strings.HasSuffix(key, "/gpu"), key == "gpu.intel.com/i915", key == "gpu.intel.com/xe":
 		return UnitGPU
+	default:
+		return UnitUnknown
 	}
+}
+
+// IsIdentifiedProduct reports whether product is a real hardware product label
+// rather than one of this package's synthetic unknown/unidentified placeholders.
+func IsIdentifiedProduct(product string) bool {
+	if product == "" {
+		return false
+	}
+	return !strings.HasPrefix(product, "Unknown") &&
+		!strings.HasPrefix(product, "Unidentified ") &&
+		!strings.HasPrefix(product, "DRA ")
 }
 
 // UnitPlural returns the plural display noun for a unit (used for unitLabel).

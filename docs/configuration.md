@@ -1713,7 +1713,11 @@ env:
 ```
 
 A standalone Radar sends your cluster's data nowhere: it talks to your
-Kubernetes API directly and keeps everything it reads on your machine.
+Kubernetes API directly and keeps everything it reads on your machine. To show
+which commit a workload is running, it also reads image metadata, such as the
+OCI `org.opencontainers.image.revision` label, from the registries the
+workload's images come from. These lookups go straight to those registries,
+never to Skyhook.
 
 Connecting a cluster to Cloud is what changes that, and it is the point of
 connecting — Radar opens an outbound tunnel to the Hub so the

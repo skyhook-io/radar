@@ -1013,11 +1013,10 @@ type insightsResolver struct {
 	liveObjects    map[string]*unstructured.Unstructured
 
 	// eventIndex replaces the per-resource namespace scan: one pass over the
-	// event lister per request, buckets keyed kind|ns|name. Group filtering
-	// stays at lookup time (eventMatchesGroup) so colliding kinds (core
-	// Service vs Knative Service) don't cross-contaminate buckets.
+	// event cache per request, buckets keyed kind|name holding lightweight
+	// EventViews. Only matched buckets materialize *corev1.Event.
 	eventsOnce sync.Once
-	eventIndex map[string][]*corev1.Event
+	eventIndex map[string][]k8score.EventView
 }
 
 func newInsightsResolver(ctx context.Context, cache *k8s.ResourceCache, allowed []string, canAccess func(group, kind, namespace, name string) bool) *insightsResolver {
@@ -1213,46 +1212,47 @@ func (r *insightsResolver) ResourceProblems(group, kind, namespace, name string)
 // events) per request, which becomes the dominant CPU cost once the
 // live-GET fan-out is gone.
 func (r *insightsResolver) buildEventIndex() {
-	items, err := r.cache.Events().List(labels.Everything())
-	if err != nil {
+	var views []k8score.EventView
+	if err := r.cache.ForEachEvent("", func(ev k8score.EventView) bool {
+		views = append(views, ev)
+		return true
+	}); err != nil {
 		log.Printf("[gitops] insights event index build failed: %v", err)
-		r.eventIndex = map[string][]*corev1.Event{}
+		r.eventIndex = map[string][]k8score.EventView{}
 		return
 	}
-	r.eventIndex = indexEventsByInvolvedObject(items)
+	r.eventIndex = indexEventViewsByInvolvedObject(views)
 }
 
-// indexEventsByInvolvedObject buckets events by involvedObject kind|name
-// ONLY. Namespace filtering happens at lookup time against the EVENT's own
-// namespace — matching the old per-resource scan, which listed the
+// indexEventViewsByInvolvedObject buckets event views by involvedObject
+// kind|name ONLY. Namespace filtering happens at lookup time against the
+// EVENT's own namespace — matching the old per-resource scan, which listed the
 // resource's namespace (event.Namespace scoping) and matched involvedObject
 // by kind+name alone. Keying on involvedObject.Namespace instead would drop
 // events from controllers that leave it empty; the group stays out of the
 // key for the same reason (some informers strip apiVersion).
-func indexEventsByInvolvedObject(items []*corev1.Event) map[string][]*corev1.Event {
-	idx := make(map[string][]*corev1.Event, len(items))
-	for _, e := range items {
-		key := e.InvolvedObject.Kind + "|" + e.InvolvedObject.Name
-		idx[key] = append(idx[key], e)
+func indexEventViewsByInvolvedObject(items []k8score.EventView) map[string][]k8score.EventView {
+	idx := make(map[string][]k8score.EventView, len(items))
+	for _, ev := range items {
+		key := ev.InvolvedKind() + "|" + ev.InvolvedName()
+		idx[key] = append(idx[key], ev)
 	}
 	return idx
 }
 
-// matchIndexedEvents reproduces the old scan's semantics over a bucket:
-// namespace != "" keeps only events living in that namespace (the old code
-// used a namespace-scoped lister); namespace == "" (cluster-scoped ref)
-// matches across all namespaces; group filters via eventMatchesGroup.
-func matchIndexedEvents(index map[string][]*corev1.Event, group, kind, namespace, name string) []*corev1.Event {
+// matchIndexedEventViews reproduces the old scan's semantics over a bucket,
+// materializing *corev1.Event only for events matching namespace and group.
+func matchIndexedEventViews(index map[string][]k8score.EventView, group, kind, namespace, name string) []*corev1.Event {
 	bucket := index[kind+"|"+name]
 	matched := make([]*corev1.Event, 0, len(bucket))
-	for _, e := range bucket {
-		if namespace != "" && e.Namespace != namespace {
+	for _, ev := range bucket {
+		if namespace != "" && ev.Namespace() != namespace {
 			continue
 		}
-		if !eventMatchesGroup(group, e.InvolvedObject.APIVersion) {
+		if !eventMatchesGroup(group, ev.InvolvedAPIVersion()) {
 			continue
 		}
-		matched = append(matched, e)
+		matched = append(matched, ev.ToCoreEvent())
 	}
 	return matched
 }
@@ -1268,7 +1268,7 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		return nil
 	}
 	r.eventsOnce.Do(r.buildEventIndex)
-	matched := matchIndexedEvents(r.eventIndex, group, kind, namespace, name)
+	matched := matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
 	// Newest-first by lastTimestamp (falls back to eventTime / firstTimestamp
 	// for events that don't fill it). Cap to recentEventsCap after sort so
 	// we always return the most recent ones.

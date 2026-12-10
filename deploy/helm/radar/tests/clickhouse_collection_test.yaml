@@ -1,0 +1,55 @@
+suite: ClickHouse collection reads installations and operator configurations only with the Secrets grant
+templates:
+  - clusterrole.yaml
+tests:
+  - it: grants read access to ClickHouse backups, restores and Keeper installations by default
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["clickhouse.altinity.com"]
+            resources: ["clickhousebackups", "clickhousebackupschedules", "clickhouserestores"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["clickhouse-keeper.altinity.com"]
+            resources: ["*"]
+            verbs: ["get", "list", "watch"]
+  - it: withholds installations, templates and operator configurations without the Secrets grant
+    asserts:
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "clickhouse.altinity.com")].resources[?(@ == "clickhouseinstallations")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "clickhouse.altinity.com")].resources[?(@ == "clickhouseinstallationtemplates")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "clickhouse.altinity.com")].resources[?(@ == "clickhouseoperatorconfigurations")]
+  - it: reads installations, templates and operator configurations when the chart grants Secrets
+    set:
+      rbac.secrets: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["clickhouse.altinity.com"]
+            resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
+            verbs: ["get", "list", "watch"]
+  - it: reads installations, templates and operator configurations with authentication enabled
+    set:
+      auth.mode: proxy
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["clickhouse.altinity.com"]
+            resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
+            verbs: ["get", "list", "watch"]
+  - it: removes every clickhouse grant when disabled
+    set:
+      rbac.crdGroups.clickhouse: false
+      rbac.secrets: true
+    asserts:
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "clickhouse.altinity.com")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "clickhouse-keeper.altinity.com")]

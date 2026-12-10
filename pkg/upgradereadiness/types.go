@@ -75,10 +75,12 @@ type Input struct {
 	PersistentVolumeClaims []*corev1.PersistentVolumeClaim
 	PersistentVolumes      []*corev1.PersistentVolume
 	Nodes                  []*corev1.Node
-	Events                 []*corev1.Event
-	PodDisruptionBudgets   []*policyv1.PodDisruptionBudget
-	EndpointSlices         []*discoveryv1.EndpointSlice
-	CSIDrivers             []*storagev1.CSIDriver
+	// Events may be pre-filtered by EventRelevant; any new check that inspects
+	// Events must add its matching predicate there.
+	Events               []*corev1.Event
+	PodDisruptionBudgets []*policyv1.PodDisruptionBudget
+	EndpointSlices       []*discoveryv1.EndpointSlice
+	CSIDrivers           []*storagev1.CSIDriver
 
 	SchedulingV1Alpha2Objects            []*unstructured.Unstructured
 	SchedulingV1Alpha2Installed          bool

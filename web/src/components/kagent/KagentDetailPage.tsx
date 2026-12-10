@@ -1,4 +1,5 @@
 import { PaneLoader } from '@skyhook-io/k8s-ui'
+import { useCollapseToDrawer } from '../workspace/useCollapseToDrawer'
 import type { WorkloadExtraTab } from '@skyhook-io/k8s-ui'
 import { History, MessagesSquare } from 'lucide-react'
 import type { SelectedResource } from '../../types'
@@ -21,6 +22,7 @@ export function KagentDetailPage({
 }) {
   const pin = useContextPin()
   const navigate = useWorkspaceNavigate()
+  const collapseToDrawer = useCollapseToDrawer()
   const feature = useRadarFeature('kagentWorkspace')
   const { isPending: checking } = useCapabilities()
   const agent = useResource<any>('agents', target.namespace, target.name, KAGENT_GROUP, { enabled: !pin.mismatch && target.plural === 'agents' && feature.support === 'supported' })
@@ -76,6 +78,7 @@ export function KagentDetailPage({
       expanded
       hideKindBadge
       hideBackButton
+      onCollapseToDrawer={collapseToDrawer}
       inlineBadges
       onBack={() => navigate(spec.listPath)}
       onNavigateToResource={onOpenResource}

@@ -7210,7 +7210,7 @@ export function ResourcesView({
                 )}
               </button>
               {showProblemsDropdown && (
-                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                   {problemFilters.length > 0 && (
                     <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                       <span className="text-xs font-medium text-theme-text-secondary">Problems</span>
@@ -7265,7 +7265,7 @@ export function ResourcesView({
                   ? labels.filter(l => l.value.toLowerCase().includes(labelSearch.toLowerCase()))
                   : labels
                 return (
-                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                     <div className="flex items-center gap-2 p-2 border-b border-theme-border">
                       <div className="relative flex-1">
                         <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-theme-text-tertiary" />
@@ -7377,7 +7377,7 @@ export function ResourcesView({
             </button>
             </Tooltip>
             {showColumnPicker && createPortal(
-              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
+              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
                 <div className="shrink-0 px-3 py-2 border-b border-theme-border flex items-center justify-between">
                   <span className="text-xs font-medium text-theme-text-secondary uppercase">Columns</span>
                   <span className="flex-1" />
@@ -7451,7 +7451,7 @@ export function ResourcesView({
                       value={customColumnDraft.path}
                       onChange={e => setCustomColumnDraft(d => ({ ...d, path: e.target.value }))}
                       placeholder={`Add ${customColumnDraft.source} key…`}
-                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-base border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
                     />
                     <datalist id={customColKeysListId}>
                       {customColumnKeySuggestions[customColumnDraft.source].map(k => (
@@ -7898,7 +7898,7 @@ export function ResourcesView({
                             <div
                               ref={columnFilterDropdownRef}
                               className={clsx(
-                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50',
+                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50',
                                 isLastCol ? 'right-0' : 'left-0'
                               )}
                               onClick={(e) => e.stopPropagation()}
@@ -8105,7 +8105,7 @@ export function ResourcesView({
           type="checkbox"
           checked={bulkForceDelete}
           onChange={(e) => setBulkForceDelete(e.target.checked)}
-          className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"
+          className="w-4 h-4 rounded border-theme-border bg-theme-field text-red-600 focus:ring-red-500 focus:ring-offset-0"
         />
         <span>Force delete (strips finalizers and bypasses grace period)</span>
       </label>

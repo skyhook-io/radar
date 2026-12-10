@@ -44,6 +44,8 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeFlaggerMetricTemplate(obj)
 	case group == TrivyGroup && obj.Object["report"] != nil:
 		return summarizeTrivyReport(obj)
+	case isPolicyReportKind(group, kind):
+		return summarizePolicyReport(obj)
 	case group == "argoproj.io" && kind == "Application":
 		return summarizeArgoApp(obj)
 	case group == "argoproj.io" && kind == "Rollout":

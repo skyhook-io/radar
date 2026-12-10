@@ -56,7 +56,9 @@ func collectStorageInput(cache *k8s.ResourceCache, namespaces []string, scope *R
 	// The view selects PVC subjects; PV events may live in a different
 	// namespace, but must still be within the caller's namespace grants.
 	if cache.KindReadinessFor(k8score.Events) == k8score.KindReady && (scope == nil || scope.Namespaces == nil || len(eventNamespaces) > 0) {
-		input.Events = ListNamespaced(cache.Events(), eventNamespaces)
+		input.Events = FilterEventsNamespaced(cache, eventNamespaces, func(ev k8score.EventView) bool {
+			return ev.Type() == corev1.EventTypeWarning && ev.InvolvedKind() == "PersistentVolume"
+		})
 	}
 	input.PVDeletionEventsComplete = typedConfigCoverage(cache, k8score.Events, "") && (scope == nil || scope.Namespaces == nil)
 	return input

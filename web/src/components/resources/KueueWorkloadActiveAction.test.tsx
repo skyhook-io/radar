@@ -155,4 +155,20 @@ describe('KueueWorkloadActiveAction', () => {
     await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Workload stopping'))
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
   })
+
+  it('asks before resuming, even with a clean preview', async () => {
+    stubFetch((url) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/resume/preview')) return Response.json({ ...preview(RESUME), summary: 'Resume Workload kueue-demo/job-train; admission can evict other Workloads' })
+      return Response.json({ executionId: calls.at(-1)?.body?.executionId, outcome: 'applied', executedAs: { user: 'alice@example.com' }, effects: [] })
+    })
+    await render(stopped)
+    await vi.waitFor(() => expect(buttons('Resume')).toHaveLength(1))
+    await act(async () => buttons('Resume')[0].click())
+    await vi.waitFor(() => expect(document.body.textContent).toContain('admission can evict other Workloads'))
+    await vi.waitFor(() => expect(buttons('Resume').at(-1)!.disabled).toBe(false))
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
+    await act(async () => buttons('Resume').at(-1)!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1))
+  })
 })

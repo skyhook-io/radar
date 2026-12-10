@@ -429,6 +429,7 @@ export function IssuesPane({
   return (
     <div className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
       <PageHeader
+        page="issues"
         icon={AlertTriangle}
         title="Issues"
         description="Live cluster problems, with critical issues first."
