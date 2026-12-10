@@ -112,5 +112,7 @@ describe('GitOpsDetailLayout', () => {
     expect(html).toContain('border-b-2')
     expect(html).not.toContain('bg-skyhook-500 text-white')
     expect(html).not.toContain('Fullscreen')
+    // Nothing to put after the tabs, so no empty trailing group to wrap.
+    expect(html).not.toContain('justify-end gap-2 pl-2')
   })
 })

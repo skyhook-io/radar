@@ -393,6 +393,28 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     ? '@container/detail-shell fixed inset-0 z-[80] flex min-h-0 min-w-0 flex-col bg-theme-base'
     : '@container/detail-shell flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
 
+  const attentionNote = !fullscreen && activeTab !== 'changes' && parts?.attention ? (
+    <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
+  ) : null
+  const tabBarAccessory = renderTabBarAccessory?.({ tab: activeTab, fullscreen }) ?? null
+  const fullscreenButton = activeTab === 'topology' ? (
+    <button
+      type="button"
+      onClick={onToggleFullscreen}
+      className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+    >
+      {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+    </button>
+  ) : null
+  // An empty trailing group would still take a wrapped row on a narrow pane.
+  const tabBarEnd = attentionNote || tabBarAccessory || fullscreenButton ? (
+    <>
+      {attentionNote}
+      {tabBarAccessory}
+      {fullscreenButton}
+    </>
+  ) : undefined
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       {!fullscreen && (
@@ -689,23 +711,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            end={(
-              <>
-                {!fullscreen && activeTab !== 'changes' && parts?.attention && (
-                  <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
-                )}
-                {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
-                {activeTab === 'topology' && (
-                  <button
-                    type="button"
-                    onClick={onToggleFullscreen}
-                    className="rounded-md border border-theme-border bg-theme-surface px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-                  >
-                    {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                  </button>
-                )}
-              </>
-            )}
+            end={tabBarEnd}
             wrapEnd
             className="shrink-0 gap-x-3 border-b border-theme-border bg-theme-base px-4"
           />
