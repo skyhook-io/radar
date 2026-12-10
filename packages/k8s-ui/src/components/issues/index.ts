@@ -20,7 +20,7 @@ export {
   compareIssues,
   issueOccurrence,
 } from './types';
-export type { Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
+export type { Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueReviewedAction, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
 export {
   ISSUE_SEVERITY_LABEL,
   ISSUE_SEVERITY_BADGE_CLASS,
