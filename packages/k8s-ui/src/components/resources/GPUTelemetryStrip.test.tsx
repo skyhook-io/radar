@@ -389,7 +389,7 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
       advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '1', migComputeInstanceId: '0', reason: 'mig' }),
       advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '2', migComputeInstanceId: '0', reason: 'stale' }),
     ]) }} />)
-    expect(html).toContain('shared or partitioned (MIG)')
+    expect(html).toContain('shared or partitioned: MIG')
     expect(html).toContain('older than five minutes')
   })
 
