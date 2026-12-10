@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, Circl
 import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
 import { radarHealthNote } from '../health-provenance'
@@ -1020,8 +1020,11 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // to a muted placeholder and explain the cause once. Health stays — it's a
   // live signal that's still knowable and still worth reading.
   const syncUnavailable = isArgoRoot && (insight.summary.sync ?? '').toLowerCase() === 'unknown'
+  const argoConfigured = !!insight.capabilities?.argoConfigured
+  const canPromptArgoDiff = isArgoRoot && !!onOpenSettings
+    && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && !syncUnavailable
   const showDiffSetup = totalCount > 0 && isArgoRoot && !!onOpenSettings
-    && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && !insight.capabilities?.argoConfigured
+    && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && !argoConfigured
   const rolledBack = !!insight.summary.rollbackRevision
   const toggleFacet = (facet: ResourceStatusFacet) => {
     setStatusFilters((prev) => {
@@ -1260,6 +1263,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 // those describe Radar's LOCAL last-applied view, and the Argo
                 // API diff exists precisely for the rows where it's absent.
                 const canFullDiff = argoDiffAvailable && !!change.ref.kind && !!change.ref.name
+                const showArgoDiffPrompt = canPromptArgoDiff && changeSync(change) === 'OutOfSync'
                 // Render a wave separator above this row when the wave value
                 // changed from the previous one. waveSet=false rows under a
                 // waved plan get a "Default wave" header — matches how Argo's
@@ -1283,6 +1287,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                       autoExpand={focused}
                       hasInlineDetail={hasInlineDetail}
                       canFullDiff={canFullDiff}
+                      argoDiffPrompt={showArgoDiffPrompt ? { configured: argoConfigured, onOpenSettings: onOpenSettings!, settingsNote } : undefined}
                       renderResourceDiff={renderResourceDiff}
                       onOpenResource={onOpenResource}
                       onSyncResource={onSyncResource}
@@ -1467,6 +1472,7 @@ function ChangeRow({
   autoExpand,
   hasInlineDetail,
   canFullDiff,
+  argoDiffPrompt,
   renderResourceDiff,
   onOpenResource,
   onSyncResource,
@@ -1490,6 +1496,7 @@ function ChangeRow({
   // When true, the expanded panel offers a "Full diff" toggle that mounts the
   // host-wired Argo CD diff loader for this resource.
   canFullDiff: boolean
+  argoDiffPrompt?: ArgoDiffPromptProps
   renderResourceDiff?: (ref: GitOpsInsightRef, fallbackDrift?: GitOpsDrift) => ReactNode
   onOpenResource?: (ref: GitOpsChange['ref']) => void
   onSyncResource?: (ref: GitOpsChange['ref']) => void
@@ -1502,10 +1509,11 @@ function ChangeRow({
   sourceTreeURL?: string | null
   registerRef: (el: HTMLDivElement | null) => void
 }) {
-  // A row expands when it has inline diagnostics (drift/events) or can load a
-  // full Argo CD diff — both live in the same disclosure panel.
-  const expandable = hasInlineDetail || canFullDiff
+  // A row expands when it has inline diagnostics (drift/events), can load a
+  // full Argo CD diff, or prompts to connect Argo CD for an out-of-sync diff.
+  const expandable = hasInlineDetail || canFullDiff || !!argoDiffPrompt
   const [expanded, setExpanded] = useState(autoExpand && expandable)
+  const disclosure = useDisclosure(expanded)
   // Auto-expand when an issue alert deep-links to this row — the user just
   // clicked the issue, so they want to see the detail immediately.
   useEffect(() => {
@@ -1561,6 +1569,7 @@ function ChangeRow({
         <ResourceIdentity
           type={rowInteractive ? 'button' : undefined}
           onClick={rowInteractive ? handleRowClick : undefined}
+          {...(expandable ? disclosure.buttonProps : undefined)}
           className={clsx(
             'min-w-0 text-left',
             rowInteractive ? 'cursor-pointer hover:text-theme-text-primary' : 'cursor-default',
@@ -1688,13 +1697,21 @@ function ChangeRow({
         </div>
       </div>
       {expandable && (
-        <Collapse open={expanded} mountLazily>
+        <Collapse open={expanded} mountLazily id={disclosure.panelId}>
           <div className="border-t border-theme-border bg-theme-base/40 px-4 py-3">
             {/* The last-applied list only knows what was applied at the last
                 sync, so it misses a Git change that hasn't synced yet. When
                 Argo's diff can load, it owns the field list and shows this
                 one only if that load fails. */}
-            {!canFullDiff && driftEntries.length > 0 && <DriftPanel drift={change.drift!} />}
+            {!canFullDiff && driftEntries.length > 0 && (
+              <>
+                <DriftPanel drift={change.drift!} />
+                {argoDiffPrompt && <ArgoDiffDriftFootnote prompt={argoDiffPrompt} />}
+              </>
+            )}
+            {argoDiffPrompt && driftEntries.length === 0 && (
+              <ArgoDiffRowPrompt prompt={argoDiffPrompt} />
+            )}
             {events.length > 0 && <RecentEventsPanel events={events} />}
             {/* Expanding a row IS the request to see its diff — render it inline
                 rather than behind a second "Full diff" click. The capability is
@@ -1709,6 +1726,68 @@ function ChangeRow({
         </Collapse>
       )}
     </div>
+  )
+}
+
+interface ArgoDiffPromptProps {
+  configured: boolean
+  onOpenSettings: () => void
+  settingsNote?: string
+}
+
+function ArgoDiffRowPrompt({ prompt }: { prompt: ArgoDiffPromptProps }) {
+  const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    prompt.onOpenSettings()
+  }
+  return (
+    <p className="text-xs text-theme-text-secondary">
+      {prompt.configured ? (
+        <>
+          Argo CD&apos;s diff isn&apos;t available right now (the connection is down or the token isn&apos;t authorized).{' '}
+          {prompt.settingsNote && <>{prompt.settingsNote} </>}
+          <button type="button" onClick={handleClick} className="font-medium text-accent-text hover:underline">
+            Check Argo CD in Settings
+          </button>.
+        </>
+      ) : (
+        <>
+          Argo CD marks this resource out of sync, but Radar can&apos;t see which fields differ.{' '}
+          {prompt.settingsNote && <>{prompt.settingsNote} </>}
+          <button type="button" onClick={handleClick} className="font-medium text-accent-text hover:underline">
+            Connect Argo CD
+          </button>{' '}
+          to see Argo&apos;s own diff here.
+        </>
+      )}
+    </p>
+  )
+}
+
+function ArgoDiffDriftFootnote({ prompt }: { prompt: ArgoDiffPromptProps }) {
+  const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    prompt.onOpenSettings()
+  }
+  return (
+    <p className="mt-2 text-[11px] text-theme-text-tertiary">
+      From the last apply, so it can miss Git changes that haven&apos;t synced yet.{' '}
+      {prompt.settingsNote && <>{prompt.settingsNote} </>}
+      {prompt.configured ? (
+        <>
+          <button type="button" onClick={handleClick} className="font-medium text-accent-text hover:underline">
+            Check Argo CD in Settings
+          </button>.
+        </>
+      ) : (
+        <>
+          <button type="button" onClick={handleClick} className="font-medium text-accent-text hover:underline">
+            Connect Argo CD
+          </button>{' '}
+          for Argo&apos;s own diff.
+        </>
+      )}
+    </p>
   )
 }
 
