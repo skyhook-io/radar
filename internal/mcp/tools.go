@@ -1195,13 +1195,20 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			return nil, nil, resourceGetError(ctx, err, kind, namespace, name)
 		} else {
 			if rs, ok := obj.(*appsv1.ReplicaSet); ok && k8score.IsHistoricalReplicaSet(rs) {
-				if client := conn.Client(); client != nil {
-					if live, getErr := client.AppsV1().ReplicaSets(rs.Namespace).Get(ctx, rs.Name, metav1.GetOptions{}); getErr == nil && live.UID == rs.UID {
-						live.ManagedFields = nil
-						delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
-						obj = live
-					}
+				client := k8s.ClientFromContext(ctx)
+				if client == nil {
+					return nil, nil, fmt.Errorf("failed to read ReplicaSet %s/%s: cluster client not available", rs.Namespace, rs.Name)
 				}
+				live, getErr := client.AppsV1().ReplicaSets(rs.Namespace).Get(ctx, rs.Name, metav1.GetOptions{})
+				if getErr != nil {
+					return nil, nil, resourceGetError(ctx, getErr, kind, namespace, name)
+				}
+				if live.UID != rs.UID {
+					return nil, nil, fmt.Errorf("ReplicaSet %s/%s changed while it was being read, please retry", rs.Namespace, rs.Name)
+				}
+				live.ManagedFields = nil
+				delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+				obj = live
 			}
 			k8s.SetTypeMeta(obj)
 			minified, minErr := aicontext.Minify(obj, aicontext.LevelDetail)

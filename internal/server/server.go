@@ -3232,11 +3232,9 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			target = nil
 		}
 		if obj, found := cache.CachedObject(key, namespace, name); found {
-			readable = obj
-			if secret, ok := obj.(*corev1.Secret); ok {
-				if readable, ok = s.servedSecret(w, r, secret); !ok {
-					return
-				}
+			var ok bool
+			if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+				return
 			}
 		} else {
 			plan, err := typedReadCoverage(cache, key, target, clusterScoped, true)
@@ -3254,11 +3252,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 					s.writeErrorCode(w, http.StatusNotFound, string(readreason.ObjectNotFound), fmt.Sprintf("%s %q not found", key, name))
 					return
 				}
-				readable = obj
-				if secret, ok := obj.(*corev1.Secret); ok {
-					if readable, ok = s.servedSecret(w, r, secret); !ok {
-						return
-					}
+				if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+					return
 				}
 			}
 		}
@@ -3370,7 +3365,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		var cached *appsv1.ReplicaSet
 		cached, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
 		if err == nil {
-			resource = s.servedHistoricalReplicaSet(r, cached)
+			served, ok := s.servedHistoricalReplicaSet(w, r, cached)
+			if !ok {
+				return
+			}
+			resource = served
 		}
 	case "ingresses", "ingress":
 		if cache.Ingresses() == nil {
@@ -3595,21 +3594,62 @@ func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *co
 	return live, true
 }
 
-func (s *Server) servedHistoricalReplicaSet(r *http.Request, cached *appsv1.ReplicaSet) *appsv1.ReplicaSet {
-	if !k8score.IsHistoricalReplicaSet(cached) || r.Method == http.MethodHead {
-		return cached
+// servedCachedObject resolves any typed cached object whose informer transform
+// omits fields (digested Secrets, historical ReplicaSets) via a live API read.
+// Returns false when an error response has already been written.
+func (s *Server) servedCachedObject(w http.ResponseWriter, r *http.Request, obj any) (any, bool) {
+	switch typed := obj.(type) {
+	case *corev1.Secret:
+		return s.servedSecret(w, r, typed)
+	case *appsv1.ReplicaSet:
+		return s.servedHistoricalReplicaSet(w, r, typed)
+	default:
+		return obj, true
 	}
+}
+
+// servedHistoricalReplicaSet returns a cached ReplicaSet as it may be served.
+// Scaled-to-zero Deployment-owned ReplicaSets have their pod template trimmed
+// in the informer cache, so single-object reads fetch them live; false means
+// the error response was already written.
+func (s *Server) servedHistoricalReplicaSet(w http.ResponseWriter, r *http.Request, cached *appsv1.ReplicaSet) (any, bool) {
+	if !k8score.IsHistoricalReplicaSet(cached) || r.Method == http.MethodHead {
+		return cached, true
+	}
+	live, status, err := s.getLiveReplicaSet(r, cached.Namespace, cached.Name)
+	if err != nil {
+		s.writeError(w, status, err.Error())
+		return nil, false
+	}
+	if live.UID != cached.UID {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, "cluster_connecting",
+			fmt.Sprintf("ReplicaSet %s/%s changed while it was being read, please retry", cached.Namespace, cached.Name))
+		return nil, false
+	}
+	return live, true
+}
+
+// getLiveReplicaSet reads one ReplicaSet from the API server as the caller. It
+// returns the HTTP status to answer with when the read fails.
+func (s *Server) getLiveReplicaSet(r *http.Request, namespace, name string) (*appsv1.ReplicaSet, int, error) {
 	client := s.getClientForRequest(r)
 	if client == nil {
-		return cached
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("cluster client not available")
 	}
-	live, err := client.AppsV1().ReplicaSets(cached.Namespace).Get(r.Context(), cached.Name, metav1.GetOptions{})
-	if err != nil || live.UID != cached.UID {
-		return cached
+	rs, err := client.AppsV1().ReplicaSets(namespace).Get(r.Context(), name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		rs.ManagedFields = nil
+		delete(rs.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		return rs, http.StatusOK, nil
+	case apierrors.IsNotFound(err):
+		return nil, http.StatusNotFound, err
+	case apierrors.IsForbidden(err):
+		return nil, http.StatusForbidden, err
+	default:
+		log.Printf("[resources] Failed to read ReplicaSet %s/%s: %v", namespace, name, err)
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to read ReplicaSet %s/%s: %w", namespace, name, err)
 	}
-	live.ManagedFields = nil
-	delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
-	return live
 }
 
 // getLiveSecret reads one Secret from the API server as the caller. It
