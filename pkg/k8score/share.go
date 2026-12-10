@@ -11,12 +11,13 @@ import (
 )
 
 const (
-	// sharedContentGeneration is how many canonical values one generation of
-	// a contentSharer holds before it rotates.
-	sharedContentGeneration = 8192
-	// maxSharedKeyBytes keeps unusually large values out of the table, which
-	// is bounded by entry count.
-	maxSharedKeyBytes = 2048
+	// sharedContentGeneration and sharedContentGenerationBytes bound one
+	// generation of a contentSharer by entries and by key bytes.
+	sharedContentGeneration      = 8192
+	sharedContentGenerationBytes = 1 << 20
+	// maxSharedKeyBytes keeps unusually large values out of the table. Real
+	// Pods' largest keys (tolerations, projected volumes) are under 512 bytes.
+	maxSharedKeyBytes = 1024
 )
 
 // contentSharer makes cached Pods point at one canonical copy of values that
@@ -35,14 +36,15 @@ const (
 // an in-place edit of one of these values would change every Pod holding it.
 //
 // Canonical values live in two generations. A lookup checks the current one,
-// then the previous one, promoting a hit. When the current generation fills,
-// it becomes the previous one, so a value no Pod uses any more is dropped
-// after at most two rotations.
+// then the previous one, promoting an equal hit. When the current generation
+// fills (by entries or key bytes), it becomes the previous one, so a value no
+// Pod uses any more is dropped after at most two rotations.
 type contentSharer struct {
-	mu         sync.RWMutex
-	current    map[string]any
-	previous   map[string]any
-	generation int
+	mu           sync.RWMutex
+	current      map[string]any
+	currentBytes int
+	previous     map[string]any
+	generation   int
 }
 
 func newContentSharer() *contentSharer {
@@ -58,21 +60,30 @@ func canonical[T any](s *contentSharer, key []byte, v T, equal func(a, b T) bool
 	s.mu.RLock()
 	c, ok := s.current[string(key)]
 	s.mu.RUnlock()
-	if !ok {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if c, ok = s.current[string(key)]; !ok {
-			if c, ok = s.previous[string(key)]; !ok {
-				c = v
-			}
-			s.current[string(key)] = c
-			if len(s.current) >= s.generation {
-				s.previous = s.current
-				s.current = make(map[string]any)
-			}
-		}
+	if ok {
+		return equalOr(c.(T), v, equal)
 	}
-	if shared := c.(T); equal(shared, v) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.current[string(key)]; ok {
+		return equalOr(c.(T), v, equal)
+	}
+	if c, ok := s.previous[string(key)]; ok && equal(c.(T), v) {
+		v = c.(T)
+	}
+	s.current[string(key)] = v
+	s.currentBytes += len(key)
+	if len(s.current) >= s.generation || s.currentBytes >= sharedContentGenerationBytes {
+		s.previous = s.current
+		s.current = make(map[string]any)
+		s.currentBytes = 0
+	}
+	return v
+}
+
+// equalOr returns shared when it equals v, and v otherwise.
+func equalOr[T any](shared, v T, equal func(a, b T) bool) T {
+	if equal(shared, v) {
 		return shared
 	}
 	return v
@@ -178,7 +189,14 @@ func (s *contentSharer) tolerations(ts []corev1.Toleration) []corev1.Toleration 
 	if len(ts) == 0 {
 		return ts
 	}
-	var keyBuf [512]byte
+	size := 1
+	for i := range ts {
+		size += ts[i].Size() + binary.MaxVarintLen64
+	}
+	if size > maxSharedKeyBytes {
+		return ts
+	}
+	var keyBuf [maxSharedKeyBytes]byte
 	key := append(keyBuf[:0], 't')
 	for i := range ts {
 		data, err := ts[i].Marshal()
@@ -197,7 +215,7 @@ func (s *contentSharer) tolerations(ts []corev1.Toleration) []corev1.Toleration 
 // token volume every Pod gets. Its key is the protobuf encoding, which encodes
 // a nil and an empty slice alike; the equality check tells them apart.
 func (s *contentSharer) projected(p *corev1.ProjectedVolumeSource) *corev1.ProjectedVolumeSource {
-	if p == nil || hasResourceFieldRef(p) {
+	if p == nil || p.Size()+1 > maxSharedKeyBytes || hasResourceFieldRef(p) {
 		return p
 	}
 	data, err := p.Marshal()

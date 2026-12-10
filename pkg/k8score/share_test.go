@@ -248,6 +248,19 @@ func TestContentSharerRotation(t *testing.T) {
 	if len(s.current)+len(s.previous) > 2*s.generation {
 		t.Fatalf("table holds %d entries; want at most %d", len(s.current)+len(s.previous), 2*s.generation)
 	}
+
+	// A stale entry with the same key but a different value doesn't block
+	// newer equal values from sharing with each other.
+	s = newContentSharer()
+	s.generation = 2
+	stale := &corev1.ProjectedVolumeSource{}
+	s.projected(stale)
+	s.resourceList(list("3"))
+	s.resourceList(list("4")) // rotates; stale is now in the previous generation
+	a := s.projected(&corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{}})
+	if b := s.projected(&corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{}}); a != b {
+		t.Fatal("equal values didn't share once a stale same-key entry sat in the previous generation")
+	}
 }
 
 func TestContentSharerConcurrentShareAndRead(t *testing.T) {
