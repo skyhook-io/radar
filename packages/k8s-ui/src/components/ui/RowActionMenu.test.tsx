@@ -124,6 +124,16 @@ describe('keyboard', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('gives focus back to the trigger when an action is chosen', () => {
+    let focusedDuringClick: Element | null = null
+    act(() => root.render(<RowActionMenu ariaLabel="More actions" items={[{ key: 'a', label: 'First', onClick: () => { focusedDuringClick = document.activeElement } }]} />))
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!
+    act(() => trigger.click())
+    act(() => container.querySelector<HTMLButtonElement>('[role=menuitem]')!.click())
+    expect(focusedDuringClick).toBe(trigger)
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('leaves the arrow keys alone once focus has moved out of an open menu', () => {
     act(() => root.render(<RowActionMenu ariaLabel="More actions" items={[{ key: 'a', label: 'First', onClick: () => {} }]} />))
     const outside = document.createElement('input'); document.body.append(outside)

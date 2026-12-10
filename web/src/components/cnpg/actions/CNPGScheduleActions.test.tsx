@@ -10,7 +10,7 @@ vi.mock('../useCNPGNavigate', () => ({ useCNPGNavigate: () => navigate }))
 vi.mock('../../../api/cnpg', () => ({ useCNPGScheduleCapabilities: () => ({ data: { actions: { run: { allowed: false, reason: schedule.reason, reasonCode: schedule.reasonCode }, suspend: { allowed: true }, setSchedule: { allowed: true } }, context: 'viewer', facts: { cluster: schedule.cluster, clusterState: schedule.clusterState, backupBlockedReason: schedule.backupBlockedReason, suspended: false } } }) }))
 it('shows the server destination blocker beneath the disabled Run now control', () => {
   const html = renderToStaticMarkup(<CNPGScheduleActions namespace="prod" name="payments-nightly" />)
-  expect(html).toMatch(/disabled=""[^>]*>(<svg.*?<\/svg>)?Run now/)
+  expect(html).toMatch(/aria-disabled="true"[^>]*>(<svg.*?<\/svg>)?Run now/)
   expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('Configure a backup destination on payments first')
   expect(html).toContain('Suspend')
 })

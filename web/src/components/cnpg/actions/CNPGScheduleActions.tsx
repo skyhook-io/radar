@@ -24,7 +24,7 @@ export function CNPGScheduleActions({ namespace, name, compact = false }: { name
     const cap = data.actions[id]
     return (
       <Tooltip key={id} content={capabilityReason(cap)} position="bottom">
-        <button type="button" className={objectActionClass('write')} disabled={!cap.allowed} onClick={() => setOpen(id)}>
+        <button type="button" className={objectActionClass('write')} aria-disabled={!cap.allowed} onClick={() => { if (cap.allowed) setOpen(id) }}>
           <Icon className="h-3.5 w-3.5" />
           {label}
         </button>

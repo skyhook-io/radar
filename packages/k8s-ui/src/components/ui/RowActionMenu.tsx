@@ -59,6 +59,8 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   // The same for the side: a menu that would cross the viewport's edge opens
   // from the trigger's other edge (a narrow drawer near the window's right).
   const [flipSide, setFlipSide] = useState(false)
+  // A toolbar menu is capped to the room on the side it opens toward.
+  const [fitHeight, setFitHeight] = useState<number | undefined>(undefined)
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -71,7 +73,14 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       const menuWidth = menuRef.current?.offsetWidth ?? 0
       if (!trigger) return
       const spaceBelow = window.innerHeight - trigger.bottom
-      setOpenUp(menuHeight + 8 > spaceBelow && trigger.top > menuHeight + 8)
+      if (variant === 'toolbar') {
+        const natural = menuRef.current?.scrollHeight ?? menuHeight
+        const up = natural + 8 > spaceBelow && trigger.top > spaceBelow
+        setOpenUp(up)
+        setFitHeight(Math.max(120, (up ? trigger.top : spaceBelow) - 12))
+      } else {
+        setOpenUp(menuHeight + 8 > spaceBelow && trigger.top > menuHeight + 8)
+      }
       setFlipSide(align === 'start' ? trigger.left + menuWidth > window.innerWidth - 8 && trigger.right - menuWidth >= 8 : trigger.right - menuWidth < 8 && trigger.left + menuWidth <= window.innerWidth - 8)
     }
     measure()
@@ -79,7 +88,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     const observer = new ResizeObserver(measure)
     observer.observe(menuRef.current)
     return () => observer.disconnect()
-  }, [open, shouldRender, note, renderOpenItems, align])
+  }, [open, shouldRender, note, renderOpenItems, align, variant])
 
   // Focus the first action once the menu is mounted, as a menu does, so the
   // keyboard is already in it.
@@ -155,6 +164,9 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
             onClick={(e) => {
               e.stopPropagation()
               if (item.disabled || item.pending) return
+              // Focus goes back to the trigger first, so a dialog the action
+              // opens returns focus there when it closes.
+              if (item.checked === undefined) triggerRef.current?.focus({ preventScroll: true })
               item.onClick()
               // A checkbox item is a setting: the menu stays open so the
               // user sees it change and can set another.
@@ -256,7 +268,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
                 : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
           )}
-          style={overlayTransitionStyle(isOpen, 'menu')}
+          style={{ ...overlayTransitionStyle(isOpen, 'menu'), ...(variant === 'toolbar' && fitHeight ? { maxHeight: `min(70vh, 32rem, ${fitHeight}px)` } : {}) }}
           onClick={(e) => e.stopPropagation()}
         >
           {renderOpenItems ? renderOpenItems(renderItems, open) : renderItems(items, note)}
