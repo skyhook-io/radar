@@ -431,6 +431,13 @@ func TestSummary_WorkloadStatus(t *testing.T) {
 			wantImage:  "myapp:v1",
 		},
 		{
+			name:       "DaemonSet matching no nodes",
+			obj:        makeDaemonSet("agent", 0, 0),
+			wantStatus: "No matching nodes",
+			wantReady:  "0/0",
+			wantImage:  "myapp:v1",
+		},
+		{
 			name:       "DaemonSet progressing",
 			obj:        makeDaemonSet("agent", 3, 5),
 			wantStatus: "Progressing",
