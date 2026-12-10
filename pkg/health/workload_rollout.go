@@ -302,7 +302,12 @@ func argoAwaitedAction(r *unstructured.Unstructured) string {
 // the person saw: the same object, revision and step, paused at the same time
 // (a retry can pause again at the same step).
 func ArgoPromotionGate(r *unstructured.Unstructured) string {
-	if argoAwaitedAction(r) == "" {
+	switch argoAwaitedAction(r) {
+	case "":
+		return ""
+	// Promote only clears this pause: an experiment step completes only on a
+	// successful experiment, so the Rollout would stay where it is.
+	case "Experiment inconclusive":
 		return ""
 	}
 	started := ""

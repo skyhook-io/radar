@@ -38,6 +38,16 @@ func TestPromoteAtPromotesThePauseThatWasConfirmed(t *testing.T) {
 	}
 }
 
+func TestNoGateForAnInconclusiveExperiment(t *testing.T) {
+	ro := awaitingRollout(1, "2026-12-08T10:00:00Z")
+	ro.Object["status"].(map[string]any)["pauseConditions"] = []any{
+		map[string]any{"reason": "InconclusiveExperiment", "startTime": "2026-12-08T10:00:00Z"},
+	}
+	if gate := health.ArgoPromotionGate(ro); gate != "" {
+		t.Fatalf("gate = %q, want none: promote cannot move past an inconclusive experiment", gate)
+	}
+}
+
 func TestPromoteAtRefusesARolloutThatMovedOn(t *testing.T) {
 	seen := health.ArgoPromotionGate(awaitingRollout(1, "2026-12-08T10:00:00Z"))
 	for name, live := range map[string]*unstructured.Unstructured{
