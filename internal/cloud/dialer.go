@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -84,6 +85,11 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	// to name-based correlation.
 	if apiURL, err := validateAPIServerURL(cfg.APIServerURL); err == nil && apiURL != "" {
 		headers.Set("X-Radar-API-Server-URL", apiURL)
+	}
+	if cfg.ClusterCAFingerprints != nil {
+		if fps := cfg.ClusterCAFingerprints(); len(fps) != 0 {
+			headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(fps, ","))
+		}
 	}
 	return headers
 }
