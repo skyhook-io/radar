@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -711,5 +712,40 @@ func TestOutcomesForPolicyGroupsDefensiveCopy(t *testing.T) {
 	outcomes2 := idx2.OutcomesForPolicy("require-labels")
 	if len(outcomes2) != 1 || len(outcomes2[0].Groups) != 1 || outcomes2[0].Groups[0] != "wgpolicyk8s.io" {
 		t.Fatalf("shared group singleton was corrupted: %+v", outcomes2)
+	}
+}
+
+func TestDropUnstructuredManagedFieldsPreservesPolicyIndex(t *testing.T) {
+	raw := makeReport(t, "PolicyReport", "default", "polr-1", nil, time.Now(), []map[string]any{
+		{
+			"policy":     "require-labels",
+			"rule":       "check-team",
+			"result":     "fail",
+			"severity":   "high",
+			"category":   "Best Practices",
+			"message":    "label team is required",
+			"source":     "kyverno",
+			"scored":     true,
+			"timestamp":  map[string]any{"seconds": int64(1700000000)},
+			"properties": map[string]any{"process": "background scan", "extra": "noise"},
+			"resources": []any{
+				map[string]any{"apiVersion": "v1", "kind": "Pod", "namespace": "default", "name": "web-1"},
+			},
+		},
+	})
+	out, err := k8score.DropUnstructuredManagedFields(raw.DeepCopy())
+	if err != nil {
+		t.Fatalf("DropUnstructuredManagedFields: %v", err)
+	}
+	trimmed := out.(*unstructured.Unstructured)
+
+	wantIdx := BuildIndex([]*unstructured.Unstructured{raw})
+	gotIdx := BuildIndex([]*unstructured.Unstructured{trimmed})
+
+	if !reflect.DeepEqual(gotIdx.All(), wantIdx.All()) {
+		t.Fatalf("All() diverged after DropUnstructuredManagedFields:\ngot:  %+v\nwant: %+v", gotIdx.All(), wantIdx.All())
+	}
+	if !reflect.DeepEqual(gotIdx.OutcomesForPolicy("require-labels"), wantIdx.OutcomesForPolicy("require-labels")) {
+		t.Fatalf("OutcomesForPolicy diverged after DropUnstructuredManagedFields")
 	}
 }
