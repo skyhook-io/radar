@@ -64,14 +64,14 @@ it('keeps blocked buttons focusable with the reason on focus, adds no text to th
   expect(trigger.getAttribute('aria-expanded')).toBe('false')
 })
 
-it('moves Switchover into the menu in a drawer and keeps every action labelled', () => {
+it('moves Back up now and Switchover into the menu in a drawer and keeps every action labelled', () => {
   state.caps = { data: { actions: { backup: { allowed: true }, switchover: { allowed: true }, restore: { allowed: true }, psql: { allowed: true } }, facts: { maintenance: {} } } }
   state.workspace = { query: {} }
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   act(() => root.render(<CNPGClusterActions namespace="db" name="pg" compact />))
-  expect(button('Back up now')).toBeDefined()
-  expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Switchover')).toBe(false)
+  expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Back up now' || b.textContent === 'Switchover')).toBe(false)
   menu()
+  expect(menuItem('Back up now')).toBeDefined()
   expect(menuItem('Switch primary (switchover)')).toBeDefined()
 })
 

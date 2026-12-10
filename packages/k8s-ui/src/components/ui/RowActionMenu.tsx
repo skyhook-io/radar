@@ -182,7 +182,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
                 widest item, and a truncatable label would collapse to nothing. */}
             {item.description ? (
               <span className="min-w-0 flex-1">
-                <span className="block">{item.label}</span>
+                <span className={clsx('block', !(item.disabled || item.pending) && !item.danger && 'font-medium text-theme-text-primary')}>{item.label}</span>
                 <span className="block text-[11px] text-theme-text-tertiary">{item.disabled && item.disabledReason ? item.disabledReason : item.description}</span>
               </span>
             ) : (

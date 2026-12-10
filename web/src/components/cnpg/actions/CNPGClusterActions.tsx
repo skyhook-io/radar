@@ -90,7 +90,10 @@ export function CNPGClusterActions({ namespace, name, compact = false, leading }
   const menu: RowActionItem[] = [
     // A failed check has a way out here rather than as text in the action row.
     ...(caps.error && !caps.data ? [{ key: 'recheck', label: 'Check again', description: unavailable, disabled: caps.isFetching, onClick: () => void caps.refetch() }] : []),
-    ...(compact ? [action('switchover', 'Switch primary (switchover)…', 'Promote a standby; the primary becomes a standby')] : []),
+    ...(compact ? [
+      action('backup', 'Back up now', 'Create an on-demand Backup'),
+      action('switchover', 'Switch primary (switchover)…', 'Promote a standby; the primary becomes a standby'),
+    ] : []),
     action('restart', 'Restart instances…', 'Restart every instance, one at a time'),
     action('reload', 'Reload configuration…', 'Apply PostgreSQL settings without a restart'),
     action('fence', 'Fence instances…', 'Stop PostgreSQL on chosen instances; Pods and data stay'),
@@ -139,7 +142,8 @@ export function CNPGClusterActions({ namespace, name, compact = false, leading }
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {leading}
-      {rowButton('backup', 'Back up now', DatabaseBackup, 'Create an on-demand Backup')}
+      {/* The drawer's 550px row holds Connect, Logs and the menu, no more. */}
+      {!compact && rowButton('backup', 'Back up now', DatabaseBackup, 'Create an on-demand Backup')}
       {!compact && rowButton('switchover', 'Switchover', Repeat, 'Promote a standby to primary')}
       <RowActionMenu items={menu} ariaLabel="More cluster actions" variant="toolbar" align={compact ? 'start' : 'end'} />
       <RefreshFailedNotice queries={[caps]} />
