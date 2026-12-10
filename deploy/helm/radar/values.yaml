@@ -905,7 +905,8 @@ env: []
 #  - name: DEBUG
 #    value: "true"
 
-# Init containers to run before the main container
+# Init containers to run before the main container. A native sidecar
+# (restartPolicy: Always, Kubernetes 1.29+) can go here too.
 initContainers: []
 #  - name: init-myservice
 #    image: busybox:1.36

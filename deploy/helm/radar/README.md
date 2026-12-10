@@ -568,6 +568,7 @@ refuses to render.
 | `httpRoute.defaultTimeout` | Optional request timeout for generated default rule; empty uses Gateway deployment default | `""` |
 | `httpRoute.rules` | HTTPRoute rules, passed through unchanged | `[]` |
 | `timeline.storage` | Timeline storage (memory/sqlite/postgres) | `memory` |
+| `timeline.historyLimit` | Events kept in the timeline with `memory` storage | `10000` |
 | `timeline.retention` | Retention (Go duration; `0` disables). Applies to sqlite and postgres. | `168h` |
 | `timeline.maxSize` | SQLite max DB + WAL size before oldest events are pruned (`0` disables). Not used for postgres. | `800Mi` |
 | `timeline.postgres.existingSecret` | Name of a Secret holding the PostgreSQL DSN (required when `storage=postgres`) | `""` |
@@ -603,7 +604,9 @@ refuses to render.
 | `resources.requests.cpu` | CPU request | `200m` |
 | `resources.requests.memory` | Memory request | `256Mi` |
 | `resources.limits.cpu` | CPU limit | `2` |
-| `resources.limits.memory` | Memory limit. Radar sets `GOMEMLIMIT` to 85% of the container's cgroup limit at startup, so the GC collects harder as it approaches the limit; set `GOMEMLIMIT` under `env` to override | `1Gi` |
+| `resources.limits.memory` | Memory limit. Radar sets `GOMEMLIMIT` to 85% of the container's cgroup limit at startup, so the GC collects harder as it approaches the limit; set `GOMEMLIMIT` under `env` to override. Memory use scales with the namespaces Radar watches (see `rbac.namespaces`) and, for `memory` timeline storage, `timeline.historyLimit` | `1Gi` |
+| `env` | Extra environment variables for the Radar container | `[]` |
+| `initContainers` | Init containers for the Radar pod. A native sidecar (`restartPolicy: Always`, Kubernetes 1.29+) can go here too | `[]` |
 
 See `values.yaml` for all configuration options.
 
