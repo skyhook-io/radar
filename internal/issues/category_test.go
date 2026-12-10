@@ -112,6 +112,7 @@ func TestClassify(t *testing.T) {
 
 		// problem / batch (Job/CronJob)
 		{"job failed condition", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded"}, issuesapi.CategoryJobFailed},
+		{"device reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodDeviceUnhealthyReason, Message: `Container trainer: claim:gpu/single device gpu.example.com/pool/gpu-0 is Unhealthy (resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:driver:default" cannot list resource "resourceslices").`}, issuesapi.CategoryDeviceUnhealthy},
 		{"job failure reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded", Message: `workflowtaskresults.argoproj.io is forbidden: User "system:serviceaccount:ci:default" cannot create resource "workflowtaskresults"`}, issuesapi.CategoryJobFailed},
 		{"job failed fallback", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "Failed"}, issuesapi.CategoryJobFailed},
 		{"cronjob stale", classifyInput{Source: SourceProblem, Kind: "CronJob", Reason: "stale"}, issuesapi.CategoryCronJobFailed},

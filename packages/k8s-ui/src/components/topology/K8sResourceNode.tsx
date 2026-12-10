@@ -3,17 +3,24 @@ import { Handle, Position } from "@xyflow/react";
 import {
   ChevronDown,
   ChevronUp,
+  Clock3,
+  Hand,
   Layers,
+  Loader2,
+  Pause,
+  XCircle,
   Radio,
   TriangleAlert,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { NodeKind, HealthStatus, PodSummary } from '../../types'
 import { displayKind } from '../../types'
-import { healthToSeverity, SEVERITY_DOT } from '../../utils/badge-colors'
+import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { workloadHue } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { midTruncate } from '../../utils/format'
+import { formatCompactAge, midTruncate } from '../../utils/format'
+import { activityTicks, nodeActivity, type NodeActivity } from '../../utils/node-activity'
+import { useNow } from '../../hooks/useNow'
 import { getTopologyIcon } from '../../utils/resource-icons'
 import { Tooltip } from '../ui/Tooltip'
 import { Badge } from '../ui/Badge'
@@ -641,6 +648,12 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   // Rollout. canary/preview are the "being tested" side, stable/active the
   // "serving" side — tone only tells the two apart, it carries no other meaning.
   const trafficRole = nodeData.trafficRole as 'canary' | 'stable' | 'active' | 'preview' | undefined
+  // What the node's controller is doing now (utils/node-activity), the same
+  // reading the GitOps tree shows. The clock ticks only while the card shows
+  // something that changes with time, every 5 seconds on one clock shared by
+  // every card: a topology can hold hundreds of cards in flight.
+  const now = useNow(activityTicks(nodeActivity(nodeData)), 5000)
+  const activity = nodeActivity(nodeData, now)
 
   const Icon = getTopologyIcon(kind);
 
@@ -693,6 +706,9 @@ export const K8sResourceNode = memo(function K8sResourceNode({
             "topology-node-status-bar",
           status === "healthy" && "topology-node-status-healthy",
           status === "unknown" && "topology-node-status-unknown",
+          // Waiting for approval is the one card nothing will change until
+          // it's approved, so it gets its own ring.
+          activity?.kind === "awaiting" && !selected && "topology-node-awaiting",
         )}
         style={{
           width: NODE_DIMENSIONS[kind]?.width ?? DEFAULT_NODE_DIMENSIONS.width,
@@ -863,7 +879,9 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           </div>
 
           {/* Subtitle */}
-          {subtitle && (
+          {activity ? (
+            <TopologyActivityLine activity={activity} subtitle={subtitle} now={now} />
+          ) : subtitle && (
             portsTooltip ? (
               <Tooltip content={portsTooltip} position="bottom" wrapperClassName="max-w-full mt-0.5">
                 <div className="text-xs text-theme-text-secondary truncate cursor-help">
@@ -887,3 +905,65 @@ export const K8sResourceNode = memo(function K8sResourceNode({
     </>
   );
 });
+
+// TopologyActivityLine replaces the subtitle while a controller is at work or
+// a rollout waits: a spinner with how long the pass has run, an amber hand for
+// a wait only an approval ends, a pause or clock for a rollout holding between
+// steps, a red cross for one that can't proceed, an amber warning with its
+// age for a reconcile request Flux hasn't picked up. The card's own subtitle
+// (readiness, failing Pods) follows the label, so a wait never hides a
+// problem. The hover says what it is doing or waiting for.
+function TopologyActivityLine({ activity, subtitle, now }: { activity: NodeActivity; subtitle: string; now: number }) {
+  let line: React.ReactNode
+  if (activity.kind === 'awaiting') {
+    line = (
+      <>
+        <Hand className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+      </>
+    )
+  } else if (activity.kind === 'blocked') {
+    line = (
+      <>
+        <XCircle className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.error)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.error)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+      </>
+    )
+  } else if (activity.kind === 'unanswered') {
+    line = (
+      <>
+        <TriangleAlert className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+        {activity.requestedAt && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· {formatCompactAge(activity.requestedAt, now)} ago</span>
+        )}
+      </>
+    )
+  } else if (activity.kind === 'holding') {
+    const Icon = activity.phase === 'paused' ? Pause : Clock3
+    line = (
+      <>
+        <Icon className="h-3 w-3 shrink-0 text-theme-text-tertiary" aria-hidden />
+        <span className="truncate">{[activity.label, subtitle].filter(Boolean).join(' · ')}</span>
+      </>
+    )
+  } else {
+    const text = [activity.label, subtitle].filter(Boolean).join(' · ')
+    line = (
+      <>
+        <Loader2 className={clsx('h-3 w-3 shrink-0 animate-spin', SEVERITY_TEXT.info)} aria-label="In progress" />
+        <span className="truncate">{text}</span>
+        {activity.since && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· {formatCompactAge(activity.since, now)}</span>
+        )}
+      </>
+    )
+  }
+  const row = <div className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-theme-text-secondary">{line}</div>
+  // The hover carries the subtitle whole too, since the label can push it past
+  // the card's edge.
+  const hover = [activity.note, subtitle].filter(Boolean)
+  return hover.length > 0
+    ? <Tooltip content={<div className="space-y-0.5">{hover.map((text) => <div key={text}>{text}</div>)}</div>} position="bottom" wrapperClassName="max-w-full">{row}</Tooltip>
+    : row
+}

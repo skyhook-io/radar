@@ -34,7 +34,8 @@ func MetalLBBGPPeerGVR(disc *ResourceDiscovery, kind, group string) (schema.Grou
 
 // ExactAccessCRDGVR reports whether a read resolves to a custom resource that
 // read paths authorize per kind: Trivy Operator reports, MetalLB BGPPeers,
-// credential-bearing kagent kinds and Sveltos ClusterReports and
+// credential-bearing kagent, External Secrets generator, Logging operator
+// output and ClickHouse kinds, and Sveltos ClusterReports and
 // ClusterConfigurations.
 func ExactAccessCRDGVR(disc *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, bool) {
 	if gvr, ok := TrivyReportGVR(disc, kind, group); ok {
@@ -44,6 +45,15 @@ func ExactAccessCRDGVR(disc *ResourceDiscovery, kind, group string) (schema.Grou
 		return gvr, true
 	}
 	if gvr, ok := SveltosExactGVR(disc, kind, group); ok {
+		return gvr, true
+	}
+	if gvr, ok := ExternalSecretsGeneratorGVR(disc, kind, group); ok {
+		return gvr, true
+	}
+	if gvr, ok := LoggingOutputGVR(disc, kind, group); ok {
+		return gvr, true
+	}
+	if gvr, ok := ClickHouseCredentialGVR(disc, kind, group); ok {
 		return gvr, true
 	}
 	return MetalLBBGPPeerGVR(disc, kind, group)

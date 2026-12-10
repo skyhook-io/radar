@@ -160,7 +160,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
   const rateLabels = costRateLabels(currentWindow)
 
   return (
-    <div className="mx-auto w-full max-w-[1600px] space-y-4">
+    <div className="@container/workload-cost mx-auto w-full max-w-[1600px] space-y-4">
       <section className="rounded-lg border border-theme-border bg-theme-surface/50">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-border px-4 py-3">
           <div className="flex items-center gap-2">
@@ -181,7 +181,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
         </div>
 
         {historyUnsupported ? (
-          <div className="grid gap-4 p-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 p-4 @[560px]/workload-cost:grid-cols-2">
             <MetricBlock
               label={rateLabels.hourly}
               value={hasCurrent ? formatCostPerHour(hourly, currentCurrency) : '—'}
@@ -194,7 +194,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
             />
           </div>
         ) : (
-          <div className="grid gap-4 p-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+          <div className="grid grid-cols-1 gap-4 p-4 @[760px]/workload-cost:grid-cols-[220px_minmax(0,1fr)]">
             <div className="space-y-4">
               <MetricBlock
                 label={`Spend over ${range}`}
@@ -257,7 +257,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[560px]/workload-cost:grid-cols-2">
         <MetricTile label="Live replicas" value={hasCurrent ? String(current?.replicas ?? 0) : '—'} />
         <MetricTile
           label="Projected daily"

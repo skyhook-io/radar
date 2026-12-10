@@ -577,6 +577,29 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			"metadata": map[string]any{"name": "widgets.example.com"},
 			"spec":     map[string]any{"conversion": map[string]any{"strategy": "None"}},
 		}}},
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "aquasecurity.github.io/v1alpha1", "kind": "VulnerabilityReport",
+			"metadata": map[string]any{"name": "vr-1", "namespace": "default"},
+			"report": map[string]any{
+				"vulnerabilities": []any{
+					map[string]any{"vulnerabilityID": "CVE-2026-1", "severity": "HIGH", "links": []any{"https://example.com"}},
+				},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+			"metadata": map[string]any{"name": "polr-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "pass", "scored": true, "properties": map[string]any{"process": "bg"}},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "openreports.io", Version: "v1alpha1", Resource: "reports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "openreports.io/v1alpha1", "kind": "Report",
+			"metadata": map[string]any{"name": "rep-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "fail", "timestamp": map[string]any{"seconds": int64(1)}},
+			},
+		}}},
 	}
 	for _, tc := range cases {
 		before := tc.obj.DeepCopy()
@@ -590,7 +613,57 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			t.Errorf("%s is trimmed by the transform but TransformOmitsFields says it is whole", tc.gvr.Resource)
 		}
 	}
-	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}) {
-		t.Error("vulnerabilityreports are cached whole")
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "configauditreports"}) {
+		t.Error("configauditreports are cached whole")
+	}
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "reports.kyverno.io", Version: "v1", Resource: "ephemeralreports"}) {
+		t.Error("ephemeralreports are cached whole")
+	}
+}
+
+func TestDropUnstructuredManagedFields_TrivyVulnerabilityReportKeptKeys(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1",
+		"kind":       "VulnerabilityReport",
+		"metadata":   map[string]any{"name": "vr-1", "namespace": "default"},
+		"report": map[string]any{
+			"vulnerabilities": []any{
+				map[string]any{
+					"vulnerabilityID":  "CVE-2026-1",
+					"severity":         "HIGH",
+					"resource":         "openssl",
+					"installedVersion": "1.1",
+					"fixedVersion":     "1.2",
+					"title":            "OpenSSL issue",
+					"primaryLink":      "https://avd.aquasec.com/nvd/cve-2026-1",
+					"packageType":      "debian",
+					"packagePURL":      "pkg:deb/debian/openssl@1.1",
+					"publishedDate":    "2026-01-01T00:00:00Z",
+					"lastModifiedDate": "2026-01-02T00:00:00Z",
+					"score":            float64(7.5),
+					"cvsssource":       "nvd",
+					"description":      "long prose description",
+					"links":            []any{"https://example.com"},
+					"target":           "usr/lib/openssl",
+					"cvss":             map[string]any{"nvd": map[string]any{"V3Score": float64(7.5), "V3Vector": "CVSS:3.1/AV:N"}},
+				},
+			},
+		},
+	}}
+
+	if _, err := DropUnstructuredManagedFields(u); err != nil {
+		t.Fatal(err)
+	}
+	vulns := u.Object["report"].(map[string]any)["vulnerabilities"].([]any)
+	got := vulns[0].(map[string]any)
+	for _, kept := range trivyVulnerabilityKeptKeys {
+		if _, ok := got[kept]; !ok {
+			t.Errorf("kept key %q was dropped", kept)
+		}
+	}
+	for _, dropped := range []string{"description", "links", "target", "cvss"} {
+		if _, ok := got[dropped]; ok {
+			t.Errorf("dropped key %q was retained", dropped)
+		}
 	}
 }

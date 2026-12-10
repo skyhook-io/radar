@@ -324,7 +324,19 @@ func TestDependentCandidatesCostDoesNotGrowWithUnrelatedObjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer typed.Stop()
+		t.Cleanup(typed.Stop)
+		// MemStats.TotalAlloc is process-wide. Wait for initial-list handlers
+		// and watches to settle before measuring: NewResourceCache returns on
+		// HasSynced before processorListener finishes draining the initial
+		// 5,000-Pod add notifications (which allocate per-item traces while
+		// pendingNotifications > 1,024) and before reflectors open their watch.
+		for _, kind := range []string{k8score.Pods, k8score.ReplicaSets} {
+			waitUntil(t, kind+" handlers caught up", func() bool {
+				_, _, ok := typed.InformerWatchedSince(kind)
+				return ok
+			})
+		}
+		waitForWatches(t, &client.Fake, "pods", "replicasets")
 		s, err := New(func() Caches { return Caches{Typed: typed, Discovery: discovery} }).Begin()
 		if err != nil {
 			t.Fatal(err)

@@ -36,13 +36,14 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 		return nil, err
 	}
 
-	pruneMapDetail(m)
+	_, pod := obj.(*corev1.Pod)
+	pruneMapDetail(m, pod)
 	return m, nil
 }
 
 // minifyDetailUnstructured applies Detail-level pruning to an unstructured resource.
 func minifyDetailUnstructured(obj map[string]any) map[string]any {
-	pruneMapDetail(obj)
+	pruneMapDetail(obj, isCorePod(obj))
 	redactUnstructuredSecrets(obj)
 	return obj
 }
@@ -55,6 +56,7 @@ func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
 	stripSveltosInlineConfig(obj)
 	redactUpgradePlanEnvs(obj)
+	redactCredentialCRDs(obj)
 	apiVersion, _ := obj["apiVersion"].(string)
 	if resourceid.GroupFromAPIVersion(apiVersion) == kagentGroup {
 		kind, _ := obj["kind"].(string)
@@ -154,11 +156,15 @@ func redactSecretFindings(obj map[string]any) {
 	}
 }
 
-func pruneMapDetail(m map[string]any) {
+func pruneMapDetail(m map[string]any, pod bool) {
 	// Metadata/spec/container key drops via the shared profiles (annotations
 	// NOT filtered at Detail level). Per-container conditional pruning
 	// (imagePullPolicy rule, env redaction) can't be a path drop — below.
 	prune.ApplyInPlace(m, detailBaseProfile)
+	if pod {
+		prune.ApplyInPlace(m, detailPodProfile)
+	}
+	prunePodSchedulingDefaults(m, pod)
 	pruneSpecElements(m)
 
 	kind, _ := m["kind"].(string)

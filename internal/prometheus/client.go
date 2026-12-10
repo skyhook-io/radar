@@ -450,6 +450,14 @@ func (c *Client) HasManualURL() bool {
 	return c.manualURL != ""
 }
 
+// HasRelay reports whether this client routes metrics queries through an active
+// Hub metrics relay rather than local/in-cluster Prometheus discovery.
+func (c *Client) HasRelay() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.relay != nil
+}
+
 // EnsureConnected attempts to discover and connect to Prometheus if not
 // already connected. Returns the base URL and base path, or an error.
 func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {

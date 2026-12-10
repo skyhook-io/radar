@@ -934,6 +934,26 @@
         "spec": {"replicas": 4, "strategy": {"canary": {"steps": [{"setWeight": 25}, {"pause": {}}, {"setWeight": 50}, {"pause": {"duration": "30s"}}]}}},
         "status": {"availableReplicas": 4, "currentStepIndex": -1, "pauseConditions": [{"reason": "CanaryPauseStep", "startTime": "2026-11-18T10:00:00Z"}], "phase": "Paused", "readyReplicas": 4, "updatedReplicas": 1}
       }
+    },
+    {
+      "name": "statefulset all updated but the last Pod not ready yet is still rolling out",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Rolling out",
+      "detail": "1/1 target Pods updated · 0/1 ready",
+      "desired": 1,
+      "updated": 1,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 2},
+        "spec": {"replicas": 1, "updateStrategy": {"type": "RollingUpdate"}},
+        "status": {"observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 0, "currentRevision": "db-old", "updateRevision": "db-new"}
+      }
     }
   ]
 }

@@ -2,10 +2,15 @@ package issues
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -149,7 +154,13 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		issueTiming = ""
 		issueTimingBasis = ""
 	}
-	if isForbiddenMessage(p.Message) && !isBatchFailureProblem(p.Kind, p.Reason) {
+	forbiddenMsg := p.Message
+	if p.Degraded != nil && (p.KarpenterPoolProvisioning != nil || p.KarpenterPinnedPool != nil) {
+		// Classify RBACForbidden from the baseline scheduler verdict so
+		// NodePool controller text never alters reason/category/ID before RBAC.
+		forbiddenMsg = p.Degraded.Message
+	}
+	if isForbiddenMessage(forbiddenMsg) && forbiddenMessageOverridesReason(p.Kind, p.Reason) {
 		if reason != "RBACForbidden" {
 			// Detector diagnoses describe the original reason and would mislead
 			// after the message promotes the issue to an RBAC failure.
@@ -159,45 +170,63 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		}
 		reason = "RBACForbidden"
 	}
+	var diagSource *Ref
+	if p.DiagnosisSource != nil && (cause != "" || action != "" || hazard != "" || actionPrimary != "" || actionSecondaryTitle != "" || len(actionSecondary) > 0) {
+		if gv, err := schema.ParseGroupVersion(p.DiagnosisSource.APIVersion); err == nil {
+			ref := Ref{
+				Group:     gv.Group,
+				Kind:      p.DiagnosisSource.Kind,
+				Namespace: p.DiagnosisSource.Namespace,
+				Name:      p.DiagnosisSource.Name,
+			}
+			diagSource = &ref
+		} else {
+			// Unparseable APIVersion cannot be authorized at read time; strip now.
+			cause, action, hazard = "", "", ""
+			actionPrimary, actionSecondaryTitle, actionSecondary = "", "", nil
+		}
+	}
 	iss := Issue{
-		RequiredReads:        p.RequiredReads,
-		Degraded:             p.Degraded,
-		ExpectedWhenVerified: p.ExpectedWhenVerified,
-		Severity:             sev,
-		Source:               source,
-		Kind:                 p.Kind,
-		Group:                resolveGroup(p.Group, p.Kind),
-		Namespace:            p.Namespace,
-		Name:                 p.Name,
-		Reason:               reason,
-		Message:              p.Message,
-		RawMessage:           p.RawMessage,
-		MessageSource:        p.MessageSource,
-		Cause:                cause,
-		Action:               action,
-		Hazard:               hazard,
-		ConditionalCleanup:   cleanup,
-		ActionPrimary:        actionPrimary,
-		ActionSecondaryTitle: actionSecondaryTitle,
-		ActionSecondary:      actionSecondary,
-		RemediationKind:      p.RemediationKind,
-		RemediationTarget:    p.RemediationTarget,
-		OperationRetryCount:  p.OperationRetryCount,
-		Stuck:                p.Stuck,
-		CapacityRelevant:     p.CapacityRelevant,
-		SchedulingBlocker:    schedulingBlockerMembership(p.SchedulingBlocker),
-		SchedulingPodUID:     p.SchedulingPodUID,
-		Fingerprint:          p.Fingerprint,
-		FirstSeen:            since,
-		OnsetUnknown:         since.IsZero(),
-		ResourceCreatedAt:    p.ResourceCreatedAt.UTC(),
-		LastSeen:             now,
-		Count:                1,
-		RestartCount:         p.RestartCount,
-		LastTerminatedReason: p.LastTerminatedReason,
-		RestartLoop:          p.RestartLoop,
-		IssueTiming:          issueTiming,
-		IssueTimingBasis:     issueTimingBasis,
+		RequiredReads:                         p.RequiredReads,
+		Degraded:                              p.Degraded,
+		ExpectedWhenVerified:                  p.ExpectedWhenVerified,
+		DiagnosisSource:                       diagSource,
+		Severity:                              sev,
+		Source:                                source,
+		Kind:                                  p.Kind,
+		Group:                                 resolveGroup(p.Group, p.Kind),
+		Namespace:                             p.Namespace,
+		Name:                                  p.Name,
+		Reason:                                reason,
+		Message:                               p.Message,
+		RawMessage:                            p.RawMessage,
+		MessageSource:                         p.MessageSource,
+		Cause:                                 cause,
+		Action:                                action,
+		Hazard:                                hazard,
+		ConditionalCleanup:                    cleanup,
+		ActionPrimary:                         actionPrimary,
+		ActionSecondaryTitle:                  actionSecondaryTitle,
+		ActionSecondary:                       actionSecondary,
+		RemediationKind:                       p.RemediationKind,
+		RemediationTarget:                     p.RemediationTarget,
+		OperationRetryCount:                   p.OperationRetryCount,
+		Stuck:                                 p.Stuck,
+		CapacityRelevant:                      p.CapacityRelevant,
+		SchedulingBlocker:                     schedulingBlockerMembership(p.SchedulingBlocker),
+		SchedulingPodUID:                      p.SchedulingPodUID,
+		SuppressSchedulingBlockerWhenVerified: p.SuppressSchedulingBlockerWhenVerified,
+		Fingerprint:                           p.Fingerprint,
+		FirstSeen:                             since,
+		OnsetUnknown:                          since.IsZero(),
+		ResourceCreatedAt:                     p.ResourceCreatedAt.UTC(),
+		LastSeen:                              now,
+		Count:                                 1,
+		RestartCount:                          p.RestartCount,
+		LastTerminatedReason:                  p.LastTerminatedReason,
+		RestartLoop:                           p.RestartLoop,
+		IssueTiming:                           issueTiming,
+		IssueTimingBasis:                      issueTimingBasis,
 	}
 	if evidence := p.NodeStartupCorroboration; evidence != nil && reason == p.Reason {
 		iss.Message = p.MessageBeforeCorroboration
@@ -211,8 +240,22 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		}
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{{Type: factNodeStartupCorroboration, Message: message, Refs: refs}}}
 	}
+	if p.KarpenterPoolProvisioning != nil && reason == p.Reason {
+		if ctx := karpenterPoolProvisioningContext(p.KarpenterPoolProvisioning); ctx != nil {
+			iss.DiagnosticContext = ctx
+		}
+	}
+	if p.KarpenterPinnedPool != nil && reason == p.Reason {
+		if ctx := karpenterPinnedPoolContext(p.KarpenterPinnedPool); ctx != nil {
+			iss.DiagnosticContext = ctx
+		}
+		iss.KarpenterSchedulingKey = karpenterPinnedPoolKey(p.KarpenterPinnedPool)
+	}
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
+	}
+	if p.DeviceNode != "" && reason == p.Reason {
+		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{deviceNodeFact([]string{p.DeviceNode}, false)}}
 	}
 	if reason == p.Reason {
 		if ctx := networkPolicyIsolationContext(p); ctx != nil {
@@ -220,6 +263,10 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 			iss.AffectedRefs = p.AffectedRefs
 		}
 		if ctx := tlsCertificateConsumersContext(p); ctx != nil {
+			iss.DiagnosticContext = ctx
+			iss.AffectedRefs = p.AffectedRefs
+		}
+		if ctx := nodeFaultAcceleratorPodsContext(p); ctx != nil {
 			iss.DiagnosticContext = ctx
 			iss.AffectedRefs = p.AffectedRefs
 		}
@@ -269,6 +316,117 @@ func classifyIssue(i *Issue) {
 // ---------------------------------------------------------------------------
 // Filter + sort helpers
 // ---------------------------------------------------------------------------
+
+func karpenterPoolProvisioningContext(prov *k8s.KarpenterPoolProvisioning) *issuesapi.DiagnosticContext {
+	if prov == nil || len(prov.Pools) == 0 {
+		return nil
+	}
+	// Always keep the full eligible candidate pool set in refs so a historical
+	// failure on one pool never hides unaffected matching pools.
+	refs := make([]Ref, 0, min(len(prov.Pools), maxDiagnosticRefs))
+	for _, name := range prov.Pools[:min(len(prov.Pools), maxDiagnosticRefs)] {
+		refs = append(refs, Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: name})
+	}
+	var message string
+	switch {
+	case len(prov.Pools) == 1 && len(prov.LaunchFailures) == 1:
+		f := prov.LaunchFailures[0]
+		if f.LaunchFailures == 0 && f.BlockedProvisions > 0 {
+			message = fmt.Sprintf("Recent provisioning blocks on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		} else {
+			message = fmt.Sprintf("Recent provisioning failures on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		}
+		if f.LatestMessage != "" && !strings.EqualFold(strings.TrimSpace(f.LatestMessage), f.FormatReasons(2)) {
+			message += " Latest: " + f.LatestMessage
+		}
+	case len(prov.LaunchFailures) > 0:
+		anyLaunchFailure := false
+		parts := make([]string, 0, min(len(prov.LaunchFailures), 2))
+		for _, f := range prov.LaunchFailures {
+			if f.LaunchFailures > 0 {
+				anyLaunchFailure = true
+			}
+			if len(parts) < 2 {
+				parts = append(parts, fmt.Sprintf("%s: %s", f.PoolName, f.FormatReasons(1)))
+			}
+		}
+		if len(prov.LaunchFailures) > 2 {
+			parts = append(parts, fmt.Sprintf("+%d more", len(prov.LaunchFailures)-2))
+		}
+		verb := "provisioning failures"
+		if !anyLaunchFailure {
+			verb = "provisioning blocks"
+		}
+		if len(prov.LaunchFailures) < len(prov.Pools) {
+			message = fmt.Sprintf("Recent %s on %s (other matching Ready NodePool(s) have no observed failures).", verb, strings.Join(parts, " · "))
+		} else {
+			message = fmt.Sprintf("Recent %s across matching NodePools: %s.", verb, strings.Join(parts, " · "))
+		}
+	case len(prov.Pools) == 1:
+		message = fmt.Sprintf("Pod awaits provisioning from Ready NodePool %q.", prov.Pools[0])
+	default:
+		quoted := make([]string, 0, len(prov.Pools))
+		for _, name := range prov.Pools {
+			quoted = append(quoted, fmt.Sprintf("%q", name))
+		}
+		message = fmt.Sprintf("Pod awaits provisioning from Ready NodePools (%s).", strings.Join(quoted, ", "))
+	}
+	return &issuesapi.DiagnosticContext{
+		Role: issuesapi.DiagnosticRoleContext,
+		Facts: []issuesapi.DiagnosticFact{{
+			Type:    factKarpenterPoolProvisioning,
+			Message: message,
+			Refs:    refs,
+		}},
+	}
+}
+
+func karpenterPinnedPoolContext(diag *k8s.KarpenterPinnedPoolDiagnosis) *issuesapi.DiagnosticContext {
+	if diag == nil || diag.PoolName == "" {
+		return nil
+	}
+	var message string
+	switch diag.Kind {
+	case capacitymodel.PinnedNodePoolNotReady:
+		if detail := k8s.FormatPinnedPoolReadyDetail(diag, false); detail != "" {
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", diag.PoolName, detail)
+		} else {
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady.", diag.PoolName)
+		}
+	case capacitymodel.PinnedNodePoolUntoleratedTaint:
+		taintWord := "taint"
+		if len(diag.UntoleratedTaints) > 1 {
+			taintWord = "taints"
+		}
+		message = fmt.Sprintf("Pod targets Ready NodePool %q, which requires tolerating %s %s.", diag.PoolName, taintWord, k8s.FormatOperatorTaints(diag.UntoleratedTaints, 3))
+	default:
+		return nil
+	}
+	return &issuesapi.DiagnosticContext{
+		Role: issuesapi.DiagnosticRoleContext,
+		Facts: []issuesapi.DiagnosticFact{{
+			Type:    factKarpenterPinnedPool,
+			Message: message,
+			Refs:    []Ref{{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: diag.PoolName}},
+		}},
+	}
+}
+
+func karpenterPinnedPoolKey(diag *k8s.KarpenterPinnedPoolDiagnosis) string {
+	if diag == nil || diag.PoolName == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "pinned:%s\x1f%s\x1f%s\x1f%s\x1f%s", diag.Kind, diag.PoolName, diag.ReadyConditionType, diag.ReadyReason, diag.ReadyMessage)
+	if diag.NodeClassRef != nil {
+		fmt.Fprintf(&b, "\x1f%s/%s/%s", diag.NodeClassRef.Group, diag.NodeClassRef.Kind, diag.NodeClassRef.Name)
+	}
+	for _, t := range diag.UntoleratedTaints {
+		b.WriteByte('\x1d')
+		b.WriteString(t.ToString())
+	}
+	return b.String()
+}
 
 // TimingSummary recomputes an issue's timing_summary from its current timing
 // fields, for callers that revise them after compose.

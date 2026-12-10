@@ -1,0 +1,123 @@
+suite: Reading another cluster through a kubeconfig Secret
+templates:
+  - deployment.yaml
+tests:
+  - it: reads the cluster Radar runs in by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --remote-cluster
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: remote-cluster-kubeconfig
+          any: true
+
+  - it: mounts the Secret as a directory and starts Radar in remote cluster mode
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --kubeconfig=/etc/radar/remote-cluster/kubeconfig
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remote-cluster
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: remote-cluster-kubeconfig
+            secret:
+              secretName: other-cluster-kubeconfig
+              items:
+                - key: config
+                  path: kubeconfig
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: remote-cluster-kubeconfig
+            mountPath: /etc/radar/remote-cluster
+            readOnly: true
+
+  - it: never mounts the kubeconfig with subPath, which would stop Secret updates reaching Radar
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].volumeMounts[?(@.name == "remote-cluster-kubeconfig")].subPath
+
+  - it: reads the kubeconfig from the key given
+    set:
+      remoteCluster.kubeconfigSecret.name: mounted-kubeconfig
+      remoteCluster.kubeconfigSecret.key: value
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: remote-cluster-kubeconfig
+            secret:
+              secretName: mounted-kubeconfig
+              items:
+                - key: value
+                  path: kubeconfig
+
+  - it: refuses a --kubeconfig in extraArgs
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+      extraArgs:
+        - --kubeconfig=/mounted-kubeconfig/config
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --kubeconfig=/mounted-kubeconfig/config conflicts with remoteCluster.kubeconfigSecret, which sets --kubeconfig. Remove it from extraArgs."
+
+  - it: refuses a --kubeconfig-dir in extraArgs
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+      extraArgs:
+        - --kubeconfig-dir=/kubeconfigs
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs --kubeconfig-dir=/kubeconfigs conflicts with remoteCluster.kubeconfigSecret"
+
+  - it: leaves --kubeconfig in extraArgs alone without remoteCluster
+    set:
+      extraArgs:
+        - --kubeconfig=/mounted-kubeconfig/config
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --kubeconfig=/mounted-kubeconfig/config
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --remote-cluster
+
+  - it: survives a values file carried over from an older chart
+    set:
+      remoteCluster: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --remote-cluster
+
+  - it: rejects an unknown key under remoteCluster
+    set:
+      remoteCluster.kubeconfig: other-cluster-kubeconfig
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an image.tag pinned before remote cluster mode
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+      image.tag: 1.23.1
+    asserts:
+      - failedTemplate:
+          errorPattern: "remoteCluster.kubeconfigSecret requires a Radar release after 1.23.1"
+
+  - it: accepts a later image.tag
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+      image.tag: 1.24.0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remote-cluster

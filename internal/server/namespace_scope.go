@@ -187,6 +187,9 @@ func (s *Server) invalidatePostContextSwitchCaches() {
 	if s.capacityIssueMemo != nil {
 		s.capacityIssueMemo.clear()
 	}
+	if s.gpuIssueMemo != nil {
+		s.gpuIssueMemo.clear()
+	}
 	if s.gitopsIssuesMemo != nil {
 		s.gitopsIssuesMemo.clear()
 	}

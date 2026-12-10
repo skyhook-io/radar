@@ -377,6 +377,7 @@ func buildConsumerIndex(refs map[string]map[string]bool, workloadNamespaces map[
 // buildResourcesTopology creates a comprehensive resource view
 func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	nodes := make([]Node, 0)
+	revisions := newRevisionIndex(b.provider)
 	edges := make([]Edge, 0)
 	warnings := make([]string, 0)
 	drawn := newDrawnNodes()
@@ -480,7 +481,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, deploy)
+		annotateRollout(nodes[len(nodes)-1].Data, deploy, revisions)
 
 		// Track ConfigMap/Secret/PVC references
 		refs := extractWorkloadReferences(deploy.Spec.Template.Spec, opts.ForRelationshipCache)
@@ -631,7 +632,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				Status: getDeploymentStatus(int32(ready), int32(total)),
 				Data:   rolloutData,
 			})
-			annotateRollout(rolloutData, rollout)
+			annotateRollout(rolloutData, rollout, revisions)
 
 			for _, run := range activeAnalysisRuns(status) {
 				runID := fmt.Sprintf("analysisrun/%s/%s", ns, run.name)
@@ -2629,7 +2630,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, ds)
+		annotateRollout(nodes[len(nodes)-1].Data, ds, revisions)
 
 		refs := extractWorkloadReferences(ds.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(dsID, ds.Namespace, refs)
@@ -2682,7 +2683,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, sts)
+		annotateRollout(nodes[len(nodes)-1].Data, sts, revisions)
 
 		refs := extractWorkloadReferences(sts.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(stsID, sts.Namespace, refs)
@@ -7208,15 +7209,25 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 
 // ExactAccessCRD reports custom resources a caller may read only with access
 // to their own kind, not just to their namespace: Trivy reports can quote
-// secrets, a MetalLB BGPPeer can hold its session password inline, and a
-// kagent RemoteMCPServer, ModelConfig, Harness or SandboxTemplate can hold
-// credentials inline, and a Sveltos ClusterReport or ClusterConfiguration shows
+// secrets, a MetalLB BGPPeer can hold its session password inline, a kagent
+// RemoteMCPServer, ModelConfig, Harness or SandboxTemplate can hold
+// credentials inline, an External Secrets Fake, GeneratorState, Webhook or
+// ClusterGenerator can hold literal or generated secret values, a Logging
+// operator output takes literal credential values, and a ClickHouse
+// installation, installation template or operator configuration can hold
+// plaintext passwords. A Sveltos ClusterReport or ClusterConfiguration shows
 // objects on managed clusters the namespace's readers can't otherwise see.
 // Topology frames are authorized per namespace, so these kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
 		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
 			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
+		gvr.Group == "generators.external-secrets.io" && (gvr.Resource == "fakes" || gvr.Resource == "generatorstates" ||
+			gvr.Resource == "clustergenerators" || gvr.Resource == "webhooks") ||
+		gvr.Group == "logging.banzaicloud.io" && (gvr.Resource == "outputs" || gvr.Resource == "clusteroutputs" ||
+			gvr.Resource == "syslogngoutputs" || gvr.Resource == "syslogngclusteroutputs") ||
+		gvr.Group == "clickhouse.altinity.com" && (gvr.Resource == "clickhouseinstallations" ||
+			gvr.Resource == "clickhouseinstallationtemplates" || gvr.Resource == "clickhouseoperatorconfigurations") ||
 		gvr.Group == "config.projectsveltos.io" && (gvr.Resource == "clusterreports" || gvr.Resource == "clusterconfigurations") ||
 		gvr.Group == "lib.projectsveltos.io" && (gvr.Resource == "configurationbundles" || gvr.Resource == "healthcheckreports" || gvr.Resource == "eventreports")
 }

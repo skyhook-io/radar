@@ -126,9 +126,9 @@ What each benchmark reports:
 - `BenchmarkConfigConsumers` (`pkg/relations`): what references a ConfigMap, and a Secret every Pod pulls with,
   answered from the cache by reading the namespace's Pods, ReplicaSets and Deployments. `typical` is the census's
   average namespace (68 Pods); `dense` holds 5,000 Pods, 5,000 ReplicaSets and 2,500 Deployments.
-- `BenchmarkNodePods` (`pkg/relations`): a Node's Pods (about 30), by reading every Pod as Radar does and by an
-  index of Pods by Node, which Radar doesn't keep; `BenchmarkIndexRelist`'s `with-owner-uid-and-node` prices
-  that index on each relist.
+- `BenchmarkNodePods` (`pkg/relations`): a Node's Pods (about 30), by reading every Pod as `PodPlacement` still does and by an
+  index of Pods by Node (which Radar now maintains via `k8score.PodNodeNameIndex` for `/api/nodes/{name}/allocated`);
+  `BenchmarkIndexRelist`'s `with-owner-uid-and-node` prices that index on each relist.
 
 Baseline (Apple M1 Pro, 8 cores, Go 1.26, November 2026):
 
@@ -150,10 +150,15 @@ Baseline (Apple M1 Pro, 8 cores, Go 1.26, November 2026):
 | A Node's Pods, with an index of Pods by Node | 14-27 µs | 15-18 µs |
 | Pod relist, owner-UID index plus an index by Node | 34 ms (+5 ms) | 161 ms (+57 ms) |
 
-Radar doesn't keep the index of Pods by Node: a Node's Pods are asked for rarely, and reading every Pod is what
-the relationship read does today, while the index would cost every relist. An index of a busy kind earns its
-keep only when its question is frequent; the Reflector index (`Reflections`' `ReferrersIndex`) files only mirrors, so it holds
-next to nothing.
+Radar keeps `k8score.PodNodeNameIndex` (`spec.nodeName`) because `/api/nodes/{name}/allocated` is polled every 30 s
+while any Node detail drawer is open — making per-node Pod lookup frequent rather than rare. The `BenchmarkNodePods`
+rows above measure `relations.View.Referrers` (10–40 ms / 19–63 MB scanning every Pod vs 14–27 µs indexed at L/XL) and
+illustrate the gap between scanning every Pod and reading a per-Node index, traded against the Pod relist cost priced by
+`BenchmarkIndexRelist` above (34 ms L / 161 ms XL with both owner-UID and Node indexes vs 33 ms / 129 ms with owner-UID
+alone; the parenthesized deltas in the table come from the original paired relist run). `relations.PodPlacement`
+continues to scan independently for rare Node relationship reads while excluding terminal Pods. An index of a busy kind
+earns its keep only when its question is frequent; the Reflector index (`Reflections`' `ReferrersIndex`) files only
+mirrors, so it holds next to nothing.
 
 The synthetic fixtures carry more references per Pod than most clusters, so the graph is larger than in a
 real process of the same shape. For a current process-level profile, run `go run ./cmd/testserver -census large-eks`

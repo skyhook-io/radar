@@ -180,7 +180,8 @@ export function CNPGReplicationView({
         <ArrowRight className="h-4 w-4 text-theme-text-tertiary" aria-hidden />
         {standbys.length === 0 ? <span className="text-theme-text-secondary">{cnpgNoStandbyText(clusterObject?.spec?.instances)}</span> : standbys.map(({ r, headline, backlogText }) => <a key={r.pod} href={`#${instanceId}-${r.pod}`} className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded border border-theme-border bg-theme-surface px-2 py-1.5 hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><StatusDot tone={headline.tone} size="xs" /><span className="font-mono">{r.pod}</span><span className={toneTextClass(headline.tone)}>{headline.text}</span><span className="text-theme-text-tertiary">· {backlogText}</span></a>)}
       </div>
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
+      <div className="@container/cnpg-rep">
+      <div className="grid grid-cols-1 items-start gap-4 @[760px]/cnpg-rep:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
         <div className="rounded-lg border border-theme-border border-l-4 border-l-accent bg-theme-base p-3">
           {primary ? (
             <div className="flex items-center gap-2">
@@ -258,6 +259,7 @@ export function CNPGReplicationView({
             )
           })}
         </div>
+      </div>
       </div>
     </Card>
   )

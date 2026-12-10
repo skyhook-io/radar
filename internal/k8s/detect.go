@@ -86,20 +86,23 @@ type Detection struct {
 	// TerminatingRemovals maps each operator finalizer to a dry-run removal.
 	// Issue composition offers one only as a ConditionalCleanup, after finding
 	// no running copy of the finalizer's catalog controller.
-	TerminatingRemovals        map[string]issuesapi.FinalizerRemoval `json:"-"`
-	ConditionalCleanup         *issuesapi.ConditionalCleanup         `json:"-"`
-	NodeStartupCorroboration   *NodeStartupCorroboration             `json:"-"`
-	SchedulingBlocker          *issuesapi.SchedulingBlocker          `json:"-"`
-	SchedulingPodUID           string                                `json:"-"`
-	MessageBeforeCorroboration string                                `json:"-"`
-	Kind                       string
-	Namespace                  string
-	Name                       string
-	Group                      string // API group for CRD disambiguation (e.g., "cluster.x-k8s.io")
-	Severity                   string // "critical", "high", "medium", "warning", or "info"
-	Reason                     string
-	Message                    string
-	RawMessage                 string
+	TerminatingRemovals                   map[string]issuesapi.FinalizerRemoval `json:"-"`
+	ConditionalCleanup                    *issuesapi.ConditionalCleanup         `json:"-"`
+	NodeStartupCorroboration              *NodeStartupCorroboration             `json:"-"`
+	KarpenterPoolProvisioning             *KarpenterPoolProvisioning            `json:"-"`
+	KarpenterPinnedPool                   *KarpenterPinnedPoolDiagnosis         `json:"-"`
+	SchedulingBlocker                     *issuesapi.SchedulingBlocker          `json:"-"`
+	SchedulingPodUID                      string                                `json:"-"`
+	SuppressSchedulingBlockerWhenVerified bool                                  `json:"-"`
+	MessageBeforeCorroboration            string                                `json:"-"`
+	Kind                                  string
+	Namespace                             string
+	Name                                  string
+	Group                                 string // API group for CRD disambiguation (e.g., "cluster.x-k8s.io")
+	Severity                              string // "critical", "high", "medium", "warning", or "info"
+	Reason                                string
+	Message                               string
+	RawMessage                            string
 	// MessageSource is issuesapi.MessageSourceRadar when Message is Radar's
 	// own summary rather than text from Kubernetes or a controller.
 	MessageSource     string
@@ -128,6 +131,9 @@ type Detection struct {
 	// EvictedFromNode is spec.nodeName of an Evicted pod: the node whose
 	// kubelet evicted it. The pod's own field, so it needs no node read.
 	EvictedFromNode string `json:"-"`
+	// DeviceNode is spec.nodeName of a Pod whose kubelet reports an allocated
+	// device Unhealthy.
+	DeviceNode string `json:"-"`
 	// AffectedRefs names resources a detection on another subject affects
 	// (the Services, workloads and Pods a NetworkPolicy isolates), so the issue
 	// also shows up on those resources. Ordered most to least important; the
@@ -524,6 +530,9 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 	// even when a controller-level problem also exists.
 	for _, pods := range podsByNamespace {
 		for _, pod := range pods {
+			if det, ok := podDeviceProblem(cache, pod, now); ok {
+				problems = append(problems, det)
+			}
 			if det, ok := terminatingProblem("Pod", "", pod, now); ok {
 				problems = append(problems, det)
 				continue
@@ -1017,6 +1026,10 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				if np.Problem == "Removal delayed" {
 					nodeOnsetAt = health.NodeLifecycle(n, now).StartedAt
 				}
+				if np.Fault != nil && !np.Fault.Since.IsZero() {
+					nodeOnsetAt = np.Fault.Since
+					nodeIssueTiming = IssueTimingFromConditionLTT(np.Fault.Since, n.CreationTimestamp.Time, "condition")
+				}
 				// Map each problem type to its own condition so issue_timing and
 				// DurationSeconds reflect the right LTT:
 				//   NotReady      → NodeReady condition
@@ -1069,6 +1082,10 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			}
 			if np.Problem != "NotReady" {
 				detection.Fingerprint = "node:" + np.Problem
+			}
+			// A namespace-filtered compose drops Node rows, so skip the Pod scan.
+			if namespace == "" && np.Fault != nil && np.Fault.Accelerator {
+				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)

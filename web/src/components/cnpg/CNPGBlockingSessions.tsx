@@ -139,10 +139,10 @@ function Resources({ namespace, instances }: { namespace: string; instances: CNP
     return <div><h3 className="mb-1 text-sm font-semibold text-theme-text-primary">Resource usage</h3><div className="text-xs text-theme-text-tertiary">CPU and memory not measured: the metrics API has no readings for these Pods (metrics-server may be missing, or has not sampled them yet).</div></div>
   }
   return (
-    <div>
+    <div className="@container/cnpg-sessions">
       <h3 className="mb-1 text-sm font-semibold text-theme-text-primary">Resource usage</h3>
       <div className="mb-1 text-xs text-theme-text-tertiary">CPU and memory of each instance’s postgres container (metrics-server)</div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 @[520px]/cnpg-sessions:grid-cols-2 @[820px]/cnpg-sessions:grid-cols-3">
         {instances.map((i) => (
           <InstanceResources key={i.pod} namespace={namespace} inst={i} />
         ))}
