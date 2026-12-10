@@ -288,11 +288,18 @@ func isPolicyReport(u *unstructured.Unstructured) bool {
 		((kind == "Report" || kind == "ClusterReport") && strings.HasPrefix(av, "openreports.io/"))
 }
 
-// trivyVulnerabilityKeptKeys are the exact vulnerability entry keys read by
-// Radar's cache-backed readers:
+// trivyVulnerabilityKeptKeys are the vulnerability entry keys kept in cache.
+// Today's cache-backed readers use:
 //   - internal/vulnerabilities/engine.go (parseFindings)
 //   - internal/search/trivy.go
 //   - packages/k8s-ui/src/utils/resource-utils-trivy.ts
+//
+// cvsssource is kept alongside score because score is vendor-specific.
+//
+// Warning: any future cache-backed reader (list, index, search, rollup) that
+// reads another vulnerability field must add its key here. Detail views fetch
+// live from the API server (TransformOmitsFields), so an omitted key silently
+// reads empty in cache-backed paths while still appearing in detail views.
 var trivyVulnerabilityKeptKeys = [...]string{
 	"vulnerabilityID",
 	"severity",
@@ -306,6 +313,7 @@ var trivyVulnerabilityKeptKeys = [...]string{
 	"publishedDate",
 	"lastModifiedDate",
 	"score",
+	"cvsssource",
 }
 
 const trivyGroup = "aquasecurity.github.io"
