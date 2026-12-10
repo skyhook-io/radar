@@ -81,7 +81,7 @@ func TestContentSharerKeepsContent(t *testing.T) {
 		pod := decodeSharePod(t, fmt.Sprintf("web-%d", i), "shop", cpu)
 		want := pod.DeepCopy()
 		wantJSON, _ := json.Marshal(want)
-		s.share(pod)
+		s.sharePod(pod)
 		gotJSON, _ := json.Marshal(pod)
 		if string(gotJSON) != string(wantJSON) {
 			t.Fatalf("pod %d JSON changed:\n got %s\nwant %s", i, gotJSON, wantJSON)
@@ -98,7 +98,7 @@ func TestContentSharerSharesRepeatedValues(t *testing.T) {
 	b := decodeSharePod(t, "web-b", "other", "250m")
 	c := decodeSharePod(t, "web-c", "shop", "750m")
 	for _, p := range []*corev1.Pod{a, b, c} {
-		s.share(p)
+		s.sharePod(p)
 	}
 
 	shared := map[string]bool{
@@ -198,8 +198,8 @@ func TestContentSharerToleranceOfAppend(t *testing.T) {
 	s := newContentSharer()
 	a := decodeSharePod(t, "web-a", "shop", "250m")
 	b := decodeSharePod(t, "web-b", "shop", "250m")
-	s.share(a)
-	s.share(b)
+	s.sharePod(a)
+	s.sharePod(b)
 	if !sameSlice(a.Spec.Tolerations, b.Spec.Tolerations) {
 		t.Fatal("tolerations not shared")
 	}
@@ -212,12 +212,12 @@ func TestContentSharerToleranceOfAppend(t *testing.T) {
 func TestContentSharerIsIdempotent(t *testing.T) {
 	s := newContentSharer()
 	pod := decodeSharePod(t, "web-a", "shop", "250m")
-	s.share(pod)
+	s.sharePod(pod)
 	requests := pod.Spec.Containers[0].Resources.Requests
 	projected := pod.Spec.Volumes[0].Projected
 	want, _ := json.Marshal(pod)
 	// Watch-list informers transform objects present at startup twice.
-	s.share(pod)
+	s.sharePod(pod)
 	got, _ := json.Marshal(pod)
 	if string(got) != string(want) || !sameMap(requests, pod.Spec.Containers[0].Resources.Requests) || projected != pod.Spec.Volumes[0].Projected {
 		t.Fatal("sharing a Pod twice changed it")
@@ -288,7 +288,7 @@ func TestContentSharerConcurrentShareAndRead(t *testing.T) {
 			defer wg.Done()
 			for i := range 200 {
 				pod := decodeSharePod(t, fmt.Sprintf("w%d-%d", w, i), "shop", fmt.Sprintf("%dm", 100+i%5))
-				s.share(pod)
+				s.sharePod(pod)
 				mu.Lock()
 				published = append(published, pod)
 				mu.Unlock()
@@ -351,7 +351,7 @@ func BenchmarkContentSharerReplicas(b *testing.B) {
 		return pods
 	}
 	for _, p := range fresh() {
-		s.share(p)
+		s.sharePod(p)
 	}
 	var pods []*corev1.Pod
 	b.ReportAllocs()
@@ -362,6 +362,6 @@ func BenchmarkContentSharerReplicas(b *testing.B) {
 			pods = fresh()
 			b.StartTimer()
 		}
-		s.share(pods[i%1000])
+		s.sharePod(pods[i%1000])
 	}
 }

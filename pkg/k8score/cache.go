@@ -432,8 +432,8 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 			return newCompactEvent(ev), nil
 		}
 		out, err := DropManagedFields(obj)
-		if err == nil {
-			sharer.share(out)
+		if pod, ok := out.(*corev1.Pod); ok && err == nil {
+			sharer.sharePod(pod)
 		}
 		return out, err
 	}

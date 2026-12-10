@@ -95,11 +95,7 @@ func equalOr[T any](shared, v T, equal func(a, b T) bool) T {
 }
 
 // share replaces repeated values in a cached Pod with their canonical copies.
-func (s *contentSharer) share(obj any) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return
-	}
+func (s *contentSharer) sharePod(pod *corev1.Pod) {
 	s.podSpec(&pod.Spec)
 	st := &pod.Status
 	st.AllocatedResources = s.resourceList(st.AllocatedResources)
