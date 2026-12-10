@@ -50,10 +50,10 @@ tests:
       - hasDocuments:
           count: 3
 
-  - it: counts a missing toggle as on
+  - it: treats a key cleared with null as off
     set:
       cloud.defaultRbac.helm:
-        member: false
+        ownerAdmin: null
     asserts:
       - hasDocuments:
           count: 2
@@ -63,7 +63,7 @@ tests:
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-radar-cloud-owner-helm-admin
+          value: RELEASE-NAME-radar-cloud-member-helm
         documentIndex: 1
 
   - it: drops only the owner's admin binding with ownerAdmin off
@@ -81,20 +81,16 @@ tests:
           value: RELEASE-NAME-radar-cloud-member-helm
         documentIndex: 1
 
-  - it: keeps the owner's admin binding when only the owner's radar-helm is off
+  - it: removes every Helm binding from owners with owner off, ownerAdmin included
     set:
       cloud.defaultRbac.helm.owner: false
     asserts:
       - hasDocuments:
-          count: 2
-      - equal:
-          path: metadata.name
-          value: RELEASE-NAME-radar-cloud-owner-helm-admin
-        documentIndex: 0
+          count: 1
       - equal:
           path: metadata.name
           value: RELEASE-NAME-radar-cloud-member-helm
-        documentIndex: 1
+        documentIndex: 0
 
   - it: binds nothing with every toggle off
     set:
@@ -123,7 +119,6 @@ tests:
   - it: binds nothing while Helm writes are off
     set:
       disableHelmWrite: true
-      rbac.helm: false
     asserts:
       - hasDocuments:
           count: 0

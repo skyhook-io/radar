@@ -8,20 +8,25 @@ hubs working until v2.
 cloud.enabled alone gates this, not auth.mode: Radar Cloud forces proxy auth at
 runtime, and the Cloud install wizard leaves auth.mode at its default.
 
-A missing toggle counts as true, so a values file carried over from a chart
-without cloud.defaultRbac.helm keeps the bindings it had. Anything else grants
-only when it is the boolean true, tier switches included: a string "false"
-that skipped schema validation is truthy to Go templates, and a malformed
-toggle block binds nothing rather than falling back to the grant.
+A values file from a chart without cloud.defaultRbac.helm (an older
+--reuse-values install) keeps the bindings it had. Inside the block, only the
+boolean true grants: a key cleared with null, a string "false" that skipped
+schema validation, or a malformed block binds nothing. ownerAdmin needs owner,
+so owner: false removes every Helm grant from owners. The outer gates are
+boolean-only for the same reason.
 */}}
-{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) -}}
+{{- $gates := true }}
+{{- range $gate := list .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create }}
+{{- $gates = and $gates (kindIs "bool" $gate) $gate }}
+{{- end }}
+{{- if and $gates (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) -}}
 {{- $rbac := .Values.cloud.defaultRbac }}
 {{- $toggles := $rbac.helm }}
-{{- $on := dict "owner" false "member" false "ownerAdmin" false }}
-{{- if or (kindIs "invalid" $toggles) (kindIs "map" $toggles) }}
+{{- $on := dict "owner" true "member" true "ownerAdmin" true }}
+{{- if not (kindIs "invalid" $toggles) }}
 {{- range $key := keys $on }}
-{{- $value := index ($toggles | default dict) $key }}
-{{- $_ := set $on $key (or (kindIs "invalid" $value) (and (kindIs "bool" $value) $value)) }}
+{{- $value := and (kindIs "map" $toggles) (index $toggles $key) }}
+{{- $_ := set $on $key (and (kindIs "bool" $value) $value) }}
 {{- end }}
 {{- end }}
 {{- $fullname := include "radar.fullname" . }}
@@ -30,7 +35,7 @@ toggle block binds nothing rather than falling back to the grant.
 {{- if $on.owner }}
 {{- $bindings = append $bindings (list "owner" "helm") }}
 {{- end }}
-{{- if $on.ownerAdmin }}
+{{- if and $on.owner $on.ownerAdmin }}
 {{- $bindings = append $bindings (list "owner" "helm-admin") }}
 {{- end }}
 {{- end }}

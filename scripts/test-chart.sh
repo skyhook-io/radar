@@ -459,6 +459,14 @@ render "string 'false' tier switch must NOT bind Helm roles to it" $CLOUD --set 
 assert_not_contains 'name: radar-cloud-member-helm$'            "string-false member tier gets no Helm binding"
 echo
 
+render "string 'false' outer gates must NOT bind Helm roles" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "string-false defaultRbac.create binds nothing"
+echo
+
+render "string 'false' rbac.create must NOT render Helm roles" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.create=false --set-string rbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-helm(-admin)?$'                "string-false rbac.create renders no Helm role"
+echo
+
 render "string 'false' rbac.helm must NOT grant the no-auth wildcard write" --set-string rbac.helm=false --skip-schema-validation
 assert_not_contains 'apiGroups: \["\*"\]$'                    "no wildcard write rule"
 assert_not_contains 'name: radar-helm$'                         "no Helm add-on role"

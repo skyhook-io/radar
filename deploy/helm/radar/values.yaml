@@ -92,13 +92,9 @@ rbac:
   # No-auth installs: grants Radar's ServiceAccount create/update/patch/delete on
   # all resource types, since Helm runs as that ServiceAccount there.
   # Auth or cloud mode: Helm runs as the signed-in person and the ServiceAccount
-  # gets no write. The chart instead creates two roles for people, which Radar
-  # Cloud binds to its tiers (with auth alone, bind them yourself):
-  #   radar-helm (owner, member): cluster-wide writes on CRDs, Namespaces,
-  #     StorageClasses and similar kinds charts install.
-  #   radar-helm-admin (owner): writes on cluster RBAC, admission webhooks and
-  #     APIServices. A mutating webhook can change any Pod, so owners become
-  #     cluster administrators in effect.
+  # gets no write. The chart instead creates the radar-helm and radar-helm-admin
+  # roles for people: Radar Cloud binds them per cloud.defaultRbac.helm; with
+  # auth alone, bind them yourself.
   # With rbac.secretAccess=auto this also grants Radar Secret read (Helm stores
   # releases in Secrets). Without auth or cloud, none and manual refuse it.
   # Details: docs/security-hardening.md.
@@ -677,26 +673,15 @@ cloud:
     # while owner=false this renders nothing, but it stays latent — re-enabling
     # owner later activates it. See templates/cloud-rbac-node-ops.yaml.
     nodeOps: false
-    # Which Cloud tiers get the Helm add-on roles. Takes effect only when
-    # rbac.helm is true (which creates the roles) and disableHelmWrite is false.
-    # Each person still installs as themselves, so their tier's base role
-    # (ownerClusterRole, memberClusterRole) also applies.
-    #   owner, member: radar-helm, create/update/patch/delete cluster-wide on
-    #     CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments,
-    #     PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Deleting a
-    #     CRD deletes every object of its kind. Charts that ship CRDs or use
-    #     --create-namespace need it.
-    #   ownerAdmin: radar-helm-admin, write on Roles, ClusterRoles and their
-    #     bindings (bounded by Kubernetes' escalation checks), admission
-    #     webhooks and policies, and APIServices. A mutating webhook can change
-    #     any Pod the cluster admits, so this makes owners cluster
-    #     administrators in effect. Charts that ship ClusterRoles, webhooks or
-    #     APIServices need it.
-    # Turning one off deletes its binding at the next helm upgrade; releases
-    # already installed stay, but upgrading them as that tier fails where the
-    # chart touches those kinds. To give Helm to particular people instead,
-    # turn a tier off and bind radar:user:<id> to the role yourself.
-    # Missing values (an older --reuse-values install) count as true.
+    # Cloud tiers that get the Helm roles rbac.helm creates. A values file
+    # without this block (an older --reuse-values install) keeps all three.
+    #   owner, member: radar-helm, cluster-wide writes on CRDs, Namespaces,
+    #     StorageClasses and similar kinds charts install.
+    #   ownerAdmin: radar-helm-admin, writes on cluster RBAC, admission webhooks
+    #     and APIServices. A mutating webhook can change any Pod, so owners
+    #     become cluster administrators in effect. Needs owner.
+    # Turning one off deletes its binding at the next helm upgrade.
+    # Details: docs/security-hardening.md.
     helm:
       owner: true
       member: true
