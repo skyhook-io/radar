@@ -64,6 +64,22 @@ function withSource(node: GitOpsTreeNode, source: MergedNodeSource): GitOpsTreeN
   }
 }
 
+// What a controller is doing right now (utils/node-activity), and whether the
+// object is being deleted, are read on the cluster the object lives on, so for
+// a matched node the destination's reading replaces the controller's, absent
+// keys included: the controller cluster can't see a remote rollout move, and
+// a card being torn down must not read as rolling out.
+const LIVE_KEYS = ['rollout', 'awaiting', 'inFlight', 'deletionTimestamp', 'finalizers'] as const
+
+function withLiveActivity(controller: GitOpsTreeNode['data'], destination: GitOpsTreeNode['data']): GitOpsTreeNode['data'] {
+  const data = { ...(controller ?? {}) }
+  for (const key of LIVE_KEYS) {
+    if (destination?.[key] !== undefined) data[key] = destination[key]
+    else delete data[key]
+  }
+  return data
+}
+
 export function mergeGitOpsTrees(
   controller: GitOpsResourceTree,
   destination: GitOpsResourceTree | null | undefined,
@@ -98,6 +114,7 @@ export function mergeGitOpsTrees(
           healthSeverity: healthFrom.healthSeverity,
           info: dest.info ?? n.info,
           topologyStatus: dest.topologyStatus ?? n.topologyStatus,
+          data: withLiveActivity(n.data, dest.data),
         }
       : n
     return withSource(merged, 'controller')

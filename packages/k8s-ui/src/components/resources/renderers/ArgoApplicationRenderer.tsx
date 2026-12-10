@@ -324,6 +324,7 @@ export function ArgoApplicationRenderer({ data, onTerminate, isTerminating }: Ar
           title={`Sync Result Resources (${sortedSyncResources.length})`}
           icon={ListChecks}
           defaultExpanded={failedSyncResources.length > 0}
+          contentClassName=""
         >
           <div className="space-y-1.5">
             {sortedSyncResources.map((res: any, idx: number) => {
@@ -333,7 +334,7 @@ export function ArgoApplicationRenderer({ data, onTerminate, isTerminating }: Ar
                   key={`${res.kind}-${res.namespace}-${res.name}-${idx}`}
                   className={clsx(
                     'card-inner px-3 py-2',
-                    isFailed && 'border-l-2 border-red-500'
+                    isFailed && 'border-l-2 border-l-semantic-error'
                   )}
                 >
                   <div className="flex items-center gap-2 text-sm">

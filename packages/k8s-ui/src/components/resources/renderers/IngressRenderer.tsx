@@ -83,7 +83,7 @@ export function IngressRenderer({ data, onNavigate }: IngressRendererProps) {
         </PropertyList>
       </Section>
 
-      {rules.length > 0 && <Section title="Rules" defaultExpanded>
+      {rules.length > 0 && <Section title="Rules" defaultExpanded contentClassName="">
         <div className="space-y-3">
           {rules.map((rule: any, i: number) => {
             const target = ingressRuleTarget(rule, tls)

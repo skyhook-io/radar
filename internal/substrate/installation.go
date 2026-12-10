@@ -1,6 +1,7 @@
 package substrate
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -69,6 +70,27 @@ func (c InstallationConfig) Trust() string {
 		return "caFile"
 	}
 	return "clusterTrustBundle"
+}
+
+// ForRemoteCluster adapts the settings for a Radar that reads another
+// cluster from a pod: a cluster Service name would resolve on the pod's own
+// cluster. The default Substrate API Service is reached by port-forward
+// through the read cluster's API server instead. Any other Service endpoint is
+// refused, since the port-forward reaches only the default Service.
+func (c InstallationConfig) ForRemoteCluster() InstallationConfig {
+	host, port, err := net.SplitHostPort(c.Settings.Endpoint)
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if err != nil || !(strings.HasSuffix(host, ".svc") || strings.Contains(host, ".svc.")) {
+		return c
+	}
+	if (host == APIServerName || host == APIServerName+".cluster.local") && port == strconv.Itoa(APIPort) {
+		c.Settings.Endpoint = ""
+		return c
+	}
+	if c.Err == nil {
+		c.Err = errors.New("Substrate installation settings: RADAR_SUBSTRATE_ENDPOINT names a cluster Service, which in remote cluster mode resolves on the cluster Radar runs in, not the one it reads. Unset it to reach Substrate's API Service through the API server")
+	}
+	return c
 }
 
 func DefaultInstallationSettings() Settings {

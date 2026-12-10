@@ -19,6 +19,16 @@
 }
 
 /*
+ * Waiting for approval: nothing changes on this card until it's approved. An
+ * outline because the card's box-shadow above would override a ring. amber-500,
+ * hardcoded like the rest of this file's palette.
+ */
+.topology-node-awaiting {
+  outline: 1px solid rgba(245, 158, 11, 0.7);
+  outline-offset: 1px;
+}
+
+/*
  * Selected node (its drawer/detail is open). An outline (not box-shadow) draws
  * the crisp "outside border" with a gap and isn't clipped by the card's
  * overflow-hidden; the box-shadow keeps the base elevation and adds a soft

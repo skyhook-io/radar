@@ -26,6 +26,7 @@ const (
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = pkgactions.FamilyNode
@@ -82,7 +83,7 @@ const (
 	// Node operations.
 	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
 	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
-	ActionNodeDrain        ActionID = "core/Node/drain"
+	ActionNodeDrain        ActionID = pkgactions.ActionNodeDrain
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"
 
@@ -199,6 +200,7 @@ func registerExistingCatalog(r *Registry) error {
 	}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
+	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -225,6 +227,10 @@ func registerExistingCatalog(r *Registry) error {
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
+
+		// Kueue Workload activation (2).
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),

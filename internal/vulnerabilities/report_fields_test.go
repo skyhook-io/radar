@@ -2,11 +2,13 @@ package vulnerabilities
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -263,6 +265,42 @@ func TestExportEndOfLifeNoOnlyWhenStated(t *testing.T) {
 	for _, r := range exportRows(t, mustExport(t, items, targets, ViewImage, Filter{}), Filter{}) {
 		if r["image"] == "acme/new:1" && r["os_end_of_life"] != "no" {
 			t.Fatalf("a stated eosl false reads no: %v", r)
+		}
+	}
+}
+
+func TestDropUnstructuredManagedFieldsPreservesVulnerabilityFindings(t *testing.T) {
+	raw, targets := reportFieldsFixture()
+	// Add heavy unread Trivy fields that DropUnstructuredManagedFields strips.
+	for _, rep := range raw {
+		vulns := rep.Object["report"].(map[string]any)["vulnerabilities"].([]any)
+		for _, item := range vulns {
+			m := item.(map[string]any)
+			m["description"] = "long vulnerability description"
+			m["links"] = []any{"https://nvd.nist.gov/vuln/detail/CVE-SHARED"}
+			m["target"] = "debian 10.4"
+			m["cvss"] = map[string]any{"nvd": map[string]any{"V3Score": 7.5}}
+			m["score"] = 7.5
+			m["title"] = "OpenSSL vulnerability"
+			m["primaryLink"] = "https://avd.aquasec.com/nvd/cve-shared"
+			m["packageType"] = "debian"
+		}
+	}
+
+	trimmed := make([]*unstructured.Unstructured, len(raw))
+	for i, rep := range raw {
+		out, err := k8score.DropUnstructuredManagedFields(rep.DeepCopy())
+		if err != nil {
+			t.Fatalf("DropUnstructuredManagedFields: %v", err)
+		}
+		trimmed[i] = out.(*unstructured.Unstructured)
+	}
+
+	for _, view := range []View{ViewImage, ViewCVE, ViewWorkload} {
+		want := mustBuild(t, raw, targets, view, Filter{})
+		got := mustBuild(t, trimmed, targets, view, Filter{})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("view %s diverged after DropUnstructuredManagedFields:\ngot:  %+v\nwant: %+v", view, got, want)
 		}
 	}
 }

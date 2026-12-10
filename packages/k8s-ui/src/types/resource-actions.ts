@@ -19,6 +19,8 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
+  | 'kueue.x-k8s.io/Workload/stop'
+  | 'kueue.x-k8s.io/Workload/resume'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 

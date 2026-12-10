@@ -866,6 +866,10 @@ The filters sit on one line with the view switcher. **Severity** opens a checkli
 
 **SbomReport and ClusterSbomReport:** Radar's cache keeps each report without its components' `properties` and `bom-ref` and without the dependency graph, which together are about three quarters of a report. Lists, columns, search and AI summaries use only the component name, version, type, purl and licenses and the summary counts. Opening a report reads it from the API server, so its detail view, YAML and MCP `get_resource` show the whole object.
 
+**VulnerabilityReport and ClusterVulnerabilityReport:** Radar's cache keeps each vulnerability's `vulnerabilityID`, `severity`, `resource`, `installedVersion`, `fixedVersion`, `title`, `primaryLink`, `packageType`, `packagePURL`, `publishedDate`, `lastModifiedDate`, `score`, and `cvsssource`, stripping descriptions, links, CVSS maps, and target metadata that lists, search, and the vulnerability engine never read. Opening a single report fetches the full object from the API server.
+
+**PolicyReport, ClusterPolicyReport, Report, and ClusterReport:** Radar's cache strips `results[].properties`, `results[].timestamp`, and `results[].scored`, which are unused by the policy index, handlers, and table columns. Opening a single report fetches the full object from the API server.
+
 **Resource Browser:** Smart columns show severity counts and scan status at a glance.
 
 **Search (UI, REST `/api/search`, MCP `search`):** reports are searchable by CVE ID, SBOM component name and version, failed check ID and the scanned image, so `CVE-2026-109618` or `image:php kind:VulnerabilityReport` finds every report that lists it. Severity words and titles are not indexed, and a secret finding's matched text is never indexed, never exposed to the CEL `filter`, and redacted from what AI agents receive (MCP `get_resource`, `search` with `include=raw`). The `filter` binds `report` to the findings (vulnerabilities, components, checks, secrets without their match) for single-finding predicates such as `report.vulnerabilities.exists(v, v.vulnerabilityID == "CVE-2026-109618" && v.resource.contains("php"))`. The global search UI identifies the matching report; it does not display package versions or workload attribution in the result row. REST and MCP search summaries include the matched finding, package and installed/fixed versions when available, and the workload behind the scanned object; ReplicaSet summaries also include replica count. With Trivy Operator's default `operator.vulnerabilityScannerScanOnlyCurrentRevisions: true`, an old ReplicaSet's reports are deleted after a rollout. With it set to `false` they stay, and a replica count of 0 usually marks one, though a Deployment scaled to zero also reads 0. A report is evidence about the scanned image at scan time: a CVE published after the last scan is absent until Trivy rescans with an updated database, and runtimes built from source (such as the official `php` images) are not detected by Trivy at all. With auth enabled, search returns a report only where the user may `list` that report kind, not wherever they may list Pods. When a search could not cover every report, the results say why: access to some namespaces' reports couldn't be confirmed in this search, because its limit on access checks was reached or a check failed (searching again checks more), or the search ran out of time before reading every report's findings (narrow with `ns:`).
@@ -1397,7 +1401,7 @@ A VolumeSnapshot with `status.error` that is not ready to use produces one warni
 | VolumeSnapshotContent | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 | VolumeSnapshotClass | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 
-Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads only these three kinds. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
+Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads these three kinds, plus the group snapshot kinds in `groupsnapshot.storage.k8s.io`, which Radar shows generically. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
 
 Checked against snapshot-controller v8.6.0 and the csi-hostpath driver on kind: ready dynamic snapshots with Delete and Retain classes, a missing class, a missing PVC, an unbound PVC, and pre-provisioned contents with a valid and an unknown snapshot handle.
 
@@ -2348,6 +2352,22 @@ Radar's identity. Access failures and unavailable APIs are shown explicitly.
 An unlisted Workload is not proven absent from the queue; a capped result leaves
 position unknown. Other namespaces contribute only to the ahead count, never
 names. Radar never derives position from timestamps or resource list order.
+
+#### Stop and Resume a Workload
+
+A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
+the only write is `spec.active` (`false` to stop, `true` to resume) on the
+Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
+it out of the queue until it is resumed. Radar never suspends the Job itself.
+An omitted `spec.active` reads as active, Kueue's default.
+
+Both are reviewed actions (`kueue.x-k8s.io/Workload/stop` and `/resume`, see
+[Resource Actions](resource-actions.md)): the preview shows the change and the
+write is bound to the Workload the user reviewed. The button appears only when
+the caller may `get` and `patch` that Workload, and not on a finished or
+deleting Workload; Radar refuses both actions on one, including when it
+finishes after the preview.
 
 ### KubeRay
 

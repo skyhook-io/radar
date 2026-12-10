@@ -57,6 +57,7 @@ const (
 	CategoryWorkloadDegraded  Category = "workload_degraded"
 	CategoryHighRestart       Category = "high_restart"
 	CategoryPodEvicted        Category = "pod_evicted"
+	CategoryDeviceUnhealthy   Category = "device_unhealthy"
 	CategoryJobFailed         Category = "job_failed"
 	CategoryCronJobFailed     Category = "cronjob_failed"
 	// CategoryBatchRunStopped is a batch run its queueing controller stopped
@@ -100,6 +101,7 @@ const (
 	CategoryPodSecurityViolation     Category = "pod_security_violation"
 	CategoryTerminationStuck         Category = "termination_stuck"
 	CategoryNodeNotReady             Category = "node_not_ready"
+	CategoryNodeFault                Category = "node_fault"
 	CategoryAPIServiceUnavailable    Category = "apiservice_unavailable"
 	CategoryNodeProvisioningFail     Category = "node_provisioning_failed"
 	CategoryCrossplaneReconcile      Category = "crossplane_reconcile_failed"
@@ -152,6 +154,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryWorkloadDegraded:         GroupRuntime,
 	CategoryHighRestart:              GroupRuntime,
 	CategoryPodEvicted:               GroupRuntime,
+	CategoryDeviceUnhealthy:          GroupRuntime,
 	CategoryJobFailed:                GroupRuntime,
 	CategoryCronJobFailed:            GroupRuntime,
 	CategoryBatchRunStopped:          GroupRuntime,
@@ -188,6 +191,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryPodSecurityViolation:     GroupSecurity,
 	CategoryTerminationStuck:         GroupControlPlane,
 	CategoryNodeNotReady:             GroupControlPlane,
+	CategoryNodeFault:                GroupControlPlane,
 	CategoryAPIServiceUnavailable:    GroupControlPlane,
 	CategoryNodeProvisioningFail:     GroupControlPlane,
 	CategoryCrossplaneReconcile:      GroupControlPlane,
@@ -525,6 +529,10 @@ type DegradedFinding struct {
 	// KeepSubjectOnset preserves timing derived from the finding's own
 	// readable subject, independent of the withheld supporting evidence.
 	KeepSubjectOnset bool `json:"-"`
+	// ClearRawMessage clears RawMessage on degradation so a finding that only
+	// populates RawMessage when supporting evidence is present produces the
+	// exact same wire payload as the baseline finding when evidence is denied.
+	ClearRawMessage bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -581,6 +589,20 @@ type SchedulingBlockerMembership struct {
 type Issue struct {
 	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
 	SchedulingPodUID  string                       `json:"-"`
+	// SuppressSchedulingBlockerWhenVerified drops SchedulingBlocker once the
+	// caller is authorized for RequiredReads (e.g. a Ready Karpenter NodePool
+	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
+	// do not alter blocker-view membership.
+	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
+	// KarpenterSchedulingKey carries the untruncated structured identity of a
+	// Karpenter scheduling diagnosis (pool names, readiness details, and full
+	// untolerated taint list) so workload grouping detects disagreement even
+	// when display text truncates past 3 items.
+	KarpenterSchedulingKey string `json:"-"`
+	// MixedSchedulingGroup marks a grouped workload scheduling row whose
+	// headline was neutralized because sibling pods disagree, so Pod-level
+	// RelatedIssues drilldowns return that Pod's own authorized diagnosis.
+	MixedSchedulingGroup bool `json:"-"`
 
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
@@ -598,20 +620,25 @@ type Issue struct {
 	// AffectedRefs are the resources a finding about another subject affects,
 	// all of them rather than the capped links a diagnostic fact shows.
 	// Related-issue lookup matches them; they are never serialized.
-	AffectedRefs  []Ref         `json:"-"`
-	Severity      Severity      `json:"severity"`
-	Source        Source        `json:"source"`
-	Category      Category      `json:"category"`
-	CategoryGroup CategoryGroup `json:"category_group"`
-	ID            string        `json:"id"`
-	GroupingScope Scope         `json:"grouping_scope"`
-	Kind          string        `json:"kind"`
-	Group         string        `json:"group,omitempty"`
-	Namespace     string        `json:"namespace,omitempty"`
-	Name          string        `json:"name"`
-	Reason        string        `json:"reason"`
-	Message       string        `json:"message,omitempty"`
-	RawMessage    string        `json:"raw_message,omitempty"`
+	AffectedRefs []Ref `json:"-"`
+	// DiagnosisSource names a secondary resource (e.g. a Pod's ReplicaSet)
+	// whose spec/template supplied Cause/Action/Hazard. Retained internally so
+	// memoized user-agnostic compositions can redact those fields at read time
+	// when the caller cannot read the source resource.
+	DiagnosisSource *Ref          `json:"-"`
+	Severity        Severity      `json:"severity"`
+	Source          Source        `json:"source"`
+	Category        Category      `json:"category"`
+	CategoryGroup   CategoryGroup `json:"category_group"`
+	ID              string        `json:"id"`
+	GroupingScope   Scope         `json:"grouping_scope"`
+	Kind            string        `json:"kind"`
+	Group           string        `json:"group,omitempty"`
+	Namespace       string        `json:"namespace,omitempty"`
+	Name            string        `json:"name"`
+	Reason          string        `json:"reason"`
+	Message         string        `json:"message,omitempty"`
+	RawMessage      string        `json:"raw_message,omitempty"`
 	// MessageSource is MessageSourceRadar when Message is Radar's own summary
 	// rather than text from Kubernetes or a controller, so a UI doesn't present
 	// it as raw output. A detector that sets it writes a Cause that stands on
