@@ -337,12 +337,16 @@ export function SubstrateActorPage({ actor, onOpenSubject }: { actor: SubstrateR
     </nav>
   )
   const identity = (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      {breadcrumb}
-      <h1 className="min-w-0 truncate font-mono text-lg font-semibold text-theme-text-primary">{actor.name}</h1>
-      {detail && <ActorStateBadge state={detail.actor.state} impact={detail.row.workerImpact} updateTime={detail.actor.updateTime} />}
-      <span className="text-sm text-theme-text-secondary"><Term term="atespace">Atespace</Term>: <span className="font-mono">{actor.atespace}</span></span>
-    </div>
+    <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {breadcrumb}
+        <h1 className="min-w-0 truncate font-mono text-lg font-semibold text-theme-text-primary">{actor.name}</h1>
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+        {detail && <ActorStateBadge state={detail.actor.state} impact={detail.row.workerImpact} updateTime={detail.actor.updateTime} />}
+        <span><Term term="atespace">Atespace</Term>: <span className="font-mono text-theme-text-primary">{actor.atespace}</span></span>
+      </div>
+    </>
   )
   const snapshots = detail?.actor.snapshots?.length
   const tabs: DetailShellTab<ActorTab>[] = [

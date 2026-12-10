@@ -320,7 +320,6 @@ interface WorkloadViewProps {
   onBack: () => void
   hideBackButton?: boolean
   compactHeader?: boolean
-  utilityActionsInTabs?: boolean
   onNavigateToResource?: NavigateToResource
   onCollapseToDrawer?: () => void
   expanded?: boolean
@@ -342,7 +341,7 @@ interface WorkloadViewProps {
   subheader?: ReactNode
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
   titlePrefix?: ReactNode
-  inlineBadges?: boolean
+  workspaceHeader?: boolean
   namespaceNote?: ReactNode
   renderStatusBadge?: (resource: any) => ReactNode
   statusNote?: ReactNode

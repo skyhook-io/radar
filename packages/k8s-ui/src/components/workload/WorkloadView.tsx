@@ -202,12 +202,13 @@ type WorkloadViewBaseProps = {
   /** Where the object lives, shown on the title line before its name (e.g. "Workspace / View /"). */
   titlePrefix?: ReactNode
   /**
-   * Kind, status and namespace on the title line, wrapping below the name
-   * only when there is no room; other chips (image, owners) keep a second
-   * row. The header actions then wrap below the title as a group rather
-   * than squeezing it.
+   * A workspace page's header: the title line holds the location and name,
+   * with the page controls (investigate, share, refresh, collapse) at its
+   * right; kind, status and namespace go on the line below, and the object's
+   * own actions (`renderHeaderActions`) get a row of their own under that,
+   * apart from the page controls, as in the drawer.
    */
-  inlineBadges?: boolean
+  workspaceHeader?: boolean
   /** A note right after the namespace, e.g. that it is outside the namespace filter. */
   namespaceNote?: ReactNode
   /** Replaces the derived status badge on the title line, e.g. with the controller's own reported phase. */
@@ -216,12 +217,7 @@ type WorkloadViewBaseProps = {
   statusNote?: ReactNode
   /** Leave out the kind badge, for a host whose title prefix already names the kind. */
   hideKindBadge?: boolean
-  /**
-   * With inlineBadges: keep the title on one line, cutting a long name (whole
-   * on hover) rather than wrapping the badges and actions below it. The badges
-   * give way first, wrapping among themselves down to their widest one, then
-   * the name is cut.
-   */
+  /** With workspaceHeader: keep the location and name on one line, cutting a long name (whole on hover). */
   truncateName?: boolean
   /** Suppress the standalone back arrow — for embeddings where "back" has no
    *  meaningful target (a single-workload app has no app graph to return to). */
@@ -231,8 +227,6 @@ type WorkloadViewBaseProps = {
    * workload picker in Radar Cloud. Absent in standalone Radar.
    */
   scopeControls?: ReactNode
-  /** Place investigate, share, and refresh beside the tabs in a compact header. */
-  utilityActionsInTabs?: boolean
   /** Hide WorkloadView's own breadcrumb/identity header when a host page owns that chrome. */
   compactHeader?: boolean
   /** High-confidence containment context for resources whose controller ownership is reliable, currently Pods. */
@@ -536,7 +530,7 @@ export function WorkloadView({
   group,
   breadcrumb,
   titlePrefix,
-  inlineBadges = false,
+  workspaceHeader = false,
   namespaceNote,
   renderStatusBadge,
   statusNote,
@@ -544,7 +538,6 @@ export function WorkloadView({
   truncateName = false,
   hideBackButton,
   scopeControls,
-  utilityActionsInTabs = false,
   compactHeader,
   ownershipContext,
   onOpenApplication,
@@ -1405,7 +1398,6 @@ export function WorkloadView({
         </Tooltip>
       </>
     )
-  const wrapHeader = inlineBadges && !truncateName
   const utilityActions = (
     <>
       {diagnoseAction}
@@ -1416,7 +1408,7 @@ export function WorkloadView({
           disabled={isRefreshAnimating}
           className={clsx(
             'p-1.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
-            !utilityActionsInTabs && !wrapHeader && 'mt-0.5',
+            'mt-0.5',
             refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
           )}
           aria-label="Refresh"
@@ -1444,7 +1436,6 @@ export function WorkloadView({
           {namespace && namespace !== '_' && namespaceNote}
         </div>
       }
-      wrapHeader={wrapHeader}
       subheader={resourceGone ? undefined : subheader}
       nav={
         breadcrumb || hideBackButton ? undefined : (
@@ -1480,8 +1471,7 @@ export function WorkloadView({
         )
         const coreBadges = (
           <>
-            {/* On the title line the kind and status wrap together, never apart. */}
-            {inlineBadges ? <span className="inline-flex items-center gap-x-3">{kindAndStatus}</span> : kindAndStatus}
+            {kindAndStatus}
             {namespace && namespace !== '_' && (
               <span className="whitespace-nowrap">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
             )}
@@ -1510,19 +1500,18 @@ export function WorkloadView({
             <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
           ),
         ].filter(Boolean)
-        if (inlineBadges && !(showOwnershipHeading && ownershipContext)) {
-          // The name and its copy button stay together and truncate only when
-          // the line holds nothing else; the badges wrap below before that.
+        if (workspaceHeader) {
           return (
             <>
-              <div className={clsx('flex items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary', !truncateName && 'flex-wrap')}>
+              <div className={clsx('flex items-center gap-x-3 gap-y-1', !truncateName && 'flex-wrap')}>
                 {titlePrefix}
                 <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
-                {truncateName ? <span className="flex shrink-[100] flex-wrap items-center gap-x-3 gap-y-1">{coreBadges}</span> : coreBadges}
               </div>
-              {extraChips.length > 0 && (
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">{extraChips}</div>
-              )}
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+                {coreBadges}
+                {extraChips}
+              </div>
+              {headerActions && <div className="mt-2.5 flex flex-wrap items-center gap-1.5">{headerActions}</div>}
             </>
           )
         }
@@ -1552,13 +1541,13 @@ export function WorkloadView({
       })()}
       headerActions={
         <>
-          {headerActions}
-          {!utilityActionsInTabs && utilityActions}
+          {!workspaceHeader && headerActions}
+          {utilityActions}
           {onCollapseToDrawer && (
             <Tooltip content="Collapse to drawer" delay={150} position="bottom">
               <button
                 onClick={onCollapseToDrawer}
-                className={clsx('p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors', !wrapHeader && 'mt-0.5')}
+                className="p-1.5 mt-0.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors"
                 aria-label="Collapse to drawer"
               >
                 <Minimize2 className="w-5 h-5" />
@@ -1570,7 +1559,7 @@ export function WorkloadView({
       tabs={allTabs}
       activeTab={effectiveTab}
       onTabChange={handleSetTab}
-      scopeControls={utilityActionsInTabs ? <>{scopeControls}{utilityActions}</> : scopeControls}
+      scopeControls={scopeControls}
       tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} />}
       wrapTabStripEnd
       overlay={saveSuccess ? <SaveSuccessAnimation /> : null}

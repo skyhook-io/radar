@@ -287,13 +287,21 @@ export function SubstrateTemplatePage({ template, onOpenSubject }: { template: S
   const config = <TemplateSpec spec={query.data?.spec} unavailable={query.data?.specUnavailable} template={t} />
   return (
     <DetailShell
-      identity={<div className="flex flex-wrap items-center gap-2">
-        {crumb}
-        <h1 className="min-w-0 break-all font-mono text-lg font-semibold text-theme-text-primary">{t.name}</h1>
-        <GoldenBadge template={t} named />
-        <span className="text-sm text-theme-text-secondary"><Term term="atespace">Atespace</Term>: {t.atespace}</span>
-      </div>}
-      headerActions={<button type="button" onClick={() => void query.refetch()} disabled={query.isFetching} aria-label="Refresh" className="rounded p-1.5 text-theme-text-secondary hover:bg-theme-hover disabled:opacity-50"><RefreshCw size={18} /></button>}
+      identity={<>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {crumb}
+          <h1 className="min-w-0 break-all font-mono text-lg font-semibold text-theme-text-primary">{t.name}</h1>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+          <GoldenBadge template={t} named />
+          <span><Term term="atespace">Atespace</Term>: <span className="text-theme-text-primary">{t.atespace}</span></span>
+        </div>
+      </>}
+      headerActions={
+        <Tooltip content="Refresh" delay={150} position="bottom">
+          <button type="button" onClick={() => void query.refetch()} disabled={query.isFetching} aria-label="Refresh" className="mt-0.5 rounded p-1.5 text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary disabled:opacity-50"><RefreshCw className="h-5 w-5" /></button>
+        </Tooltip>
+      }
       tabs={[{ id: 'overview', label: 'Overview', icon: <LayoutDashboard size={16} /> }, { id: 'spec', label: 'Spec', icon: <FileCode size={16} /> }]}
       activeTab={tab}
       onTabChange={(id) => setParams((p) => {
