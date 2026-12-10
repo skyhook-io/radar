@@ -228,8 +228,9 @@ func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
 
 // drainPartialOutcome lists the pods an incomplete drain left on the node, or
 // returns nil when any of them may have been evicted without Radar knowing:
-// an eviction with an unknown result, pods the final check could not see, or
-// pods outside the approval.
+// an eviction with an unknown result, a pod still on the node that is not being
+// deleted after its eviction was reported accepted, pods the final check could
+// not see, or pods outside the approval.
 func drainPartialOutcome(r *k8score.DrainResult) *pkgactions.PartialOutcome {
 	if r.Outcome != k8score.DrainIncomplete || len(r.UnconfirmedPods) > 0 || r.VerificationError != "" || len(r.UnapprovedPods) > 0 {
 		return nil
@@ -251,6 +252,9 @@ func drainPartialOutcome(r *k8score.DrainResult) *pkgactions.PartialOutcome {
 		remaining = append(remaining, pkgactions.RemainingObject{Object: pod(f.Namespace, f.Name, f.UID), State: state})
 	}
 	for _, p := range r.PendingPodRefs {
+		if !p.Deleting {
+			return nil
+		}
 		remaining = append(remaining, pkgactions.RemainingObject{Object: pod(p.Namespace, p.Name, p.UID), State: pkgactions.RemainingTerminating})
 	}
 	for _, d := range r.SkippedPods {

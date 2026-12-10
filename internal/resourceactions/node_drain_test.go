@@ -527,7 +527,10 @@ func TestNodeDrainReportsAPartialDrain(t *testing.T) {
 		if a.GetNamespace() == "data" {
 			return true, nil, pdbRefusal()
 		}
-		return true, nil, nil // accepted, but web-1 is still shutting down at the deadline
+		// Accepted, but web-1 is still shutting down at the deadline.
+		pod := drainTestPod("shop", "web-1", "ReplicaSet", map[string]string{"app": "web"})
+		pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+		return true, nil, client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, "shop")
 	})
 	prev, err := previewDrain(t, client, `{}`)
 	if err != nil {
@@ -659,6 +662,11 @@ func TestDrainPartialOutcomeNeedsEveryRemainingPodAccountedFor(t *testing.T) {
 			Errors:            []string{"a"},
 			EvictionFailures:  []k8score.DrainEvictionFailure{failure("web-1", k8score.DrainEvictionPDBBlocked)},
 			VerificationError: "list failed",
+		},
+		"a remaining pod not being deleted": {
+			Outcome:        k8score.DrainIncomplete,
+			PendingPods:    []string{"shop/web-1"},
+			PendingPodRefs: []k8score.DrainPendingPod{{DrainPodRef: ref("web-1")}},
 		},
 		"pods outside the approval": {Outcome: k8score.DrainIncomplete, UnapprovedPods: []string{"shop/web-9"}},
 		"nothing remaining":         {Outcome: k8score.DrainIncomplete},

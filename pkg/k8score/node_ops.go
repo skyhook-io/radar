@@ -71,7 +71,7 @@ type DrainResult struct {
 	// when set, no pod was evicted.
 	UnapprovedPods []string `json:"unapprovedPods,omitempty"`
 	// PendingPodRefs names the PendingPods by UID.
-	PendingPodRefs []DrainPodRef `json:"-"`
+	PendingPodRefs []DrainPendingPod `json:"-"`
 	// EvictionFailures records why each entry in Errors failed, so a caller can tell a
 	// refusal from an eviction whose result is unknown.
 	EvictionFailures []DrainEvictionFailure `json:"-"`
@@ -82,6 +82,14 @@ type DrainPodRef struct {
 	Namespace string
 	Name      string
 	UID       types.UID
+}
+
+// DrainPendingPod is a pod still on the node after its eviction was accepted.
+type DrainPendingPod struct {
+	DrainPodRef
+	// Deleting is true when the final check saw the pod's deletionTimestamp. Without it,
+	// nothing shows the eviction took effect.
+	Deleting bool
 }
 
 // DrainEvictionFailureReason classifies a failed eviction.
@@ -109,6 +117,8 @@ type drainedPod struct {
 	namespace string
 	name      string
 	uid       types.UID
+	// deleting records whether the last pod list showed a deletionTimestamp.
+	deleting bool
 }
 
 // CordonNode marks a node as unschedulable.
@@ -218,7 +228,7 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		} else {
 			result.PendingPods = pendingPodNames(remaining)
 			for _, p := range remaining {
-				result.PendingPodRefs = append(result.PendingPodRefs, DrainPodRef{Namespace: p.namespace, Name: p.name, UID: p.uid})
+				result.PendingPodRefs = append(result.PendingPodRefs, DrainPendingPod{DrainPodRef: DrainPodRef{Namespace: p.namespace, Name: p.name, UID: p.uid}, Deleting: p.deleting})
 			}
 		}
 	}
@@ -335,8 +345,8 @@ func pollUntilPodsGone(ctx context.Context, client kubernetes.Interface, nodeNam
 	}
 }
 
-// pruneDepartedPods drops from remaining every pod no longer present on the node and reports
-// whether the set is now empty. A failed list leaves the set untouched, so a transient error
+// pruneDepartedPods drops from remaining every pod no longer present on the node, records
+// whether each one left is being deleted, and reports whether the set is now empty. A failed list leaves the set untouched, so a transient error
 // costs one poll interval rather than a false "still here".
 func pruneDepartedPods(ctx context.Context, client kubernetes.Interface, nodeName string, remaining map[types.UID]drainedPod) (bool, error) {
 	list, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{
@@ -345,14 +355,18 @@ func pruneDepartedPods(ctx context.Context, client kubernetes.Interface, nodeNam
 	if err != nil {
 		return false, err
 	}
-	present := make(map[types.UID]struct{}, len(list.Items))
+	present := make(map[types.UID]bool, len(list.Items))
 	for i := range list.Items {
-		present[list.Items[i].UID] = struct{}{}
+		present[list.Items[i].UID] = list.Items[i].DeletionTimestamp != nil
 	}
-	for uid := range remaining {
-		if _, ok := present[uid]; !ok {
+	for uid, p := range remaining {
+		deleting, ok := present[uid]
+		if !ok {
 			delete(remaining, uid)
+			continue
 		}
+		p.deleting = deleting
+		remaining[uid] = p
 	}
 	return len(remaining) == 0, nil
 }

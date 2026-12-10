@@ -535,18 +535,29 @@ func TestDrainNodeRecordsWhyEachEvictionFailed(t *testing.T) {
 func TestDrainNodeNamesPendingPodsByUID(t *testing.T) {
 	shortenDrainPoll(t)
 
-	pod := drainTestPod("db-1")
-	pod.UID = "uid-db-1"
-	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
-	acceptEvictions(client, nil)
+	for _, deleting := range []bool{true, false} {
+		pod := drainTestPod("db-1")
+		pod.UID = "uid-db-1"
+		client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
+		acceptEvictions(client, func() {
+			if !deleting {
+				return
+			}
+			terminating := pod.DeepCopy()
+			terminating.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			if err := client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), terminating, "shop"); err != nil {
+				t.Errorf("mark pod terminating: %v", err)
+			}
+		})
 
-	res, err := DrainNode(context.Background(), client, "worker-1",
-		DrainOptions{IgnoreDaemonSets: true, WaitForDeletion: true, Timeout: 60 * time.Millisecond})
-	if err != nil {
-		t.Fatalf("DrainNode: %v", err)
-	}
-	want := []DrainPodRef{{Namespace: "shop", Name: "db-1", UID: "uid-db-1"}}
-	if fmt.Sprint(res.PendingPodRefs) != fmt.Sprint(want) || len(res.EvictionFailures) != 0 {
-		t.Fatalf("PendingPodRefs = %+v, failures = %+v, want %+v and none", res.PendingPodRefs, res.EvictionFailures, want)
+		res, err := DrainNode(context.Background(), client, "worker-1",
+			DrainOptions{IgnoreDaemonSets: true, WaitForDeletion: true, Timeout: 60 * time.Millisecond})
+		if err != nil {
+			t.Fatalf("DrainNode: %v", err)
+		}
+		want := []DrainPendingPod{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "db-1", UID: "uid-db-1"}, Deleting: deleting}}
+		if fmt.Sprint(res.PendingPodRefs) != fmt.Sprint(want) || len(res.EvictionFailures) != 0 {
+			t.Fatalf("PendingPodRefs = %+v, failures = %+v, want %+v and none", res.PendingPodRefs, res.EvictionFailures, want)
+		}
 	}
 }

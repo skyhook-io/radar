@@ -74,7 +74,7 @@ func TestDrainResultJSONKeepsStructuredRecordsInternal(t *testing.T) {
 		Errors:           []string{"shop/db-1: timed out"},
 		Outcome:          DrainIncomplete,
 		PendingPods:      []string{"shop/web-1"},
-		PendingPodRefs:   []DrainPodRef{{Namespace: "shop", Name: "web-1", UID: "uid-web-1"}},
+		PendingPodRefs:   []DrainPendingPod{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "web-1", UID: "uid-web-1"}, Deleting: true}},
 		EvictionFailures: []DrainEvictionFailure{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "db-1", UID: "uid-db-1"}, Reason: DrainEvictionPDBBlocked}},
 	}
 	encoded, err := json.Marshal(result)
