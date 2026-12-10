@@ -3,10 +3,13 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
 )
 
 // attachGPUAdvisory answers include=gpu-advisory with the same response as the
@@ -75,5 +78,54 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 		result["gpuAdvisoryError"] = err.Error()
 		return
 	}
-	result["gpuAdvisory"] = resp
+	result["gpuAdvisory"] = gpuAdvisoryForModel(resp)
+}
+
+type gpuAdvisoryModelSummary struct {
+	Devices    int                        `json:"devices"`
+	Firing     int                        `json:"firing"`
+	Suppressed map[gpuadvisory.Reason]int `json:"suppressed,omitempty"`
+}
+
+// gpuAdvisoryModelAnswer's Devices shadows the embedded response's.
+type gpuAdvisoryModelAnswer struct {
+	prometheuspkg.GPUAdvisoryResponse
+	Devices          []prometheuspkg.GPUAdvisoryDevice `json:"devices"`
+	Summary          gpuAdvisoryModelSummary           `json:"summary"`
+	DevicesShown     int                               `json:"devicesShown"`
+	DevicesTruncated bool                              `json:"devicesTruncated"`
+	Note             string                            `json:"note"`
+}
+
+// gpuAdvisoryForModel returns the route's response as is up to gpuDeviceLimit
+// devices; past it, keeps that many, firing ones first, with a summary of
+// every device. reviewed_actions stays as judged over every device.
+func gpuAdvisoryForModel(resp prometheuspkg.GPUAdvisoryResponse) any {
+	all := resp.Devices
+	if len(all) <= gpuDeviceLimit {
+		return resp
+	}
+	summary := gpuAdvisoryModelSummary{Devices: len(all), Suppressed: map[gpuadvisory.Reason]int{}}
+	for _, d := range all {
+		if d.Fire {
+			summary.Firing++
+		} else {
+			summary.Suppressed[d.Reason]++
+		}
+	}
+	ordered := slices.Clone(all)
+	slices.SortStableFunc(ordered, func(a, b prometheuspkg.GPUAdvisoryDevice) int {
+		switch {
+		case a.Fire == b.Fire:
+			return 0
+		case a.Fire:
+			return -1
+		default:
+			return 1
+		}
+	})
+	out := gpuAdvisoryModelAnswer{GPUAdvisoryResponse: resp, Devices: ordered[:gpuDeviceLimit], Summary: summary, DevicesShown: gpuDeviceLimit, DevicesTruncated: true}
+	out.GPUAdvisoryResponse.Devices = nil
+	out.Note = fmt.Sprintf("Showing %d of %d GPUs, firing ones first; summary covers all %d. For the others, call get_resource include=gpu-advisory on one Pod or Node.", gpuDeviceLimit, len(all), len(all))
+	return out
 }

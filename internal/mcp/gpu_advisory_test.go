@@ -445,3 +445,53 @@ func TestGetResourceGPUAdvisory_NoGPURequestedSkipsTheQuery(t *testing.T) {
 		t.Fatalf("a Pod requesting no GPU sent %d Prometheus queries", n)
 	}
 }
+
+func TestGPUAdvisoryForModel_BoundsDevicesFiringFirst(t *testing.T) {
+	var devices []prometheus.GPUAdvisoryDevice
+	for i := range 70 {
+		d := prometheus.GPUAdvisoryDevice{Node: "n1", GPU: fmt.Sprint(i), Reason: "activity_above_threshold"}
+		switch {
+		case i >= 67:
+			d.Fire, d.Reason = true, ""
+		case i%2 == 0:
+			d.Reason = "stale"
+		}
+		devices = append(devices, d)
+	}
+	pointer := []prometheus.GPUAdvisoryReviewedAction{{ActionID: "apps/Deployment/scale"}}
+	resp := prometheus.GPUAdvisoryResponse{Status: prometheus.GPUTelemetryAvailable, Devices: devices, ReviewedActions: pointer}
+
+	got, ok := gpuAdvisoryForModel(resp).(gpuAdvisoryModelAnswer)
+	if !ok {
+		t.Fatalf("70 devices not bounded: %T", gpuAdvisoryForModel(resp))
+	}
+	if got.DevicesShown != gpuDeviceLimit || len(got.Devices) != gpuDeviceLimit || !got.DevicesTruncated {
+		t.Fatalf("shown %d (%d), truncated %v", got.DevicesShown, len(got.Devices), got.DevicesTruncated)
+	}
+	for i := range 3 {
+		if !got.Devices[i].Fire || got.Devices[i].GPU != fmt.Sprint(67+i) {
+			t.Fatalf("device %d = %+v, want firing GPUs first in order", i, got.Devices[i])
+		}
+	}
+	if got.Devices[3].GPU != "0" || got.Devices[4].GPU != "1" {
+		t.Fatalf("non-firing order not kept: %s, %s", got.Devices[3].GPU, got.Devices[4].GPU)
+	}
+	s := got.Summary
+	if s.Devices != 70 || s.Firing != 3 || s.Suppressed["stale"] != 34 || s.Suppressed["activity_above_threshold"] != 33 || len(s.Suppressed) != 2 {
+		t.Fatalf("summary = %+v", s)
+	}
+	if got.Note != "Showing 64 of 70 GPUs, firing ones first; summary covers all 70. For the others, call get_resource include=gpu-advisory on one Pod or Node." {
+		t.Fatalf("note = %q", got.Note)
+	}
+	if len(got.ReviewedActions) != 1 {
+		t.Fatalf("reviewed_actions dropped: %+v", got.ReviewedActions)
+	}
+	if len(resp.Devices) != 70 || resp.Devices[0].GPU != "0" {
+		t.Fatal("the route's response was modified")
+	}
+
+	small := prometheus.GPUAdvisoryResponse{Status: prometheus.GPUTelemetryAvailable, Devices: devices[:gpuDeviceLimit]}
+	if untouched, ok := gpuAdvisoryForModel(small).(prometheus.GPUAdvisoryResponse); !ok || len(untouched.Devices) != gpuDeviceLimit {
+		t.Fatalf("64 devices = %#v, want the response unchanged", gpuAdvisoryForModel(small))
+	}
+}
