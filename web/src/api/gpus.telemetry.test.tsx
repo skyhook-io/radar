@@ -75,7 +75,7 @@ it('reads the workload route and shows access_denied from its 403 body', async (
     status: 'access_denied', reason: 'GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.',
     error: 'GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.',
     target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'none',
-    evaluatedAt: 1_700_000_000, physicalDeviceCount: 0, logicalDeviceCount: 0, devices: [],
+    evaluatedAt: 1_700_000_000, devices: [],
   }
   const m = await mount('supported', gpuDeployment, () => json(body, 403))
   try {
@@ -88,10 +88,10 @@ it('reads the workload route and shows access_denied from its 403 body', async (
 
 it('keeps the last readings but says so when a refresh fails', async () => {
   const available = {
-    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
-    evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: 1, pods: 1,
+    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'openmetrics',
+    evaluatedAt: 1_700_000_000, observedPhysicalDeviceCount: 1, pods: 1,
     devices: [{
-      node: 'n1', gpu: '0', sharingMode: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
+      node: 'n1', gpu: '0', sharing: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
       pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computePercent: 41, computeMetricFamily: 'gr_engine_util_ratio',
       lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds: 5, fresh: true, sampleCount: 1,
     }],
@@ -111,10 +111,10 @@ it('keeps the last readings but says so when a refresh fails', async () => {
 })
 
 const availableBody = (sampleAgeSeconds = 5) => ({
-  status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
-  evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: 1, pods: 1,
+  status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'openmetrics',
+  evaluatedAt: 1_700_000_000, observedPhysicalDeviceCount: 1, pods: 1,
   devices: [{
-    node: 'n1', gpu: '0', sharingMode: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
+    node: 'n1', gpu: '0', sharing: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
     pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computePercent: 41, computeMetricFamily: 'gr_engine_util_ratio',
     lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds, fresh: true, sampleCount: 1,
   }],
@@ -122,7 +122,7 @@ const availableBody = (sampleAgeSeconds = 5) => ({
 const queryFailedBody = {
   status: 'query_failed', reason: 'Prometheus query timed out', error: 'Prometheus query timed out',
   target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'none',
-  evaluatedAt: 1_700_000_030, physicalDeviceCount: 0, logicalDeviceCount: 0, devices: [],
+  evaluatedAt: 1_700_000_030, devices: [],
 }
 
 it.each([200, 502])('a query_failed answer (HTTP %i) keeps the last readings under the refresh notice', async (status) => {
@@ -173,12 +173,12 @@ it('a fresh reading turns stale as time passes without a new answer', async () =
 it('renders exactly the returned MIG slices across refreshes', async () => {
   const slice = (gpu: string, ci: string) => ({
     node: 'n1', gpu, uuid: `GPU-${gpu}`, migInstanceId: '1', migComputeInstanceId: ci, migProfile: '1g.5gb',
-    sharingMode: 'mig', readingScope: 'device', provenance: 'device_only', computePercent: 10,
+    sharing: 'mig', readingScope: 'device', provenance: 'device_only', computePercent: 10,
     lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds: 5, fresh: true, sampleCount: 1,
   })
   const body = (devices: unknown[]) => ({
-    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
-    evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: devices.length, pods: 1, devices,
+    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'openmetrics',
+    evaluatedAt: 1_700_000_000, observedPhysicalDeviceCount: 1, pods: 1, devices,
   })
   let devices = [slice('1', '0'), slice('1', '1')]
   const m = await mount('supported', gpuDeployment, () => json(body(devices)))

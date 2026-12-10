@@ -24,7 +24,8 @@ const STATE_TITLES: Record<string, string> = {
   query_failed: 'GPU activity unavailable',
   access_denied: 'GPU activity not permitted',
   scope_unprovable: 'GPU activity withheld for this cluster',
-  exporter_absent: 'GPU activity not found: no DCGM Exporter metrics',
+  no_dcgm_series: 'GPU activity not found: no DCGM Exporter metrics',
+  no_gpu_requested: 'No GPU requested',
 }
 
 // Same words as the Node Accelerators card (getAcceleratorSharingLabel in
@@ -40,13 +41,13 @@ const SHARING_LABELS: Record<string, string> = {
 
 const PROVENANCE: Record<string, { label: string; title: string }> = {
   uid_verified: { label: 'UID verified', title: "The series' Pod UID matches the live Pod." },
-  name_matched: { label: 'Name matched', title: 'Matched by Pod name and namespace; the Pod UID was not verified.' },
+  pod_label_only: { label: 'Name matched', title: 'Matched by Pod name and namespace; the Pod UID was not verified.' },
   device_only: { label: 'Device only', title: 'The reading is not attributed to a Pod.' },
 }
 
-function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharingMode' | 'migProfile'>): string {
-  const label = SHARING_LABELS[device.sharingMode] ?? 'Sharing unknown'
-  return device.sharingMode === 'mig' && device.migProfile ? `MIG ${device.migProfile}` : label
+function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharing' | 'migProfile'>): string {
+  const label = SHARING_LABELS[device.sharing] ?? 'Sharing unknown'
+  return device.sharing === 'mig' && device.migProfile ? `MIG ${device.migProfile}` : label
 }
 
 // DCGM's graphics-engine activity is the profiling metric; GPU_UTIL is the
@@ -168,9 +169,9 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
     who = <span className="font-mono text-theme-text-primary">{podLabel(device.pod)}</span>
   } else if (device.podAccessWithheld) {
     who = 'Pod hidden: its namespace is outside your access or Radar\'s view'
-  } else if (device.podUidMismatch) {
+  } else if (device.attributionMismatch) {
     who = "Not attributed: the series' Pod UID does not match the live Pod"
-  } else if (device.readingScope === 'device' && device.sharingMode !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
+  } else if (device.readingScope === 'device' && device.sharing !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
     const pods = device.coResidentPods ?? []
     who = (
       <>
@@ -192,12 +193,17 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
 // A Pod-attributed reading is only known to be that Pod's own when the device
 // was confirmed unshared (exclusive, or a MIG slice of its own).
 function UnconfirmedSharing({ device }: { device: GPUDeviceTelemetry }) {
-  if (device.readingScope !== 'pod' || device.sharingMode === 'exclusive' || device.sharingMode === 'mig') return null
+  if (device.readingScope !== 'pod' || device.sharing === 'exclusive' || device.sharing === 'mig') return null
   return (
     <p className="mt-1 text-xs text-theme-text-secondary">
       Radar could not confirm this GPU is unshared, so the reading may include other Pods' work.
     </p>
   )
+}
+
+// On an available answer, reason says which readings were left out.
+function PartialNote({ reason }: { reason?: string }) {
+  return reason ? <p className="text-xs text-theme-text-secondary">{reason}</p> : null
 }
 
 function SourceLine() {
@@ -224,6 +230,7 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   return (
     <div className="space-y-2">
       {input.refreshNotice}
+      <PartialNote reason={data.reason} />
       {devices.map((device) => (
         <div key={deviceKey(device)} className="card-inner" data-gpu-device={device.gpu}>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -263,6 +270,7 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
   return (
     <div className="space-y-2">
       {input.refreshNotice}
+      <PartialNote reason={data.reason} />
       {data.podsTotal != null && data.pods != null && data.podsTotal > data.pods && (
         <p className="text-xs text-theme-text-secondary">Read for {data.pods} of {data.podsTotal} Pods.</p>
       )}

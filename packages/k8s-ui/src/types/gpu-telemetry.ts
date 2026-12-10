@@ -7,13 +7,14 @@ export type GPUTelemetryState =
   | 'query_failed'
   | 'access_denied'
   | 'scope_unprovable'
-  | 'exporter_absent'
+  | 'no_dcgm_series'
   | 'no_series_for_target'
+  | 'no_gpu_requested'
 
-/** The engine's modes plus `dra` from the accelerator inventory; any other value reads as unknown. */
+/** pkg/accelerators.SharingMode; telemetry never emits `dra`. Any other value reads as unknown. */
 export type GPUSharingMode = 'exclusive' | 'mig' | 'time_sliced' | 'mps' | 'hami' | 'dra' | 'unknown'
 
-export type GPUAttributionProvenance = 'uid_verified' | 'name_matched' | 'device_only'
+export type GPUAttributionProvenance = 'uid_verified' | 'pod_label_only' | 'device_only'
 
 export type GPUMetricFamily = 'gr_engine_util_ratio' | 'gr_engine_active' | 'dev_gpu_util_ratio' | 'dev_gpu_util'
 
@@ -32,12 +33,12 @@ export interface GPUDeviceTelemetry {
   migInstanceId?: string
   migComputeInstanceId?: string
   migProfile?: string
-  sharingMode: GPUSharingMode | string
+  sharing: GPUSharingMode | string
   readingScope: 'pod' | 'device'
   provenance: GPUAttributionProvenance | string
   pod?: GPUPodRef
   podAccessWithheld?: boolean
-  podUidMismatch?: boolean
+  attributionMismatch?: boolean
   coResidentPods?: GPUPodRef[]
   coResidentWithheld?: number
   computePercent?: number
@@ -60,8 +61,8 @@ export interface GPUTelemetryResponse {
   schema: string
   clusterScope?: ClusterScope
   evaluatedAt: number
-  physicalDeviceCount: number
-  logicalDeviceCount: number
+  /** Only on `available` answers. */
+  observedPhysicalDeviceCount?: number
   pods?: number
   podsTotal?: number
   devices: GPUDeviceTelemetry[]
