@@ -227,6 +227,12 @@ export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDe
   )
 }
 
+const REVIEWED_DRAIN_CAVEAT =
+  'An estimate, not a guarantee: pods, budgets and permissions can change before the drain runs. ' +
+  'The drain evicts only the pods in this plan and evicts none if other pods it would evict have arrived on the node since. ' +
+  'It waits up to 45 seconds for evictions and pod deletion, retrying when a disruption budget temporarily blocks eviction. ' +
+  'A pod covered by more than one budget is refused outright.'
+
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** The drain plan in a drain preview's `detail`, or null when it is missing or not shaped like one. */
@@ -295,6 +301,7 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
         onOptionsChange={changeOptions}
         planSupported
         onRefreshPlan={() => session.repreview({ ...options })}
+        estimateCaveat={REVIEWED_DRAIN_CAVEAT}
       />
     </ReviewedActionDialog>
   )

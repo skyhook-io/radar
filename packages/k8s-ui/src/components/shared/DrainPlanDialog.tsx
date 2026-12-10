@@ -111,6 +111,8 @@ interface DrainPlanContentProps {
   planUpgrade?: RadarUpgradeRequirement | null
   /** Recompute the plan with the current options; also the retry after a failed plan. */
   onRefreshPlan?: () => void
+  /** What the estimate's info tooltip says, when the drain that follows waits differently. */
+  estimateCaveat?: string
 }
 
 /**
@@ -119,7 +121,7 @@ interface DrainPlanContentProps {
  * react-dom/server); the enclosing dialog owns the confirm gating.
  */
 export function DrainPlanContent({
-  nodeName, plan, loading, error, options, onOptionsChange, planSupported, planUpgrade, onRefreshPlan,
+  nodeName, plan, loading, error, options, onOptionsChange, planSupported, planUpgrade, onRefreshPlan, estimateCaveat = ESTIMATE_CAVEAT,
 }: DrainPlanContentProps) {
   const current = planMatches(plan, nodeName, options) ? plan : null
   const atRisk = current ? emptyDirPodsAtRisk(current) : []
@@ -181,7 +183,7 @@ export function DrainPlanContent({
             </div>
             <div className="flex items-center gap-1 shrink-0 text-xs text-theme-text-tertiary">
               <span>Estimated at {new Date(current.generatedAt).toLocaleTimeString()}</span>
-              <Tooltip content={ESTIMATE_CAVEAT} className="max-w-xs">
+              <Tooltip content={estimateCaveat} className="max-w-xs">
                 <button
                   type="button"
                   aria-label="About this estimate"
