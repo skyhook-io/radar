@@ -7,8 +7,8 @@ import { Tooltip } from '../ui/Tooltip'
 import { MCPSetupDialog } from './MCPSetupDialog'
 import { McpCloudLine } from './McpCloudLine'
 
-// The Home card's AI entry: start an investigation with the user's own agent,
-// and connect an agent to this Radar's MCP server. The investigation line
+// The Home card's AI entry, one row: start an investigation with the user's own
+// agent, and connect an agent to this Radar's MCP server. The investigation line
 // follows the other AI entry points: hidden where investigations can't run
 // here, a setup prompt when no agent is ready.
 export function HomeAgentBlock({
@@ -35,18 +35,19 @@ export function HomeAgentBlock({
   const showInvestigate = !embedded && d.setupState !== 'off' && d.setupState !== 'unknown'
 
   return (
-    <div className="mt-3 flex flex-col gap-1.5 rounded-md border border-purple-500/20 bg-purple-500/5 p-2">
+    <div className="flex min-w-0 items-center gap-2">
       {showInvestigate && <InvestigateLine />}
-      <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+      <div className="ml-auto flex min-w-0 items-center gap-1.5 rounded-md border border-purple-500/25 bg-purple-500/5 px-2 py-1.5 text-[11px]">
         <Radio className="h-3 w-3 shrink-0 animate-pulse text-purple-600 dark:text-purple-400" aria-hidden />
-        <span className="shrink-0 font-medium text-purple-600 dark:text-purple-400">
-          {readOnly ? 'MCP live (read-only)' : 'MCP live'}
-        </span>
-        <Tooltip content={mcpUrl} wrapperClassName="min-w-0">
+        <Tooltip content={`Radar's MCP server is live at ${mcpUrl}: connect Claude Code, Cursor or any MCP client`} wrapperClassName="shrink-0">
+          <span className="font-medium text-purple-600 dark:text-purple-400">
+            {readOnly ? 'MCP live (read-only)' : 'MCP live'}
+          </span>
+        </Tooltip>
+        {/* The address only where Home has room for it; the label's tooltip names it everywhere. */}
+        <Tooltip content={mcpUrl} wrapperClassName="min-w-0 !hidden @[1400px]:!inline-flex">
           <span className="truncate font-mono text-theme-text-tertiary">{mcpUrl.replace(/^https?:\/\//, '')}</span>
         </Tooltip>
-        {/* "Connect your agent" doesn't fit beside the URL in this column;
-            the short label keeps the endpoint readable. */}
         <button
           type="button"
           onClick={() => setMcpDialogOpen(true)}
@@ -83,7 +84,7 @@ function InvestigateLine() {
   if (!d.available) {
     const label = d.setupState === 'needs-restart' ? 'Check agent setup' : 'Set up an agent'
     return (
-      <Tooltip content={notReadyTooltip(d)} wrapperClassName="w-full">
+      <Tooltip content={notReadyTooltip(d)} wrapperClassName="min-w-0 flex-1">
         <button
           type="button"
           onClick={d.openHome}
@@ -97,18 +98,19 @@ function InvestigateLine() {
   }
   const where = d.hosted ? `powered by ${d.agentLabel}` : `runs your own ${d.agentLabel} locally`
   return (
-    <Tooltip content={`Start an AI investigation — ${where}`} wrapperClassName="w-full">
+    <Tooltip content={`Start an AI investigation — ${where}`} wrapperClassName="min-w-0 flex-1">
       <button
         type="button"
         // Opens the investigations panel's question composer, focused: the
         // composer is where the scope and look-back are chosen before a run.
         onClick={() => openComposer(d)}
-        className="flex w-full items-center gap-2 rounded border border-theme-border bg-theme-surface px-2 py-1.5 text-left text-xs text-theme-text-tertiary transition-colors hover:border-purple-500/40 hover:text-theme-text-secondary"
+        className="flex w-full items-center gap-2 rounded-md border border-accent/35 bg-accent/5 px-2.5 py-1.5 text-left text-[13px] text-theme-text-secondary shadow-theme-sm transition-colors hover:border-accent/60 hover:bg-accent/10 hover:text-theme-text-primary"
       >
-        <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+        <Sparkles className="h-4 w-4 shrink-0 text-accent" aria-hidden />
         <span className="truncate">
           {d.questions ? `Ask ${d.agentLabel} about this cluster…` : `Investigate with ${d.agentLabel}`}
         </span>
+        <span aria-hidden className="ml-auto shrink-0 font-medium text-accent-text">→</span>
       </button>
     </Tooltip>
   )

@@ -67,13 +67,22 @@ type certificatesEnvelope struct {
 //     cluster-wide, else empty (none).
 //   - slice in → the per-namespace secrets-listable subset (possibly empty).
 func (s *Server) secretReadableNamespaces(r *http.Request, namespaces []string) []string {
+	readable, _ := s.secretReadableNamespacesDecision(r, namespaces)
+	return readable
+}
+
+// secretReadableNamespacesDecision is secretReadableNamespaces that also
+// reports whether every permission check answered; a failed check leaves its
+// namespace out without it being known to be denied.
+func (s *Server) secretReadableNamespacesDecision(r *http.Request, namespaces []string) ([]string, bool) {
 	if namespaces == nil {
-		if s.canRead(r, "", "secrets", "", "list") {
-			return nil
+		allowed, decided := s.canReadDecision(r, "", "secrets", "", "list")
+		if allowed {
+			return nil, decided
 		}
-		return []string{}
+		return []string{}, decided
 	}
-	return s.filterNamespacesByCanRead(r, "", "secrets", "list", namespaces)
+	return s.filterNamespacesByCanReadDecision(r, "", "secrets", "list", namespaces)
 }
 
 func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +376,12 @@ type DashboardCertificateHealth struct {
 	Warning  int `json:"warning"`
 	Critical int `json:"critical"`
 	Expired  int `json:"expired"`
+	// Partial: some of the scope's Secrets were not read, by the caller's
+	// access or Radar's collection, so the counts may be short.
+	Partial bool `json:"partial,omitempty"`
+	// Unread: the caller may read Secrets nowhere in scope, so nothing was
+	// read and the zero counts say nothing. Set with Partial.
+	Unread bool `json:"unread,omitempty"`
 }
 
 // getDashboardCertificateHealth scans TLS secrets in the given

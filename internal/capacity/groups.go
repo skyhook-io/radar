@@ -274,6 +274,13 @@ func BuildGroupsModel(snapshot Snapshot, status *autoscalerstatus.Status, detect
 	return result
 }
 
+// NodeGroup returns the Capacity group a node belongs to: its stable ID
+// (CapacityGroupSummary.ID) and display name.
+func NodeGroup(node *corev1.Node) (id, name string, ok bool) {
+	id, name, _, ok = groupIdentityForNode(node)
+	return id, name, ok
+}
+
 // NodePool returns the pool a node belongs to and the label family that named
 // it, under the same precedence and ambiguity rule the Capacity views use, so
 // the two surfaces never disagree about a node.

@@ -162,3 +162,13 @@ export function overlayTransitionStyle(isOpen: boolean, kind: OverlayKind): { tr
   const d = OVERLAY_DURATIONS[kind]
   return { transitionDuration: `${isOpen ? d.in : d.out}ms` }
 }
+
+/** A card that opens a page: on hover it rises 2px onto a larger shadow, and
+ *  settles back while pressed, so the press reads as the click. Same 200ms and
+ *  curve as Radar's other hover effects; pair the card's border and chevron
+ *  with CARD_HOVER_CHEVRON and a hover border of its own tone. */
+export const CARD_HOVER_LIFT =
+  `transition-[translate,box-shadow,border-color] duration-200 ${TW_EASE} motion-reduce:transition-none hover:-translate-y-0.5 hover:shadow-theme-lg active:translate-y-0 active:shadow-theme-sm active:duration-100`
+/** The chevron on a card or header that opens a page: slides 4px and takes the accent on the group's hover or keyboard focus. */
+export const CARD_HOVER_CHEVRON =
+  `transition-[translate,color] duration-200 ${TW_EASE} motion-reduce:transition-none group-hover:translate-x-1 group-hover:text-accent group-focus-visible:translate-x-1 group-focus-visible:text-accent`

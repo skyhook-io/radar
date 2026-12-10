@@ -34,6 +34,11 @@ interface FreshnessControlProps {
   // 'auto' streams only: paused (e.g. topology pause toggle). "Auto-updating"
   // while paused would be a lie, so it degrades to "Paused".
   paused?: boolean
+  // The last background refresh failed, so what's shown is the last good load.
+  refreshFailed?: boolean
+  // Only the refresh icon, its state and age in the tooltip. Words appear beside
+  // it only when the view isn't current: paused, reconnecting or not refreshing.
+  compact?: boolean
   className?: string
 }
 
@@ -48,6 +53,8 @@ export function FreshnessControl({
   onRefresh,
   connectionState = 'connected',
   paused = false,
+  refreshFailed = false,
+  compact = false,
   className,
 }: FreshnessControlProps) {
   const [, force] = useState(0)
@@ -94,6 +101,9 @@ export function FreshnessControl({
   } else if (degraded) {
     label = 'Reconnecting…'
     tooltip = 'Not connected to the cluster — data may be stale until the connection is restored.'
+  } else if (refreshFailed) {
+    label = 'Couldn’t refresh'
+    tooltip = 'The last refresh failed, so this is the data from the last one that worked.'
   } else if (mode === 'auto' && paused) {
     label = 'Paused'
     tooltip = 'Live updates are paused — resume to keep this view current.'
@@ -129,6 +139,42 @@ export function FreshnessControl({
     </span>
   ) : null
 
+  const refreshButton = showRefresh && (
+    <button
+      type="button"
+      onClick={refresh}
+      // Only disable during the button's own refresh animation (prevents
+      // double-trigger); stay clickable during background refetches.
+      disabled={phase === 'spinning'}
+      aria-label="Refresh now"
+      className="p-1.5 rounded-lg text-theme-text-tertiary hover:text-theme-text-secondary hover:bg-theme-hover transition-colors disabled:opacity-50"
+    >
+      {/* A refetch resolves even when it fails, so success waits on the result. */}
+      {phase === 'success' && !refreshFailed ? (
+        <Check className="w-3.5 h-3.5 text-emerald-500" />
+      ) : (
+        <RefreshCw className={clsx('w-3.5 h-3.5', spinning && 'animate-spin')} />
+      )}
+    </button>
+  )
+
+  if (compact && refreshButton) {
+    const summary = [label, ageSuffix && `updated ${ageSuffix}`].filter(Boolean).join(' · ')
+    // A connected snapshot's label is only its age, which the tooltip carries.
+    const words = !live && !(mode === 'snapshot' && !degraded && !refreshFailed) ? label : null
+    return (
+      <div className={clsx('flex items-center gap-1 whitespace-nowrap', className)}>
+        <Tooltip content={words && tooltip ? <><div>{summary}</div><div className="text-theme-text-tertiary">{tooltip}</div></> : summary || 'Refresh now'} delay={100} position="bottom">
+          {refreshButton}
+        </Tooltip>
+        {/* Syncing is progress, not a fault; the other states mean the data may be behind. */}
+        {words && (
+          <span className={clsx('text-xs tabular-nums', connectionState === 'syncing' ? 'text-theme-text-tertiary' : 'text-amber-600 dark:text-amber-400')}>{words}</span>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className={clsx('flex items-center gap-1.5 whitespace-nowrap', className)}>
       {/* Only wrap in a tooltip when it adds information beyond the label. */}
@@ -137,21 +183,7 @@ export function FreshnessControl({
         : labelNode)}
       {showRefresh && (
         <Tooltip content="Refresh now" delay={100} position="bottom">
-          <button
-            type="button"
-            onClick={refresh}
-            // Only disable during the button's own refresh animation (prevents
-            // double-trigger); stay clickable during background refetches.
-            disabled={phase === 'spinning'}
-            aria-label="Refresh now"
-            className="p-1.5 rounded-lg text-theme-text-tertiary hover:text-theme-text-secondary hover:bg-theme-hover transition-colors disabled:opacity-50"
-          >
-            {phase === 'success' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
-            ) : (
-              <RefreshCw className={clsx('w-3.5 h-3.5', spinning && 'animate-spin')} />
-            )}
-          </button>
+          {refreshButton}
         </Tooltip>
       )}
     </div>
