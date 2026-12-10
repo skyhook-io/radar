@@ -6,13 +6,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
-  normalizeGPUWorkspaceResponse,
   type GPUDevicesResponse,
   type GPUWorkspaceResponse,
   type GPUWorkloadsResponse,
 } from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
-import { GPUOverview } from './GPUOverview'
+import { GPUOverview, type GPUOverviewProps } from './GPUOverview'
 import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
 import { DeviceHealthDot } from './shared'
@@ -22,6 +21,65 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
 }))
+
+function plainText(html: string): string {
+  return html.replace(/<[^>]+>/g, '')
+}
+
+function renderOverview(
+  data: GPUWorkspaceResponse,
+  opts?: {
+    initialEntries?: string[]
+    namespaces?: string[]
+    isRefetchError?: boolean
+    refetchError?: Error | null
+    dataUpdatedAt?: number
+    onInspect?: GPUOverviewProps['onInspect']
+    inspected?: GPUOverviewProps['inspected']
+  },
+): string {
+  return renderToStaticMarkup(
+    <MemoryRouter initialEntries={opts?.initialEntries ?? ['/gpus']}>
+      <GPUOverview
+        data={data}
+        dataUpdatedAt={opts?.dataUpdatedAt ?? Date.now()}
+        isRefetchError={opts?.isRefetchError ?? false}
+        refetchError={opts?.refetchError ?? null}
+        namespaces={opts?.namespaces ?? []}
+        onInspect={opts?.onInspect ?? (() => {})}
+        inspected={opts?.inspected ?? null}
+      />
+    </MemoryRouter>,
+  )
+}
+
+function withMountedRoot(
+  fn: (host: HTMLDivElement, root: ReturnType<typeof createRoot>) => void,
+): void
+function withMountedRoot(
+  fn: (host: HTMLDivElement, root: ReturnType<typeof createRoot>) => Promise<void>,
+): Promise<void>
+function withMountedRoot(
+  fn: (host: HTMLDivElement, root: ReturnType<typeof createRoot>) => void | Promise<void>,
+): void | Promise<void> {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const teardown = () => {
+    act(() => root.unmount())
+    host.remove()
+  }
+  try {
+    const result = fn(host, root)
+    if (result && typeof (result as Promise<void>).finally === 'function') {
+      return (result as Promise<void>).finally(teardown)
+    }
+    teardown()
+  } catch (err) {
+    teardown()
+    throw err
+  }
+}
 
 const sampleWorkspace: GPUWorkspaceResponse = {
   context: 'radar-test-nonprod',
@@ -104,7 +162,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   workloadAttentionCount: 0,
   waiting: {
     unscheduledGpuPods: { value: 2, certainty: 'exact' },
-    unscheduledGpuRequests: { value: 4, certainty: 'exact' },
+    unscheduledRequestsByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 4 }],
     kueueAwaitingWorkloads: { value: 3, certainty: 'exact' },
   },
   prometheus: {
@@ -156,24 +214,12 @@ const sampleWorkspace: GPUWorkspaceResponse = {
 
 describe('GPUOverview', () => {
   it('renders headline summary, fixed-scale class bars, own-units separation, inline attention, and bound holders', () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={sampleWorkspace}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(sampleWorkspace)
     expect(html).toContain('8 whole GPUs')
     expect(html).toContain('6 requested')
     expect(html).toContain('2 unallocated')
     expect(html).toContain('2 GPU pods pending')
-    expect(html).toContain('4 GPU requests')
+    expect(html).toContain('4 nvidia.com/gpu')
     expect(html).toContain('NVIDIA A100 80GB')
     expect(html).toContain('width:75%')
     expect(html).toContain('1 issue')
@@ -250,31 +296,19 @@ describe('GPUOverview', () => {
           name: 'llm-inference',
           category: 'workload',
           affectedCount: 2,
-          requestedGpus: 4,
+          requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 4 }],
           waitingSince: new Date(Date.now() - 10 * 60_000).toISOString(),
         },
       ],
       attentionTotal: 1,
     }
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={multiClass}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(multiClass)
     const widthMatches = html.match(/width:87\.5%/g) ?? []
     expect(widthMatches.length).toBe(2)
     expect(html).toContain('2 GPUs not allocatable')
     expect(html).toContain('2 issues')
     expect(html).toContain('2 pods')
-    expect(html).toContain('4 GPU requests')
+    expect(html).toContain('4 nvidia.com/gpu')
     expect(html).toContain('waiting ')
     expect(html).toContain('ReplicaSet 16Gi diagnosis')
     expect(html).toContain('0/4 nodes are available: 4 Insufficient nvidia.com/gpu.')
@@ -284,7 +318,7 @@ describe('GPUOverview', () => {
     const attentionSectionEnd = html.indexOf('</section>', attentionListStart)
     const attentionListHtml = html.slice(attentionListStart, attentionSectionEnd)
     expect(attentionListHtml).toContain('<span class="sr-only">Critical</span>')
-    expect(attentionListHtml).toContain('bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">Deployment</span>')
+    expect(attentionListHtml).toContain('>Deployment</span>')
     expect(attentionListHtml.indexOf('ReplicaSet 16Gi diagnosis')).toBeLessThan(
       attentionListHtml.indexOf('2 pods'),
     )
@@ -309,21 +343,9 @@ describe('GPUOverview', () => {
         lowerBound: true,
       },
     }
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={zeroSupply}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(zeroSupply)
     expect(html).toContain('2 GPU pods pending')
-    expect(html).toContain('4 GPU requests')
+    expect(html).toContain('4 nvidia.com/gpu')
     expect(html).toContain('No active GPU Pod or Node issues observed in readable scope.')
     expect(html).toContain('No bound GPU workloads observed in readable scope')
   })
@@ -357,7 +379,7 @@ describe('GPUOverview', () => {
       ],
       waiting: {
         unscheduledGpuPods: { value: 1, certainty: 'lower_bound' },
-        unscheduledGpuRequests: { value: 1, certainty: 'lower_bound' },
+        unscheduledRequestsByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 1 }],
       },
       holders: {
         byWorkload: [],
@@ -367,19 +389,7 @@ describe('GPUOverview', () => {
         lowerBound: true,
       },
     }
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={deniedData}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={['ml']}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(deniedData, { namespaces: ['ml'] })
     expect(html).toContain('list Nodes')
     expect(html).toContain('Unknown (no Node access)')
     expect(html).toContain('Sharing unknown')
@@ -621,19 +631,7 @@ describe('GPUView coverage-aware empty states', () => {
         detail: 'Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.',
       },
     }
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={connected}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(connected)
     expect(html).toContain('Prometheus:')
     expect(html).toContain('connected')
     expect(html).not.toContain('>Set up<')
@@ -788,19 +786,7 @@ describe('GPUView coverage-aware empty states', () => {
         },
       ],
     }
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={unknownOcc}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const html = renderOverview(unknownOcc)
     expect(html).not.toContain('role="meter"')
     expect(html).toContain('border-dashed')
     expect(html).toContain('allocation unavailable')
@@ -824,19 +810,7 @@ describe('GPUView coverage-aware empty states', () => {
         lowerBound: false,
       },
     }
-    const unconfirmedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={unconfirmedAndMig}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const unconfirmedHtml = renderOverview(unconfirmedAndMig)
     expect(unconfirmedHtml).toContain('4 GPU units')
     expect(unconfirmedHtml).not.toContain('4 × A100 80GB')
 
@@ -857,21 +831,11 @@ describe('GPUView coverage-aware empty states', () => {
         lowerBound: false,
       },
     }
-    const migHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={migOnly}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const migHtml = renderOverview(migOnly)
     expect(migHtml).toContain('3 1g.10gb slices')
-    expect(migHtml).not.toContain('bg-accent/85')
+    expect(migHtml).not.toContain('Ranked by confirmed whole GPUs')
+    const holdersStart = migHtml.indexOf('Who holds GPUs')
+    expect(migHtml.slice(holdersStart)).not.toContain('style="width:')
   })
 
   it('navigates namespace drill-down via URL and routes Issues via issueTarget while preserving namespace filter', () => {
@@ -925,10 +889,7 @@ describe('GPUView coverage-aware empty states', () => {
       attentionTotal: 6,
     }
 
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    const root = createRoot(container)
-    try {
+    withMountedRoot((container, root) => {
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/gpus?namespaces=payments']}>
@@ -1002,10 +963,7 @@ describe('GPUView coverage-aware empty states', () => {
         mlRow!.click()
       })
       expect(latestLocation).toBe('/gpus/workloads?ns=ml&namespaces=payments%2Cml')
-    } finally {
-      act(() => root.unmount())
-      container.remove()
-    }
+    })
   })
 
   it('reconciles over-requested faulted or partial classes, qualifies partial supply and holders, and uses GPU units when sharing is unconfirmed', () => {
@@ -1061,7 +1019,6 @@ describe('GPUView coverage-aware empty states', () => {
       ],
       waiting: {
         unscheduledGpuPods: { value: 0, certainty: 'lower_bound' },
-        unscheduledGpuRequests: { value: 0, certainty: 'lower_bound' },
       },
       holders: {
         byWorkload: sampleWorkspace.holders!.byWorkload,
@@ -1072,26 +1029,14 @@ describe('GPUView coverage-aware empty states', () => {
         workloadMixedUnitFallback: true,
       },
     }
-    const faultedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={faultedAndPartial}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const faultedHtml = renderOverview(faultedAndPartial)
     expect(faultedHtml).toContain('GPU units')
     expect(faultedHtml).toContain('Separate units · excluded from headline')
     expect(faultedHtml).toContain('Kubernetes allocation')
     expect(faultedHtml).toContain('≥1 issue')
     expect(faultedHtml).toContain('req ·')
     expect(faultedHtml).toContain('alloc GPUs')
-    expect(faultedHtml).not.toContain('>≥2</span><span class="text-theme-text-tertiary">/</span><span>4</span>')
+    expect(plainText(faultedHtml)).not.toContain('≥2/4')
     expect(faultedHtml).toContain('>2 above node allocatable<')
     expect(faultedHtml).toContain('>≥2 above node allocatable<')
     expect(faultedHtml).not.toContain('+2 above node allocatable')
@@ -1121,30 +1066,17 @@ describe('GPUView coverage-aware empty states', () => {
       },
       waiting: {
         unscheduledGpuPods: { value: null, certainty: 'unknown' },
-        unscheduledGpuRequests: { value: null, certainty: 'unknown' },
         kueueAwaitingWorkloads: { value: 0, certainty: 'lower_bound' },
       },
     }
-    const deniedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={podsDeniedAndKueuePartialZero}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const deniedHtml = renderOverview(podsDeniedAndKueuePartialZero)
     expect(deniedHtml).toContain('readable cluster scope')
     expect(deniedHtml).toContain('DRA ResourceSlices visibility is limited')
     expect(deniedHtml).toContain('requests unavailable')
     expect(deniedHtml).toContain('Pending demand unavailable')
     expect(deniedHtml).toContain('No Kueue GPU workloads seen')
     expect(deniedHtml).toContain('alloc GPUs')
-    expect(deniedHtml).not.toContain('>0</span><span class="text-theme-text-tertiary">/</span><span>0</span>')
+    expect(plainText(deniedHtml)).not.toContain('0/0')
 
     const noKueueNoPending: GPUWorkspaceResponse = {
       ...sampleWorkspace,
@@ -1157,22 +1089,9 @@ describe('GPUView coverage-aware empty states', () => {
       },
       waiting: {
         unscheduledGpuPods: { value: 0, certainty: 'exact' },
-        unscheduledGpuRequests: { value: 0, certainty: 'exact' },
       },
     }
-    const noKueueHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={noKueueNoPending}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const noKueueHtml = renderOverview(noKueueNoPending)
     expect(noKueueHtml).not.toContain('Queues in Capacity')
     expect(noKueueHtml).toContain('No active GPU Pod or Node issues.')
     expect(noKueueHtml).not.toContain('Pre-Pod Kueue queue')
@@ -1185,19 +1104,7 @@ describe('GPUView coverage-aware empty states', () => {
         kueueWorkloads: { state: 'syncing' },
       },
     }
-    const kueueSyncingHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={kueueSyncingNoPending}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const kueueSyncingHtml = renderOverview(kueueSyncingNoPending)
     expect(kueueSyncingHtml).not.toContain('Queues in Capacity')
 
     const kueueOnlyEmptyAttention: GPUWorkspaceResponse = {
@@ -1209,19 +1116,7 @@ describe('GPUView coverage-aware empty states', () => {
         kueueWorkloads: { state: 'full' },
       },
     }
-    const kueueEmptyHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={kueueOnlyEmptyAttention}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const kueueEmptyHtml = renderOverview(kueueOnlyEmptyAttention)
     expect(kueueEmptyHtml).toContain('Pre-Pod Kueue queue or AdmissionCheck issues appear in')
 
     const draZeroSupply: GPUWorkspaceResponse = {
@@ -1234,19 +1129,7 @@ describe('GPUView coverage-aware empty states', () => {
         resourceSlices: { state: 'denied' },
       },
     }
-    const draZeroHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={draZeroSupply}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const draZeroHtml = renderOverview(draZeroSupply)
     expect(draZeroHtml).toContain('DRA ResourceSlices visibility is')
     expect(draZeroHtml).toContain('so DRA supply cannot be verified')
 
@@ -1279,19 +1162,7 @@ describe('GPUView coverage-aware empty states', () => {
         resourceSlices: { state: 'full' },
       },
     }
-    const neuronHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={neuronOnlyWithIncompleteDRA}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const neuronHtml = renderOverview(neuronOnlyWithIncompleteDRA)
     expect(neuronHtml).toContain('allocatable GPU supply cannot be verified with current cluster coverage')
     expect(neuronHtml).toContain('Accelerator inventory')
 
@@ -1366,69 +1237,51 @@ describe('GPUView coverage-aware empty states', () => {
     // List-only Node caller (nodeReadOnly: true) must route Node attention actions
     // to the specific Node issue in Issues (preserving active namespace filter) rather
     // than opening the get-Node drawer or losing the clicked Node/namespace context.
-    const nodeReadOnlyHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            nodeReadOnly: true,
-            attention: [
-              {
-                id: 'node-notready-1',
-                severity: 'critical',
-                category: 'device',
-                reason: 'NodeNotReady',
-                title: 'Node NotReady',
-                kind: 'Node',
-                name: 'gpu-1',
-              },
-            ],
-            attentionTotal: 1,
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const nodeReadOnlyHtml = renderOverview({
+      ...sampleWorkspace,
+      nodeReadOnly: true,
+      attention: [
+        {
+          id: 'node-notready-1',
+          severity: 'critical',
+          category: 'device',
+          reason: 'NodeNotReady',
+          title: 'Node NotReady',
+          kind: 'Node',
+          name: 'gpu-1',
+        },
+      ],
+      attentionTotal: 1,
+    })
     expect(nodeReadOnlyHtml).toContain('See in Issues')
     expect(nodeReadOnlyHtml).not.toContain('>Issues<')
 
     // Unconfirmed-sharing-only fleet (e.g. stock GKE/EKS/AMD device plugin without
     // GPU Operator sharing labels) must headline honestly as "GPU units" rather
     // than losing its fleet summary into "Accelerator inventory".
-    const unconfirmedOnlyHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            holders: undefined,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu:nvidia:nvidia-l4:unknown:nvidia.com/gpu',
-                product: 'NVIDIA L4',
-                sharing: 'unknown',
-                unit: 'gpu',
-                unitLabel: 'GPUs',
-                allocatable: { value: 16, certainty: 'exact' },
-                requested: { value: 12, certainty: 'exact' },
-                unallocated: { value: 4, certainty: 'exact' },
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const unconfirmedOnlyHtml = renderOverview({
+      ...sampleWorkspace,
+      holders: {
+        byWorkload: [],
+        totalWorkloads: 0,
+        byNamespace: [],
+        totalNamespaces: 0,
+        lowerBound: false,
+      },
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu:nvidia:nvidia-l4:unknown:nvidia.com/gpu',
+          product: 'NVIDIA L4',
+          sharing: 'unknown',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          allocatable: { value: 16, certainty: 'exact' },
+          requested: { value: 12, certainty: 'exact' },
+          unallocated: { value: 4, certainty: 'exact' },
+        },
+      ],
+    })
     expect(unconfirmedOnlyHtml).toContain('16 GPU units')
     expect(unconfirmedOnlyHtml).toContain('12 requested')
     expect(unconfirmedOnlyHtml).toContain('4 unallocated')
@@ -1436,22 +1289,10 @@ describe('GPUView coverage-aware empty states', () => {
     expect(unconfirmedOnlyHtml).not.toContain('Separate units · excluded from headline')
 
     // Nodes-denied Overview must hide the Devices link in the Holders footer.
-    const nodesDeniedHoldersHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const nodesDeniedHoldersHtml = renderOverview({
+      ...sampleWorkspace,
+      coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+    })
     expect(nodesDeniedHoldersHtml).not.toContain('<span>Devices</span>')
 
     // Off Overview (/gpus/devices), GPUView must not render stale workspace-cached
@@ -1503,32 +1344,20 @@ describe('GPUView coverage-aware empty states', () => {
       name: `pod-${i + 1}`,
       category: 'workload' as const,
     }))
-    const cordonedAndOverflowHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                allocatable: { value: 16, certainty: 'exact' },
-                requested: { value: 8, certainty: 'exact' },
-                unallocated: { value: 0, certainty: 'exact' },
-                unavailableUnallocated: 8,
-              },
-            ],
-            attention: sevenIssues,
-            attentionTotal: 7,
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const cordonedAndOverflowHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          allocatable: { value: 16, certainty: 'exact' },
+          requested: { value: 8, certainty: 'exact' },
+          unallocated: { value: 0, certainty: 'exact' },
+          unavailableUnallocated: 8,
+        },
+      ],
+      attention: sevenIssues,
+      attentionTotal: 7,
+    })
     expect(cordonedAndOverflowHtml).toContain('0 unallocated')
     expect(cordonedAndOverflowHtml).toContain('8 on cordoned/NotReady nodes')
     expect(cordonedAndOverflowHtml).toContain('8 cordoned/NotReady')
@@ -1540,30 +1369,18 @@ describe('GPUView coverage-aware empty states', () => {
 
     // Idle cordoned 8-GPU node (alloc=8, req=0, unallocated=0, unavailableUnallocated=8)
     // must render 0 / 8 with aria-valuenow="0" (never a full meter).
-    const idleCordonedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                allocatable: { value: 8, certainty: 'exact' },
-                requested: { value: 0, certainty: 'exact' },
-                unallocated: { value: 0, certainty: 'exact' },
-                unavailableUnallocated: 8,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const idleCordonedHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          allocatable: { value: 8, certainty: 'exact' },
+          requested: { value: 0, certainty: 'exact' },
+          unallocated: { value: 0, certainty: 'exact' },
+          unavailableUnallocated: 8,
+        },
+      ],
+    })
     expect(idleCordonedHtml).toContain('aria-valuenow="0"')
     expect(idleCordonedHtml).not.toContain('aria-valuenow="8"')
 
@@ -1644,35 +1461,23 @@ describe('GPUView coverage-aware empty states', () => {
     expect(unresolvedWlHtml).not.toContain('No GPU workloads in namespace ml')
 
     // Tainted DRA class on Overview must use DRA-specific slice-taint copy, never extended capacity copy.
-    const taintedDRAOverviewHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/12345678',
-                sharing: 'dra',
-                resourceKey: 'dra:gpu.nvidia.com',
-                unit: 'dra_device',
-                unitLabel: 'DRA devices',
-                allocatable: { value: 1, certainty: 'exact' },
-                requested: { value: null, certainty: 'unknown' },
-                unallocated: { value: null, certainty: 'unknown' },
-                taintedCount: 1,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const taintedDRAOverviewHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/12345678',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: 1, certainty: 'exact' },
+          requested: { value: null, certainty: 'unknown' },
+          unallocated: { value: null, certainty: 'unknown' },
+          taintedCount: 1,
+        },
+      ],
+    })
     expect(taintedDRAOverviewHtml).toContain('1 with blocking slice taint')
     expect(taintedDRAOverviewHtml).toContain('adv DRA devices')
     expect(taintedDRAOverviewHtml).not.toContain('not allocatable')
@@ -1689,7 +1494,6 @@ describe('GPUView coverage-aware empty states', () => {
       attentionTotal: 0,
       waiting: {
         unscheduledGpuPods: { value: 0, certainty: 'lower_bound' },
-        unscheduledGpuRequests: { value: 0, certainty: 'lower_bound' },
       },
     })
     const unresolvedEmptyHtml = renderToStaticMarkup(
@@ -1710,37 +1514,25 @@ describe('GPUView coverage-aware empty states', () => {
 
     // Dynamic (unquantified) DRA MIG class with blocking taints keeps allocatable
     // unknown and labels the taint badge honestly as tainted advertised placements.
-    const taintedDynMIGOverviewHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu/nvidia/nvidia-h100-dra-mig/dra/dra-gpu.nvidia.com/99999999',
-                product: 'NVIDIA H100 (DRA MIG)',
-                sharing: 'dra',
-                resourceKey: 'dra:gpu.nvidia.com',
-                unit: 'mig_slice',
-                unitLabel: 'DRA MIG slices',
-                allocatable: { value: null, certainty: 'unknown' },
-                requested: { value: null, certainty: 'unknown' },
-                unallocated: { value: null, certainty: 'unknown' },
-                taintedCount: 2,
-                unquantified: true,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const taintedDynMIGOverviewHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu/nvidia/nvidia-h100-dra-mig/dra/dra-gpu.nvidia.com/99999999',
+          product: 'NVIDIA H100 (DRA MIG)',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'mig_slice',
+          unitLabel: 'DRA MIG slices',
+          allocatable: { value: null, certainty: 'unknown' },
+          requested: { value: null, certainty: 'unknown' },
+          unallocated: { value: null, certainty: 'unknown' },
+          taintedCount: 2,
+          unquantified: true,
+        },
+      ],
+    })
     expect(taintedDynMIGOverviewHtml).toContain('2 tainted advertised placements')
 
     // Direct GPUDevices visit during DRA pool sync must NOT render "No GPU devices match this filter."
@@ -1772,9 +1564,6 @@ describe('GPUView coverage-aware empty states', () => {
   })
 
   it('routes readable pool-scoped DRA class to Devices even when list nodes is denied', async () => {
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
     const visited: string[] = []
     function RouteProbe() {
       const loc = useLocation()
@@ -1782,7 +1571,7 @@ describe('GPUView coverage-aware empty states', () => {
       return null
     }
     const draClassId = 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/pool-1'
-    try {
+    await withMountedRoot(async (host, root) => {
       await act(async () => {
         root.render(
           <MemoryRouter initialEntries={['/gpus']}>
@@ -1832,10 +1621,7 @@ describe('GPUView coverage-aware empty states', () => {
       expect(visited[visited.length - 1]).toBe(
         `/gpus/devices?class=${encodeURIComponent(draClassId)}`,
       )
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
   })
 
   it('handles uncached/syncing coverage on Devices and Workloads, keeps tabs on Overview error, and bounds >6 classes', () => {
@@ -1918,19 +1704,7 @@ describe('GPUView coverage-aware empty states', () => {
       product: `NVIDIA Class ${idx + 1}`,
       poolIncomplete: idx === 0,
     }))
-    const boundedOverviewHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{ ...sampleWorkspace, classes: manyClasses }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const boundedOverviewHtml = renderOverview({ ...sampleWorkspace, classes: manyClasses })
     expect(boundedOverviewHtml).toContain('Pool publishing')
     expect(boundedOverviewHtml).toContain('Show all 8 accelerator classes (2 more)')
     expect(boundedOverviewHtml).toContain('aria-controls="gpu-classes-more"')
@@ -2032,43 +1806,31 @@ describe('GPUView coverage-aware empty states', () => {
 
     // 6. Incomplete static MIG pool must NOT be mislabeled as overlapping dynamic placements,
     // and unknown Prometheus discovery must render "unverified" rather than "not connected".
-    const staticIncompleteAndUnknownPromHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            prometheus: {
-              state: 'unknown',
-              detail: 'Prometheus discovery is still in progress.',
-            },
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu/nvidia/mig-static/dra/dra-gpu.nvidia.com/static1',
-                product: 'NVIDIA H100 MIG 1g.10gb',
-                sharing: 'dra',
-                migProfile: '1g.10gb',
-                resourceKey: 'dra:gpu.nvidia.com',
-                unit: 'mig_slice',
-                unitLabel: 'DRA MIG slices',
-                allocatable: { value: null, certainty: 'unknown' },
-                requested: { value: null, certainty: 'unknown' },
-                unallocated: { value: null, certainty: 'unknown' },
-                taintedCount: 1,
-                poolIncomplete: true,
-                unquantified: false,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const staticIncompleteAndUnknownPromHtml = renderOverview({
+      ...sampleWorkspace,
+      prometheus: {
+        state: 'unknown',
+        detail: 'Prometheus discovery is still in progress.',
+      },
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu/nvidia/mig-static/dra/dra-gpu.nvidia.com/static1',
+          product: 'NVIDIA H100 MIG 1g.10gb',
+          sharing: 'dra',
+          migProfile: '1g.10gb',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'mig_slice',
+          unitLabel: 'DRA MIG slices',
+          allocatable: { value: null, certainty: 'unknown' },
+          requested: { value: null, certainty: 'unknown' },
+          unallocated: { value: null, certainty: 'unknown' },
+          taintedCount: 1,
+          poolIncomplete: true,
+          unquantified: false,
+        },
+      ],
+    })
     expect(staticIncompleteAndUnknownPromHtml).toContain('1 with blocking slice taint')
     expect(staticIncompleteAndUnknownPromHtml).not.toContain('tainted advertised')
     expect(staticIncompleteAndUnknownPromHtml).toContain('unverified')
@@ -2076,9 +1838,6 @@ describe('GPUView coverage-aware empty states', () => {
   })
 
   it('routes pending-only fallback class under unreadable Nodes to cluster-wide Workloads clearing narrower namespace filter', async () => {
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
     const visited: string[] = []
     function RouteProbe() {
       const loc = useLocation()
@@ -2086,7 +1845,7 @@ describe('GPUView coverage-aware empty states', () => {
       return null
     }
     const pendingClassId = 'gpu:nvidia:unknown:nvidia.com/gpu'
-    try {
+    await withMountedRoot(async (host, root) => {
       await act(async () => {
         root.render(
           <MemoryRouter initialEntries={['/gpus?namespaces=payments&ai-run=abc']}>
@@ -2137,23 +1896,17 @@ describe('GPUView coverage-aware empty states', () => {
       expect(last).toContain('scope=all')
       expect(last).toContain('ai-run=abc')
       expect(last).toContain('namespaces=payments')
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
   })
 
   it('falls back from /capacity/demand to /capacity Overview when Karpenter NodePools are denied', async () => {
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
     const visited: string[] = []
     function RouteProbe() {
       const loc = useLocation()
       visited.push(loc.pathname + loc.search)
       return null
     }
-    try {
+    await withMountedRoot(async (host, root) => {
       await act(async () => {
         root.render(
           <MemoryRouter initialEntries={['/gpus']}>
@@ -2223,7 +1976,7 @@ describe('GPUView coverage-aware empty states', () => {
                 coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
                 waiting: {
                   unscheduledGpuPods: { value: 2, certainty: 'exact' },
-                  unscheduledGpuRequests: { value: 4, certainty: 'exact' },
+                  unscheduledRequestsByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 4 }],
                 },
               }}
               dataUpdatedAt={Date.now()}
@@ -2244,10 +1997,7 @@ describe('GPUView coverage-aware empty states', () => {
         capBtn!.click()
       })
       expect(visited[visited.length - 1]).toBe('/capacity/demand')
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
   })
 
   it('renders a neutral dot (not green healthy) for a complete pool-scoped DRA row without health evidence', () => {
@@ -2300,44 +2050,41 @@ describe('GPUView coverage-aware empty states', () => {
     )
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
     try {
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={client}>
-            <MemoryRouter initialEntries={['/gpus']}>
-              <GPUView
-                namespaces={[]}
-                selectedResource={null}
-                onOpenResource={() => {}}
-                onCloseResource={() => {}}
-                onClearNamespaces={() => {}}
-              />
-            </MemoryRouter>
-          </QueryClientProvider>,
-        )
-      })
-      for (let i = 0; i < 4; i++) {
+      await withMountedRoot(async (host, root) => {
         await act(async () => {
-          await new Promise((r) => setTimeout(r, 10))
+          root.render(
+            <QueryClientProvider client={client}>
+              <MemoryRouter initialEntries={['/gpus']}>
+                <GPUView
+                  namespaces={[]}
+                  selectedResource={null}
+                  onOpenResource={() => {}}
+                  onCloseResource={() => {}}
+                  onClearNamespaces={() => {}}
+                />
+              </MemoryRouter>
+            </QueryClientProvider>,
+          )
         })
-      }
-      expect(host.textContent).toContain('No GPUs detected')
-      expect(host.querySelector('nav[aria-label="GPUs sections"]')).toBeTruthy()
+        for (let i = 0; i < 4; i++) {
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 10))
+          })
+        }
+        expect(host.textContent).toContain('No GPUs detected')
+        expect(host.querySelector('nav[aria-label="GPUs sections"]')).toBeTruthy()
 
-      failRefresh = true
-      await act(async () => {
-        await client.refetchQueries({ queryKey: ['gpus', 'workspace'] })
-        await new Promise((r) => setTimeout(r, 20))
+        failRefresh = true
+        await act(async () => {
+          await client.refetchQueries({ queryKey: ['gpus', 'workspace'] })
+          await new Promise((r) => setTimeout(r, 20))
+        })
+        expect(host.textContent).toContain('No GPUs detected')
+        expect(host.textContent).toContain('Last refresh failed')
+        expect(host.textContent).toContain('cluster cache unavailable')
       })
-      expect(host.textContent).toContain('No GPUs detected')
-      expect(host.textContent).toContain('Last refresh failed')
-      expect(host.textContent).toContain('cluster cache unavailable')
     } finally {
-      act(() => root.unmount())
-      host.remove()
       client.clear()
       vi.unstubAllGlobals()
     }
@@ -2403,55 +2150,52 @@ describe('GPUView coverage-aware empty states', () => {
       sliceReadOnly: false,
     } satisfies GPUDevicesResponse)
 
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
     try {
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={devicesClient}>
-            <MemoryRouter initialEntries={['/gpus/devices']}>
-              <GPUDevices onInspect={(res) => inspected.push(res)} inspected={null} />
-            </MemoryRouter>
-          </QueryClientProvider>,
+      await withMountedRoot(async (host, root) => {
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={devicesClient}>
+              <MemoryRouter initialEntries={['/gpus/devices']}>
+                <GPUDevices onInspect={(res) => inspected.push(res)} inspected={null} />
+              </MemoryRouter>
+            </QueryClientProvider>,
+          )
+        })
+        expect(host.textContent).toContain('slice-pool-1')
+        expect(host.textContent).toContain('slice-node-2')
+        expect(host.textContent).toContain('1 tainted')
+
+        // Clicking the pool row opens ResourceSlice slice-pool-1 directly.
+        const poolRow = [...host.querySelectorAll('tbody tr')].find((tr) =>
+          tr.textContent?.includes('slice-pool-1'),
         )
-      })
-      expect(host.textContent).toContain('slice-pool-1')
-      expect(host.textContent).toContain('slice-node-2')
-      expect(host.textContent).toContain('1 tainted')
+        expect(poolRow).toBeTruthy()
+        await act(async () => {
+          ;(poolRow as HTMLElement).click()
+        })
+        expect(inspected.at(-1)).toEqual({
+          kind: 'ResourceSlice',
+          group: 'resource.k8s.io',
+          namespace: '',
+          name: 'slice-pool-1',
+        })
 
-      // Clicking the pool row opens ResourceSlice slice-pool-1 directly.
-      const poolRow = [...host.querySelectorAll('tbody tr')].find((tr) =>
-        tr.textContent?.includes('slice-pool-1'),
-      )
-      expect(poolRow).toBeTruthy()
-      await act(async () => {
-        ;(poolRow as HTMLElement).click()
-      })
-      expect(inspected.at(-1)).toEqual({
-        kind: 'ResourceSlice',
-        group: 'resource.k8s.io',
-        namespace: '',
-        name: 'slice-pool-1',
-      })
-
-      // Clicking the inline slice button on a node-local DRA row opens ResourceSlice slice-node-2.
-      const sliceBtn = [...host.querySelectorAll('button')].find(
-        (b) => b.textContent?.trim() === 'slice-node-2',
-      )
-      expect(sliceBtn).toBeTruthy()
-      await act(async () => {
-        sliceBtn!.click()
-      })
-      expect(inspected.at(-1)).toEqual({
-        kind: 'ResourceSlice',
-        group: 'resource.k8s.io',
-        namespace: '',
-        name: 'slice-node-2',
+        // Clicking the inline slice button on a node-local DRA row opens ResourceSlice slice-node-2.
+        const sliceBtn = [...host.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'slice-node-2',
+        )
+        expect(sliceBtn).toBeTruthy()
+        await act(async () => {
+          sliceBtn!.click()
+        })
+        expect(inspected.at(-1)).toEqual({
+          kind: 'ResourceSlice',
+          group: 'resource.k8s.io',
+          namespace: '',
+          name: 'slice-node-2',
+        })
       })
     } finally {
-      act(() => root.unmount())
-      host.remove()
       devicesClient.clear()
     }
   })
@@ -2464,10 +2208,7 @@ describe('GPUView coverage-aware empty states', () => {
       latestLocation = `${loc.pathname}${loc.search}`
       return null
     }
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    try {
+    withMountedRoot((host, root) => {
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/gpus?namespaces=payments']}>
@@ -2519,47 +2260,41 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('resource=gpu-1')
       expect(latestLocation).toContain('issue=node-notready-1')
       expect(latestLocation).toContain('namespaces=payments')
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
 
-    // 2. Bound-only unresolved DRA cluster (discovered: false, unresolvedBoundDemand: true)
+    // 2. Unresolved DRA cluster (discovered: false, unresolvedDemand: true)
     //    must render "Could not verify GPU inventory", never "No GPUs detected".
     const undiscoveredClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     undiscoveredClient.setQueryData(['gpus', 'workspace', '/api', ''], {
       ...sampleWorkspace,
       discovered: false,
-      unresolvedBoundDemand: true,
+      unresolvedDemand: true,
       classes: [],
       attention: [],
       attentionTotal: 0,
     } satisfies GPUWorkspaceResponse)
-    const host2 = document.createElement('div')
-    document.body.appendChild(host2)
-    const root2 = createRoot(host2)
     try {
-      await act(async () => {
-        root2.render(
-          <QueryClientProvider client={undiscoveredClient}>
-            <MemoryRouter initialEntries={['/gpus']}>
-              <GPUView
-                namespaces={[]}
-                selectedResource={null}
-                onOpenResource={() => {}}
-                onCloseResource={() => {}}
-                onClearNamespaces={() => {}}
-              />
-            </MemoryRouter>
-          </QueryClientProvider>,
-        )
+      await withMountedRoot(async (host2, root2) => {
+        await act(async () => {
+          root2.render(
+            <QueryClientProvider client={undiscoveredClient}>
+              <MemoryRouter initialEntries={['/gpus']}>
+                <GPUView
+                  namespaces={[]}
+                  selectedResource={null}
+                  onOpenResource={() => {}}
+                  onCloseResource={() => {}}
+                  onClearNamespaces={() => {}}
+                />
+              </MemoryRouter>
+            </QueryClientProvider>,
+          )
+        })
+        expect(host2.textContent).toContain('Could not verify GPU inventory')
+        expect(host2.textContent).toContain('pending classification')
+        expect(host2.textContent).not.toContain('No GPUs detected')
       })
-      expect(host2.textContent).toContain('Could not verify GPU inventory')
-      expect(host2.textContent).toContain('pending classification')
-      expect(host2.textContent).not.toContain('No GPUs detected')
     } finally {
-      act(() => root2.unmount())
-      host2.remove()
       undiscoveredClient.clear()
     }
 
@@ -2595,148 +2330,70 @@ describe('GPUView coverage-aware empty states', () => {
       coverage: { pods: { state: 'full' } },
     })
     const clearGlobal = vi.fn()
-    const host3 = document.createElement('div')
-    document.body.appendChild(host3)
-    const root3 = createRoot(host3)
     try {
-      await act(async () => {
-        root3.render(
-          <QueryClientProvider client={wlClient}>
-            <MemoryRouter initialEntries={['/gpus/workloads?ns=ml&namespaces=payments']}>
-              <LocationCapture />
-              <GPUWorkloads
-                namespaces={['payments']}
-                onClearNamespaces={clearGlobal}
-                onInspect={() => {}}
-                inspected={null}
-              />
-            </MemoryRouter>
-          </QueryClientProvider>,
+      await withMountedRoot(async (host3, root3) => {
+        await act(async () => {
+          root3.render(
+            <QueryClientProvider client={wlClient}>
+              <MemoryRouter initialEntries={['/gpus/workloads?ns=ml&namespaces=payments']}>
+                <LocationCapture />
+                <GPUWorkloads
+                  namespaces={['payments']}
+                  onClearNamespaces={clearGlobal}
+                  onInspect={() => {}}
+                  inspected={null}
+                />
+              </MemoryRouter>
+            </QueryClientProvider>,
+          )
+        })
+        expect(host3.textContent).toContain('No GPU workloads in namespace ml')
+        const showAllBtn = [...host3.querySelectorAll('button')].find((b) =>
+          b.textContent?.includes('Show all namespaces'),
         )
+        expect(showAllBtn).toBeTruthy()
+        await act(async () => {
+          showAllBtn!.click()
+        })
+        expect(clearGlobal).not.toHaveBeenCalled()
+        expect(latestLocation).toContain('scope=all')
+        expect(latestLocation).not.toContain('ns=ml')
+        expect(host3.textContent).toContain('Scope: All namespaces')
       })
-      expect(host3.textContent).toContain('No GPU workloads in namespace ml')
-      const showAllBtn = [...host3.querySelectorAll('button')].find((b) =>
-        b.textContent?.includes('Show all namespaces'),
-      )
-      expect(showAllBtn).toBeTruthy()
-      await act(async () => {
-        showAllBtn!.click()
-      })
-      expect(clearGlobal).not.toHaveBeenCalled()
-      expect(latestLocation).toContain('scope=all')
-      expect(latestLocation).not.toContain('ns=ml')
-      expect(host3.textContent).toContain('Scope: All namespaces')
     } finally {
-      act(() => root3.unmount())
-      host3.remove()
       wlClient.clear()
     }
   })
 
-  it('normalizes earlier Hub GPU workspace responses without crashing Overview', () => {
-    // Earlier gpuWorkspace payloads omit class.unallocated, waiting.unscheduledGpuRequests,
-    // workloadsInScope.attentionCount, holders, and prometheus while advertising gpuWorkspace: true.
-    const baselineRaw = {
-      context: 'hub-rolling-cluster',
-      generatedAt: '2026-12-09T00:00:00Z',
-      discovered: true,
-      discoverySources: ['nodes', 'pods'],
-      capacityAccessible: true,
-      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
-      physicalInventory: { total: { value: 8, certainty: 'exact' }, provableNodes: 1, observedGpuNodes: 1 },
-      classes: [
-        {
-          id: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
-          family: 'gpu',
-          vendor: 'nvidia',
-          product: 'NVIDIA H100',
-          sharing: 'exclusive',
-          resourceKey: 'nvidia.com/gpu',
-          unit: 'gpu',
-          unitLabel: 'GPUs',
-          nodes: { value: 1, certainty: 'exact' },
-          allocatable: { value: 8, certainty: 'exact' },
-          requested: { value: 4, certainty: 'exact' },
-          attentionCount: 0,
-        },
-      ],
-      attention: [],
-      attentionTotal: 0,
-      attentionLowerBound: false,
-      deviceAttentionCount: 0,
-      workloadAttentionCount: 0,
+  it('renders pending demand with distinct resource keys without summing them', () => {
+    const mixedPendingHtml = renderOverview({
+      ...sampleWorkspace,
       waiting: {
         unscheduledGpuPods: { value: 2, certainty: 'exact' },
+        unscheduledRequestsByKey: [
+          { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
+          { resourceKey: 'nvidia.com/gpu', quantity: 2 },
+        ],
       },
-      telemetry: { state: 'not_queried', detail: 'Prometheus connected' },
-      workloadsInScope: { total: 3, lowerBound: false, selectedNamespaces: [] },
-    } as unknown as GPUWorkspaceResponse
-
-    const normalized = normalizeGPUWorkspaceResponse(baselineRaw)
-    expect(normalized.classes[0].unallocated).toEqual({ value: null, certainty: 'unknown' })
-    expect(normalized.waiting.unscheduledGpuRequests).toEqual({ value: null, certainty: 'unknown' })
-    expect(normalized.workloadsInScope?.attentionCount).toBe(0)
-
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={normalized}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
-    expect(html).toContain('8 whole GPUs')
-    expect(html).toContain('4 requested')
-    expect(html).toContain('2 GPU pods pending')
-    expect(html).toContain('Bound Pod holder summary unavailable.')
-
-    // Pending demand with distinct resource keys renders per-key quantities without summing them.
-    const mixedPendingHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            waiting: {
-              unscheduledGpuPods: { value: 2, certainty: 'exact' },
-              unscheduledGpuRequests: { value: null, certainty: 'unknown' },
-              unscheduledRequestsByKey: [
-                { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
-                { resourceKey: 'nvidia.com/gpu', quantity: 2 },
-              ],
-            },
-            attention: [
-              {
-                id: 'pend-mixed',
-                severity: 'warning',
-                category: 'workload',
-                reason: 'Unschedulable',
-                title: 'Pods pending',
-                kind: 'Deployment',
-                namespace: 'ml',
-                name: 'mixed-app',
-                affectedCount: 2,
-                requestedByKey: [
-                  { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
-                  { resourceKey: 'nvidia.com/gpu', quantity: 2 },
-                ],
-              },
-            ],
-            attentionTotal: 1,
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+      attention: [
+        {
+          id: 'pend-mixed',
+          severity: 'warning',
+          category: 'workload',
+          reason: 'Unschedulable',
+          title: 'Pods pending',
+          kind: 'Deployment',
+          namespace: 'ml',
+          name: 'mixed-app',
+          affectedCount: 2,
+          requestedByKey: [
+            { resourceKey: 'gpu.intel.com/xe', quantity: 4 },
+            { resourceKey: 'nvidia.com/gpu', quantity: 2 },
+          ],
+        },
+      ],
+      attentionTotal: 1,
+    })
     expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe, 2 nvidia.com/gpu')
     expect(mixedPendingHtml).toContain('4 gpu.intel.com/xe')
     expect(mixedPendingHtml).toContain('2 nvidia.com/gpu')
@@ -2744,32 +2401,20 @@ describe('GPUView coverage-aware empty states', () => {
 
   it('renders 3-segment cordoned/NotReady bar, fragmented maxNodeUnallocated hint, multi-key headline suppression, duplicate DRA pool copy, and /capacity Kueue link', async () => {
     // 1. 3-segment bar (occupied + cordoned/NotReady + free) and fragmented maxNodeUnallocated badge.
-    const segmentedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                nodes: { value: 3, certainty: 'exact' },
-                allocatable: { value: 24, certainty: 'exact' },
-                requested: { value: 10, certainty: 'exact' },
-                unallocated: { value: 6, certainty: 'exact' },
-                maxNodeUnallocated: 4,
-                unavailableUnallocated: 8,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const segmentedHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          nodes: { value: 3, certainty: 'exact' },
+          allocatable: { value: 24, certainty: 'exact' },
+          requested: { value: 10, certainty: 'exact' },
+          unallocated: { value: 6, certainty: 'exact' },
+          maxNodeUnallocated: 4,
+          unavailableUnallocated: 8,
+        },
+      ],
+    })
     expect(segmentedHtml).toContain('data-segment="occupied"')
     expect(segmentedHtml).toContain('data-segment="unavailable"')
     expect(segmentedHtml).toContain('up to 4 free/node')
@@ -2777,77 +2422,53 @@ describe('GPUView coverage-aware empty states', () => {
     expect(segmentedHtml).toContain('aria-valuetext="10 occupied, 8 on cordoned/NotReady nodes, 6 free of 24 allocatable GPUs (up to 4 per node)"')
 
     // 2. Suppress combined "N GPU units" headline when unconfirmed-sharing classes span >1 distinct resourceKey.
-    const multiKeyUnconfirmedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu:nvidia:unknown:nvidia.com/gpu',
-                sharing: 'unknown',
-                resourceKey: 'nvidia.com/gpu',
-                allocatable: { value: 4, certainty: 'exact' },
-                requested: { value: 2, certainty: 'exact' },
-                unallocated: { value: 2, certainty: 'exact' },
-              },
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu:amd:unknown:amd.com/gpu',
-                vendor: 'AMD',
-                product: 'AMD Instinct MI300X',
-                sharing: 'unknown',
-                resourceKey: 'amd.com/gpu',
-                allocatable: { value: 4, certainty: 'exact' },
-                requested: { value: 1, certainty: 'exact' },
-                unallocated: { value: 3, certainty: 'exact' },
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const multiKeyUnconfirmedHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu:nvidia:unknown:nvidia.com/gpu',
+          sharing: 'unknown',
+          resourceKey: 'nvidia.com/gpu',
+          allocatable: { value: 4, certainty: 'exact' },
+          requested: { value: 2, certainty: 'exact' },
+          unallocated: { value: 2, certainty: 'exact' },
+        },
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu:amd:unknown:amd.com/gpu',
+          vendor: 'AMD',
+          product: 'AMD Instinct MI300X',
+          sharing: 'unknown',
+          resourceKey: 'amd.com/gpu',
+          allocatable: { value: 4, certainty: 'exact' },
+          requested: { value: 1, certainty: 'exact' },
+          unallocated: { value: 3, certainty: 'exact' },
+        },
+      ],
+    })
     expect(multiKeyUnconfirmedHtml).toContain('Accelerator inventory')
     expect(multiKeyUnconfirmedHtml).not.toContain('8 GPU units')
 
     // 3. Duplicate-device DRA pools show "Duplicate device names" instead of "Pool publishing" / "Publishing".
-    const dupPoolOverviewHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...sampleWorkspace,
-            classes: [
-              {
-                ...sampleWorkspace.classes[0],
-                id: 'gpu:dra:dup',
-                sharing: 'dra',
-                resourceKey: 'dra:gpu.nvidia.com',
-                unit: 'dra_device',
-                unitLabel: 'DRA devices',
-                allocatable: { value: null, certainty: 'unknown' },
-                requested: { value: null, certainty: 'unknown' },
-                unallocated: { value: null, certainty: 'unknown' },
-                poolDuplicate: true,
-                poolIncomplete: true,
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const dupPoolOverviewHtml = renderOverview({
+      ...sampleWorkspace,
+      classes: [
+        {
+          ...sampleWorkspace.classes[0],
+          id: 'gpu:dra:dup',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: null, certainty: 'unknown' },
+          requested: { value: null, certainty: 'unknown' },
+          unallocated: { value: null, certainty: 'unknown' },
+          poolDuplicate: true,
+          poolIncomplete: true,
+        },
+      ],
+    })
     expect(dupPoolOverviewHtml).toContain('Duplicate device names')
     expect(dupPoolOverviewHtml).not.toContain('Pool publishing')
 
@@ -2915,10 +2536,7 @@ describe('GPUView coverage-aware empty states', () => {
       visited.push(loc.pathname)
       return null
     }
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    try {
+    await withMountedRoot(async (host, root) => {
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/gpus']}>
@@ -2936,7 +2554,6 @@ describe('GPUView coverage-aware empty states', () => {
                 },
                 waiting: {
                   unscheduledGpuPods: { value: 0, certainty: 'exact' },
-                  unscheduledGpuRequests: { value: 0, certainty: 'exact' },
                   kueueAwaitingWorkloads: { value: 0, certainty: 'exact' },
                 },
               }}
@@ -2958,10 +2575,7 @@ describe('GPUView coverage-aware empty states', () => {
         inlineCapacityBtn!.click()
       })
       expect(visited[visited.length - 1]).toBe('/capacity')
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
   })
 
   it('renders GPU software rollout strip, holder hold durations, and proven waiting fragmentation notes', async () => {
@@ -3021,7 +2635,6 @@ describe('GPUView coverage-aware empty states', () => {
           name: 'train-4gpu-0',
           category: 'workload',
           affectedCount: 1,
-          requestedGpus: 4,
           requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 4 }],
           waitingSince: twoHoursAgo,
         },
@@ -3036,7 +2649,6 @@ describe('GPUView coverage-aware empty states', () => {
           name: 'train-multi',
           category: 'workload',
           affectedCount: 2,
-          requestedGpus: 8,
           perPodRequestedGpus: 4,
           requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 8 }],
           waitingSince: twoHoursAgo,
@@ -3051,7 +2663,6 @@ describe('GPUView coverage-aware empty states', () => {
           name: 'infer-2gpu-0',
           category: 'workload',
           affectedCount: 1,
-          requestedGpus: 2,
           requestedByKey: [{ resourceKey: 'nvidia.com/gpu', quantity: 2 }],
           waitingSince: twoHoursAgo,
         },
@@ -3083,10 +2694,7 @@ describe('GPUView coverage-aware empty states', () => {
       },
     }
 
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    try {
+    await withMountedRoot(async (host, root) => {
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/gpus']}>
@@ -3141,89 +2749,50 @@ describe('GPUView coverage-aware empty states', () => {
         nsBtn!.click()
       })
       expect(host.textContent).toContain('6d')
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
+    })
 
     // 4. Denied DaemonSets and empty stack render cleanly; fragmentation note is suppressed when a non-exclusive class shares nvidia.com/gpu.
-    const deniedAndSharedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...fragWorkspace,
-            coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, daemonSets: { state: 'denied' } },
-            stack: undefined,
-            classes: [
-              ...fragWorkspace.classes,
-              {
-                ...fragWorkspace.classes[0],
-                id: 'gpu/nvidia/l4/time_sliced/nvidia.com-gpu',
-                product: 'NVIDIA L4',
-                sharing: 'time_sliced',
-                sharingFactor: 4,
-                resourceKey: 'nvidia.com/gpu',
-                unit: 'share',
-                unitLabel: 'shares',
-              },
-            ],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const deniedAndSharedHtml = renderOverview({
+      ...fragWorkspace,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, daemonSets: { state: 'denied' } },
+      stack: undefined,
+      classes: [
+        ...fragWorkspace.classes,
+        {
+          ...fragWorkspace.classes[0],
+          id: 'gpu/nvidia/l4/time_sliced/nvidia.com-gpu',
+          product: 'NVIDIA L4',
+          sharing: 'time_sliced',
+          sharingFactor: 4,
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'share',
+          unitLabel: 'shares',
+        },
+      ],
+    })
     expect(deniedAndSharedHtml).toContain('unavailable (list DaemonSets denied)')
     expect(deniedAndSharedHtml).not.toContain('free across nodes, max')
 
-    const emptyStackHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...fragWorkspace,
-            stack: [],
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const emptyStackHtml = renderOverview({
+      ...fragWorkspace,
+      stack: [],
+    })
     expect(emptyStackHtml).toContain('none recognized')
 
     // 5. Standalone GPU software strip still renders when classes is empty (e.g. broken device plugin),
     // and SchedulingGated never gets a fragmentation note.
-    const emptyClassesHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/gpus']}>
-        <GPUOverview
-          data={{
-            ...fragWorkspace,
-            classes: [],
-            attention: [
-              {
-                ...fragWorkspace.attention[0],
-                id: 'iss-gated',
-                reason: 'SchedulingGated',
-              },
-            ],
-            attentionTotal: 1,
-          }}
-          dataUpdatedAt={Date.now()}
-          isRefetchError={false}
-          refetchError={null}
-          namespaces={[]}
-          onInspect={() => {}}
-          inspected={null}
-        />
-      </MemoryRouter>,
-    )
+    const emptyClassesHtml = renderOverview({
+      ...fragWorkspace,
+      classes: [],
+      attention: [
+        {
+          ...fragWorkspace.attention[0],
+          id: 'iss-gated',
+          reason: 'SchedulingGated',
+        },
+      ],
+      attentionTotal: 1,
+    })
     expect(emptyClassesHtml).toContain('GPU software')
     expect(emptyClassesHtml).toContain('Device plugin')
     expect(emptyClassesHtml).not.toContain('free across nodes, max')

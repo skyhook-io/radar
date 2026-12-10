@@ -18,15 +18,19 @@ import (
 // admission, Kueue schedules a parent's variants rather than the parent, so a
 // pending parent reports no decision of its own and its variants carry the
 // answer: Variant and Parent mark the two. Deleting marks a Workload with a
-// deletion timestamp.
+// deletion timestamp. StatusRequestsFresh reports whether Kueue's scheduler
+// (not just the workload controller on a stopped/missing queue) wrote the
+// current QuotaReserved condition at the Workload's current generation, so
+// status.resourceRequests reflects the current spec.
 type KueueClassification struct {
-	Phase     rc.KueuePhase
-	Outcome   rc.KueueOutcome
-	Admission rc.KueueAdmissionState
-	QueueName string
-	Variant   bool
-	Parent    bool
-	Deleting  bool
+	Phase               rc.KueuePhase
+	Outcome             rc.KueueOutcome
+	Admission           rc.KueueAdmissionState
+	QueueName           string
+	Variant             bool
+	Parent              bool
+	Deleting            bool
+	StatusRequestsFresh bool
 }
 
 // AwaitingAdmission reports whether the Workload is eligible for admission
@@ -56,12 +60,12 @@ func (c KueueClassification) ActivelyAwaitingAdmission() bool {
 	return c.AwaitingAdmission() && !c.AdmissionCheckRejected()
 }
 
-// KueueStateFromSchedulerEvaluation reports whether state comes from a Kueue
+// kueueStateFromSchedulerEvaluation reports whether state comes from a Kueue
 // scheduler cycle (which runs PropagateResourceRequests before writing
 // QuotaReserved=False), as opposed to controller-reconciled states like stopped
 // or missing queues that update QuotaReserved without refreshing
 // status.resourceRequests.
-func KueueStateFromSchedulerEvaluation(state rc.KueueAdmissionCode) bool {
+func kueueStateFromSchedulerEvaluation(state rc.KueueAdmissionCode) bool {
 	switch state {
 	case rc.KueueAdmissionInsufficientQuota,
 		rc.KueueAdmissionExceedsQuota,
@@ -97,25 +101,29 @@ func ClassifyKueueWorkload(obj runtime.Object) (classification KueueClassificati
 func classifyWorkload(u *unstructured.Unstructured, conditions map[string]workloadCondition) KueueClassification {
 	phase := workloadPhase(conditions)
 	queueName, _, _ := unstructured.NestedString(u.Object, "spec", "queueName")
-	admission := admissionState(u, conditions, phase)
+	c := classifier{u: u, conditions: conditions, generation: u.GetGeneration()}
+	admission := c.admissionState(phase)
 	parent := u.GetLabels()[concurrentAdmissionParentLabel] == "true"
 	if parent && admission.State == rc.KueueAdmissionNoDecision {
 		// Kueue never schedules the parent itself; its variants say why.
 		admission.Attention = rc.KueueAttentionUnknown
 	}
+	_, hasQuota := conditions["QuotaReserved"]
+	statusRequestsFresh := hasQuota && !admission.Stale && !c.staleCondition("QuotaReserved") &&
+		kueueStateFromSchedulerEvaluation(admission.State)
 	return KueueClassification{
-		Phase:     phase,
-		Outcome:   workloadOutcome(conditions),
-		Admission: admission,
-		QueueName: queueName,
-		Variant:   concurrentAdmission(u) != nil,
-		Parent:    parent,
-		Deleting:  u.GetDeletionTimestamp() != nil,
+		Phase:               phase,
+		Outcome:             workloadOutcome(conditions),
+		Admission:           admission,
+		QueueName:           queueName,
+		Variant:             concurrentAdmission(u) != nil,
+		Parent:              parent,
+		Deleting:            u.GetDeletionTimestamp() != nil,
+		StatusRequestsFresh: statusRequestsFresh,
 	}
 }
 
-func admissionState(u *unstructured.Unstructured, conditions map[string]workloadCondition, phase rc.KueuePhase) rc.KueueAdmissionState {
-	c := classifier{u: u, conditions: conditions, generation: u.GetGeneration()}
+func (c classifier) admissionState(phase rc.KueuePhase) rc.KueueAdmissionState {
 	state := rc.KueueAdmissionState{Disruption: c.disruption()}
 	if phase != rc.KueuePhaseFinished {
 		state.Inactive = c.inactive()

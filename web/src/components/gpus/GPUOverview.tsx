@@ -673,43 +673,20 @@ function waitingFragmentationNote(
     return null
   }
 
+  if (!row.requestedByKey || row.requestedByKey.length !== 1) {
+    return null
+  }
+  const resourceKey = row.requestedByKey[0].resourceKey
   const affected = row.affectedCount ?? 1
-  let resourceKey: string | undefined
-  let requestedPerPod: number | undefined
-  let isMultiPod = false
+  const isMultiPod = affected > 1
+  const requestedPerPod = isMultiPod
+    ? row.perPodRequestedGpus
+    : row.requestedByKey[0].quantity
 
-  if (affected > 1) {
-    if (
-      row.perPodRequestedGpus === undefined ||
-      row.perPodRequestedGpus <= 1 ||
-      !row.requestedByKey ||
-      row.requestedByKey.length !== 1
-    ) {
-      return null
-    }
-    resourceKey = row.requestedByKey[0].resourceKey
-    requestedPerPod = row.perPodRequestedGpus
-    isMultiPod = true
-  } else if (row.requestedByKey && row.requestedByKey.length > 0) {
-    if (row.requestedByKey.length !== 1) return null
-    resourceKey = row.requestedByKey[0].resourceKey
-    requestedPerPod = row.requestedByKey[0].quantity
-  } else if (row.requestedGpus !== undefined && row.requestedGpus > 1) {
-    requestedPerPod = row.requestedGpus
-  } else {
-    return null
-  }
+  if (requestedPerPod === undefined || requestedPerPod <= 1) return null
 
-  if (requestedPerPod <= 1) return null
-
-  const matching = resourceKey
-    ? classes.filter((c) => c.resourceKey === resourceKey)
-    : classes.filter((c) => c.family === 'gpu' && c.unit === 'gpu')
-
+  const matching = classes.filter((c) => c.resourceKey === resourceKey)
   if (matching.length === 0) return null
-  if (!resourceKey && new Set(matching.map((c) => c.resourceKey)).size !== 1) {
-    return null
-  }
 
   let totalFree = 0
   let maxOnOneNode = 0
@@ -1116,14 +1093,12 @@ export function GPUOverview({
   }
 
   const pendingPods = data.waiting.unscheduledGpuPods
-  const pendingReqs = data.waiting.unscheduledGpuRequests
   const kueueAwaiting = data.waiting.kueueAwaitingWorkloads
   const kueueInstalled =
     data.coverage.kueueWorkloads?.state !== undefined &&
     data.coverage.kueueWorkloads.state !== 'notInstalled' &&
     data.coverage.kueueWorkloads.state !== 'syncing'
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
-  const hasPendingReqs = pendingReqs.value !== null && pendingReqs.value > 0
   const pendingUnknown = pendingPods.certainty === 'unknown'
   const hasKueueAwaiting =
     kueueAwaiting !== undefined && kueueAwaiting.value !== null && kueueAwaiting.value > 0
@@ -1169,16 +1144,6 @@ export function GPUOverview({
                 +{row.requestedByKey.length - 2} more
               </span>
             )}
-          </span>
-        ),
-      })
-    } else if (row.requestedGpus !== undefined && row.requestedGpus > 0) {
-      metaItems.push({
-        key: 'req-gpus',
-        node: (
-          <span className="font-medium text-theme-text-secondary">
-            {row.requestedGpus.toLocaleString()}{' '}
-            {row.requestedGpus === 1 ? 'GPU request' : 'GPU requests'}
           </span>
         ),
       })
@@ -1310,9 +1275,15 @@ export function GPUOverview({
     )
   }
 
-  const holders: GPUOverviewHolders | undefined = data.holders
-  const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
-  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders?.byNamespace ?? []
+  const holders: GPUOverviewHolders = data.holders ?? {
+    byWorkload: [],
+    totalWorkloads: 0,
+    byNamespace: [],
+    totalNamespaces: 0,
+    lowerBound: false,
+  }
+  const activeWorkloadHolders: GPUHolderRow[] = holders.byWorkload
+  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders.byNamespace
   const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
   const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.gpus), 0)
 
@@ -1387,9 +1358,7 @@ export function GPUOverview({
             ? `${shown} +${pendingReqsByKey.length - 2} more`
             : shown
         })()
-      : hasPendingReqs && pendingReqs
-        ? `${pendingReqs.certainty !== 'exact' ? '≥' : ''}${pendingReqs.value?.toLocaleString()} ${pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'}`
-        : ''
+      : ''
 
   const pendingDemandBadge = hasPendingPods ? (
     <Tooltip content="Unscheduled, ungated, non-DaemonSet GPU Pods. Requested quantities are grouped by Kubernetes resource key so distinct scheduler units (e.g. nvidia.com/gpu, MIG, amd.com/gpu, Intel) are never combined; Kueue pre-Pod queues live in Capacity.">
@@ -1792,7 +1761,7 @@ export function GPUOverview({
                   title={`Kueue GPU workload count unavailable (${kueueCoverageText || 'limited access'}).`}
                 />
               )}
-              {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods || hasPendingReqs) ? (
+              {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods) ? (
                 (() => {
                   // Kueue admission queues live on Capacity Overview (/capacity) even
                   // when Karpenter is installed; only non-Kueue pending Pod links use
@@ -1978,7 +1947,7 @@ export function GPUOverview({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
-                {holders?.lowerBound && (
+                {holders.lowerBound && (
                   <CertaintyGlyph
                     certainty="lower_bound"
                     title={
@@ -2029,11 +1998,7 @@ export function GPUOverview({
           </div>
 
           <div className="flex-1 divide-y divide-theme-border-subtle/50 px-2 py-1.5">
-            {!holders ? (
-              <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
-                Bound Pod holder summary unavailable.
-              </div>
-            ) : holderView === 'workload' ? (
+            {holderView === 'workload' ? (
               activeWorkloadHolders.length === 0 ? (
                 <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
                   {holders.lowerBound
@@ -2092,7 +2057,6 @@ export function GPUOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
             <span className="text-theme-text-tertiary">
               {(() => {
-                if (!holders) return 'Bound Pod requests'
                 const totalPrefix = holders.lowerBound ? '≥' : ''
                 if (holderView === 'workload') {
                   if (holders.totalWorkloads === 0) {

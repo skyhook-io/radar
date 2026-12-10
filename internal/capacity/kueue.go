@@ -319,9 +319,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				// scheduler cycle evaluated the Workload; controller-reconciled
 				// verdicts (stopped/missing queues, gates) update QuotaReserved
 				// without recalculating status.resourceRequests.
-				useStatus := !admission.Stale && !workloadQuotaReservedStale(w) &&
-					schedulinginsight.KueueStateFromSchedulerEvaluation(admission.State)
-				declared, declaredKnown, declaredFromStatus := workloadEffectiveDeclaredRequests(w, useStatus)
+				declared, declaredKnown, declaredFromStatus := workloadEffectiveDeclaredRequests(w, classified.StatusRequestsFresh)
 				if declaredFromStatus {
 					awaitingDeclaredFromStatus = true
 				} else {
@@ -992,26 +990,6 @@ func declaredDemandSources(fromStatus, fromSpec bool) []string {
 	default:
 		return []string{"kueue.workloads.spec.podSets"}
 	}
-}
-
-// workloadQuotaReservedStale reports whether the Workload's QuotaReserved
-// condition carries an observedGeneration older than metadata.generation, which
-// indicates status.resourceRequests was written before the latest spec edit.
-func workloadQuotaReservedStale(w *unstructured.Unstructured) bool {
-	gen := w.GetGeneration()
-	if gen <= 0 {
-		return false
-	}
-	items, _, _ := unstructured.NestedSlice(w.Object, "status", "conditions")
-	for _, item := range items {
-		cond, ok := item.(map[string]any)
-		if !ok || cond["type"] != "QuotaReserved" {
-			continue
-		}
-		obs, ok := parseUnstructuredInt64(cond["observedGeneration"])
-		return ok && obs > 0 && obs < gen
-	}
-	return false
 }
 
 // workloadEffectiveDeclaredRequests prefers Kueue's scheduler-propagated

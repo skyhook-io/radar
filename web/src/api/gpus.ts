@@ -107,7 +107,6 @@ export interface GPUAttentionItem {
   name: string
   category: AttentionCategory
   affectedCount?: number
-  requestedGpus?: number
   perPodRequestedGpus?: number
   requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
@@ -164,7 +163,6 @@ export interface GPUStackComponent {
 
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
-  unscheduledGpuRequests: CountFact
   unscheduledRequestsByKey?: PendingResourceRequest[]
   kueueAwaitingWorkloads?: CountFact
 }
@@ -243,8 +241,6 @@ export interface GPUWorkspaceResponse {
   capacityDemandAccessible: boolean
   /** True when any readable Pod (including gated/bound) or Kueue Workload has unresolved DRA demand. */
   unresolvedDemand?: boolean
-  /** True when a bound non-terminal Pod references an unresolved DRA claim. */
-  unresolvedBoundDemand?: boolean
 }
 
 export interface GPUDevicesResponse {
@@ -329,52 +325,6 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
   })
 }
 
-const UNKNOWN_COUNT: CountFact = { value: null, certainty: 'unknown' }
-
-function normalizeAcceleratorClass(c: AcceleratorClass): AcceleratorClass {
-  return {
-    ...c,
-    unallocated: c.unallocated ?? UNKNOWN_COUNT,
-  }
-}
-
-/**
- * Normalize `/api/gpus/workspace` payloads from Hub-connected clusters running
- * an earlier `gpuWorkspace`-enabled build whose response omits `class.unallocated`,
- * `waiting.unscheduledGpuRequests`, or `workloadsInScope.attentionCount`.
- * Missing fields become explicit `unknown` counts so Overview degrades cleanly
- * instead of throwing during mixed-version Hub rollouts.
- */
-export function normalizeGPUWorkspaceResponse(raw: GPUWorkspaceResponse): GPUWorkspaceResponse {
-  return {
-    ...raw,
-    classes: raw.classes.map(normalizeAcceleratorClass),
-    waiting: {
-      ...raw.waiting,
-      unscheduledGpuRequests: raw.waiting.unscheduledGpuRequests ?? UNKNOWN_COUNT,
-    },
-    workloadsInScope: raw.workloadsInScope
-      ? {
-          ...raw.workloadsInScope,
-          attentionCount: raw.workloadsInScope.attentionCount ?? 0,
-        }
-      : undefined,
-  }
-}
-
-export function normalizeGPUWorkloadsResponse(raw: GPUWorkloadsResponse): GPUWorkloadsResponse {
-  return {
-    ...raw,
-    items: raw.items.map((item) => ({
-      ...item,
-      requests: item.requests.map((req, idx) => ({
-        ...req,
-        id: req.id || `${req.sharing}:${req.resourceKey}:${req.classId ?? ''}:${idx}`,
-      })),
-    })),
-  }
-}
-
 export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
@@ -387,9 +337,7 @@ export function useGPUWorkspace(
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
-        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base).then(
-          normalizeGPUWorkspaceResponse,
-        )
+        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
@@ -457,9 +405,7 @@ export function useGPUWorkloads(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base).then(
-          normalizeGPUWorkloadsResponse,
-        )
+        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,

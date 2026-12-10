@@ -132,17 +132,7 @@ func TestGPUsWorkspaceCPUOnlyWithOperatorCRDsNotDiscovered(t *testing.T) {
 	seedGPUsTestCluster(t, []runtime.Object{cpuNode, cpuPod}, dynKinds, clusterPolicy, karpenterNodePool)
 
 	s := newTestServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil)
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkspace(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	var resp GPUWorkspaceResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	resp := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	if resp.Discovered {
 		t.Fatalf("expected discovered=false on CPU-only cluster with GPU Operator CRDs and zero-node Karpenter pool, got sources=%v", resp.DiscoverySources)
 	}
@@ -163,17 +153,7 @@ func TestGPUsWorkspaceDiscoveryIndependentOfNamespacePicker(t *testing.T) {
 	seedGPUsTestCluster(t, []runtime.Object{a100, mlNS, emptyNS, pod}, nil)
 
 	s := newTestServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=payments", nil)
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkspace(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	var resp GPUWorkspaceResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	resp, body := getGPUsJSONRaw[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=payments", nil))
 	if !resp.Discovered {
 		t.Fatalf("expected discovered=true even when Namespace Picker selects empty namespace")
 	}
@@ -191,7 +171,7 @@ func TestGPUsWorkspaceDiscoveryIndependentOfNamespacePicker(t *testing.T) {
 	}
 	// Full response with zero matched issues must serialize attention as [] (not null).
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("raw decode: %v", err)
 	}
 	if string(raw["attention"]) != "[]" {
@@ -216,18 +196,8 @@ func TestGPUsWorkspaceDeniedListNodesDegradesGracefully(t *testing.T) {
 	perms.SetCanI("list", "", "pods", "ml", true)
 	s.seedUserPerms("alice", nil, perms)
 
-	req := requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "alice"})
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkspace(rec, req)
-
 	// MUST NEVER return 403 when list nodes is denied.
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (never whole-page 403): %s", rec.Code, rec.Body.String())
-	}
-	var resp GPUWorkspaceResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	resp := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "alice"}))
 	if !resp.Discovered {
 		t.Fatalf("expected discovered=true from caller's readable GPU pod")
 	}
@@ -267,28 +237,13 @@ func TestGPUsWorkloadsAccessAwareOwnerResolutionAndPagination(t *testing.T) {
 	s := newTestServer(t)
 
 	// Full cluster workloads: vllm Deployment (2 pods, 4 GPUs) + notebook-0 Pod (1 pod, 1 GPU).
-	req := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?limit=1&offset=0", nil)
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkloads(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var page1 GPUWorkloadsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &page1); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	page1 := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?limit=1&offset=0", nil))
 	if page1.Total != 2 || page1.VisibleTotal != 2 || len(page1.Items) != 1 || !page1.HasMore {
 		t.Fatalf("unexpected page1: total=%d visible=%d items=%d hasMore=%v", page1.Total, page1.VisibleTotal, len(page1.Items), page1.HasMore)
 	}
 
 	// Filter to namespace ml: Deployment vllm should aggregate both pods once (4 GPUs total).
-	reqML := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?namespaces=ml", nil)
-	recML := httptest.NewRecorder()
-	s.handleGPUsWorkloads(recML, reqML)
-	var respML GPUWorkloadsResponse
-	if err := json.Unmarshal(recML.Body.Bytes(), &respML); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	respML := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?namespaces=ml", nil))
 	if respML.Total != 1 || respML.VisibleTotal != 2 {
 		t.Fatalf("expected total=1 visibleTotal=2 for ns=ml, got total=%d visible=%d", respML.Total, respML.VisibleTotal)
 	}
@@ -298,13 +253,7 @@ func TestGPUsWorkloadsAccessAwareOwnerResolutionAndPagination(t *testing.T) {
 	}
 
 	// Empty namespace filter: total=0, visibleTotal=2.
-	reqEmpty := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?namespaces=payments", nil)
-	recEmpty := httptest.NewRecorder()
-	s.handleGPUsWorkloads(recEmpty, reqEmpty)
-	var respEmpty GPUWorkloadsResponse
-	if err := json.Unmarshal(recEmpty.Body.Bytes(), &respEmpty); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	respEmpty := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?namespaces=payments", nil))
 	if respEmpty.Total != 0 || respEmpty.VisibleTotal != 2 {
 		t.Errorf("expected total=0 visibleTotal=2 for empty ns, got total=%d visible=%d", respEmpty.Total, respEmpty.VisibleTotal)
 	}
@@ -316,16 +265,7 @@ func TestGPUsDevicesSearchAndPagination(t *testing.T) {
 	seedGPUsTestCluster(t, []runtime.Object{n1, n2}, nil)
 
 	s := newTestServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/gpus/devices?q=l4", nil)
-	rec := httptest.NewRecorder()
-	s.handleGPUsDevices(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp GPUDevicesResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	resp := getGPUsJSON[GPUDevicesResponse](t, s.handleGPUsDevices, httptest.NewRequest(http.MethodGet, "/api/gpus/devices?q=l4", nil))
 	if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].NodeName != "gpu-l4-1" {
 		t.Fatalf("expected 1 device matching l4, got %+v", resp)
 	}
@@ -362,15 +302,7 @@ func TestGPUsWorkloadsExactPerHopOwnerRBAC(t *testing.T) {
 	permsPodOnly.SetCanI("get", "apps", "deployments", "ml", false)
 	s.seedUserPerms("pod-reader", nil, permsPodOnly)
 
-	rec1 := httptest.NewRecorder()
-	s.handleGPUsWorkloads(rec1, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "pod-reader"}))
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("pod-reader status = %d: %s", rec1.Code, rec1.Body.String())
-	}
-	var resp1 GPUWorkloadsResponse
-	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
-		t.Fatalf("decode resp1: %v", err)
-	}
+	resp1 := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "pod-reader"}))
 	if len(resp1.Items) != 1 || resp1.Items[0].Ref.Kind != "Pod" || resp1.Items[0].Ref.Name != "secret-trainer-abc-0" {
 		t.Fatalf("denied replicaset get must stop at Pod, got %+v", resp1.Items)
 	}
@@ -384,15 +316,7 @@ func TestGPUsWorkloadsExactPerHopOwnerRBAC(t *testing.T) {
 	permsRSOnly.SetCanI("get", "apps", "deployments", "ml", false)
 	s.seedUserPerms("rs-reader", nil, permsRSOnly)
 
-	rec2 := httptest.NewRecorder()
-	s.handleGPUsWorkloads(rec2, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "rs-reader"}))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("rs-reader status = %d: %s", rec2.Code, rec2.Body.String())
-	}
-	var resp2 GPUWorkloadsResponse
-	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
-		t.Fatalf("decode resp2: %v", err)
-	}
+	resp2 := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "rs-reader"}))
 	if len(resp2.Items) != 1 || resp2.Items[0].Ref.Kind != "ReplicaSet" || resp2.Items[0].Ref.Name != "secret-trainer-abc" {
 		t.Fatalf("denied deployment get must stop at ReplicaSet, got %+v", resp2.Items)
 	}
@@ -406,15 +330,7 @@ func TestGPUsWorkloadsExactPerHopOwnerRBAC(t *testing.T) {
 	permsAll.SetCanI("get", "apps", "deployments", "ml", true)
 	s.seedUserPerms("deploy-reader", nil, permsAll)
 
-	rec3 := httptest.NewRecorder()
-	s.handleGPUsWorkloads(rec3, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "deploy-reader"}))
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("deploy-reader status = %d: %s", rec3.Code, rec3.Body.String())
-	}
-	var resp3 GPUWorkloadsResponse
-	if err := json.Unmarshal(rec3.Body.Bytes(), &resp3); err != nil {
-		t.Fatalf("decode resp3: %v", err)
-	}
+	resp3 := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "deploy-reader"}))
 	if len(resp3.Items) != 1 || resp3.Items[0].Ref.Kind != "Deployment" || resp3.Items[0].Ref.Name != "secret-trainer" {
 		t.Fatalf("authorized reader should resolve to Deployment, got %+v", resp3.Items)
 	}
@@ -429,52 +345,31 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	s := newTestServer(t)
 
 	// Dedicated sidebar DTO carries only {context, discovered} and omits full-view fields.
-	recSidebar := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recSidebar, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
-	if recSidebar.Code != http.StatusOK {
-		t.Fatalf("sidebar status = %d: %s", recSidebar.Code, recSidebar.Body.String())
-	}
+	sidebar, sidebarBody := getGPUsJSONRaw[GPUWorkspaceSidebarResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
 	var sidebarRaw map[string]json.RawMessage
-	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebarRaw); err != nil {
+	if err := json.Unmarshal(sidebarBody, &sidebarRaw); err != nil {
 		t.Fatalf("decode sidebar raw: %v", err)
 	}
 	if len(sidebarRaw) != 2 {
-		t.Errorf("sidebar DTO must contain exactly 2 keys (context, discovered), got %s", recSidebar.Body.String())
+		t.Errorf("sidebar DTO must contain exactly 2 keys (context, discovered), got %s", string(sidebarBody))
 	}
 	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "prometheus", "holders", "workloadsInScope", "coverage", "discoverySources"} {
 		if _, present := sidebarRaw[forbidden]; present {
 			t.Errorf("sidebar DTO must omit %q, got %s", forbidden, string(sidebarRaw[forbidden]))
 		}
 	}
-	var sidebar GPUWorkspaceSidebarResponse
-	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebar); err != nil {
-		t.Fatalf("decode sidebar: %v", err)
-	}
 	if !sidebar.Discovered {
 		t.Fatalf("expected early-exit discovered=true in sidebar DTO, got %+v", sidebar)
 	}
 
 	// Fetch full workspace to get the L4 class ID, then filter workloads by that class.
-	recFull := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recFull, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
-	var full GPUWorkspaceResponse
-	if err := json.Unmarshal(recFull.Body.Bytes(), &full); err != nil {
-		t.Fatalf("decode full: %v", err)
-	}
+	full := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	if len(full.Classes) != 1 {
 		t.Fatalf("expected 1 class, got %d", len(full.Classes))
 	}
 	classID := full.Classes[0].ID
 
-	recWL := httptest.NewRecorder()
-	s.handleGPUsWorkloads(recWL, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?class="+classID, nil))
-	if recWL.Code != http.StatusOK {
-		t.Fatalf("workloads class filter status = %d: %s", recWL.Code, recWL.Body.String())
-	}
-	var wl GPUWorkloadsResponse
-	if err := json.Unmarshal(recWL.Body.Bytes(), &wl); err != nil {
-		t.Fatalf("decode wl: %v", err)
-	}
+	wl := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?class="+classID, nil))
 	if wl.Total != 1 || wl.Items[0].Ref.Name != "queued-0" {
 		t.Fatalf("expected pending pod to match ?class= by resourceKey, got %+v", wl)
 	}
@@ -492,15 +387,7 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 
 	// Overview attention must stay cluster-wide when Namespace Picker selects
 	// an unrelated namespace.
-	recOverviewOtherNS := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recOverviewOtherNS, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=payments", nil))
-	if recOverviewOtherNS.Code != http.StatusOK {
-		t.Fatalf("overview other ns status = %d: %s", recOverviewOtherNS.Code, recOverviewOtherNS.Body.String())
-	}
-	var overviewOtherNS GPUWorkspaceResponse
-	if err := json.Unmarshal(recOverviewOtherNS.Body.Bytes(), &overviewOtherNS); err != nil {
-		t.Fatalf("decode overviewOtherNS: %v", err)
-	}
+	overviewOtherNS := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=payments", nil))
 	if overviewOtherNS.AttentionTotal != full.AttentionTotal {
 		t.Errorf("overview attentionTotal (%d) with ?namespaces=payments must stay cluster-wide (%d)", overviewOtherNS.AttentionTotal, full.AttentionTotal)
 	}
@@ -567,15 +454,7 @@ func TestGPUsWorkspaceRedactsReplicaSetOOMDiagnosisWhenUnreadable(t *testing.T) 
 	permsWithRS.SetCanI("get", "apps", "replicasets", "ml", true)
 	s.seedUserPerms("rs-allowed", nil, permsWithRS)
 
-	recAllowed := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recAllowed, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "rs-allowed"}))
-	if recAllowed.Code != http.StatusOK {
-		t.Fatalf("rs-allowed status = %d: %s", recAllowed.Code, recAllowed.Body.String())
-	}
-	var allowedResp GPUWorkspaceResponse
-	if err := json.Unmarshal(recAllowed.Body.Bytes(), &allowedResp); err != nil {
-		t.Fatalf("decode allowedResp: %v", err)
-	}
+	allowedResp := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "rs-allowed"}))
 	if len(allowedResp.Attention) == 0 || !strings.Contains(allowedResp.Attention[0].Title, "16Gi") {
 		t.Fatalf("expected authorized reader to see ReplicaSet 16Gi diagnosis in attention, got %+v", allowedResp.Attention)
 	}
@@ -589,15 +468,7 @@ func TestGPUsWorkspaceRedactsReplicaSetOOMDiagnosisWhenUnreadable(t *testing.T) 
 	permsPodOnly.SetCanI("get", "apps", "replicasets", "ml", false)
 	s.seedUserPerms("pod-only-oom", nil, permsPodOnly)
 
-	recDenied := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recDenied, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "pod-only-oom"}))
-	if recDenied.Code != http.StatusOK {
-		t.Fatalf("pod-only-oom status = %d: %s", recDenied.Code, recDenied.Body.String())
-	}
-	var deniedResp GPUWorkspaceResponse
-	if err := json.Unmarshal(recDenied.Body.Bytes(), &deniedResp); err != nil {
-		t.Fatalf("decode deniedResp: %v", err)
-	}
+	deniedResp := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "pod-only-oom"}))
 	if len(deniedResp.Attention) == 0 {
 		t.Fatalf("expected Pod-owned OOM finding to remain visible after ReplicaSet diagnosis redaction")
 	}
@@ -660,15 +531,7 @@ func TestGPUsWorkloadsIncludesDRAOnlyPods(t *testing.T) {
 	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, draPod}, dynKinds, slice, claim)
 
 	s := newTestServer(t)
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkloads(rec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("dra workloads status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp GPUWorkloadsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode dra workloads: %v", err)
-	}
+	resp := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
 	if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].Ref.Name != "dra-trainer-0" {
 		t.Fatalf("expected DRA-only pod in /api/gpus/workloads, got %+v", resp)
 	}
@@ -749,15 +612,7 @@ func TestGPUsWorkspaceNamespaceScopedWithoutNamespacesCache(t *testing.T) {
 	perms.SetCanI("list", "", "pods", "ml", true)
 	s.seedUserPerms("ns-only-user", nil, perms)
 
-	rec := httptest.NewRecorder()
-	s.handleGPUsWorkspace(rec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "ns-only-user"}))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("ns-only status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp GPUWorkspaceResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode ns-only: %v", err)
-	}
+	resp := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "ns-only-user"}))
 	if !resp.Discovered {
 		t.Fatalf("expected GPU pod in scoped namespace ml to be discovered without Namespaces cache, got %+v", resp)
 	}
@@ -1216,15 +1071,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	permsFull.SetCanI("get", "apps", "deployments", "ml", true)
 	s.seedUserPerms("deploy-ok", nil, permsFull)
 
-	recFull := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recFull, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "deploy-ok"}))
-	if recFull.Code != http.StatusOK {
-		t.Fatalf("deploy-ok status = %d: %s", recFull.Code, recFull.Body.String())
-	}
-	var respFull GPUWorkspaceResponse
-	if err := json.Unmarshal(recFull.Body.Bytes(), &respFull); err != nil {
-		t.Fatalf("decode respFull: %v", err)
-	}
+	respFull := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "deploy-ok"}))
 	if len(respFull.Attention) != 1 || respFull.Attention[0].Kind != "Deployment" || respFull.Attention[0].Name != "llm-deploy" || respFull.Attention[0].AffectedCount != 2 {
 		t.Fatalf("authorized reader must fold both Pods under Deployment llm-deploy (count=2), got %+v", respFull.Attention)
 	}
@@ -1240,15 +1087,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	permsNoDeploy.SetCanI("get", "apps", "deployments", "ml", false)
 	s.seedUserPerms("rs-only", nil, permsNoDeploy)
 
-	recRS := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recRS, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "rs-only"}))
-	if recRS.Code != http.StatusOK {
-		t.Fatalf("rs-only status = %d: %s", recRS.Code, recRS.Body.String())
-	}
-	var respRS GPUWorkspaceResponse
-	if err := json.Unmarshal(recRS.Body.Bytes(), &respRS); err != nil {
-		t.Fatalf("decode respRS: %v", err)
-	}
+	respRS := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "rs-only"}))
 	if len(respRS.Attention) != 2 {
 		t.Fatalf("rs-only reader must keep the two ReplicaSets separate instead of folding across unreadable Deployment, got %+v", respRS.Attention)
 	}
@@ -1272,15 +1111,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	// /api/gpus/devices skips Pod issues and fleet-wide owner walks and zeros
 	// the unused filter-catalog AttentionCount so Devices never correlates Pods
 	// across the unreadable Deployment.
-	recDevRS := httptest.NewRecorder()
-	s.handleGPUsDevices(recDevRS, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "rs-only"}))
-	if recDevRS.Code != http.StatusOK {
-		t.Fatalf("rs-only devices status = %d: %s", recDevRS.Code, recDevRS.Body.String())
-	}
-	var devRespRS GPUDevicesResponse
-	if err := json.Unmarshal(recDevRS.Body.Bytes(), &devRespRS); err != nil {
-		t.Fatalf("decode devRespRS: %v", err)
-	}
+	devRespRS := getGPUsJSON[GPUDevicesResponse](t, s.handleGPUsDevices, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "rs-only"}))
 	if len(devRespRS.Classes) == 0 || devRespRS.Classes[0].AttentionCount != 0 {
 		t.Errorf("rs-only /api/gpus/devices class catalog must zero unused AttentionCount, got %+v", devRespRS.Classes)
 	}
@@ -1296,15 +1127,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	permsSkipRS.SetCanI("get", "apps", "deployments", "ml", true)
 	s.seedUserPerms("skip-rs", nil, permsSkipRS)
 
-	recSkipRS := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recSkipRS, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "skip-rs"}))
-	if recSkipRS.Code != http.StatusOK {
-		t.Fatalf("skip-rs status = %d: %s", recSkipRS.Code, recSkipRS.Body.String())
-	}
-	var respSkipRS GPUWorkspaceResponse
-	if err := json.Unmarshal(recSkipRS.Body.Bytes(), &respSkipRS); err != nil {
-		t.Fatalf("decode respSkipRS: %v", err)
-	}
+	respSkipRS := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "skip-rs"}))
 	if len(respSkipRS.Attention) != 2 {
 		t.Fatalf("skip-rs reader must keep both Pods separate when ReplicaSet hop is denied, got %+v", respSkipRS.Attention)
 	}
@@ -1560,15 +1383,7 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		lostKeyNode,
 		boundOnLostNode,
 	}, nil)
-	recLost := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recLost, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
-	if recLost.Code != http.StatusOK {
-		t.Fatalf("lost-plugin workspace status = %d: %s", recLost.Code, recLost.Body.String())
-	}
-	var respLost GPUWorkspaceResponse
-	if err := json.Unmarshal(recLost.Body.Bytes(), &respLost); err != nil {
-		t.Fatalf("decode respLost: %v", err)
-	}
+	respLost := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	foundNodeIssue := false
 	for _, item := range respLost.Attention {
 		if item.Kind == "Node" && item.Name == "gpu-lost-plugin" {
@@ -2080,28 +1895,12 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	seedGPUsTestCluster(t, []runtime.Object{tpuNode, mlNS, tpuPod}, nil)
 
 	s := newTestServer(t)
-	devRec := httptest.NewRecorder()
-	s.handleGPUsDevices(devRec, httptest.NewRequest(http.MethodGet, "/api/gpus/devices", nil))
-	if devRec.Code != http.StatusOK {
-		t.Fatalf("tpu-only devices status = %d: %s", devRec.Code, devRec.Body.String())
-	}
-	var devResp GPUDevicesResponse
-	if err := json.Unmarshal(devRec.Body.Bytes(), &devResp); err != nil {
-		t.Fatalf("decode devices: %v", err)
-	}
+	devResp := getGPUsJSON[GPUDevicesResponse](t, s.handleGPUsDevices, httptest.NewRequest(http.MethodGet, "/api/gpus/devices", nil))
 	if devResp.Discovered || devResp.Total != 0 || len(devResp.Items) != 0 {
 		t.Errorf("TPU-only cluster must report discovered=false and 0 devices, got %+v", devResp)
 	}
 
-	wlRec := httptest.NewRecorder()
-	s.handleGPUsWorkloads(wlRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
-	if wlRec.Code != http.StatusOK {
-		t.Fatalf("tpu-only workloads status = %d: %s", wlRec.Code, wlRec.Body.String())
-	}
-	var wlResp GPUWorkloadsResponse
-	if err := json.Unmarshal(wlRec.Body.Bytes(), &wlResp); err != nil {
-		t.Fatalf("decode workloads: %v", err)
-	}
+	wlResp := getGPUsJSON[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
 	if wlResp.Discovered || wlResp.Total != 0 || wlResp.VisibleTotal != 0 || len(wlResp.Items) != 0 {
 		t.Errorf("TPU-only cluster must report discovered=false and total=0/visibleTotal=0, got %+v", wlResp)
 	}
@@ -2122,15 +1921,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, boundPod, pendingDRAPod}, nil)
 
 	s2 := newTestServer(t)
-	wsRec := httptest.NewRecorder()
-	s2.handleGPUsWorkspace(wsRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
-	if wsRec.Code != http.StatusOK {
-		t.Fatalf("workspace status = %d: %s", wsRec.Code, wsRec.Body.String())
-	}
-	var wsResp GPUWorkspaceResponse
-	if err := json.Unmarshal(wsRec.Body.Bytes(), &wsResp); err != nil {
-		t.Fatalf("decode workspace: %v", err)
-	}
+	wsResp := getGPUsJSON[GPUWorkspaceResponse](t, s2.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	if wsResp.WorkloadsInScope == nil || !wsResp.WorkloadsInScope.LowerBound {
 		t.Errorf("pending unresolved DRA pod must keep WorkloadsInScope.LowerBound=true, got %+v", wsResp.WorkloadsInScope)
 	}
@@ -2154,15 +1945,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, jobA, jobB, podA, podB}, nil)
 
 	s3 := newTestServer(t)
-	seriesRec := httptest.NewRecorder()
-	s3.handleGPUsWorkspace(seriesRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
-	if seriesRec.Code != http.StatusOK {
-		t.Fatalf("job-series workspace status = %d: %s", seriesRec.Code, seriesRec.Body.String())
-	}
-	var seriesResp GPUWorkspaceResponse
-	if err := json.Unmarshal(seriesRec.Body.Bytes(), &seriesResp); err != nil {
-		t.Fatalf("decode job-series workspace: %v", err)
-	}
+	seriesResp := getGPUsJSON[GPUWorkspaceResponse](t, s3.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	if seriesResp.AttentionTotal != 1 || len(seriesResp.Attention) != 1 || seriesResp.Attention[0].AffectedCount != 2 {
 		t.Errorf("two generated GPU Jobs in the same JobSeries must fold into 1 Overview attention row with affectedCount=2, got total=%d attention=%+v",
 			seriesResp.AttentionTotal, seriesResp.Attention)
@@ -2182,24 +1965,8 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	permsNoNodes.SetCanI("get", "", "pods", "ml", true)
 	s4.seedUserPerms("ml-dev", nil, permsNoNodes)
 
-	wsDeniedRec := httptest.NewRecorder()
-	s4.handleGPUsWorkspace(wsDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "ml-dev"}))
-	if wsDeniedRec.Code != http.StatusOK {
-		t.Fatalf("denied-nodes workspace status = %d: %s", wsDeniedRec.Code, wsDeniedRec.Body.String())
-	}
-	var wsDeniedResp GPUWorkspaceResponse
-	if err := json.Unmarshal(wsDeniedRec.Body.Bytes(), &wsDeniedResp); err != nil {
-		t.Fatalf("decode denied-nodes workspace: %v", err)
-	}
-	wlDeniedRec := httptest.NewRecorder()
-	s4.handleGPUsWorkloads(wlDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workloads", &auth.User{Username: "ml-dev"}))
-	if wlDeniedRec.Code != http.StatusOK {
-		t.Fatalf("denied-nodes workloads status = %d: %s", wlDeniedRec.Code, wlDeniedRec.Body.String())
-	}
-	var wlDeniedResp GPUWorkloadsResponse
-	if err := json.Unmarshal(wlDeniedRec.Body.Bytes(), &wlDeniedResp); err != nil {
-		t.Fatalf("decode denied-nodes workloads: %v", err)
-	}
+	wsDeniedResp := getGPUsJSON[GPUWorkspaceResponse](t, s4.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "ml-dev"}))
+	wlDeniedResp := getGPUsJSON[GPUWorkloadsResponse](t, s4.handleGPUsWorkloads, requestWithUser(http.MethodGet, "/api/gpus/workloads", &auth.User{Username: "ml-dev"}))
 	wlLabels := map[string]accelerators.Unit{}
 	for _, item := range wlDeniedResp.Items {
 		for _, req := range item.Requests {
@@ -2246,15 +2013,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	permsKarpDenied.SetCanI("list", "karpenter.sh", "nodepools", "", false)
 	s5.seedUserPerms("karp-denied", nil, permsKarpDenied)
 
-	karpDeniedRec := httptest.NewRecorder()
-	s5.handleGPUsWorkspace(karpDeniedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-denied"}))
-	if karpDeniedRec.Code != http.StatusOK {
-		t.Fatalf("karpenter-denied workspace status = %d: %s", karpDeniedRec.Code, karpDeniedRec.Body.String())
-	}
-	var karpDeniedResp GPUWorkspaceResponse
-	if err := json.Unmarshal(karpDeniedRec.Body.Bytes(), &karpDeniedResp); err != nil {
-		t.Fatalf("decode karpenter-denied workspace: %v", err)
-	}
+	karpDeniedResp := getGPUsJSON[GPUWorkspaceResponse](t, s5.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-denied"}))
 	if karpDeniedResp.CapacityDemandAccessible {
 		t.Errorf("CapacityDemandAccessible must be false when Karpenter NodePools list is denied, got true")
 	}
@@ -2268,12 +2027,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	permsKarpAllowed.SetCanI("list", "karpenter.sh", "nodepools", "", true)
 	s5.seedUserPerms("karp-allowed", nil, permsKarpAllowed)
 
-	karpAllowedRec := httptest.NewRecorder()
-	s5.handleGPUsWorkspace(karpAllowedRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
-	var karpAllowedResp GPUWorkspaceResponse
-	if err := json.Unmarshal(karpAllowedRec.Body.Bytes(), &karpAllowedResp); err != nil {
-		t.Fatalf("decode karpenter-allowed workspace: %v", err)
-	}
+	karpAllowedResp := getGPUsJSON[GPUWorkspaceResponse](t, s5.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
 	if !karpAllowedResp.CapacityDemandAccessible {
 		t.Errorf("CapacityDemandAccessible must be true when Nodes and Karpenter NodePools are readable, got false")
 	}
@@ -2281,12 +2035,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	// Without Karpenter NodePools installed, CapacityDemandAccessible must be false
 	// so pending-pod CTAs route to /capacity Overview instead of "Karpenter not detected".
 	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, boundPod}, nil)
-	noKarpRec := httptest.NewRecorder()
-	s5.handleGPUsWorkspace(noKarpRec, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
-	var noKarpResp GPUWorkspaceResponse
-	if err := json.Unmarshal(noKarpRec.Body.Bytes(), &noKarpResp); err != nil {
-		t.Fatalf("decode no-karpenter workspace: %v", err)
-	}
+	noKarpResp := getGPUsJSON[GPUWorkspaceResponse](t, s5.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "karp-allowed"}))
 	if noKarpResp.CapacityDemandAccessible {
 		t.Errorf("CapacityDemandAccessible must be false when Karpenter NodePools CRD is absent, got true")
 	}
@@ -2331,21 +2080,11 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	seedGPUsTestCluster(t, []runtime.Object{gpuNode, mlNS, otherNS, boundPod, boundLagDRAPod, boundNonGPUPod}, []k8s.APIResource{claimKind, sliceKind}, nonGPUClaimObj, draSliceObj)
 
 	s6 := newTestServer(t)
-	mlLagRec := httptest.NewRecorder()
-	s6.handleGPUsWorkspace(mlLagRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=ml", nil))
-	var mlLagResp GPUWorkspaceResponse
-	if err := json.Unmarshal(mlLagRec.Body.Bytes(), &mlLagResp); err != nil {
-		t.Fatalf("decode ml lag workspace: %v", err)
-	}
+	mlLagResp := getGPUsJSON[GPUWorkspaceResponse](t, s6.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=ml", nil))
 	if mlLagResp.Holders == nil || !mlLagResp.Holders.LowerBound {
 		t.Errorf("bound Pod with unresolved DRA claim in ml must set Holders.LowerBound=true, got %+v", mlLagResp.Holders)
 	}
-	otherRec := httptest.NewRecorder()
-	s6.handleGPUsWorkspace(otherRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=other", nil))
-	var otherResp GPUWorkspaceResponse
-	if err := json.Unmarshal(otherRec.Body.Bytes(), &otherResp); err != nil {
-		t.Fatalf("decode other workspace: %v", err)
-	}
+	otherResp := getGPUsJSON[GPUWorkspaceResponse](t, s6.handleGPUsWorkspace, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=other", nil))
 	if otherResp.Holders == nil || otherResp.Holders.LowerBound {
 		t.Errorf("bound Pod with positively allocated non-GPU claim in other must keep Holders.LowerBound=false, got %+v", otherResp.Holders)
 	}
@@ -2363,15 +2102,7 @@ func TestGPUsWorkspaceTPUOnlyDiscoveryAndPendingDRAHoldersCertainty(t *testing.T
 	permsSliceRO.SetCanI("list", "resource.k8s.io", "resourceclaims", "", false)
 	permsSliceRO.SetCanI("list", "resource.k8s.io", "resourceclaims", "ml", true)
 	s7.seedUserPerms("slice-ro", nil, permsSliceRO)
-	devSliceRec := httptest.NewRecorder()
-	s7.handleGPUsDevices(devSliceRec, requestWithUser(http.MethodGet, "/api/gpus/devices?q=slice-pool-a", &auth.User{Username: "slice-ro"}))
-	if devSliceRec.Code != http.StatusOK {
-		t.Fatalf("slice-ro devices status = %d: %s", devSliceRec.Code, devSliceRec.Body.String())
-	}
-	var devSliceResp GPUDevicesResponse
-	if err := json.Unmarshal(devSliceRec.Body.Bytes(), &devSliceResp); err != nil {
-		t.Fatalf("decode slice-ro devices: %v", err)
-	}
+	devSliceResp := getGPUsJSON[GPUDevicesResponse](t, s7.handleGPUsDevices, requestWithUser(http.MethodGet, "/api/gpus/devices?q=slice-pool-a", &auth.User{Username: "slice-ro"}))
 	if !devSliceResp.SliceReadOnly || len(devSliceResp.Items) != 1 || devSliceResp.Items[0].SliceName != "slice-pool-a" {
 		t.Errorf("Devices must expose SliceName, search by SliceName, and set SliceReadOnly=true when get resourceslices is denied, got %+v", devSliceResp)
 	}
@@ -2600,15 +2331,7 @@ func TestGPUsWorkspaceStackRBACAndEmptySlice(t *testing.T) {
 	fullPerms.SetCanI("get", "apps", "daemonsets", "", true)
 	s.seedUserPerms("full-user", nil, fullPerms)
 
-	recFull := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recFull, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
-	if recFull.Code != http.StatusOK {
-		t.Fatalf("full status = %d: %s", recFull.Code, recFull.Body.String())
-	}
-	var respFull GPUWorkspaceResponse
-	if err := json.Unmarshal(recFull.Body.Bytes(), &respFull); err != nil {
-		t.Fatalf("decode full: %v", err)
-	}
+	respFull := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
 	if respFull.Coverage["daemonSets"].State != integration.KindCoverageFull {
 		t.Errorf("full coverage.daemonSets = %+v, want full", respFull.Coverage["daemonSets"])
 	}
@@ -2633,12 +2356,7 @@ func TestGPUsWorkspaceStackRBACAndEmptySlice(t *testing.T) {
 	partialPerms.SetCanI("get", "apps", "daemonsets", "gpu-operator", false)
 	s.seedUserPerms("partial-user", nil, partialPerms)
 
-	recPartial := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recPartial, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "partial-user"}))
-	var respPartial GPUWorkspaceResponse
-	if err := json.Unmarshal(recPartial.Body.Bytes(), &respPartial); err != nil {
-		t.Fatalf("decode partial: %v", err)
-	}
+	respPartial := getGPUsJSON[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "partial-user"}))
 	if respPartial.Coverage["daemonSets"].State != integration.KindCoveragePartial {
 		t.Errorf("partial coverage.daemonSets = %+v, want partial", respPartial.Coverage["daemonSets"])
 	}
@@ -2658,30 +2376,40 @@ func TestGPUsWorkspaceStackRBACAndEmptySlice(t *testing.T) {
 	deniedPerms.SetCanI("list", "apps", "daemonsets", "kube-system", false)
 	s.seedUserPerms("denied-ds-user", nil, deniedPerms)
 
-	recDenied := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recDenied, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "denied-ds-user"}))
-	var respDenied GPUWorkspaceResponse
-	if err := json.Unmarshal(recDenied.Body.Bytes(), &respDenied); err != nil {
-		t.Fatalf("decode denied: %v", err)
-	}
+	respDenied, deniedBody := getGPUsJSONRaw[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "denied-ds-user"}))
 	if respDenied.Coverage["daemonSets"].State != integration.KindCoverageDenied {
 		t.Errorf("denied coverage.daemonSets = %+v, want denied", respDenied.Coverage["daemonSets"])
 	}
-	if respDenied.Stack != nil || strings.Contains(recDenied.Body.String(), `"stack"`) {
+	if respDenied.Stack != nil || strings.Contains(string(deniedBody), `"stack"`) {
 		t.Errorf("denied stack must be nil/omitted, got %+v", respDenied.Stack)
 	}
 
 	// 4. Readable cluster with zero recognized GPU DaemonSets: encodes explicit empty "stack":[].
 	seedGPUsTestCluster(t, []runtime.Object{node, kubeSysNS}, nil)
-	recEmpty := httptest.NewRecorder()
-	s.handleGPUsWorkspace(recEmpty, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
-	var respEmpty GPUWorkspaceResponse
-	if err := json.Unmarshal(recEmpty.Body.Bytes(), &respEmpty); err != nil {
-		t.Fatalf("decode empty: %v", err)
+	respEmpty, emptyBody := getGPUsJSONRaw[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "full-user"}))
+	if respEmpty.Stack == nil || len(*respEmpty.Stack) != 0 || !strings.Contains(string(emptyBody), `"stack":[]`) {
+		t.Errorf("readable cluster with no recognized GPU DaemonSets must return empty stack [], got %s", string(emptyBody))
 	}
-	if respEmpty.Stack == nil || len(*respEmpty.Stack) != 0 || !strings.Contains(recEmpty.Body.String(), `"stack":[]`) {
-		t.Errorf("readable cluster with no recognized GPU DaemonSets must return empty stack [], got %s", recEmpty.Body.String())
+}
+
+func getGPUsJSONRaw[T any](t *testing.T, handler http.HandlerFunc, req *http.Request) (T, []byte) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s status = %d, want 200: %s", req.URL.String(), rec.Code, rec.Body.String())
 	}
+	var out T
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %s: %v", req.URL.String(), err)
+	}
+	return out, rec.Body.Bytes()
+}
+
+func getGPUsJSON[T any](t *testing.T, handler http.HandlerFunc, req *http.Request) T {
+	t.Helper()
+	out, _ := getGPUsJSONRaw[T](t, handler, req)
+	return out
 }
 
 func ptrString(s string) *string { return &s }

@@ -60,6 +60,50 @@ func makePod(ns, name, nodeName string, phase corev1.PodPhase, limits map[string
 	}
 }
 
+func makeDRASlice(name, driver, nodeName, poolName string, gen, sliceCount int64, devices []any) *unstructured.Unstructured {
+	spec := map[string]any{
+		"driver": driver,
+		"pool": map[string]any{
+			"name":               poolName,
+			"generation":         gen,
+			"resourceSliceCount": sliceCount,
+		},
+	}
+	if nodeName != "" {
+		spec["nodeName"] = nodeName
+	}
+	if devices != nil {
+		spec["devices"] = devices
+	}
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": name},
+			"spec":     spec,
+		},
+	}
+}
+
+func makeDRAClaim(ns, name string, results ...map[string]any) *unstructured.Unstructured {
+	rawResults := make([]any, len(results))
+	for i, r := range results {
+		rawResults[i] = r
+	}
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "resource.k8s.io/v1",
+			"kind":       "ResourceClaim",
+			"metadata":   map[string]any{"name": name, "namespace": ns},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": rawResults,
+					},
+				},
+			},
+		},
+	}
+}
+
 func TestKeyClassification(t *testing.T) {
 	gpuKeys := []string{
 		"nvidia.com/gpu",
@@ -862,28 +906,8 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 	})
 
 	t.Run("stale DRA generation with GPU devices does not trigger HasGPUEvidence when winning generation is empty", func(t *testing.T) {
-		stale := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "pool-gen1"},
-				"spec": map[string]any{
-					"driver":   "gpu.nvidia.com",
-					"nodeName": "dra-node-1",
-					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(1), "resourceSliceCount": int64(1)},
-					"devices":  []any{map[string]any{"name": "gpu-0"}},
-				},
-			},
-		}
-		winningEmpty := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "pool-gen2"},
-				"spec": map[string]any{
-					"driver":   "gpu.nvidia.com",
-					"nodeName": "dra-node-1",
-					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(2), "resourceSliceCount": int64(1)},
-					"devices":  []any{},
-				},
-			},
-		}
+		stale := makeDRASlice("pool-gen1", "gpu.nvidia.com", "dra-node-1", "dra-node-1", 1, 1, []any{map[string]any{"name": "gpu-0"}})
+		winningEmpty := makeDRASlice("pool-gen2", "gpu.nvidia.com", "dra-node-1", "dra-node-1", 2, 1, []any{})
 		in := WorkspaceInput{
 			NodesState:          SourceFull,
 			PodsState:           SourceFull,
@@ -899,30 +923,12 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 	})
 
 	t.Run("unnamed DRA pool keeps physical inventory unknown and exposes poolName without fake nodeName", func(t *testing.T) {
-		poolSlice := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "shared-pool-0"},
-				"spec": map[string]any{
-					"driver": "gpu.nvidia.com",
-					"pool":   map[string]any{"name": "fabric-pool-a", "generation": int64(1), "resourceSliceCount": int64(2)},
-					"devices": []any{
-						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
-					},
-				},
-			},
-		}
-		nonGPUPeer := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "shared-pool-1"},
-				"spec": map[string]any{
-					"driver": "gpu.nvidia.com",
-					"pool":   map[string]any{"name": "fabric-pool-a", "generation": int64(1), "resourceSliceCount": int64(2)},
-					"devices": []any{
-						map[string]any{"name": "fabric-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "fabric"}}}},
-					},
-				},
-			},
-		}
+		poolSlice := makeDRASlice("shared-pool-0", "gpu.nvidia.com", "", "fabric-pool-a", 1, 2, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+		})
+		nonGPUPeer := makeDRASlice("shared-pool-1", "gpu.nvidia.com", "", "fabric-pool-a", 1, 2, []any{
+			map[string]any{"name": "fabric-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "fabric"}}}},
+		})
 		model := BuildWorkspace(WorkspaceInput{
 			NodesState:          SourceFull,
 			PodsState:           SourceFull,
@@ -941,34 +947,14 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 	})
 
 	t.Run("DRA pool generation dedupe, incomplete pool certainty, and DRA-only physical inventory unknown", func(t *testing.T) {
-		stale := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "slice-gen1"},
-				"spec": map[string]any{
-					"driver":   "gpu.nvidia.com",
-					"nodeName": "dra-node-1",
-					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(1), "resourceSliceCount": int64(1)},
-					"devices": []any{
-						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
-						map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
-					},
-				},
-			},
-		}
-		latest := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "slice-gen2-a"},
-				"spec": map[string]any{
-					"driver":   "gpu.nvidia.com",
-					"nodeName": "dra-node-1",
-					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(2), "resourceSliceCount": int64(2)},
-					"devices": []any{
-						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
-						map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
-					},
-				},
-			},
-		}
+		stale := makeDRASlice("slice-gen1", "gpu.nvidia.com", "dra-node-1", "dra-node-1", 1, 1, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
+			map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
+		})
+		latest := makeDRASlice("slice-gen2-a", "gpu.nvidia.com", "dra-node-1", "dra-node-1", 2, 2, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+			map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+		})
 		model := BuildWorkspace(WorkspaceInput{
 			NodesState:          SourceFull,
 			PodsState:           SourceFull,
@@ -1014,20 +1000,10 @@ func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 		// Adding a second complete pool for the same class must count ONLY the
 		// complete pool's devices in Allocatable (as lower_bound while the other
 		// pool publishes) and keep each DeviceRow's pool completeness accurate.
-		completePeer := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "slice-node2-complete"},
-				"spec": map[string]any{
-					"driver":   "gpu.nvidia.com",
-					"nodeName": "dra-node-2",
-					"pool":     map[string]any{"name": "dra-node-2", "generation": int64(1), "resourceSliceCount": int64(1)},
-					"devices": []any{
-						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
-						map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
-					},
-				},
-			},
-		}
+		completePeer := makeDRASlice("slice-node2-complete", "gpu.nvidia.com", "dra-node-2", "dra-node-2", 1, 1, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+			map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+		})
 		mixedModel := BuildWorkspace(WorkspaceInput{
 			NodesState:          SourceFull,
 			PodsState:           SourceFull,
@@ -1298,8 +1274,8 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 				ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "c2", ResourceClaimName: &tmplName}},
 			},
 		}
-		if byDriver := PodGPUClaimDrivers(draPod, claimDrivers); byDriver["gpu.nvidia.com"] != 2 {
-			t.Fatalf("expected 2 distinct GPU claims for gpu.nvidia.com, got %+v", byDriver)
+		if keys := PodGPUClaimKeys(draPod, claimDrivers); len(keys) != 2 || keys["ml/direct-claim"] != "gpu.nvidia.com" || keys["ml/pod-tmpl-claim-0"] != "gpu.nvidia.com" {
+			t.Fatalf("expected 2 distinct GPU claims for gpu.nvidia.com, got %+v", keys)
 		}
 
 		neuronPod := makePod("ml", "neuron-pod", "inf2-1", corev1.PodRunning, map[string]string{"aws.amazon.com/neuron": "1"})
@@ -1470,7 +1446,8 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Fatalf("expected 2 sibling Pod issues with shared Radar ID to fold into 1 item, got total=%d len=%d (%+v)", model.AttentionTotal, len(model.Attention), model.Attention)
 		}
 		folded := model.Attention[0]
-		if folded.Kind != "Deployment" || folded.Name != "llm-inference" || folded.AffectedCount != 2 || folded.RequestedGPUs != 4 {
+		if folded.Kind != "Deployment" || folded.Name != "llm-inference" || folded.AffectedCount != 2 ||
+			len(folded.RequestedByKey) != 1 || folded.RequestedByKey[0] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 4}) {
 			t.Errorf("unexpected folded attention item: %+v", folded)
 		}
 		if folded.WaitingSince == nil || !folded.WaitingSince.Equal(t1.Time) {
@@ -1482,8 +1459,10 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if model.Waiting.UnscheduledGPUPods.Value == nil || *model.Waiting.UnscheduledGPUPods.Value != 3 {
 			t.Errorf("expected 3 unscheduled GPU pods, got %+v", model.Waiting.UnscheduledGPUPods)
 		}
-		if model.Waiting.UnscheduledGPURequests.Value == nil || *model.Waiting.UnscheduledGPURequests.Value != 4 {
-			t.Errorf("expected 4 unscheduled GPU requests (excluding MIG slices), got %+v", model.Waiting.UnscheduledGPURequests)
+		if len(model.Waiting.UnscheduledRequestsByKey) != 2 ||
+			model.Waiting.UnscheduledRequestsByKey[0] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 4}) ||
+			model.Waiting.UnscheduledRequestsByKey[1] != (PendingResourceRequest{ResourceKey: "nvidia.com/mig-1g.10gb", Quantity: 3}) {
+			t.Errorf("expected per-key pending requests [4 nvidia.com/gpu, 3 nvidia.com/mig-1g.10gb], got %+v", model.Waiting.UnscheduledRequestsByKey)
 		}
 		if model.Waiting.KueueAwaitingWorkloads == nil || model.Waiting.KueueAwaitingWorkloads.Value == nil || *model.Waiting.KueueAwaitingWorkloads.Value != 1 {
 			t.Errorf("expected 1 Kueue awaiting GPU workload, got %+v", model.Waiting.KueueAwaitingWorkloads)
@@ -1934,8 +1913,8 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if customModel.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || *customModel.Waiting.UnscheduledGPUPods.Value != 0 {
 			t.Errorf("unresolved pending DRA claims must downgrade pending GPU pods to lower_bound 0, got %+v", customModel.Waiting.UnscheduledGPUPods)
 		}
-		if *customModel.Waiting.UnscheduledGPURequests.Value != 0 {
-			t.Errorf("unallocated DRA claims must not enter legacy whole-GPU UnscheduledGPURequests subtotal, got %+v", customModel.Waiting.UnscheduledGPURequests)
+		if len(customModel.Waiting.UnscheduledRequestsByKey) != 0 {
+			t.Errorf("unallocated DRA claims must not enter extended-resource UnscheduledRequestsByKey, got %+v", customModel.Waiting.UnscheduledRequestsByKey)
 		}
 		if !customModel.AttentionLowerBound {
 			t.Errorf("unresolved pending DRA claims must set AttentionLowerBound=true")
@@ -1944,27 +1923,11 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// Exact (driver, pool, device) join: an L4 claim allocated from a pool-scoped
 		// slice on a node that also has a node-local H100 slice must attribute
 		// ClaimClassByKey and Pod AttentionCount to the L4 class, NEVER H100.
-		l4Slice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-l4-pool"},
-			"spec": map[string]any{
-				"driver":  "gpu.nvidia.com",
-				"pool":    map[string]any{"name": "l4-pool", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{map[string]any{"name": "l4-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA L4"}}}}},
-			},
-		}}
+		l4Slice := makeDRASlice("slice-l4-pool", "gpu.nvidia.com", "", "l4-pool", 1, 1, []any{
+			map[string]any{"name": "l4-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA L4"}}}},
+		})
 		l4ClaimName := "l4-pool-claim"
-		l4Claim := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "resource.k8s.io/v1",
-			"kind":       "ResourceClaim",
-			"metadata":   map[string]any{"name": l4ClaimName, "namespace": "ml"},
-			"status": map[string]any{
-				"allocation": map[string]any{
-					"devices": map[string]any{
-						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "l4-pool", "device": "l4-0"}},
-					},
-				},
-			},
-		}}
+		l4Claim := makeDRAClaim("ml", l4ClaimName, map[string]any{"driver": "gpu.nvidia.com", "pool": "l4-pool", "device": "l4-0"})
 		l4PodOnH100Node := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "l4-on-h100-node", Namespace: "ml"},
 			Spec: corev1.PodSpec{
@@ -2004,7 +1967,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 
 		// Native DRA DeviceClass extended resource keys — including literal class name
 		// "gpu" (deviceclass.resource.kubernetes.io/gpu) — must NOT match the legacy
-		// "/gpu" suffix, must NOT trigger discovery, and must NOT enter UnscheduledGPURequests.
+		// "/gpu" suffix, must NOT trigger discovery, and must NOT enter UnscheduledRequestsByKey.
 		dcPendingPod := makePod("ml", "dc-pending", "", corev1.PodPending, map[string]string{
 			"deviceclass.resource.kubernetes.io/gpu": "2",
 		})
@@ -2028,8 +1991,8 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if zeroSliceDC.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound || *zeroSliceDC.Waiting.UnscheduledGPUPods.Value != 0 {
 			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod must downgrade UnscheduledGPUPods to lower_bound 0, got %+v", zeroSliceDC.Waiting.UnscheduledGPUPods)
 		}
-		if *zeroSliceDC.Waiting.UnscheduledGPURequests.Value != 0 {
-			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod must not enter whole-GPU UnscheduledGPURequests subtotal, got %+v", zeroSliceDC.Waiting.UnscheduledGPURequests)
+		if len(zeroSliceDC.Waiting.UnscheduledRequestsByKey) != 0 {
+			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod must not enter UnscheduledRequestsByKey, got %+v", zeroSliceDC.Waiting.UnscheduledRequestsByKey)
 		}
 		if !zeroSliceDC.AttentionLowerBound {
 			t.Errorf("pending deviceclass.resource.kubernetes.io/gpu pod with zero slices must set AttentionLowerBound=true")
@@ -2112,30 +2075,11 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// Mixed dynamic-MIG DRA pool: whole-GPU + MIG entries in the same slice AND
 		// across peer slices must both classify, keep MIG unquantified, and resolve
 		// allocated MIG ResourceClaims via ClaimClassByKey.
-		mixedDynamicSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-dyn-mig"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-dyn-1",
-				"pool":     map[string]any{"name": "gpu-dyn-1", "generation": int64(2), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
-					map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
-				},
-			},
-		}}
-		migClaim := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "resource.k8s.io/v1",
-			"kind":       "ResourceClaim",
-			"metadata":   map[string]any{"name": "dyn-mig-claim", "namespace": "ml"},
-			"status": map[string]any{
-				"allocation": map[string]any{
-					"devices": map[string]any{
-						"results": []any{map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-1", "device": "mig-0"}},
-					},
-				},
-			},
-		}}
+		mixedDynamicSlice := makeDRASlice("slice-dyn-mig", "gpu.nvidia.com", "gpu-dyn-1", "gpu-dyn-1", 2, 1, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
+			map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA H100"}}}},
+		})
+		migClaim := makeDRAClaim("ml", "dyn-mig-claim", map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-1", "device": "mig-0"})
 		mixedDynModel := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-dyn-1", nil, nil, nil, false)},
 			NodesState:          SourceFull,
@@ -2156,15 +2100,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 
 		// ParseDRASlices().NodeNames must include MIG-only DRA nodes and exclude stale generations.
-		staleSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-stale"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "stale-dra-node",
-				"pool":     map[string]any{"name": "gpu-mig-dra-1", "generation": int64(0), "resourceSliceCount": int64(1)},
-				"devices":  []any{map[string]any{"name": "gpu-0"}},
-			},
-		}}
+		staleSlice := makeDRASlice("slice-stale", "gpu.nvidia.com", "stale-dra-node", "gpu-mig-dra-1", 0, 1, []any{map[string]any{"name": "gpu-0"}})
 		nodeNames := ParseDRASlices([]*unstructured.Unstructured{staleSlice, migOnlyDRASlice}).NodeNames
 		if len(nodeNames) != 1 || nodeNames[0] != "gpu-mig-dra-1" {
 			t.Errorf("ParseDRASlices().NodeNames must include MIG-only winning-gen node and drop stale generation, got %v", nodeNames)
@@ -2172,14 +2108,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 
 		// Incomplete DRA generation with shared counters only (no devices yet) must
 		// report Incomplete=true while keeping HasSlices()=false.
-		incompleteCounterSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-counters-only"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-rolling-1",
-				"pool":     map[string]any{"name": "gpu-rolling-1", "generation": int64(3), "resourceSliceCount": int64(2)},
-			},
-		}}
+		incompleteCounterSlice := makeDRASlice("slice-counters-only", "gpu.nvidia.com", "gpu-rolling-1", "gpu-rolling-1", 3, 2, nil)
 		if !ParseDRASlices([]*unstructured.Unstructured{incompleteCounterSlice}).Incomplete {
 			t.Errorf("incomplete DRA pool (1 of 2 slices) must report Incomplete=true")
 		}
@@ -2244,51 +2173,24 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// Static DRA MIG slice (explicit profile, no sharedCounters/consumesCounters)
 		// must count exact per-profile supply, while dynamic MIG with consumesCounters
 		// stays unquantified. Also verify a multi-class claim resolves BOTH classes.
-		staticMIGSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-static-mig"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-static-mig-1",
-				"pool":     map[string]any{"name": "gpu-static-mig-1", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "mig-a", "basic": map[string]any{"attributes": map[string]any{
-						"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
-					}}},
-					map[string]any{"name": "mig-b", "basic": map[string]any{"attributes": map[string]any{
-						"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
-					}}},
-				},
-			},
-		}}
-		dynamicMIGSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-dynamic-mig"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-dyn-mig-1",
-				"pool":     map[string]any{"name": "gpu-dyn-mig-1", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "dyn-0", "basic": map[string]any{
-						"attributes":       map[string]any{"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "3g.40gb"}, "productName": map[string]any{"string": "NVIDIA H100"}},
-						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0"}},
-					}},
-				},
-			},
-		}}
-		multiClassClaim := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "resource.k8s.io/v1",
-			"kind":       "ResourceClaim",
-			"metadata":   map[string]any{"name": "multi-class-claim", "namespace": "ml"},
-			"status": map[string]any{
-				"allocation": map[string]any{
-					"devices": map[string]any{
-						"results": []any{
-							map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-static-mig-1", "device": "mig-a"},
-							map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-mig-1", "device": "dyn-0"},
-						},
-					},
-				},
-			},
-		}}
+		staticMIGSlice := makeDRASlice("slice-static-mig", "gpu.nvidia.com", "gpu-static-mig-1", "gpu-static-mig-1", 1, 1, []any{
+			map[string]any{"name": "mig-a", "basic": map[string]any{"attributes": map[string]any{
+				"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
+			}}},
+			map[string]any{"name": "mig-b", "basic": map[string]any{"attributes": map[string]any{
+				"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "1g.10gb"}, "productName": map[string]any{"string": "NVIDIA H100"},
+			}}},
+		})
+		dynamicMIGSlice := makeDRASlice("slice-dynamic-mig", "gpu.nvidia.com", "gpu-dyn-mig-1", "gpu-dyn-mig-1", 1, 1, []any{
+			map[string]any{"name": "dyn-0", "basic": map[string]any{
+				"attributes":       map[string]any{"type": map[string]any{"string": "mig"}, "profile": map[string]any{"string": "3g.40gb"}, "productName": map[string]any{"string": "NVIDIA H100"}},
+				"consumesCounters": []any{map[string]any{"counterSet": "gpu-0"}},
+			}},
+		})
+		multiClassClaim := makeDRAClaim("ml", "multi-class-claim",
+			map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-static-mig-1", "device": "mig-a"},
+			map[string]any{"driver": "gpu.nvidia.com", "pool": "gpu-dyn-mig-1", "device": "dyn-0"},
+		)
 		migModesModel := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-static-mig-1", nil, nil, nil, true), makeNode("gpu-dyn-mig-1", nil, nil, nil, true)},
 			NodesState:          SourceFull,
@@ -2357,23 +2259,12 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 
 		// Mixed node-local + pool-scoped DRA slices in the same class must not set SingleNodeName.
-		nodeLocalH100 := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-node-h100"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-n1",
-				"pool":     map[string]any{"name": "pool-n1", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices":  []any{map[string]any{"name": "g0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
-			},
-		}}
-		poolScopedH100 := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-pool-h100"},
-			"spec": map[string]any{
-				"driver":  "gpu.nvidia.com",
-				"pool":    map[string]any{"name": "pool-shared", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{map[string]any{"name": "g1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}}},
-			},
-		}}
+		nodeLocalH100 := makeDRASlice("slice-node-h100", "gpu.nvidia.com", "gpu-n1", "pool-n1", 1, 1, []any{
+			map[string]any{"name": "g0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+		})
+		poolScopedH100 := makeDRASlice("slice-pool-h100", "gpu.nvidia.com", "", "pool-shared", 1, 1, []any{
+			map[string]any{"name": "g1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+		})
 		mixedScopeDRA := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-n1", nil, nil, nil, true)},
 			NodesState:          SourceFull,
@@ -2661,44 +2552,32 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("Ready node with reduced allocatable capacity must sort first in Devices with NotAllocatable=8, got %+v", lostCapModel.Devices)
 		}
 
-		// ClassifyResourceSlice must match ParseDRASlices advertised DeviceCount
-		// semantics: blocking taints are reported in TaintedCount without
-		// subtracting them from DeviceCount.
-		taintedSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-tainted"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-dra-tainted",
-				"pool":     map[string]any{"name": "gpu-dra-tainted", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{
-						"name": "gpu-0",
-						"attributes": map[string]any{
-							"type":        map[string]any{"string": "gpu"},
-							"productName": map[string]any{"string": "NVIDIA H100"},
-						},
-					},
-					map[string]any{
-						"name": "gpu-1",
-						"attributes": map[string]any{
-							"type":        map[string]any{"string": "gpu"},
-							"productName": map[string]any{"string": "NVIDIA H100"},
-						},
-						"taints": []any{
-							map[string]any{"key": "gpu.nvidia.com/fault", "effect": "NoSchedule"},
-						},
-					},
+		// ParseDRASlices reports blocking taints in TaintedCount without
+		// subtracting them from advertised DeviceCount.
+		taintedSlice := makeDRASlice("slice-tainted", "gpu.nvidia.com", "gpu-dra-tainted", "gpu-dra-tainted", 1, 1, []any{
+			map[string]any{
+				"name": "gpu-0",
+				"attributes": map[string]any{
+					"type":        map[string]any{"string": "gpu"},
+					"productName": map[string]any{"string": "NVIDIA H100"},
 				},
 			},
-		}}
-		classifiedSlice, ok := ClassifyResourceSlice(taintedSlice)
+			map[string]any{
+				"name": "gpu-1",
+				"attributes": map[string]any{
+					"type":        map[string]any{"string": "gpu"},
+					"productName": map[string]any{"string": "NVIDIA H100"},
+				},
+				"taints": []any{
+					map[string]any{"key": "gpu.nvidia.com/fault", "effect": "NoSchedule"},
+				},
+			},
+		})
 		parsedInv := ParseDRASlices([]*unstructured.Unstructured{taintedSlice})
-		if !ok || len(parsedInv.WholeGPUSlices) != 1 ||
-			classifiedSlice.DeviceCount != 2 || classifiedSlice.TaintedCount != 1 ||
-			classifiedSlice.DeviceCount != parsedInv.WholeGPUSlices[0].DeviceCount ||
-			classifiedSlice.TaintedCount != parsedInv.WholeGPUSlices[0].TaintedCount {
-			t.Errorf("ClassifyResourceSlice must match ParseDRASlices advertised count + taint count, got classified=%+v parsed=%+v",
-				classifiedSlice, parsedInv.WholeGPUSlices)
+		if len(parsedInv.WholeGPUSlices) != 1 ||
+			parsedInv.WholeGPUSlices[0].DeviceCount != 2 ||
+			parsedInv.WholeGPUSlices[0].TaintedCount != 1 {
+			t.Errorf("ParseDRASlices must preserve advertised count + taint count, got parsed=%+v", parsedInv.WholeGPUSlices)
 		}
 
 		// ClassifyPodGPURequest must keep all unresolved */gpu and unsuffixed MIG
@@ -2801,31 +2680,15 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// DRA class TaintedCount must only count tainted devices from the same
 		// pool set counted in Allocatable (never mixing publishing-pool taints
 		// into a class whose Allocatable counts only complete pools).
-		completeUntaintedSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-complete-ok"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-complete-1",
-				"pool":     map[string]any{"name": "gpu-complete-1", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
-					map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
-				},
-			},
-		}}
-		publishingTaintedSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-publishing-tainted"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-pub-1",
-				"pool":     map[string]any{"name": "gpu-pub-1", "generation": int64(1), "resourceSliceCount": int64(2)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
-					map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
-					map[string]any{"name": "gpu-2", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
-				},
-			},
-		}}
+		completeUntaintedSlice := makeDRASlice("slice-complete-ok", "gpu.nvidia.com", "gpu-complete-1", "gpu-complete-1", 1, 1, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+			map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+		})
+		publishingTaintedSlice := makeDRASlice("slice-publishing-tainted", "gpu.nvidia.com", "gpu-pub-1", "gpu-pub-1", 1, 2, []any{
+			map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+			map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+			map[string]any{"name": "gpu-2", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}, "taints": []any{map[string]any{"key": "gpu.nvidia.com/ecc", "effect": "NoSchedule"}}}},
+		})
 		taintScopeModel := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-complete-1", nil, nil, nil, false), makeNode("gpu-pub-1", nil, nil, nil, false)},
 			NodesState:          SourceFull,
@@ -2841,24 +2704,13 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// must NOT attribute the unlabeled device to H100; each must stay in its own
 		// class and an allocated claim on the unlabeled device must join only the
 		// unidentified DRA class.
-		mixedProductSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-mixed-product"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "worker-a",
-				"pool":     map[string]any{"name": "pool-a", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "known", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
-					map[string]any{"name": "unknown", "attributes": map[string]any{"type": "gpu"}},
-				},
-			},
-		}}
-		unknownDevClaim := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "claim-unknown", "namespace": "ml"},
-			"status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []any{
-				map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-a", "device": "unknown"},
-			}}}},
-		}}
+		mixedProductSlice := makeDRASlice("slice-mixed-product", "gpu.nvidia.com", "worker-a", "pool-a", 1, 1, []any{
+			map[string]any{"name": "known", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+			map[string]any{"name": "unknown", "attributes": map[string]any{"type": "gpu"}},
+		})
+		unknownDevClaim := makeDRAClaim("ml", "claim-unknown",
+			map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-a", "device": "unknown"},
+		)
 		mixedProdModel := BuildWorkspace(WorkspaceInput{
 			ResourceSlices:      []*unstructured.Unstructured{mixedProductSlice},
 			ResourceSlicesState: SourceFull,
@@ -2957,8 +2809,7 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 
 		// Distinct pending scheduler resource keys (nvidia.com/gpu + gpu.intel.com/xe)
-		// must NEVER be summed into a single UnscheduledGPURequests integer; they must
-		// be preserved per key in UnscheduledRequestsByKey.
+		// must be preserved per key in UnscheduledRequestsByKey without combining them.
 		pendNvidia := makePod("ml", "pend-nv", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"})
 		pendIntel := makePod("ml", "pend-xe", "", corev1.PodPending, map[string]string{"gpu.intel.com/xe": "4"})
 		mixedPendModel := BuildWorkspace(WorkspaceInput{
@@ -2967,9 +2818,6 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			PodsState:     SourceFull,
 			SkipAttention: true,
 		})
-		if mixedPendModel.Waiting.UnscheduledGPURequests.Certainty != CertaintyUnknown {
-			t.Errorf("distinct pending scheduler keys must yield Unknown UnscheduledGPURequests (never combined sum), got %+v", mixedPendModel.Waiting.UnscheduledGPURequests)
-		}
 		if len(mixedPendModel.Waiting.UnscheduledRequestsByKey) != 2 ||
 			mixedPendModel.Waiting.UnscheduledRequestsByKey[0] != (PendingResourceRequest{ResourceKey: "gpu.intel.com/xe", Quantity: 4}) ||
 			mixedPendModel.Waiting.UnscheduledRequestsByKey[1] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 2}) {
@@ -2979,34 +2827,15 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		// Two winning-generation slices in the same pool repeating a device name
 		// violate Kubernetes pool uniqueness: retain slices for inspection, withhold
 		// supply (Allocatable=Unknown), and withhold claim attribution.
-		dupSliceA := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-dup-a"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-dup-1",
-				"pool":     map[string]any{"name": "pool-dup", "generation": int64(2), "resourceSliceCount": int64(2)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
-				},
-			},
-		}}
-		dupSliceB := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "slice-dup-b"},
-			"spec": map[string]any{
-				"driver":   "gpu.nvidia.com",
-				"nodeName": "gpu-dup-1",
-				"pool":     map[string]any{"name": "pool-dup", "generation": int64(2), "resourceSliceCount": int64(2)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
-				},
-			},
-		}}
-		dupClaim := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "claim-dup", "namespace": "ml"},
-			"status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []any{
-				map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-dup", "device": "gpu-0"},
-			}}}},
-		}}
+		dupSliceA := makeDRASlice("slice-dup-a", "gpu.nvidia.com", "gpu-dup-1", "pool-dup", 2, 2, []any{
+			map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+		})
+		dupSliceB := makeDRASlice("slice-dup-b", "gpu.nvidia.com", "gpu-dup-1", "pool-dup", 2, 2, []any{
+			map[string]any{"name": "gpu-0", "attributes": map[string]any{"type": "gpu", "productName": "NVIDIA H100"}},
+		})
+		dupClaim := makeDRAClaim("ml", "claim-dup",
+			map[string]any{"request": "gpu", "driver": "gpu.nvidia.com", "pool": "pool-dup", "device": "gpu-0"},
+		)
 		dupModel := BuildWorkspace(WorkspaceInput{
 			Nodes:               []*corev1.Node{makeNode("gpu-dup-1", nil, nil, nil, false)},
 			NodesState:          SourceFull,
@@ -3208,63 +3037,37 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 				},
 			},
 		}}
-		if info, ok := ClassifyResourceSlice(wholeSlice); !ok || info.DeviceCount != 2 || info.Product != "AMD Instinct MI300X" {
-			t.Fatalf("ClassifyResourceSlice(amdgpu) = (%+v, %v), want DeviceCount=2, ok=true", info, ok)
-		}
+		staticPartSlice := makeDRASlice("amd-static-part", "gpu.amd.com", "amd-n2", "amd-n2", 1, 1, []any{
+			map[string]any{"name": "gpu-0-128", "attributes": map[string]any{
+				"type":             map[string]any{"string": "amdgpu-partition"},
+				"productName":      map[string]any{"string": "AMD Instinct MI300X"},
+				"partitionProfile": map[string]any{"string": "CPX_NPS4"},
+			}},
+			map[string]any{"name": "gpu-0-129", "attributes": map[string]any{
+				"type":             map[string]any{"string": "amdgpu-partition"},
+				"productName":      map[string]any{"string": "AMD Instinct MI300X"},
+				"partitionProfile": map[string]any{"string": "CPX_NPS4"},
+			}},
+		})
 
-		staticPartSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "amd-static-part"},
-			"spec": map[string]any{
-				"driver":   "gpu.amd.com",
-				"nodeName": "amd-n2",
-				"pool":     map[string]any{"name": "amd-n2", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{"name": "gpu-0-128", "attributes": map[string]any{
-						"type":             map[string]any{"string": "amdgpu-partition"},
-						"productName":      map[string]any{"string": "AMD Instinct MI300X"},
-						"partitionProfile": map[string]any{"string": "CPX_NPS4"},
-					}},
-					map[string]any{"name": "gpu-0-129", "attributes": map[string]any{
-						"type":             map[string]any{"string": "amdgpu-partition"},
-						"productName":      map[string]any{"string": "AMD Instinct MI300X"},
-						"partitionProfile": map[string]any{"string": "CPX_NPS4"},
-					}},
+		synthPartSlice := makeDRASlice("amd-synth-part", "gpu.amd.com", "amd-n3", "amd-n3", 1, 1, []any{
+			map[string]any{
+				"name":             "gpu-0-cpx-nps4",
+				"consumesCounters": []any{map[string]any{"counterSet": "gpu-0-mutex"}},
+				"attributes": map[string]any{
+					"type":        map[string]any{"string": "amdgpu-synthetic-partition"},
+					"productName": map[string]any{"string": "AMD Instinct MI300X"},
 				},
 			},
-		}}
-		if _, ok := ClassifyResourceSlice(staticPartSlice); ok {
-			t.Errorf("ClassifyResourceSlice must exclude amdgpu-partition devices from whole-GPU filter")
-		}
-
-		synthPartSlice := &unstructured.Unstructured{Object: map[string]any{
-			"metadata": map[string]any{"name": "amd-synth-part"},
-			"spec": map[string]any{
-				"driver":   "gpu.amd.com",
-				"nodeName": "amd-n3",
-				"pool":     map[string]any{"name": "amd-n3", "generation": int64(1), "resourceSliceCount": int64(1)},
-				"devices": []any{
-					map[string]any{
-						"name":             "gpu-0-cpx-nps4",
-						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0-mutex"}},
-						"attributes": map[string]any{
-							"type":        map[string]any{"string": "amdgpu-synthetic-partition"},
-							"productName": map[string]any{"string": "AMD Instinct MI300X"},
-						},
-					},
-					map[string]any{
-						"name":             "gpu-0-spx-nps1",
-						"consumesCounters": []any{map[string]any{"counterSet": "gpu-0-mutex"}},
-						"attributes": map[string]any{
-							"type":        map[string]any{"string": "amdgpu"},
-							"productName": map[string]any{"string": "AMD Instinct MI300X"},
-						},
-					},
+			map[string]any{
+				"name":             "gpu-0-spx-nps1",
+				"consumesCounters": []any{map[string]any{"counterSet": "gpu-0-mutex"}},
+				"attributes": map[string]any{
+					"type":        map[string]any{"string": "amdgpu"},
+					"productName": map[string]any{"string": "AMD Instinct MI300X"},
 				},
 			},
-		}}
-		if _, ok := ClassifyResourceSlice(synthPartSlice); ok {
-			t.Errorf("ClassifyResourceSlice must exclude counter-backed/synthetic amdgpu devices")
-		}
+		})
 
 		model := BuildWorkspace(WorkspaceInput{
 			Nodes: []*corev1.Node{
@@ -3442,12 +3245,12 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 		}
 	})
 
-	t.Run("FormatShareUnitLabel keeps SharingUnknown neutral when factor > 1", func(t *testing.T) {
-		if got := FormatShareUnitLabel("", SharingUnknown, 4); got != "4× shares" {
-			t.Errorf("FormatShareUnitLabel(SharingUnknown, 4) = %q, want %q", got, "4× shares")
+	t.Run("formatShareUnitLabel keeps SharingUnknown neutral when factor > 1", func(t *testing.T) {
+		if got := formatShareUnitLabel("", SharingUnknown, 4); got != "4× shares" {
+			t.Errorf("formatShareUnitLabel(SharingUnknown, 4) = %q, want %q", got, "4× shares")
 		}
-		if got := FormatShareUnitLabel("", SharingTimeSliced, 4); got != "time-sliced 4× shares" {
-			t.Errorf("FormatShareUnitLabel(SharingTimeSliced, 4) = %q, want %q", got, "time-sliced 4× shares")
+		if got := formatShareUnitLabel("", SharingTimeSliced, 4); got != "time-sliced 4× shares" {
+			t.Errorf("formatShareUnitLabel(SharingTimeSliced, 4) = %q, want %q", got, "time-sliced 4× shares")
 		}
 	})
 
@@ -3485,11 +3288,13 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 		for _, a := range model.Attention {
 			byID[a.ID] = a
 		}
-		if got := byID["iss-same"]; got.AffectedCount != 2 || got.RequestedGPUs != 8 || got.PerPodRequestedGPUs != 4 {
-			t.Errorf("uniform folded attention = %+v, want AffectedCount=2 RequestedGPUs=8 PerPodRequestedGPUs=4", got)
+		if got := byID["iss-same"]; got.AffectedCount != 2 || got.PerPodRequestedGPUs != 4 ||
+			len(got.RequestedByKey) != 1 || got.RequestedByKey[0] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 8}) {
+			t.Errorf("uniform folded attention = %+v, want AffectedCount=2 RequestedByKey=[8 nvidia.com/gpu] PerPodRequestedGPUs=4", got)
 		}
-		if got := byID["iss-diff"]; got.AffectedCount != 2 || got.RequestedGPUs != 6 || got.PerPodRequestedGPUs != 0 {
-			t.Errorf("heterogeneous folded attention = %+v, want AffectedCount=2 RequestedGPUs=6 PerPodRequestedGPUs=0", got)
+		if got := byID["iss-diff"]; got.AffectedCount != 2 || got.PerPodRequestedGPUs != 0 ||
+			len(got.RequestedByKey) != 1 || got.RequestedByKey[0] != (PendingResourceRequest{ResourceKey: "nvidia.com/gpu", Quantity: 6}) {
+			t.Errorf("heterogeneous folded attention = %+v, want AffectedCount=2 RequestedByKey=[6 nvidia.com/gpu] PerPodRequestedGPUs=0", got)
 		}
 	})
 }

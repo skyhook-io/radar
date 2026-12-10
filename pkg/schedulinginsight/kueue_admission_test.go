@@ -1503,3 +1503,67 @@ func TestDelayedTopologyRequestWithoutAdmittedCondition(t *testing.T) {
 		t.Fatalf("stale QuotaReserved with delayedTopologyRequest=Pending = %+v, want Stale=true on state and blocker", staleGot)
 	}
 }
+
+func TestKueueStatusRequestsFresh(t *testing.T) {
+	cases := []struct {
+		name string
+		spec workloadSpec
+		want bool
+	}{
+		{
+			name: "fresh scheduler evaluation with matching observedGeneration",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota", observedGeneration: 2}},
+			},
+			want: true,
+		},
+		{
+			name: "fresh scheduler evaluation without observedGeneration",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota"}},
+			},
+			want: true,
+		},
+		{
+			name: "stale scheduler evaluation with older observedGeneration",
+			spec: workloadSpec{
+				generation: 3,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "WaitingForQuota", observedGeneration: 2}},
+			},
+			want: false,
+		},
+		{
+			name: "controller-reconciled stopped queue with current observedGeneration",
+			spec: workloadSpec{
+				generation: 3,
+				conditions: []condition{{kind: "QuotaReserved", status: "False", reason: "Inadmissible", message: "LocalQueue gpu-lq is stopped", observedGeneration: 3}},
+			},
+			want: false,
+		},
+		{
+			name: "missing QuotaReserved condition",
+			spec: workloadSpec{
+				generation: 1,
+			},
+			want: false,
+		},
+		{
+			name: "QuotaReserved true (already reserved)",
+			spec: workloadSpec{
+				generation: 2,
+				conditions: []condition{{kind: "QuotaReserved", status: "True", reason: "QuotaReserved", observedGeneration: 2}},
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classify(t, tc.spec)
+			if got.StatusRequestsFresh != tc.want {
+				t.Errorf("StatusRequestsFresh = %v, want %v (state=%s stale=%v)", got.StatusRequestsFresh, tc.want, got.Admission.State, got.Admission.Stale)
+			}
+		})
+	}
+}

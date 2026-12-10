@@ -99,12 +99,12 @@ func UnknownCount() CountFact {
 	return CountFact{Value: nil, Certainty: CertaintyUnknown}
 }
 
-// DRADeviceClassResourcePrefix is Kubernetes's native extended-resource prefix
+// draDeviceClassResourcePrefix is Kubernetes's native extended-resource prefix
 // for DRA DeviceClasses (e.g. deviceclass.resource.kubernetes.io/<className>).
 // DeviceClass names do not prove which DRA driver backs them without reading
 // DeviceClass objects, so these keys are treated as unresolved DRA demand until
 // allocation rather than exact GPU inventory/demand.
-const DRADeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
+const draDeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
 
 // IsGPUCountKey reports whether an extended resource key represents a
 // count-like GPU resource (whole GPUs, MIG slices, time-sliced/MPS shared GPUs,
@@ -112,7 +112,7 @@ const DRADeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
 // (gpu.intel.com/millicores, memory.max, tiles; nvidia.com/gpumem, gpucores)
 // and unverified DRA DeviceClass keys return false.
 func IsGPUCountKey(key string) bool {
-	if key == "" || strings.HasPrefix(key, DRADeviceClassResourcePrefix) {
+	if key == "" || strings.HasPrefix(key, draDeviceClassResourcePrefix) {
 		return false
 	}
 	if strings.HasSuffix(key, "/gpu") {
@@ -242,7 +242,7 @@ func DefaultUnitForKey(key string) Unit {
 		return UnitGaudiCard
 	case strings.HasPrefix(key, "dra:"):
 		return UnitDRADevice
-	case strings.HasPrefix(key, DRADeviceClassResourcePrefix):
+	case strings.HasPrefix(key, draDeviceClassResourcePrefix):
 		return UnitUnknown
 	case strings.HasSuffix(key, "/gpu"), key == "gpu.intel.com/i915", key == "gpu.intel.com/xe":
 		return UnitGPU

@@ -17,7 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	appsv1listers "k8s.io/client-go/listers/apps/v1"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
@@ -148,7 +147,6 @@ type GPUWorkspaceResponse struct {
 	NodeReadOnly             bool                                `json:"nodeReadOnly,omitempty"`
 	CapacityDemandAccessible bool                                `json:"capacityDemandAccessible"`
 	UnresolvedDemand         bool                                `json:"unresolvedDemand,omitempty"`
-	UnresolvedBoundDemand    bool                                `json:"unresolvedBoundDemand,omitempty"`
 }
 
 // GPUDevicesResponse is GET /api/gpus/devices.
@@ -171,7 +169,7 @@ type GPUDevicesResponse struct {
 // GPUWorkloadRequestEntry carries one unit-honest accelerator request on a workload.
 // ClassID and Product are omitted when no class resolved (e.g. unscheduled Pods).
 type GPUWorkloadRequestEntry struct {
-	ID              string                   `json:"id,omitempty"`
+	ID              string                   `json:"id"`
 	ClassID         string                   `json:"classId,omitempty"`
 	Product         string                   `json:"product,omitempty"`
 	Sharing         accelerators.SharingMode `json:"sharing"`
@@ -590,32 +588,23 @@ func gpuKnownNamespaces(cache *k8s.ResourceCache) func() []string {
 	return gpuKnownNamespacesFor(cache, "pods")
 }
 
-func listDaemonSetsScoped(lister appsv1listers.DaemonSetLister, namespaces []string) []*appsv1.DaemonSet {
-	if lister == nil {
-		return nil
-	}
-	// nil = all namespaces; non-nil empty = no namespace access (never cluster-wide).
-	if namespaces == nil {
-		items, _ := lister.List(labels.Everything())
-		return items
-	}
-	var out []*appsv1.DaemonSet
-	for _, ns := range namespaces {
-		items, _ := lister.DaemonSets(ns).List(labels.Everything())
-		out = append(out, items...)
-	}
-	return out
-}
-
-func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, scope []string) ([]*appsv1.DaemonSet, accelerators.SourceState, integration.KindCoverage) {
-	allowed, denied, partial, ok := s.listScopeWithCandidates(r, scope, "apps", "daemonsets", gpuKnownNamespacesFor(cache, "daemonsets"))
+func readGPUCoreKind[T any](
+	s *Server,
+	r *http.Request,
+	cache *k8s.ResourceCache,
+	scope []string,
+	group, resource string,
+	hasLister func(*k8s.ResourceCache) bool,
+	listScoped func(*k8s.ResourceCache, []string) []T,
+) ([]T, accelerators.SourceState, integration.KindCoverage) {
+	allowed, denied, partial, ok := s.listScopeWithCandidates(r, scope, group, resource, gpuKnownNamespacesFor(cache, resource))
 	if !ok {
 		return nil, accelerators.SourceDenied, integration.KindCoverage{State: integration.KindCoverageDenied, DeniedNamespaces: denied}
 	}
-	if cache == nil || cache.DaemonSets() == nil {
+	if cache == nil || !hasLister(cache) {
 		return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
 	}
-	assessment := cache.AssessKindRead("daemonsets", allowed)
+	assessment := cache.AssessKindRead(resource, allowed)
 	if len(assessment.Uncovered) > 0 && allowed != nil && len(assessment.Uncovered) == len(allowed) {
 		return nil, accelerators.SourceUncached, integration.KindCoverage{
 			State:              integration.KindCoverageUncached,
@@ -623,6 +612,10 @@ func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, sc
 			UncachedNamespaces: sortedCopy(assessment.Uncovered),
 		}
 	}
+	// Preserve individually synced namespaces when another namespace informer is
+	// still loading or failed; for unpartitioned cluster-wide reads
+	// (AllNamespaces), require KindReady so a cold-start syncing informer never
+	// falls through as partial.
 	hasUsable := (assessment.AllNamespaces && assessment.TargetReadiness() == k8s.KindReady) || len(assessment.Read) > 0
 	if !hasUsable {
 		switch assessment.TargetReadiness() {
@@ -634,7 +627,7 @@ func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, sc
 			return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
 		}
 	}
-	items := listDaemonSetsScoped(cache.DaemonSets(), assessment.Read)
+	items := listScoped(cache, assessment.Read)
 	if allowed == nil && !partial && assessment.Complete && assessment.AllNamespaces {
 		return items, accelerators.SourceFull, integration.KindCoverage{State: integration.KindCoverageFull}
 	}
@@ -649,50 +642,32 @@ func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, sc
 	return items, accelerators.SourcePartial, cov
 }
 
+func (s *Server) readGPUDaemonSets(r *http.Request, cache *k8s.ResourceCache, scope []string) ([]*appsv1.DaemonSet, accelerators.SourceState, integration.KindCoverage) {
+	return readGPUCoreKind(s, r, cache, scope, "apps", "daemonsets",
+		func(c *k8s.ResourceCache) bool { return c.DaemonSets() != nil },
+		func(c *k8s.ResourceCache, namespaces []string) []*appsv1.DaemonSet {
+			// nil = all namespaces; non-nil empty = no namespace access (never cluster-wide).
+			if namespaces == nil {
+				items, _ := c.DaemonSets().List(labels.Everything())
+				return items
+			}
+			var out []*appsv1.DaemonSet
+			for _, ns := range namespaces {
+				items, _ := c.DaemonSets().DaemonSets(ns).List(labels.Everything())
+				out = append(out, items...)
+			}
+			return out
+		},
+	)
+}
+
 func (s *Server) readGPUPods(r *http.Request, cache *k8s.ResourceCache, scope []string) ([]*corev1.Pod, accelerators.SourceState, integration.KindCoverage) {
-	allowed, denied, partial, ok := s.listScopeWithCandidates(r, scope, "", "pods", gpuKnownNamespaces(cache))
-	if !ok {
-		return nil, accelerators.SourceDenied, integration.KindCoverage{State: integration.KindCoverageDenied, DeniedNamespaces: denied}
-	}
-	if cache == nil || cache.Pods() == nil {
-		return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
-	}
-	assessment := cache.AssessKindRead("pods", allowed)
-	if len(assessment.Uncovered) > 0 && allowed != nil && len(assessment.Uncovered) == len(allowed) {
-		return nil, accelerators.SourceUncached, integration.KindCoverage{
-			State:              integration.KindCoverageUncached,
-			DeniedNamespaces:   denied,
-			UncachedNamespaces: sortedCopy(assessment.Uncovered),
-		}
-	}
-	// Preserve individually synced namespaces when another namespace informer is
-	// still loading or failed; for unpartitioned cluster-wide reads
-	// (AllNamespaces), require KindReady so a cold-start syncing informer never
-	// falls through as partial.
-	hasUsablePods := (assessment.AllNamespaces && assessment.TargetReadiness() == k8s.KindReady) || len(assessment.Read) > 0
-	if !hasUsablePods {
-		switch assessment.TargetReadiness() {
-		case k8s.KindPending:
-			return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
-		case k8s.KindFailed:
-			return nil, accelerators.SourceError, integration.KindCoverage{State: integration.KindCoverageError}
-		case k8s.KindUnavailable:
-			return nil, accelerators.SourceUncached, integration.KindCoverage{State: integration.KindCoverageUncached}
-		}
-	}
-	pods := readscope.ListPodsScoped(cache.Pods(), assessment.Read)
-	if allowed == nil && !partial && assessment.Complete && assessment.AllNamespaces {
-		return pods, accelerators.SourceFull, integration.KindCoverage{State: integration.KindCoverageFull}
-	}
-	cov := integration.KindCoverage{
-		State:             integration.KindCoveragePartial,
-		DeniedNamespaces:  denied,
-		AllowedNamespaces: sortedCopy(assessment.Read),
-	}
-	if scope != nil && len(assessment.Uncovered) > 0 {
-		cov.UncachedNamespaces = sortedCopy(assessment.Uncovered)
-	}
-	return pods, accelerators.SourcePartial, cov
+	return readGPUCoreKind(s, r, cache, scope, "", "pods",
+		func(c *k8s.ResourceCache) bool { return c.Pods() != nil },
+		func(c *k8s.ResourceCache, namespaces []string) []*corev1.Pod {
+			return readscope.ListPodsScoped(c.Pods(), namespaces)
+		},
+	)
 }
 
 func (s *Server) readOptionalGPUKind(
@@ -1098,12 +1073,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 			capacityDemandAccessible = !watchDenied
 		}
 	}
-	kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
-		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-	unresolvedDemand := kueueUnresolvedDRA ||
-		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
-		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+	unresolvedDemand := snap.hasClusterUnresolvedDRADemand()
 	classes := snap.model.Classes
 	if nodeReadOnly && len(classes) > 0 {
 		trimmed := make([]accelerators.AcceleratorClass, len(classes))
@@ -1136,7 +1106,6 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		NodeReadOnly:             nodeReadOnly,
 		CapacityDemandAccessible: capacityDemandAccessible,
 		UnresolvedDemand:         unresolvedDemand,
-		UnresolvedBoundDemand:    len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0,
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1169,12 +1138,7 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
-	kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
-		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-	unresolvedDemand := kueueUnresolvedDRA ||
-		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
-		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+	unresolvedDemand := snap.hasClusterUnresolvedDRADemand()
 	if !snap.model.Discovered {
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1281,12 +1245,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	if !snap.model.Discovered {
 		undiscoveredUnresolved := scopedPodUnresolved
 		if len(selectedNamespaces) == 0 {
-			kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
-				snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-				snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-			undiscoveredUnresolved = kueueUnresolvedDRA ||
-				len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
-				len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
+			undiscoveredUnresolved = snap.hasClusterUnresolvedDRADemand()
 		}
 		if !snap.stillCurrent(r.Context()) {
 			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -1359,6 +1318,15 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		UnresolvedDemand:   scopedPodUnresolved,
 		Coverage:           snap.coverage,
 	})
+}
+
+func (snap *gpuClusterSnapshot) hasClusterUnresolvedDRADemand() bool {
+	kueueUnresolvedDRA := snap.kueueWorkloadsState == accelerators.SourceFull &&
+		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
+		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
+	return kueueUnresolvedDRA ||
+		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 }
 
 func hasUnresolvedDRAInScope(unresolvedNS map[string]bool, selectedNamespaces []string) bool {

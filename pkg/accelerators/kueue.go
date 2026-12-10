@@ -25,7 +25,7 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 		return false, false, false
 	}
 	awaiting := ok && classified.ActivelyAwaitingAdmission()
-	statusReqFresh := ok && !classified.Admission.Stale && kueueStatusRequestsFresh(workload, classified.Admission.State)
+	statusReqFresh := ok && classified.StatusRequestsFresh
 	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey, statusReqFresh) {
 		return true, awaiting, false
 	}
@@ -33,39 +33,6 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 		return false, false, true
 	}
 	return false, false, false
-}
-
-// kueueStatusRequestsFresh reports whether Kueue's scheduler (not just the
-// workload controller on a stopped/missing queue) wrote the current
-// QuotaReserved condition at the Workload's current generation, so
-// status.resourceRequests reflects the current spec (including DRA logical
-// resources).
-func kueueStatusRequestsFresh(workload *unstructured.Unstructured, state resourcecontext.KueueAdmissionCode) bool {
-	if !schedulinginsight.KueueStateFromSchedulerEvaluation(state) {
-		return false
-	}
-	gen := workload.GetGeneration()
-	if gen <= 0 {
-		return true
-	}
-	conditions, _, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
-	for _, raw := range conditions {
-		cond, ok := raw.(map[string]any)
-		if !ok || cond["type"] != "QuotaReserved" {
-			continue
-		}
-		var obs int64
-		switch v := cond["observedGeneration"].(type) {
-		case int64:
-			obs = v
-		case float64:
-			obs = int64(v)
-		case int:
-			obs = int64(v)
-		}
-		return obs == 0 || obs >= gen
-	}
-	return false
 }
 
 func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool {
@@ -86,7 +53,7 @@ func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool
 }
 
 func isUnresolvedDRADeviceClassKey(key string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), DRADeviceClassResourcePrefix)
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), draDeviceClassResourcePrefix)
 }
 
 func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {

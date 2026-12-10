@@ -6,30 +6,14 @@ import {
   CertaintyGlyph,
   StatusDot,
   Tooltip,
-  healthToSeverity,
-  type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorSharingMode,
-  AttentionSeverity,
   CountFact,
   PhysicalGPUInventory,
 } from '../../api/gpus'
 import { INCOMPLETE_COVERAGE_STATES, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { ScreenEmptyState } from '../workspace/layout'
-
-export function issueSeverityToTone(severity: AttentionSeverity): StatusTone {
-  return severity === 'critical' ? 'unhealthy' : 'degraded'
-}
-
-export function IssueSeverityBadge({ severity }: { severity: AttentionSeverity }) {
-  const tone = issueSeverityToTone(severity)
-  return (
-    <Badge severity={healthToSeverity(tone)} size="sm">
-      {severity === 'critical' ? 'Critical' : 'Warning'}
-    </Badge>
-  )
-}
 
 export function SharingBadge({
   sharing,
