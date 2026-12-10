@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Guard: Monaco, ELK, and Shiki stay out of what the browser loads at startup.
-// Both are loaded on first use (the YAML editor, the first traffic layout);
-// one static import of either from startup code would quietly put megabytes
-// back on every page load. Walks the built index.html's entry script,
-// modulepreload links and stylesheets, follows each chunk's static imports
-// (dynamic import() calls are the point and are not followed), and looks for
-// content each library carries rather than chunk names alone.
+// Guard: Monaco, ELK, Shiki, XYFlow, and xterm stay out of what the browser
+// loads at startup. Each is loaded on first use (YAML editor, traffic layout,
+// syntax-highlighted code viewer, topology graph, bottom terminal/logs dock);
+// one static import of any from startup code would quietly put megabytes back
+// on every page load. Walks the built index.html's entry script, modulepreload
+// links and stylesheets, follows each chunk's static imports (dynamic import()
+// calls are the point and are not followed), and looks for content each library
+// carries rather than chunk names alone.
 //
 // Usage: node scripts/check-startup-bundle.mjs [dist-dir]   (default: dist)
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -24,6 +25,12 @@ const LIBRARIES = [
     files: /^shiki/i,
     js: ['createHighlighterCore', 'vscode-oniguruma', 'createOnigurumaEngine', 'ShikiError'],
     css: [],
+  },
+  {
+    name: 'XYFlow / xterm',
+    files: /^(?:xyflow|xterm|ui)-/i,
+    js: ['react-flow__renderer', 'xterm-helper-textarea'],
+    css: ['.react-flow__edgelabel-renderer', '.xterm-helper-textarea'],
   },
 ]
 
@@ -120,9 +127,9 @@ const kb = (file) => `${(statSync(file).size / 1024).toFixed(0)} kB`
 const listing = [...startup].sort().map((f) => `  ${relative(dist, f)}  ${kb(f)}`).join('\n')
 
 if (offenders.length) {
-  console.error('Monaco, ELK, or Shiki regressed into the startup bundle (or emitted full Shiki grammars/WASM). Load via dynamic import() from shiki/core.\n')
+  console.error('Monaco, ELK, Shiki, XYFlow, or xterm regressed into the startup bundle (or emitted full Shiki grammars/WASM). Load via dynamic import().\n')
   console.error(offenders.map((o) => `  ${o}`).join('\n'))
   console.error(`\nStartup files:\n${listing}`)
   process.exit(1)
 }
-console.log(`Startup bundle is free of Monaco, ELK, and Shiki (${startup.size} files):\n${listing}`)
+console.log(`Startup bundle is free of Monaco, ELK, Shiki, XYFlow, and xterm (${startup.size} files):\n${listing}`)
