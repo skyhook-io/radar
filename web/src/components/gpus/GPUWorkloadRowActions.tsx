@@ -16,6 +16,7 @@ import { getApiBase } from '../../api/config'
 import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
 import {
+  ACCESS_STALE_MS,
   isKueueWorkloadActionEligible,
   useKueueWorkloadActiveAction,
   type KueueWorkloadTarget,
@@ -65,7 +66,16 @@ export function GPUWorkloadRowActions({ row, onStart }: { row: GPUWorkloadRow; o
       portal
       ariaLabel={`Actions for ${row.ref.name}`}
       items={items}
-      onOpenChange={(open) => open && setOpened(true)}
+      onOpenChange={(open) => {
+        if (!open) return
+        // A denial or failed read from an earlier open shouldn't stick for
+        // the life of the row; a fresh answer isn't asked for again.
+        if (opened) {
+          scale.recheck()
+          kueue.recheck()
+        }
+        setOpened(true)
+      }}
     />
   )
 }
@@ -101,7 +111,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     queryKey: ['resource-action-access', spec?.actionId, apiBase, connectionId ?? '', namespace, name, uid],
     queryFn: async ({ signal }) => (await checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
     enabled: active && !!uid,
-    staleTime: 15_000,
+    staleTime: ACCESS_STALE_MS,
     retry: false,
   })
 
@@ -117,6 +127,11 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     currentReplicas: resource.data?.spec?.replicas ?? 1,
     locator,
     identity: locator && uid ? `${locator}/${uid}` : null,
+    recheck: () => {
+      if (!active) return
+      if (resource.isError) void resource.refetch()
+      if (uid && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
+    },
   }
 }
 
@@ -190,7 +205,12 @@ function useKueueTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && enabled })
   const workload = resource.data ?? { metadata: { namespace, name } }
   const action = useKueueWorkloadActiveAction(workload, adapter, supported && enabled, stopSuccessMessage)
-  return { supported, resource, action }
+  const recheck = () => {
+    if (!supported || !enabled) return
+    if (resource.isError) void resource.refetch()
+    action.recheckAccess()
+  }
+  return { supported, resource, action, recheck }
 }
 
 function kueueItem({ supported, resource, action }: ReturnType<typeof useKueueTarget>, onClick: () => void): RowActionItem | null {

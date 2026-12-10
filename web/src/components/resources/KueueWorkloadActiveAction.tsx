@@ -25,6 +25,8 @@ export function isKueueWorkloadActionEligible(wl: KueueWorkloadTarget | undefine
   return !wl.status?.conditions?.some((c) => c.type === 'Finished' && c.status === 'True')
 }
 
+export const ACCESS_STALE_MS = 15_000
+
 export function kueueWorkloadAccessKey(
   actionId: string,
   namespace: string,
@@ -58,7 +60,7 @@ export function useKueueWorkloadActiveAction(
     queryKey: kueueWorkloadAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
     queryFn: async ({ signal }) => (await checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
     enabled: queryEnabled,
-    staleTime: 15_000,
+    staleTime: ACCESS_STALE_MS,
     retry: false,
   })
   const canOffer = queryEnabled && access.data === 'allowed'
@@ -94,6 +96,9 @@ export function useKueueWorkloadActiveAction(
     stopping,
     checking: queryEnabled && access.isPending,
     access: access.data,
+    recheckAccess: () => {
+      if (queryEnabled && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
+    },
     canOffer,
     busy: session.isBusy(slot),
     openDialog,

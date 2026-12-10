@@ -98,7 +98,7 @@ describe('GPUWorkloadRowActions', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input)
       calls.push({ url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
-      if (url.endsWith('/access')) return Response.json({ access })
+      if (url.endsWith('/access')) return access === 'fail' ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ access })
       if (url.endsWith('/scale/preview')) {
         const replicas = (calls.at(-1)!.body!.parameters as { replicas: number }).replicas
         return Response.json(preview(RESOURCE_ACTION_IDS.deploymentScale, 'dep-uid', 'infer', 'apps/v1', '/spec/replicas', 2, replicas))
@@ -124,6 +124,7 @@ describe('GPUWorkloadRowActions', () => {
     resetConnectionBindingForTest()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
   const renderRows = (rows: GPUWorkloadRow[]) =>
@@ -158,6 +159,37 @@ describe('GPUWorkloadRowActions', () => {
     await openMenu()
     await vi.waitFor(() => expect(document.body.textContent).toContain("You don't have permission to scale this."))
     expect(enabled('Scale')).toBe(false)
+  })
+
+  it('checks access again on a later open once the earlier answer is stale', async () => {
+    access = 'denied'
+    const accessCalls = () => calls.filter((c) => c.url.endsWith('/scale/access')).length
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain("You don't have permission to scale this."))
+    await openMenu()
+    await openMenu()
+    expect(accessCalls()).toBe(1)
+
+    access = 'allowed'
+    const now = Date.now.bind(Date)
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 16_000)
+    await openMenu()
+    await openMenu()
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    expect(accessCalls()).toBe(2)
+  })
+
+  it('checks Kueue access again on a later open after the check failed', async () => {
+    access = 'fail'
+    await render(kueueJob)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't check your permission to resume this."))
+    access = 'allowed'
+    await openMenu()
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Resume in Kueue')).toBe(true))
   })
 
   it('shows no menu on rows without actions or on a Radar that lacks them', async () => {
