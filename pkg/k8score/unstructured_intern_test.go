@@ -2,6 +2,8 @@ package k8score
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -13,7 +15,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clientfeatures "k8s.io/client-go/features"
+	clientfeaturestesting "k8s.io/client-go/features/testing"
+	"k8s.io/client-go/rest"
 )
 
 func TestDropUnstructuredManagedFields_InternsKeysAndRepeatedValuesAcrossGC(t *testing.T) {
@@ -286,10 +292,14 @@ func TestBoundedStringInterner_BoundsAndFreezeOnOverflow(t *testing.T) {
 	}
 
 	// Second-hit admission (values): 40,000 one-shot unique status messages must
-	// not accumulate in the value table while repeated strings are admitted.
+	// not accumulate in the value table — even when each message is transformed
+	// twice with the same backing string (WatchList replay) — while separately
+	// decoded repeated strings are admitted.
 	twoHit := newBoundedStringInterner(unstructuredValMaxPerShard, true, true)
 	for i := range 40000 {
-		_ = twoHit.intern(fmt.Sprintf("reconcile failed for resource-%06d: upstream timeout after %dms", i, i%997))
+		msg := fmt.Sprintf("reconcile failed for resource-%06d: upstream timeout after %dms", i, i%997)
+		_ = twoHit.intern(msg)
+		_ = twoHit.intern(msg) // same backing pointer (WatchList second transform pass)
 	}
 	admitted := 0
 	for i := range twoHit.shards {
@@ -490,18 +500,18 @@ func TestDynamicResourceCache_InternsAndClearsOnStop(t *testing.T) {
 	scheme := k8sruntime.NewScheme()
 	obj1 := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "example.io/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "w1", "namespace": "prod"},
-			"spec":       map[string]any{"tier": "backend"},
+			"apiVersion": strings.Clone("example.io/v1"),
+			"kind":       strings.Clone("Widget"),
+			"metadata":   map[string]any{"name": "w1", "namespace": strings.Clone("prod")},
+			"spec":       map[string]any{"tier": strings.Clone("backend")},
 		},
 	}
 	obj2 := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "example.io/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "w2", "namespace": "prod"},
-			"spec":       map[string]any{"tier": "backend"},
+			"apiVersion": strings.Clone("example.io/v1"),
+			"kind":       strings.Clone("Widget"),
+			"metadata":   map[string]any{"name": "w2", "namespace": strings.Clone("prod")},
+			"spec":       map[string]any{"tier": strings.Clone("backend")},
 		},
 	}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
@@ -621,5 +631,74 @@ func TestDynamicResourceCache_SkipValueInterningCallback(t *testing.T) {
 	}
 	if valsCount != 0 || seenCount != 0 {
 		t.Fatalf("expected SkipValueInterning GVR to bypass value interner completely, got vals=%d seenShards=%d", valsCount, seenCount)
+	}
+}
+
+func TestDynamicResourceCache_WatchListDoesNotAdmitOneShotValues(t *testing.T) {
+	clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, true)
+
+	const uniquePrefix = "unique-status-msg-"
+	const bookmark = `{"apiVersion":"example.io/v1","kind":"Widget","metadata":{"resourceVersion":"7","annotations":{"k8s.io/initial-events-end":"true"}}}`
+	gvr := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "widgets"}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case q.Get("sendInitialEvents") == "true":
+			for i := range 2000 {
+				fmt.Fprintf(w, `{"type":"ADDED","object":{"apiVersion":"example.io/v1","kind":"Widget","metadata":{"name":"w-%d","namespace":"prod","resourceVersion":"%d"},"status":{"tier":"backend","message":"%s%06d"}}}`+"\n", i, i+1, uniquePrefix, i)
+			}
+			fmt.Fprintf(w, `{"type":"BOOKMARK","object":%s}`+"\n", bookmark)
+		case q.Get("watch") == "true":
+		default:
+			http.Error(w, "unexpected non-watchlist LIST", http.StatusInternalServerError)
+			return
+		}
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	dc, err := NewDynamicResourceCache(DynamicCacheConfig{
+		DynamicClient: dynamic.NewForConfigOrDie(&rest.Config{Host: server.URL}),
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicResourceCache: %v", err)
+	}
+	defer func() {
+		dc.Stop()
+		dc.informerWG.Wait()
+	}()
+
+	if err := dc.startWatching(gvr, ""); err != nil {
+		t.Fatalf("startWatching: %v", err)
+	}
+	if !dc.WaitForSync(gvr, 15*time.Second) {
+		t.Fatal("WaitForSync timed out")
+	}
+
+	admittedUnique := 0
+	admittedBackend := false
+	for i := range dc.interners.vals.shards {
+		sh := &dc.interners.vals.shards[i]
+		sh.mu.RLock()
+		for v := range sh.m {
+			if strings.HasPrefix(v, uniquePrefix) {
+				admittedUnique++
+			}
+			if v == "backend" {
+				admittedBackend = true
+			}
+		}
+		sh.mu.RUnlock()
+	}
+	if admittedUnique != 0 {
+		t.Fatalf("WatchList startup admitted %d one-shot unique status messages, want 0", admittedUnique)
+	}
+	if !admittedBackend {
+		t.Fatal("expected repeated value \"backend\" to be admitted during WatchList startup")
 	}
 }

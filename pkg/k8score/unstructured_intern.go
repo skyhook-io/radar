@@ -27,11 +27,13 @@ const (
 	unstructuredValMaxPerShard = 4096 // 16 * 4,096 = 65,536 values (reset-on-full so rolling-deploy strings can be reclaimed)
 
 	// internerSeenBuckets is the per-shard 2-way associative hash filter used
-	// by second-hit admission on the value interner: 16 * 1024 * 2 * 8B = 256 KiB
-	// max (lazily allocated, pointer-free so the GC never scans it). Strings seen
-	// only once (e.g., unique status messages) record only their 64-bit hash and
-	// are never pinned in the value table.
-	internerSeenBuckets = 1024 // must be a power of two
+	// by second-hit admission on the value interner: 16 * 512 * 2 * 16B = 256 KiB
+	// max (lazily allocated, pointer-free so the GC never scans it). Each slot
+	// records both the 64-bit hash and the backing-data address of the first
+	// sighting, so WatchList's second transform pass over the exact same object
+	// (same string backing address) never counts as a second occurrence, while
+	// two separately decoded strings with identical content promote cleanly.
+	internerSeenBuckets = 512 // must be a power of two
 )
 
 // unstructuredInterners pairs separate bounded key and value tables so
@@ -72,10 +74,15 @@ func (u *unstructuredInterners) close() {
 	u.vals.close()
 }
 
+type internerSeenEntry struct {
+	sig uint64
+	ptr uintptr // identity tag only (never dereferenced); distinguishes WatchList replay of the same string from a second decoded copy
+}
+
 type internerShard struct {
 	mu   sync.RWMutex
 	m    map[string]any
-	seen [][2]uint64 // lazily allocated when admitOnSecondHit is true
+	seen [][2]internerSeenEntry // lazily allocated when admitOnSecondHit is true
 }
 
 type boundedStringInterner struct {
@@ -131,13 +138,28 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 		if sig == 0 {
 			sig = 1
 		}
+		ptr := uintptr(unsafe.Pointer(unsafe.StringData(s)))
 		if sh.seen == nil {
-			sh.seen = make([][2]uint64, internerSeenBuckets)
+			sh.seen = make([][2]internerSeenEntry, internerSeenBuckets)
 		}
 		bucket := &sh.seen[(h>>4)&(internerSeenBuckets-1)]
-		if bucket[0] != sig && bucket[1] != sig {
+		admit := false
+		if bucket[0].sig == sig {
+			if bucket[0].ptr == ptr {
+				sh.mu.Unlock()
+				return nil, false
+			}
+			admit = true
+		} else if bucket[1].sig == sig {
+			if bucket[1].ptr == ptr {
+				sh.mu.Unlock()
+				return nil, false
+			}
+			admit = true
+		}
+		if !admit {
 			bucket[1] = bucket[0]
-			bucket[0] = sig
+			bucket[0] = internerSeenEntry{sig: sig, ptr: ptr}
 			sh.mu.Unlock()
 			return nil, false
 		}
