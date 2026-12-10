@@ -73,6 +73,24 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		}
 	}
 
+	// A node being removed gets no pointers: cordon's preview refuses a
+	// terminating node, and a drain would race the remover's own.
+	now := metav1.Now()
+	removing := map[string]*corev1.Node{
+		"deleted":            {ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", DeletionTimestamp: &now, Finalizers: []string{"x"}}},
+		"karpenter":          {ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"}, Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}}}},
+		"cluster autoscaler": {ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"}, Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler", Value: "1700000000", Effect: corev1.TaintEffectNoSchedule}}}},
+	}
+	for name, node := range removing {
+		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}, {Type: "GpuMemWatch", Status: corev1.ConditionTrue}}
+		problems := DetectNodeProblems([]*corev1.Node{node})
+		for _, p := range problems {
+			if p.ReviewedActions != nil {
+				t.Errorf("node removed by %s: %s carries actions %+v", name, p.Problem, p.ReviewedActions)
+			}
+		}
+	}
+
 	notReady := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "n"},
 		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}},

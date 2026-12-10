@@ -314,7 +314,7 @@ An Issue can carry `reviewed_actions`: pointers to catalog actions its evidence 
 | `node_fault`, critical | `core/Node/cordon`, unless the node is already unschedulable | `node_condition:<Type>=<Status>` |
 | `node_fault` from NVSentinel or the EKS node monitoring agent | also `core/Node/drain`: NVSentinel raises conditions only for fatal events and its own pipeline quarantines then drains; EKS sets `AcceleratedHardwareReady=False` only when a reboot or replacement is due. Omitted on a node NVSentinel has quarantined (unschedulable with its `quarantineHealthEvent` annotation, which its runbook uses to tell its cordon from anyone else's), since its quarantine owns the node's evacuation | same |
 
-A warning `node_fault` (AKS NVLink inactive) carries none.
+A warning `node_fault` (AKS NVLink inactive) carries none. Neither does a fault on a node being removed (deleted, or tainted for removal by the Cluster Autoscaler or Karpenter): cordon's preview refuses a terminating node, and a drain would race the remover's own.
 
 ## Frozen Legacy Routes and Installed MCP Compatibility
 

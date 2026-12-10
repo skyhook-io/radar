@@ -103,9 +103,11 @@ func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 // fatal events and its own pipeline quarantines then drains, and EKS sets
 // AcceleratedHardwareReady=False only when a reboot or replacement is due.
 // A node NVSentinel has quarantined gets no drain, whatever the fault: its
-// quarantine owns the node's evacuation.
+// quarantine owns the node's evacuation. A node being removed gets neither:
+// cordon's preview refuses a terminating node, and a drain would race the
+// remover's own.
 func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
-	if fault.Level != health.LevelUnhealthy {
+	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).Removing {
 		return nil
 	}
 	target := resourceactions.TargetRef{Name: node.Name}
