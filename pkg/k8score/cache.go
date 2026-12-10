@@ -28,6 +28,10 @@ import (
 // ResourceCache provides fast, eventually-consistent access to K8s resources
 // using SharedInformers. It is the shared core used by both Radar and
 // skyhook-connector.
+//
+// Objects it returns are shared and read-only: copy one before modifying it.
+// Cached Pods also share identical sub-values (resource lists, tolerations,
+// node selectors, projected volumes) with each other.
 type ResourceCache struct {
 	factory        informers.SharedInformerFactory            // cluster-wide factory (always present)
 	nsFactories    map[string]informers.SharedInformerFactory // per-namespace factories (for mixed-scope mode)
