@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Copy, Check, ChevronUp, ChevronDown, X, Search } from 'lucide-react'
-import { codeToHtml } from 'shiki'
+import { highlightCode } from './shikiHighlighter'
 import { Input } from './Input'
 
 interface CodeViewerProps {
@@ -46,24 +46,28 @@ export function CodeViewer({
   useEffect(() => {
     if (!code) {
       setHtml('')
+      htmlRef.current = ''
       setHighlighting(false)
       return
     }
 
+    let cancelled = false
     setHighlighting(true)
 
     const shikiLang = language === 'text' ? 'text' : language
 
-    codeToHtml(code, {
+    highlightCode(code, {
       lang: shikiLang,
       theme: theme === 'light' ? 'github-light' : 'github-dark',
     })
       .then((highlighted) => {
+        if (cancelled) return
         setHtml(highlighted)
         htmlRef.current = highlighted
         setHighlighting(false)
       })
       .catch((error) => {
+        if (cancelled) return
         console.error('Shiki highlighting failed:', error)
         const escaped = code.replace(/</g, '&lt;').replace(/>/g, '&gt;')
         const fallback = `<pre><code>${escaped}</code></pre>`
@@ -71,6 +75,10 @@ export function CodeViewer({
         htmlRef.current = fallback
         setHighlighting(false)
       })
+
+    return () => {
+      cancelled = true
+    }
   }, [code, language, theme])
 
   // Set innerHTML via ref so React doesn't manage it (preserves our <mark> elements across re-renders)
