@@ -70,6 +70,37 @@ type DrainResult struct {
 	// UnapprovedPods would have been evicted but are not in DrainOptions.ApprovedPodUIDs;
 	// when set, no pod was evicted.
 	UnapprovedPods []string `json:"unapprovedPods,omitempty"`
+	// PendingPodRefs names the PendingPods by UID.
+	PendingPodRefs []DrainPodRef `json:"-"`
+	// EvictionFailures records why each entry in Errors failed, so a caller can tell a
+	// refusal from an eviction whose result is unknown.
+	EvictionFailures []DrainEvictionFailure `json:"-"`
+}
+
+// DrainPodRef identifies one pod of a drain.
+type DrainPodRef struct {
+	Namespace string
+	Name      string
+	UID       types.UID
+}
+
+// DrainEvictionFailureReason classifies a failed eviction.
+type DrainEvictionFailureReason string
+
+const (
+	// DrainEvictionPDBBlocked: every attempt was refused by a PodDisruptionBudget until the
+	// drain deadline, so no eviction landed.
+	DrainEvictionPDBBlocked DrainEvictionFailureReason = "pdb_blocked"
+	// DrainEvictionNotAttempted: the drain deadline passed before the eviction was sent.
+	DrainEvictionNotAttempted DrainEvictionFailureReason = "not_attempted"
+	// DrainEvictionUnknown: any other failure; the eviction may have landed.
+	DrainEvictionUnknown DrainEvictionFailureReason = "unknown"
+)
+
+// DrainEvictionFailure is one failed eviction and why it failed.
+type DrainEvictionFailure struct {
+	DrainPodRef
+	Reason DrainEvictionFailureReason
 }
 
 // drainedPod identifies a pod whose eviction was accepted, so the wait phase can tell an
@@ -186,6 +217,9 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 			result.VerificationError = verificationErr.Error()
 		} else {
 			result.PendingPods = pendingPodNames(remaining)
+			for _, p := range remaining {
+				result.PendingPodRefs = append(result.PendingPodRefs, DrainPodRef{Namespace: p.namespace, Name: p.name, UID: p.uid})
+			}
 		}
 	}
 
@@ -219,11 +253,15 @@ func evictPods(ctx context.Context, client kubernetes.Interface, toEvict []corev
 		go func() {
 			defer wg.Done()
 
-			err := evictPod(ctx, client, pod, gracePeriod, sem)
+			reason, err := evictPod(ctx, client, pod, gracePeriod, sem)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				result.Errors = append(result.Errors, fmt.Sprintf("%s/%s: %v", pod.Namespace, pod.Name, err))
+				result.EvictionFailures = append(result.EvictionFailures, DrainEvictionFailure{
+					DrainPodRef: DrainPodRef{Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+					Reason:      reason,
+				})
 			} else {
 				result.EvictedPods = append(result.EvictedPods, pod.Namespace+"/"+pod.Name)
 				evicted = append(evicted, drainedPod{namespace: pod.Namespace, name: pod.Name, uid: pod.UID})
@@ -342,7 +380,10 @@ func hasLocalStorage(pod corev1.Pod) bool {
 // backoff sleep: a handful of PDB-blocked pods sleeping in their retry loops would
 // otherwise occupy every slot until the shared deadline, and pods with no budget at
 // all would time out without a single eviction attempt.
-func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, gracePeriod *int64, sem chan struct{}) error {
+// On failure it also says why. Only a 429 carrying a DisruptionBudget cause proves the
+// eviction was refused; any 429 is still retried, but one without that cause leaves the
+// failure unknown.
+func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, gracePeriod *int64, sem chan struct{}) (DrainEvictionFailureReason, error) {
 	// The UID precondition keeps a namesake recreated after the list from being evicted.
 	eviction := &policyv1.Eviction{
 		ObjectMeta: metav1.ObjectMeta{
@@ -358,12 +399,13 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 	backoff := 500 * time.Millisecond
 	maxBackoff := 5 * time.Second
 	attempted := false
+	everyRefusalByPDB := true
 
-	deadlineErr := func() error {
+	deadlineErr := func() (DrainEvictionFailureReason, error) {
 		if attempted {
-			return fmt.Errorf("timed out waiting for PDB to allow eviction: %w", ctx.Err())
+			return timedOutOnPDB(everyRefusalByPDB), fmt.Errorf("timed out waiting for PDB to allow eviction: %w", ctx.Err())
 		}
-		return fmt.Errorf("drain deadline passed before this pod could be attempted: %w", ctx.Err())
+		return DrainEvictionNotAttempted, fmt.Errorf("drain deadline passed before this pod could be attempted: %w", ctx.Err())
 	}
 
 	for {
@@ -382,20 +424,23 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 		attempted = true
 
 		if err == nil {
-			return nil
+			return "", nil
 		}
 
 		// Pod already gone. A conflict can only be the UID precondition: the
 		// listed pod left and a namesake took its name.
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-			return nil
+			return "", nil
 		}
 
 		// PDB blocking eviction — retry with backoff
 		if apierrors.IsTooManyRequests(err) {
+			if !IsPodEvictionPDBDenied(err) {
+				everyRefusalByPDB = false
+			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("timed out waiting for PDB to allow eviction: %w", ctx.Err())
+				return timedOutOnPDB(everyRefusalByPDB), fmt.Errorf("timed out waiting for PDB to allow eviction: %w", ctx.Err())
 			case <-time.After(backoff):
 				backoff *= 2
 				if backoff > maxBackoff {
@@ -405,6 +450,13 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 			}
 		}
 
-		return fmt.Errorf("evict: %w", err)
+		return DrainEvictionUnknown, fmt.Errorf("evict: %w", err)
 	}
+}
+
+func timedOutOnPDB(everyRefusalByPDB bool) DrainEvictionFailureReason {
+	if everyRefusalByPDB {
+		return DrainEvictionPDBBlocked
+	}
+	return DrainEvictionUnknown
 }

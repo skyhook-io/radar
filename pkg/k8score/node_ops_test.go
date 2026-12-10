@@ -467,3 +467,86 @@ func TestDrainNodeEvictsOnlyApprovedPods(t *testing.T) {
 		}
 	})
 }
+
+func TestDrainNodeRecordsWhyEachEvictionFailed(t *testing.T) {
+	pdbDenied := func() error {
+		err := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+		err.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "needs 3 healthy pods"}}
+		return err
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		evict   func(attempt int) error
+		want    DrainEvictionFailureReason
+		// minAttempts makes sure a mixed sequence really reached its later attempts.
+		minAttempts int
+	}{
+		{"refused by a budget until the deadline", 100 * time.Millisecond, func(int) error { return pdbDenied() }, DrainEvictionPDBBlocked, 0},
+		{"throttled without a budget cause", 100 * time.Millisecond, func(int) error {
+			return apierrors.NewTooManyRequests("slow down", 0)
+		}, DrainEvictionUnknown, 0},
+		// The first backoff is 500ms, so the deadline must allow a second attempt.
+		{"a throttle then budget refusals", 700 * time.Millisecond, func(attempt int) error {
+			if attempt == 1 {
+				return apierrors.NewTooManyRequests("slow down", 0)
+			}
+			return pdbDenied()
+		}, DrainEvictionUnknown, 2},
+		{"server error", 100 * time.Millisecond, func(int) error { return apierrors.NewInternalError(fmt.Errorf("etcd unavailable")) }, DrainEvictionUnknown, 0},
+		{"deadline during the call", 100 * time.Millisecond, func(int) error { return context.DeadlineExceeded }, DrainEvictionUnknown, 0},
+		{"deadline before the first attempt", time.Nanosecond, func(int) error { return nil }, DrainEvictionNotAttempted, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := drainTestPod("web-1")
+			pod.UID = "uid-web-1"
+			client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
+			var mu sync.Mutex
+			attempts := 0
+			client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if a.GetSubresource() != "eviction" {
+					return false, nil, nil
+				}
+				mu.Lock()
+				attempts++
+				n := attempts
+				mu.Unlock()
+				return true, nil, tc.evict(n)
+			})
+
+			res, err := DrainNode(context.Background(), client, "worker-1", DrainOptions{IgnoreDaemonSets: true, Timeout: tc.timeout})
+			if err != nil {
+				t.Fatalf("DrainNode: %v", err)
+			}
+			want := []DrainEvictionFailure{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "web-1", UID: "uid-web-1"}, Reason: tc.want}}
+			if fmt.Sprint(res.EvictionFailures) != fmt.Sprint(want) {
+				t.Fatalf("EvictionFailures = %+v, want %+v", res.EvictionFailures, want)
+			}
+			if attempts < tc.minAttempts {
+				t.Fatalf("attempts = %d, want at least %d", attempts, tc.minAttempts)
+			}
+			if len(res.Errors) != 1 || res.Outcome != DrainIncomplete {
+				t.Fatalf("the failure must still be reported as before: %+v", res)
+			}
+		})
+	}
+}
+
+func TestDrainNodeNamesPendingPodsByUID(t *testing.T) {
+	shortenDrainPoll(t)
+
+	pod := drainTestPod("db-1")
+	pod.UID = "uid-db-1"
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &pod)
+	acceptEvictions(client, nil)
+
+	res, err := DrainNode(context.Background(), client, "worker-1",
+		DrainOptions{IgnoreDaemonSets: true, WaitForDeletion: true, Timeout: 60 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("DrainNode: %v", err)
+	}
+	want := []DrainPodRef{{Namespace: "shop", Name: "db-1", UID: "uid-db-1"}}
+	if fmt.Sprint(res.PendingPodRefs) != fmt.Sprint(want) || len(res.EvictionFailures) != 0 {
+		t.Fatalf("PendingPodRefs = %+v, failures = %+v, want %+v and none", res.PendingPodRefs, res.EvictionFailures, want)
+	}
+}
