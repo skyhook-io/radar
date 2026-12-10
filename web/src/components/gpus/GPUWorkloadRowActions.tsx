@@ -80,6 +80,11 @@ export function GPUWorkloadRowActions({ row, onStart }: { row: GPUWorkloadRow; o
   )
 }
 
+const REPLACED = { disabled: true, disabledReason: 'A different object now has this name. Wait for the list to refresh.' }
+
+// The list names the object it saw by UID; an older Radar doesn't, and then the name alone binds.
+const isReplaced = (expectedUid: string | undefined, uid: string | undefined) => !!expectedUid && !!uid && uid !== expectedUid
+
 function accessItemState(loading: boolean, access: string | undefined, loadError: boolean, verb: string) {
   if (loading) return { pending: true }
   if (loadError) return { disabled: true, disabledReason: `Couldn't read this resource to ${verb} it.` }
@@ -103,7 +108,8 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const resource = useResource<{ apiVersion?: string; metadata?: { uid?: string }; spec?: { replicas?: number } }>(
     spec?.plural ?? '', namespace, name, 'apps', { enabled: active },
   )
-  const uid = resource.data?.metadata?.uid ?? ''
+  const replaced = isReplaced(row.uid, resource.data?.metadata?.uid)
+  const uid = replaced ? '' : resource.data?.metadata?.uid ?? ''
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
@@ -122,6 +128,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     namespace,
     name,
     uid,
+    replaced,
     resource,
     access,
     currentReplicas: resource.data?.spec?.replicas ?? 1,
@@ -129,7 +136,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
     identity: locator && uid ? `${locator}/${uid}` : null,
     recheck: () => {
       if (!active) return
-      if (resource.isError) void resource.refetch()
+      if (resource.isError || replaced) void resource.refetch()
       if (uid && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
     },
   }
@@ -142,7 +149,7 @@ function scaleItem(t: ReturnType<typeof useScaleTarget>, onClick: () => void): R
     label: 'Scale',
     icon: Scale,
     onClick,
-    ...accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale'),
+    ...(t.replaced ? REPLACED : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale')),
   }
 }
 
@@ -203,17 +210,18 @@ function useKueueTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const supported =
     !!name && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadStop) && supports(adapter, RESOURCE_ACTION_IDS.kueueWorkloadResume)
   const resource = useResource<KueueWorkloadTarget>('workloads', namespace, name, 'kueue.x-k8s.io', { enabled: supported && enabled })
-  const workload = resource.data ?? { metadata: { namespace, name } }
+  const replaced = isReplaced(row.kueueWorkloadUid, resource.data?.metadata?.uid)
+  const workload = (!replaced && resource.data) || { metadata: { namespace, name } }
   const action = useKueueWorkloadActiveAction(workload, adapter, supported && enabled, stopSuccessMessage)
   const recheck = () => {
     if (!supported || !enabled) return
-    if (resource.isError) void resource.refetch()
+    if (resource.isError || replaced) void resource.refetch()
     action.recheckAccess()
   }
-  return { supported, resource, action, recheck }
+  return { supported, replaced, resource, action, recheck }
 }
 
-function kueueItem({ supported, resource, action }: ReturnType<typeof useKueueTarget>, onClick: () => void): RowActionItem | null {
+function kueueItem({ supported, replaced, resource, action }: ReturnType<typeof useKueueTarget>, onClick: () => void): RowActionItem | null {
   if (!supported) return null
   const eligible = isKueueWorkloadActionEligible(resource.data)
   const verb = action.stopping ? 'stop' : 'resume'
@@ -222,15 +230,17 @@ function kueueItem({ supported, resource, action }: ReturnType<typeof useKueueTa
     label: action.stopping ? 'Stop in Kueue' : 'Resume in Kueue',
     icon: action.stopping ? Square : Play,
     onClick,
-    ...(resource.data && !eligible
+    ...(replaced
+      ? REPLACED
+      : resource.data && !eligible
       ? { disabled: true, disabledReason: 'This Kueue Workload has finished or is being deleted.' }
       : accessItemState(resource.isPending || action.checking, action.access, resource.isError, verb)),
   }
 }
 
 function KueueDialog({ row, adapter, onDone }: { row: GPUWorkloadRow; adapter: ResourceActionClientAdapter; onDone: () => void }) {
-  const { resource, action } = useKueueTarget(row, adapter, true, 'Stopped in Kueue. It leaves this list once its Pods stop.')
-  useDialogLifetime(isKueueWorkloadActionEligible(resource.data), action.dialogOpen, onDone, action.openDialog)
+  const { replaced, resource, action } = useKueueTarget(row, adapter, true, 'Stopped in Kueue. It leaves this list once its Pods stop.')
+  useDialogLifetime(!replaced && isKueueWorkloadActionEligible(resource.data), action.dialogOpen, onDone, action.openDialog)
   return action.dialog
 }
 

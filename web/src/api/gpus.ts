@@ -191,7 +191,11 @@ export interface GPUWorkloadRow {
   nodes: string[]
   nodeCount: number
   issues: GPUAttentionItem[]
+  /** The root's UID; absent from an older Radar. */
+  uid?: string
   kueueWorkload?: string
+  /** Absent from an older Radar. */
+  kueueWorkloadUid?: string
 }
 
 export interface GPUWorkloadsResponse {

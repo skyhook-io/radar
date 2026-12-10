@@ -192,6 +192,30 @@ describe('GPUWorkloadRowActions', () => {
     await vi.waitFor(() => expect(enabled('Resume in Kueue')).toBe(true))
   })
 
+  it('refuses a same-name replacement of the row\'s object, and binds by name on an older Radar', async () => {
+    await render({ ...deployment, uid: 'old-dep-uid' })
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('A different object now has this name'))
+    expect(enabled('Scale')).toBe(false)
+    await act(async () => item('Scale')!.click())
+    expect(document.querySelector('input[aria-label="Replicas"]')).toBeNull()
+
+    await render({ ...activeKueueJob, kueueWorkloadUid: 'old-wl-uid' })
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('A different object now has this name'))
+    expect(enabled('Stop in Kueue')).toBe(false)
+    expect(calls.filter((c) => c.url.endsWith('/access'))).toHaveLength(0)
+
+    await render({ ...deployment, uid: 'dep-uid' })
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Scale')).toBe(true))
+    await render({ ...activeKueueJob, kueueWorkloadUid: 'wl-uid-2' })
+    await openMenu()
+    await vi.waitFor(() => expect(enabled('Stop in Kueue')).toBe(true))
+    // Rows from an older Radar carry no UIDs; the other cases here bind by name alone.
+    expect(deployment.uid).toBeUndefined()
+  })
+
   it('shows no menu on rows without actions or on a Radar that lacks them', async () => {
     await render(row({ kind: 'Job', group: 'batch', namespace: 'ml', name: 'plain' }))
     expect(trigger()).toBeNull()

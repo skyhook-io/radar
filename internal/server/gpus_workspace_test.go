@@ -772,6 +772,7 @@ func TestGPUsWorkloadsNamesKueueWorkloadOwnedByRoot(t *testing.T) {
 			"metadata": map[string]any{
 				"namespace": "ml",
 				"name":      name,
+				"uid":       "wl-" + name,
 				"ownerReferences": []any{map[string]any{
 					"apiVersion": "batch/v1", "kind": ownerKind, "name": ownerName, "uid": "uid-" + ownerName, "controller": true,
 				}},
@@ -805,9 +806,12 @@ func TestGPUsWorkloadsNamesKueueWorkloadOwnedByRoot(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, row := range aggregateGPUWorkloads(snap, roots, nil) {
-		got[row.Ref.Name] = row.KueueWorkload
+		got[row.Ref.Name] = row.KueueWorkload + "/" + string(row.KueueWorkloadUID)
+		if want := "uid-" + row.Ref.Name; row.Ref.Name != "train-d" && string(row.UID) != want {
+			t.Errorf("%s: uid = %q, want %q", row.Ref.Name, row.UID, want)
+		}
 	}
-	want := map[string]string{"train-a": "job-train-a-1", "train-b": "", "train-c": "", "train-d": ""}
+	want := map[string]string{"train-a": "job-train-a-1/wl-job-train-a-1", "train-b": "/", "train-c": "/", "train-d": "/"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("kueueWorkload by root = %v, want %v (finished, ambiguous and predecessor Workloads are not named)", got, want)
 	}
@@ -826,6 +830,7 @@ func TestGPUsWorkloadsKueueWorkloadFollowsCallerListAccess(t *testing.T) {
 		"metadata": map[string]any{
 			"namespace": "ml",
 			"name":      "job-train-abc",
+			"uid":       "uid-wl-train",
 			"ownerReferences": []any{map[string]any{
 				"apiVersion": "batch/v1", "kind": "Job", "name": "train", "uid": "uid-job-train", "controller": true,
 			}},
@@ -859,11 +864,18 @@ func TestGPUsWorkloadsKueueWorkloadFollowsCallerListAccess(t *testing.T) {
 		if len(resp.Items) != 1 || resp.Items[0].Ref.Kind != "Job" {
 			t.Fatalf("%s: expected one Job row, got %+v", user, resp.Items)
 		}
-		return resp.Items[0].KueueWorkload
+		item := resp.Items[0]
+		if item.UID != "uid-job-train" {
+			t.Errorf("%s: uid = %q, want the Job's uid", user, item.UID)
+		}
+		if item.KueueWorkload == "" {
+			return ""
+		}
+		return item.KueueWorkload + "/" + string(item.KueueWorkloadUID)
 	}
 
-	if got := kueueFor("kueue-reader", true); got != "job-train-abc" {
-		t.Errorf("caller who can list Workloads: kueueWorkload = %q, want job-train-abc", got)
+	if got := kueueFor("kueue-reader", true); got != "job-train-abc/uid-wl-train" {
+		t.Errorf("caller who can list Workloads: kueueWorkload = %q, want job-train-abc/uid-wl-train", got)
 	}
 	if got := kueueFor("no-kueue", false); got != "" {
 		t.Errorf("caller who can't list Workloads must not learn one exists, got kueueWorkload = %q", got)
