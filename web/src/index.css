@@ -15,6 +15,7 @@
 @import "@skyhook-io/k8s-ui/topology.css";
 @import "@fontsource-variable/dm-sans";
 @import "@fontsource/dm-mono";
+@import "./components/drawings/drawings.css";
 
 @container investigation (min-width: 1000px) {
   .investigation-split-enabled .investigation-evidence-jump { display: none; }
