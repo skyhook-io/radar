@@ -50,25 +50,6 @@ const (
 	SharingUnknown    SharingMode = "unknown"
 )
 
-// DiscoverySource names one positive GPU evidence source observed by the caller.
-type DiscoverySource string
-
-const (
-	DiscoveryNodes          DiscoverySource = "nodes"
-	DiscoveryPods           DiscoverySource = "pods"
-	DiscoveryKueueWorkloads DiscoverySource = "kueueWorkloads"
-	DiscoveryResourceSlices DiscoverySource = "resourceSlices"
-	DiscoveryResourceClaims DiscoverySource = "resourceClaims"
-)
-
-// AttentionCategory classifies a GPU attention item by subject scope.
-type AttentionCategory string
-
-const (
-	AttentionDevice   AttentionCategory = "device"
-	AttentionWorkload AttentionCategory = "workload"
-)
-
 // Certainty aliases Radar's shared certainty vocabulary from pkg/capacityapi.
 type Certainty = capacityapi.Certainty
 
@@ -105,6 +86,12 @@ func UnknownCount() CountFact {
 // DeviceClass objects, so these keys are treated as unresolved DRA demand until
 // allocation rather than exact GPU inventory/demand.
 const draDeviceClassResourcePrefix = "deviceclass.resource.kubernetes.io/"
+
+// IsDRADeviceClassKey reports whether key uses Kubernetes's native extended-resource
+// prefix for DRA DeviceClasses (deviceclass.resource.kubernetes.io/*).
+func IsDRADeviceClassKey(key string) bool {
+	return strings.HasPrefix(key, draDeviceClassResourcePrefix)
+}
 
 // IsGPUCountKey reports whether an extended resource key represents a
 // count-like GPU resource (whole GPUs, MIG slices, time-sliced/MPS shared GPUs,
@@ -174,22 +161,6 @@ func ParseMIGProfile(key string) (string, bool) {
 		return "", false
 	}
 	return profile, true
-}
-
-// isGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
-// device driver. IMEX / Compute Domain channel drivers (compute-domain.nvidia.com)
-// are excluded because they advertise fabric channels rather than GPUs.
-func isGPUDRADriver(driver string) bool {
-	d := strings.ToLower(strings.TrimSpace(driver))
-	switch d {
-	case "gpu.nvidia.com",
-		"dra.nvidia.com",
-		"gpu.amd.com",
-		"gpu.intel.com":
-		return true
-	default:
-		return false
-	}
 }
 
 // VendorForKey returns a display vendor label for a resource key or DRA driver.

@@ -130,12 +130,14 @@ func ClassifyNode(node *corev1.Node) []NodeAcceleratorEntry {
 	sort.Strings(keys)
 	entries := make([]NodeAcceleratorEntry, 0, len(keys))
 	for _, key := range keys {
-		entries = append(entries, classifyNodeKey(node, key))
+		entries = append(entries, ClassifyNodeKey(node, key))
 	}
 	return entries
 }
 
-func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
+// ClassifyNodeKey classifies a single accelerator resource key on node using
+// its status capacity/allocatable and sharing labels/annotations.
+func ClassifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 	alloc := int64(0)
 	capVal := int64(0)
 	if node != nil {
@@ -180,7 +182,7 @@ func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, mi
 			return "AWS Neuron"
 		case key == "google.com/tpu":
 			if raw := strings.TrimSpace(labels[labelGKETPUAccelerator]); raw != "" {
-				return humanizeProductName(raw)
+				return HumanizeProductName(raw)
 			}
 			return "Google Cloud TPU"
 		case key == "habana.ai/gaudi":
@@ -190,22 +192,22 @@ func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, mi
 	if vendor == "NVIDIA" {
 		if raw := strings.TrimSpace(labels[labelNVIDIAGPUProduct]); raw != "" {
 			cleaned := stripMIGSuffixFromProduct(raw)
-			return humanizeProductName(cleaned)
+			return HumanizeProductName(cleaned)
 		}
 		if raw := strings.TrimSpace(labels[labelGKEAccelerator]); raw != "" {
-			return humanizeProductName(raw)
+			return HumanizeProductName(raw)
 		}
 		if raw := strings.TrimSpace(labels[labelKarpenterGPUName]); raw != "" {
-			return humanizeProductName(raw)
+			return HumanizeProductName(raw)
 		}
 		return "Unidentified NVIDIA GPU"
 	}
 	if vendor == "AMD" {
 		if raw := strings.TrimSpace(labels[labelAMDProduct]); raw != "" {
-			return humanizeProductName(raw)
+			return HumanizeProductName(raw)
 		}
 		if raw := strings.TrimSpace(labels[labelBetaAMDProduct]); raw != "" {
-			return humanizeProductName(raw)
+			return HumanizeProductName(raw)
 		}
 		return "Unidentified AMD GPU"
 	}
@@ -247,7 +249,9 @@ func stripMIGSuffixFromProduct(product string) string {
 	return strings.TrimSpace(product)
 }
 
-func humanizeProductName(raw string) string {
+// HumanizeProductName formats raw node/DRA GPU product labels (such as
+// "NVIDIA-A100-SXM4-80GB" or "nvidia-tesla-a100") for display.
+func HumanizeProductName(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return s

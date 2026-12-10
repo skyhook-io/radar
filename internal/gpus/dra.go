@@ -1,4 +1,4 @@
-package accelerators
+package gpus
 
 import (
 	"fmt"
@@ -7,7 +7,25 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/accelerators"
 )
+
+// isGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
+// device driver. IMEX / Compute Domain channel drivers (compute-domain.nvidia.com)
+// are excluded because they advertise fabric channels rather than GPUs.
+func isGPUDRADriver(driver string) bool {
+	d := strings.ToLower(strings.TrimSpace(driver))
+	switch d {
+	case "gpu.nvidia.com",
+		"dra.nvidia.com",
+		"gpu.amd.com",
+		"gpu.intel.com":
+		return true
+	default:
+		return false
+	}
+}
 
 // DRASliceInfo captures classified GPU or MIG inventory advertised by a
 // populated Kubernetes DRA ResourceSlice (resource.k8s.io). Empty slices and
@@ -481,7 +499,7 @@ func extractDRADeviceNames(devices []any) []string {
 func extractDRADeviceProduct(dev map[string]any, driver string) string {
 	if dev != nil {
 		if candidate := firstAttributeString(draDeviceAttrs(dev), "productName", "model", "name"); candidate != "" {
-			return humanizeProductName(candidate)
+			return accelerators.HumanizeProductName(candidate)
 		}
 	}
 	return fmt.Sprintf("DRA %s", driver)
@@ -638,7 +656,7 @@ func podHasUnresolvedDeviceClassKey(pod *corev1.Pod, allocatedNonGPU map[string]
 				continue
 			}
 			ks := string(k)
-			if strings.HasPrefix(ks, draDeviceClassResourcePrefix) && !resolvedDRABacked[ks] {
+			if accelerators.IsDRADeviceClassKey(ks) && !resolvedDRABacked[ks] {
 				return true
 			}
 		}

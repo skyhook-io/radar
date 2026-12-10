@@ -1,4 +1,4 @@
-package accelerators
+package gpus
 
 import (
 	"fmt"
@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 )
@@ -26,7 +27,7 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 	}
 	awaiting := ok && classified.ActivelyAwaitingAdmission()
 	statusReqFresh := ok && classified.StatusRequestsFresh
-	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey, statusReqFresh) {
+	if workloadSpecOrAdmissionMatches(workload, accelerators.IsGPUCountKey, statusReqFresh) {
 		return true, awaiting, false
 	}
 	if awaiting && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey, statusReqFresh) || workloadPodSetsHaveResourceClaims(workload)) {
@@ -53,7 +54,7 @@ func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool
 }
 
 func isUnresolvedDRADeviceClassKey(key string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), draDeviceClassResourcePrefix)
+	return accelerators.IsDRADeviceClassKey(strings.ToLower(strings.TrimSpace(key)))
 }
 
 func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {

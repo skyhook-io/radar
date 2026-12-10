@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/gpus"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -380,7 +381,7 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 		t.Errorf("unscheduled nvidia.com/gpu pod request must use neutral unit=unknown/label=nvidia.com/gpu, got unit=%q label=%q", wl.Items[0].Requests[0].Unit, wl.Items[0].Requests[0].UnitLabel)
 	}
 	for _, iss := range wl.Items[0].Issues {
-		if iss.Category != accelerators.AttentionWorkload {
+		if iss.Category != gpus.AttentionWorkload {
 			t.Errorf("workload row issue must carry category=workload, got %q", iss.Category)
 		}
 	}
@@ -548,11 +549,11 @@ func TestGPUsWorkloadsNamespaceFilterAppliedBeforeClusterScopedRollup(t *testing
 	snap := &gpuClusterSnapshot{
 		nodes: []*corev1.Node{node1, node2},
 		pods:  []*corev1.Pod{podML, podProd},
-		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		model: gpus.BuildWorkspace(gpus.WorkspaceInput{
 			Nodes:      []*corev1.Node{node1, node2},
-			NodesState: accelerators.SourceFull,
+			NodesState: gpus.SourceFull,
 			Pods:       []*corev1.Pod{podML, podProd},
-			PodsState:  accelerators.SourceFull,
+			PodsState:  gpus.SourceFull,
 		}),
 	}
 	clusterRoot := GPUWorkloadRef{Kind: "ClusterRunner", Group: "example.io", Name: "shared-runner"}
@@ -691,17 +692,17 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	})
 
-	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	model := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      []*corev1.Node{node},
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	snap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       pods,
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      model,
 	}
 
@@ -742,10 +743,10 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 
 	// When list nodes is denied, nvidia.com/gpu requests must stay in neutral OtherUnits, not GPUs.
 	deniedSnap := &gpuClusterSnapshot{
-		nodesState: accelerators.SourceDenied,
+		nodesState: gpus.SourceDenied,
 		pods:       pods[:1],
-		podsState:  accelerators.SourceFull,
-		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{NodesState: accelerators.SourceDenied, Pods: pods[:1], PodsState: accelerators.SourceFull}),
+		podsState:  gpus.SourceFull,
+		model:      gpus.BuildWorkspace(gpus.WorkspaceInput{NodesState: gpus.SourceDenied, Pods: pods[:1], PodsState: gpus.SourceFull}),
 	}
 	deniedHolders := computeGPUOverviewHolders(deniedSnap, roots, nil, false)
 	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].Product != "" ||
@@ -790,11 +791,11 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	}
 	mixSnap := &gpuClusterSnapshot{
 		nodes:           mixNodes,
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            mixPods,
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"team-mix/shared-dra-claim": "gpu.nvidia.com"},
-		model:           accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: mixNodes, NodesState: accelerators.SourceFull, Pods: mixPods, PodsState: accelerators.SourceFull}),
+		model:           gpus.BuildWorkspace(gpus.WorkspaceInput{Nodes: mixNodes, NodesState: gpus.SourceFull, Pods: mixPods, PodsState: gpus.SourceFull}),
 	}
 	mixHolders := computeGPUOverviewHolders(mixSnap, mixRoots, nil, false)
 	if len(mixHolders.ByWorkload) != 1 {
@@ -848,10 +849,10 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	uPods := []*corev1.Pod{unlabeledOnlyPod, deletedNodePod}
 	uSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{trulyUnlabeledNode},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       uPods,
-		podsState:  accelerators.SourceFull,
-		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{trulyUnlabeledNode}, NodesState: accelerators.SourceFull, Pods: uPods, PodsState: accelerators.SourceFull}),
+		podsState:  gpus.SourceFull,
+		model:      gpus.BuildWorkspace(gpus.WorkspaceInput{Nodes: []*corev1.Node{trulyUnlabeledNode}, NodesState: gpus.SourceFull, Pods: uPods, PodsState: gpus.SourceFull}),
 	}
 	uHolders := computeGPUOverviewHolders(uSnap, map[string]GPUWorkloadRef{}, nil, false)
 	if len(uHolders.ByWorkload) != 2 {
@@ -911,29 +912,29 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 			},
 		},
 	}
-	draModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	draModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:               []*corev1.Node{node},
-		NodesState:          accelerators.SourceFull,
+		NodesState:          gpus.SourceFull,
 		Pods:                []*corev1.Pod{draPending, draBound},
-		PodsState:           accelerators.SourceFull,
+		PodsState:           gpus.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{draSlice},
-		ResourceSlicesState: accelerators.SourceFull,
+		ResourceSlicesState: gpus.SourceFull,
 		ResourceClaims:      []*unstructured.Unstructured{draClaim},
-		ResourceClaimsState: accelerators.SourceFull,
+		ResourceClaimsState: gpus.SourceFull,
 	})
 	rowsOrder1 := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:           []*corev1.Node{node},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{draPending, draBound},
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"team-dra/shared-dra-claim": "gpu.nvidia.com"},
 		model:           draModel,
 	}, draRoots, nil)
 	rowsOrder2 := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:           []*corev1.Node{node},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{draBound, draPending},
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"team-dra/shared-dra-claim": "gpu.nvidia.com"},
 		model:           draModel,
 	}, draRoots, nil)
@@ -959,10 +960,10 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	migPods := []*corev1.Pod{migSmall1, migSmall2, migBig}
 	migSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{migNode},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       migPods,
-		podsState:  accelerators.SourceFull,
-		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{migNode}, NodesState: accelerators.SourceFull, Pods: migPods, PodsState: accelerators.SourceFull}),
+		podsState:  gpus.SourceFull,
+		model:      gpus.BuildWorkspace(gpus.WorkspaceInput{Nodes: []*corev1.Node{migNode}, NodesState: gpus.SourceFull, Pods: migPods, PodsState: gpus.SourceFull}),
 	}
 	migRoots := map[string]GPUWorkloadRef{
 		"team-big/big-0":     {Kind: "Job", Group: "batch", Namespace: "team-big", Name: "big"},
@@ -1001,10 +1002,10 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	}, nil)
 	shareSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{shareNode},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{mixedSharePod},
-		podsState:  accelerators.SourceFull,
-		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{shareNode}, NodesState: accelerators.SourceFull, Pods: []*corev1.Pod{mixedSharePod}, PodsState: accelerators.SourceFull}),
+		podsState:  gpus.SourceFull,
+		model:      gpus.BuildWorkspace(gpus.WorkspaceInput{Nodes: []*corev1.Node{shareNode}, NodesState: gpus.SourceFull, Pods: []*corev1.Pod{mixedSharePod}, PodsState: gpus.SourceFull}),
 	}
 	shareHolders := computeGPUOverviewHolders(shareSnap, map[string]GPUWorkloadRef{}, nil, false)
 	if len(shareHolders.ByWorkload) != 1 || len(shareHolders.ByWorkload[0].OtherUnits) != 2 {
@@ -1188,21 +1189,21 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}
 	snapDistinct := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{p1},
-		podsState:  accelerators.SourceFull,
-		issues: []accelerators.AttentionInput{
+		podsState:  gpus.SourceFull,
+		issues: []gpus.AttentionInput{
 			{
-				Item:           accelerators.AttentionItem{ID: redactedA, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
+				Item:           gpus.AttentionItem{ID: redactedA, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				GroupKey:       gpus.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",
 				OwnerNamespace: "ml",
 				OwnerName:      "llm-rs-1",
 			},
 			{
-				Item:           accelerators.AttentionItem{ID: redactedB, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
+				Item:           gpus.AttentionItem{ID: redactedB, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
+				GroupKey:       gpus.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",
 				OwnerNamespace: "ml",
@@ -1210,11 +1211,11 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 			},
 		},
 	}
-	snapDistinct.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	snapDistinct.model = gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      snapDistinct.nodes,
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       snapDistinct.pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 		Issues:     snapDistinct.issues,
 	})
 	if len(snapDistinct.model.Attention) != 2 {
@@ -1278,15 +1279,15 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}
 	sharedSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{sharedNodeA, sharedNodeB},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{sharedPodA, sharedPodB},
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 	}
-	sharedSnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	sharedSnap.model = gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      sharedSnap.nodes,
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       sharedSnap.pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	sharedHolders := computeGPUOverviewHolders(sharedSnap, map[string]GPUWorkloadRef{
 		"ml/multi-share-a": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "multi-share"},
@@ -1324,12 +1325,12 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	draConflictSnap := &gpuClusterSnapshot{
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{draPodA, draPodB},
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"ml/shared-dra-claim": "gpu.nvidia.com"},
-		model: accelerators.WorkspaceModel{
-			Classes: []accelerators.AcceleratorClass{
+		model: gpus.WorkspaceModel{
+			Classes: []gpus.AcceleratorClass{
 				{ID: "cls-h100", Product: "NVIDIA H100 80GB"},
 				{ID: "cls-l4", Product: "NVIDIA L4"},
 			},
@@ -1422,16 +1423,16 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	}
 	draExtSnap := &gpuClusterSnapshot{
 		nodes:           []*corev1.Node{draExtNode},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{draExtPod},
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"ml/dra-ext-claim": "gpu.nvidia.com"},
 	}
-	draExtSnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	draExtSnap.model = gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      draExtSnap.nodes,
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       draExtSnap.pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	draExtHolders := computeGPUOverviewHolders(draExtSnap, map[string]GPUWorkloadRef{
 		"ml/dra-ext-pod": {Kind: "Pod", Namespace: "ml", Name: "dra-ext-pod"},
@@ -1451,16 +1452,16 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	mixedDRAPod.Status.ExtendedResourceClaimStatus.ResourceClaimName = "missing-implicit-claim"
 	mixedDRASnap := &gpuClusterSnapshot{
 		nodes:           []*corev1.Node{draExtNode},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{mixedDRAPod},
-		podsState:       accelerators.SourceFull,
+		podsState:       gpus.SourceFull,
 		gpuClaimDrivers: map[string]string{"ml/explicit-dra-claim": "gpu.nvidia.com"},
 	}
-	mixedDRASnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	mixedDRASnap.model = gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      mixedDRASnap.nodes,
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       mixedDRASnap.pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	mixedHolders := computeGPUOverviewHolders(mixedDRASnap, map[string]GPUWorkloadRef{
 		"ml/dra-mixed-pod": {Kind: "Pod", Namespace: "ml", Name: "dra-mixed-pod"},
@@ -1495,8 +1496,8 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		"ml/dra-ext-pod":     {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "rollout"},
 		"ml/unbound-ext-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "rollout"},
 	}
-	snapOrderA := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: accelerators.SourceFull, pods: []*corev1.Pod{draExtPod, unboundExtPod}, podsState: accelerators.SourceFull}
-	snapOrderB := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: accelerators.SourceFull, pods: []*corev1.Pod{unboundExtPod, draExtPod}, podsState: accelerators.SourceFull}
+	snapOrderA := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: gpus.SourceFull, pods: []*corev1.Pod{draExtPod, unboundExtPod}, podsState: gpus.SourceFull}
+	snapOrderB := &gpuClusterSnapshot{nodes: []*corev1.Node{draExtNode}, nodesState: gpus.SourceFull, pods: []*corev1.Pod{unboundExtPod, draExtPod}, podsState: gpus.SourceFull}
 	rowsA := aggregateGPUWorkloads(snapOrderA, rootsOrder, nil)
 	rowsB := aggregateGPUWorkloads(snapOrderB, rootsOrder, nil)
 	if len(rowsA) != 1 || len(rowsB) != 1 || len(rowsA[0].Requests) != 2 || len(rowsB[0].Requests) != 2 ||
@@ -1552,22 +1553,22 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
-	l4WorkloadModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	l4WorkloadModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:               []*corev1.Node{draExtNode},
-		NodesState:          accelerators.SourceFull,
+		NodesState:          gpus.SourceFull,
 		Pods:                []*corev1.Pod{l4PoolPod},
-		PodsState:           accelerators.SourceFull,
+		PodsState:           gpus.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{h100NodeSlice, l4PoolSlice},
-		ResourceSlicesState: accelerators.SourceFull,
+		ResourceSlicesState: gpus.SourceFull,
 		ResourceClaims:      []*unstructured.Unstructured{l4PoolClaim},
-		ResourceClaimsState: accelerators.SourceFull,
+		ResourceClaimsState: gpus.SourceFull,
 	})
 	l4Rows := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:           []*corev1.Node{draExtNode},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{l4PoolPod},
-		podsState:       accelerators.SourceFull,
-		gpuClaimDrivers: accelerators.GPUClaimDrivers([]*unstructured.Unstructured{l4PoolClaim}),
+		podsState:       gpus.SourceFull,
+		gpuClaimDrivers: gpus.GPUClaimDrivers([]*unstructured.Unstructured{l4PoolClaim}),
 		model:           l4WorkloadModel,
 	}, map[string]GPUWorkloadRef{"ml/l4-pod": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "l4-app"}}, nil)
 	if len(l4Rows) != 1 || len(l4Rows[0].Requests) != 1 || l4Rows[0].Requests[0].Product != "NVIDIA L4" {
@@ -1605,22 +1606,22 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	}
-	unresModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	unresModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:               []*corev1.Node{draExtNode},
-		NodesState:          accelerators.SourceFull,
+		NodesState:          gpus.SourceFull,
 		Pods:                []*corev1.Pod{unresolvedBoundPod, pendingUnresPod},
-		PodsState:           accelerators.SourceFull,
+		PodsState:           gpus.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{h100NodeSlice},
-		ResourceSlicesState: accelerators.SourceFull,
+		ResourceSlicesState: gpus.SourceFull,
 		ResourceClaims:      []*unstructured.Unstructured{unresolvedBoundClaim},
-		ResourceClaimsState: accelerators.SourceFull,
+		ResourceClaimsState: gpus.SourceFull,
 	})
 	unresRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:           []*corev1.Node{draExtNode},
-		nodesState:      accelerators.SourceFull,
+		nodesState:      gpus.SourceFull,
 		pods:            []*corev1.Pod{unresolvedBoundPod, pendingUnresPod},
-		podsState:       accelerators.SourceFull,
-		gpuClaimDrivers: accelerators.GPUClaimDrivers([]*unstructured.Unstructured{unresolvedBoundClaim}),
+		podsState:       gpus.SourceFull,
+		gpuClaimDrivers: gpus.GPUClaimDrivers([]*unstructured.Unstructured{unresolvedBoundClaim}),
 		model:           unresModel,
 	}, map[string]GPUWorkloadRef{
 		"ml/bound-unres-pod":   {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "bound-only"},
@@ -1659,9 +1660,9 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	draDeniedPod.Spec.Containers[0].Resources.Requests[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("2")
 	draDeniedPod.Spec.Containers[0].Resources.Limits[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("2")
 	deniedMixedSnap := &gpuClusterSnapshot{
-		nodesState: accelerators.SourceDenied,
+		nodesState: gpus.SourceDenied,
 		pods:       []*corev1.Pod{draDeniedPod, pluginDeniedPod},
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 	}
 	deniedMixedHolders := computeGPUOverviewHolders(deniedMixedSnap, map[string]GPUWorkloadRef{
 		"ml/dra-denied-pod":    {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mixed-src"},
@@ -1687,14 +1688,14 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 	unconfPod := gpuTestPod("team-unconf", "unconf-0", "unconfirmed-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "64"}, nil)
 	mixedExclSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{exclNode, unconfirmedNode},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{unconfPod, exclPod},
-		podsState:  accelerators.SourceFull,
-		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		podsState:  gpus.SourceFull,
+		model: gpus.BuildWorkspace(gpus.WorkspaceInput{
 			Nodes:      []*corev1.Node{exclNode, unconfirmedNode},
-			NodesState: accelerators.SourceFull,
+			NodesState: gpus.SourceFull,
 			Pods:       []*corev1.Pod{unconfPod, exclPod},
-			PodsState:  accelerators.SourceFull,
+			PodsState:  gpus.SourceFull,
 		}),
 	}
 	mixedExclHolders := computeGPUOverviewHolders(mixedExclSnap, map[string]GPUWorkloadRef{
@@ -1727,14 +1728,14 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 			"pool":     map[string]any{"name": "gpu-dra-rolling", "generation": int64(2), "resourceSliceCount": int64(2)},
 		},
 	}}
-	if !accelerators.ParseDRASlices([]*unstructured.Unstructured{counterSlice}).Incomplete {
+	if !gpus.ParseDRASlices([]*unstructured.Unstructured{counterSlice}).Incomplete {
 		t.Fatalf("expected incomplete DRA pool for 1-of-2 counter slice")
 	}
-	syncModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
-		NodesState:          accelerators.SourceFull,
-		PodsState:           accelerators.SourceFull,
+	syncModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
+		NodesState:          gpus.SourceFull,
+		PodsState:           gpus.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{counterSlice},
-		ResourceSlicesState: accelerators.SourceSyncing,
+		ResourceSlicesState: gpus.SourceSyncing,
 		SkipDevices:         true,
 	})
 	if syncModel.Discovered {
@@ -1760,18 +1761,18 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 			},
 		},
 	}}
-	draNodes := accelerators.ParseDRASlices([]*unstructured.Unstructured{migSlice}).NodeNames
+	draNodes := gpus.ParseDRASlices([]*unstructured.Unstructured{migSlice}).NodeNames
 	if len(draNodes) != 1 || draNodes[0] != "gpu-mig-dra-faulted" {
 		t.Fatalf("expected MIG-only DRA node in ParseDRASlices().NodeNames, got %v", draNodes)
 	}
-	migFaultModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	migFaultModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:               []*corev1.Node{migNode},
-		NodesState:          accelerators.SourceFull,
-		PodsState:           accelerators.SourceFull,
+		NodesState:          gpus.SourceFull,
+		PodsState:           gpus.SourceFull,
 		ResourceSlices:      []*unstructured.Unstructured{migSlice},
-		ResourceSlicesState: accelerators.SourceFull,
-		Issues: []accelerators.AttentionInput{{
-			Item: accelerators.AttentionItem{
+		ResourceSlicesState: gpus.SourceFull,
+		Issues: []gpus.AttentionInput{{
+			Item: gpus.AttentionItem{
 				ID:       "node-notready-mig",
 				Severity: "critical",
 				Reason:   "NodeNotReady",
@@ -1789,15 +1790,15 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	// keys in Workloads UnitLabel rather than collapsing to generic "units".
 	mig1Pod := gpuTestPod("ml", "mig-1", "hidden-n", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
 	mig3Pod := gpuTestPod("ml", "mig-3", "hidden-n", corev1.PodRunning, map[string]string{"nvidia.com/mig-3g.20gb": "1"}, nil)
-	deniedMIGModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
-		NodesState: accelerators.SourceDenied,
+	deniedMIGModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
+		NodesState: gpus.SourceDenied,
 		Pods:       []*corev1.Pod{mig1Pod, mig3Pod},
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	deniedMIGRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
-		nodesState: accelerators.SourceDenied,
+		nodesState: gpus.SourceDenied,
 		pods:       []*corev1.Pod{mig1Pod, mig3Pod},
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      deniedMIGModel,
 	}, map[string]GPUWorkloadRef{
 		"ml/mig-1": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "mig-app"},
@@ -1820,17 +1821,17 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	unlabeledGPUNode := gpuTestNode("unlabeled-gpu", nil, map[string]string{"nvidia.com/gpu": "4"}, true)
 	boundUnlabeledPod := gpuTestPod("ml", "u-bound", "unlabeled-gpu", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"}, nil)
 	unboundMIGPod := gpuTestPod("ml", "u-mig", "", corev1.PodPending, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
-	neutralModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	neutralModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      []*corev1.Node{unlabeledGPUNode},
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       []*corev1.Pod{boundUnlabeledPod, unboundMIGPod},
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	neutralRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
 		nodes:      []*corev1.Node{unlabeledGPUNode},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{boundUnlabeledPod, unboundMIGPod},
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      neutralModel,
 	}, map[string]GPUWorkloadRef{
 		"ml/u-bound": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "neutral-app"},
@@ -1855,17 +1856,17 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	// 5. Bound Pod referencing a deleted/absent Node must keep identical neutral
 	// resource-key units across Overview classes, Devices, Workloads, and Holders.
 	orphanMIGPod := gpuTestPod("ml", "orphan-mig", "deleted-node-1", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
-	orphanModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	orphanModel := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      []*corev1.Node{},
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       []*corev1.Pod{orphanMIGPod},
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	orphanSnap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       []*corev1.Pod{orphanMIGPod},
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      orphanModel,
 	}
 	orphanRoots := map[string]GPUWorkloadRef{
@@ -2209,17 +2210,17 @@ func TestComputeGPUOverviewHoldersTracksOmittedNonExclusive(t *testing.T) {
 		roots[ns+"/"+name] = GPUWorkloadRef{Kind: "Deployment", Group: "apps", Namespace: ns, Name: name}
 	}
 
-	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	model := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      []*corev1.Node{node},
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	snap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       pods,
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      model,
 	}
 
@@ -2273,17 +2274,17 @@ func TestComputeGPUOverviewHoldersRunningSince(t *testing.T) {
 		"eval/eval-0": {Kind: "Job", Group: "batch", Namespace: "eval", Name: "eval"},
 	}
 
-	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+	model := gpus.BuildWorkspace(gpus.WorkspaceInput{
 		Nodes:      []*corev1.Node{node},
-		NodesState: accelerators.SourceFull,
+		NodesState: gpus.SourceFull,
 		Pods:       pods,
-		PodsState:  accelerators.SourceFull,
+		PodsState:  gpus.SourceFull,
 	})
 	snap := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
-		nodesState: accelerators.SourceFull,
+		nodesState: gpus.SourceFull,
 		pods:       pods,
-		podsState:  accelerators.SourceFull,
+		podsState:  gpus.SourceFull,
 		model:      model,
 	}
 
