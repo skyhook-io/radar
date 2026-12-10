@@ -1381,14 +1381,20 @@ describe('NodeRenderer health monitor faults', () => {
   })
 
   it('names NVSentinel when it cordoned the node', () => {
-    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, labels: { 'k8saas.nvidia.com/cordon-by': 'NVSentinel' } }, spec: { unschedulable: true } }} />)
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}' } }, spec: { unschedulable: true } }} />)
     expect(html).toContain('Cordoned by NVSentinel')
     expect(html).not.toContain('who cordoned it is not recorded')
   })
 
-  it('ignores a leftover cordon-by label on a schedulable node', () => {
-    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, labels: { 'k8saas.nvidia.com/cordon-by': 'NVSentinel' } } }} />)
+  it('ignores a leftover NVSentinel quarantine on a schedulable node', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, annotations: { quarantineHealthEvent: '{}' } } }} />)
     expect(html).not.toContain('Cordoned')
+  })
+
+  it('does not credit NVSentinel for a cordon with only its leftover cordon-by label', () => {
+    const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, metadata: { ...node.metadata, labels: { 'k8saas.nvidia.com/cordon-by': 'NVSentinel' } }, spec: { unschedulable: true } }} />)
+    expect(html).toContain('Cordoned')
+    expect(html).not.toContain('Cordoned by NVSentinel')
   })
 })
 

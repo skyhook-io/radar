@@ -55,9 +55,10 @@ interface NodeRendererProps {
   gpuTelemetry?: GPUTelemetryInput
 }
 
-// NVSentinel's fault quarantine records who cordoned the node under its
-// configurable label prefix; this is the default prefix.
-const NVSENTINEL_CORDON_BY_LABEL = 'k8saas.nvidia.com/cordon-by'
+// How NVSentinel's runbook tells its own cordon from anyone else's. Its
+// cordon-by label is not used: the prefix is configurable and the label may
+// outlive an uncordon.
+const NVSENTINEL_QUARANTINE_ANNOTATION = 'quarantineHealthEvent'
 
 const UNKNOWN_STRIPE_STYLE = {
   backgroundImage:
@@ -817,7 +818,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
-  const cordonedBy = labels[NVSENTINEL_CORDON_BY_LABEL]
+  const quarantinedByNVSentinel = annotations[NVSENTINEL_QUARANTINE_ANNOTATION] !== undefined
   const currentPlan = !removalPlanError && removalPlan?.node === metadata.name ? removalPlan : undefined
   const possibleBlockers = currentPlan?.pods.filter(pod => pod.outcome === 'may-block') ?? []
   const terminatingPods = currentPlan?.pods.filter(pod => pod.terminating).length
@@ -922,8 +923,8 @@ export function NodeRenderer({
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
-          title={cordonedBy ? `Cordoned by ${cordonedBy}` : 'Cordoned'}
-          message={cordonedBy
+          title={quarantinedByNVSentinel ? 'Cordoned by NVSentinel' : 'Cordoned'}
+          message={quarantinedByNVSentinel
             ? "New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
             : "New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."}
         />
