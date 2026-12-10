@@ -379,7 +379,7 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 	if err := json.Unmarshal(restGPU(t, "/prometheus/gpu/workloads/ReplicaSet/ml/idle-rs"), &idleREST); err != nil {
 		t.Fatal(err)
 	}
-	if idle.Status == prometheus.GPUTelemetryNoGPURequested || idle.Status != idleREST.Status {
+	if idle.Status != prometheus.GPUTelemetryNoSeriesForTarget || idle.Status != idleREST.Status {
 		t.Fatalf("idle-rs: MCP status %s, REST status %s", idle.Status, idleREST.Status)
 	}
 
