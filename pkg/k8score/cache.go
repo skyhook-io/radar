@@ -28,6 +28,10 @@ import (
 // ResourceCache provides fast, eventually-consistent access to K8s resources
 // using SharedInformers. It is the shared core used by both Radar and
 // skyhook-connector.
+//
+// Objects it returns are shared and read-only: copy one before modifying it.
+// Cached Pods also share identical sub-values (resource lists, tolerations,
+// node selectors, projected volumes) with each other.
 type ResourceCache struct {
 	factory        informers.SharedInformerFactory            // cluster-wide factory (always present)
 	nsFactories    map[string]informers.SharedInformerFactory // per-namespace factories (for mixed-scope mode)
@@ -416,6 +420,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 	// Build one factory per unique scope. The cluster-wide factory is
 	// always created so cluster-scoped kinds (nodes, namespaces, PV…)
 	// have a home; namespace-scoped factories are created on demand.
+	sharer := newContentSharer()
 	transform := func(obj any) (any, error) {
 		if ce, ok := obj.(*compactEvent); ok {
 			return ce, nil
@@ -426,7 +431,11 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 		if ev, ok := obj.(*corev1.Event); ok {
 			return newCompactEvent(ev), nil
 		}
-		return DropManagedFields(obj)
+		out, err := DropManagedFields(obj)
+		if pod, ok := out.(*corev1.Pod); ok && err == nil {
+			sharer.sharePod(pod)
+		}
+		return out, err
 	}
 	clusterFactory := informers.NewSharedInformerFactoryWithOptions(
 		cfg.Client,
