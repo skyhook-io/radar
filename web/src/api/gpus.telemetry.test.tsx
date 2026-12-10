@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { setApiBase } from './config'
 import { WorkloadGPUTelemetry } from '../components/resource/WorkloadGPUTelemetry'
+import { useNodeGPUAdvisory } from './gpus'
 
 afterEach(() => {
   setApiBase('/api')
@@ -19,14 +20,15 @@ const gpuDeployment = {
   spec: { template: { spec: { containers: [{ name: 'c', resources: { limits: { 'nvidia.com/gpu': '1' } } }] } } },
 }
 
-async function mount(radar: 'supported' | 'older', resource: unknown, telemetry: () => Response) {
+async function mount(radar: 'supported' | 'older', resource: unknown, telemetry: () => Response, opts: { caps?: Record<string, unknown>; advisory?: () => Response; onOpenScale?: () => void } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/review/api')
   const requests: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input, 'http://localhost')
     requests.push(url.pathname)
-    if (url.pathname.endsWith('/capabilities')) return json({ features: radar === 'supported' ? { gpuTelemetry: true } : {} })
+    if (url.pathname.endsWith('/capabilities')) return json(opts.caps ?? { features: radar === 'supported' ? { gpuTelemetry: true } : {} })
+    if (url.pathname.endsWith('/advisory')) return opts.advisory ? opts.advisory() : json({}, 404)
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.20.0' })
     if (url.pathname.includes('/prometheus/gpu/')) return telemetry()
     return json({})
@@ -37,7 +39,7 @@ async function mount(radar: 'supported' | 'older', resource: unknown, telemetry:
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <WorkloadGPUTelemetry kind="Deployment" namespace="ml" name="trainer" resource={resource} />
+        <WorkloadGPUTelemetry kind="Deployment" namespace="ml" name="trainer" resource={resource} onOpenScale={opts.onOpenScale} />
       </QueryClientProvider>,
     )
   })
@@ -193,5 +195,125 @@ it('renders exactly the returned MIG slices across refreshes', async () => {
     await vi.waitFor(() => expect(rows()).toBe(1))
   } finally {
     m.unmount()
+  }
+})
+
+const quietTelemetry = {
+  status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
+  evaluatedAt: 1_700_000_000, observedPhysicalDeviceCount: 1, pods: 1,
+  devices: [{
+    node: 'n1', gpu: '0', sharing: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
+    pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computePercent: 0, computeMetricFamily: 'gr_engine_util_ratio',
+    lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds: 5, fresh: true, sampleCount: 1,
+  }],
+}
+const firedAdvisory = {
+  status: 'available', windowSeconds: 86400, thresholdPercent: 5, pods: 1,
+  devices: [{ node: 'n1', gpu: '0', sharing: 'exclusive', pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computeMetricFamily: 'gr_engine_util_ratio', fire: true, p50Percent: 0, p95Percent: 0.4 }],
+}
+const advisoryRequests = (m: { requests: string[] }) => m.requests.filter((p) => p.endsWith('/advisory'))
+
+it.each([
+  ['the operator left the advisory off', { features: { gpuTelemetry: true, gpuAdvisory: true } }],
+  ['the Radar does not advertise the advisory route', { gpuAdvisory: true, features: { gpuTelemetry: true } }],
+])('no advisory request when %s', async (_name, caps) => {
+  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), { caps, advisory: () => json(firedAdvisory) })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('trainer-0'))
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(advisoryRequests(m)).toEqual([])
+    expect(m.host.textContent).not.toContain('Efficiency advisory')
+  } finally {
+    m.unmount()
+  }
+})
+
+const mixedAdvisory = {
+  ...firedAdvisory,
+  devices: [...firedAdvisory.devices, { node: 'n1', gpu: '1', sharing: 'exclusive', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computeMetricFamily: 'gr_engine_util_ratio', fire: false, reason: 'activity_above_threshold' }],
+}
+
+it.each([
+  ['on (or an older Radar that only knows on)', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, false],
+  ['validation', { gpuAdvisory: true, gpuAdvisoryValidation: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, true],
+])('in %s mode, why other GPUs did not fire is shown: %s', async (_mode, caps, reasons) => {
+  const telemetry = { ...quietTelemetry, devices: [...quietTelemetry.devices, { ...quietTelemetry.devices[0], gpu: '1', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computePercent: 60 }] }
+  const m = await mount('supported', gpuDeployment, () => json(telemetry), { caps, advisory: () => json(mixedAdvisory) })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
+    expect(m.host.textContent?.includes('No advisory:')).toBe(reasons)
+  } finally {
+    m.unmount()
+  }
+})
+
+it('reads and shows the advisory once the operator turns it on', async () => {
+  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
+    caps: { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } },
+    advisory: () => json(firedAdvisory),
+  })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
+    expect(advisoryRequests(m)).toEqual(['/c/review/api/prometheus/gpu/workloads/Deployment/ml/trainer/advisory'])
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each([200, 502])('a failed advisory refresh (HTTP %i) keeps the last decision under a notice and drops the scale pointer', async (status) => {
+  let fail = false
+  const pointer = { ...firedAdvisory, reviewedActions: [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }] }
+  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
+    caps: { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } },
+    advisory: () => (fail ? json({ ...queryFailedBody, windowSeconds: 86400, thresholdPercent: 5 }, status) : json(pointer)),
+    onOpenScale: () => {},
+  })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Scale on Overview'))
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-advisory'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Last refresh failed: Prometheus query timed out'))
+    expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h')
+    expect(m.host.textContent).not.toContain('Scale on Overview')
+  } finally {
+    m.unmount()
+  }
+})
+
+function NodeAdvisoryProbe() {
+  const advisory = useNodeGPUAdvisory('n1', true)
+  return <span>{advisory.data?.devices.length ?? 'none'}</span>
+}
+
+it.each([
+  ['an older Radar without the route', { gpuAdvisory: true, features: { gpuTelemetry: true } }, []],
+  ['the operator left it off', { features: { gpuTelemetry: true, gpuAdvisory: true } }, []],
+  ['the operator turned it on', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, ['/c/review/api/prometheus/gpu/nodes/n1/advisory']],
+])('node advisory requests when %s', async (_name, caps, want) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setApiBase('/c/review/api')
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    requests.push(url.pathname)
+    if (url.pathname.endsWith('/capabilities')) return json(caps)
+    if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.20.0' })
+    if (url.pathname.endsWith('/advisory')) return json(firedAdvisory)
+    return json({})
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(<QueryClientProvider client={client}><NodeAdvisoryProbe /></QueryClientProvider>)
+  })
+  try {
+    await vi.waitFor(() => expect(requests.some((p) => p.endsWith('/capabilities'))).toBe(true))
+    if (want.length) await vi.waitFor(() => expect(host.textContent).toBe('1'))
+    else await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(requests.filter((p) => p.endsWith('/advisory'))).toEqual(want)
+  } finally {
+    act(() => root.unmount())
+    client.clear()
   }
 })
