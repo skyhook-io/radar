@@ -61,8 +61,11 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 18 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(18)
+  it('covers all 21 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(21)
+    expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
+    expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
+    expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')
     for (const id of Object.values(RESOURCE_ACTION_IDS)) {
       expect(parseResourceActionId(id)).not.toBeNull()
     }
