@@ -13,24 +13,56 @@ import (
 // PEM bundles, raw configs) that rarely repeat.
 const maxInternedUnstructuredStringLen = 256
 
+// maxInternedKeyMapLen skips map-key interning for large dictionary-style maps
+// (e.g., CiliumNode spec.ipam.pool / status.ipam.used keyed by IP address, or
+// large annotation/replica maps) while still recursing into their nested values.
+// Schema-shaped CRD structs almost always have <= 32 fields.
+const maxInternedKeyMapLen = 32
+
 const internerShardCount = 16 // must be a power of two
 
-// Separate bounded interners keep high-cardinality string values from evicting
-// hot JSON/CRD field keys.
-//   - keys:   16 * 256   =  4,096 entries (typical <50 KiB; theoretical max ~1.2 MiB if every key is 256B)
-//   - values: 16 * 4,096 = 65,536 entries (typical ~3–5 MiB; theoretical max ~20 MiB if every value is 256B)
-//
-// Each canonical string is stored pre-boxed as `any` so assigning an interned
-// value into a map[string]any or []any reuses the single 16-byte interface box
-// instead of allocating a fresh box per hit.
-//
-// Shards allocate lazily (0 bytes on clusters without CRDs) and drop their map
-// on overflow so strings from deleted objects or prior cluster contexts can be
-// reclaimed.
-var (
-	unstructuredKeyInterner = newBoundedStringInterner(256)
-	unstructuredValInterner = newBoundedStringInterner(4096)
+const (
+	unstructuredKeyMaxPerShard = 512  // 16 * 512   =  8,192 keys (freeze-on-full so hot schema keys are never evicted)
+	unstructuredValMaxPerShard = 4096 // 16 * 4,096 = 65,536 values (reset-on-full so rolling-deploy strings can be reclaimed)
 )
+
+// unstructuredInterners pairs separate bounded key and value tables so
+// high-cardinality CRD string values cannot evict hot JSON/schema field keys.
+//
+// Each DynamicResourceCache owns its own instance so switching cluster contexts
+// or stopping the cache releases all interned strings. Exported
+// DropUnstructuredManagedFields passes nil (no process-wide table, avoiding
+// cross-tenant or cross-context retention for direct callers).
+//
+// Why bounded tables instead of stdlib unique.Make(s).Value():
+//   - unique.Make(s).Value() drops the unique.Handle[string], so Go's weak
+//     canonical table collects the entry on the next GC cycle even while cached
+//     objects still reference the bytes — losing deduplication across watch
+//     updates over time.
+//   - Storing each canonical string pre-boxed as `any` reuses the single
+//     16-byte interface string box across map[string]any and []any entries
+//     instead of allocating a new box on every write (0 allocs/op on hits).
+//
+// Shards allocate lazily (0 bytes on clusters without CRDs).
+type unstructuredInterners struct {
+	keys *boundedStringInterner
+	vals *boundedStringInterner
+}
+
+func newUnstructuredInterners() *unstructuredInterners {
+	return &unstructuredInterners{
+		keys: newBoundedStringInterner(unstructuredKeyMaxPerShard, false),
+		vals: newBoundedStringInterner(unstructuredValMaxPerShard, true),
+	}
+}
+
+func (u *unstructuredInterners) reset() {
+	if u == nil {
+		return
+	}
+	u.keys.reset()
+	u.vals.reset()
+}
 
 type internerShard struct {
 	mu sync.RWMutex
@@ -38,15 +70,17 @@ type internerShard struct {
 }
 
 type boundedStringInterner struct {
-	seed        maphash.Seed
-	maxPerShard int
-	shards      [internerShardCount]internerShard
+	seed            maphash.Seed
+	maxPerShard     int
+	resetOnOverflow bool
+	shards          [internerShardCount]internerShard
 }
 
-func newBoundedStringInterner(maxPerShard int) *boundedStringInterner {
+func newBoundedStringInterner(maxPerShard int, resetOnOverflow bool) *boundedStringInterner {
 	return &boundedStringInterner{
-		seed:        maphash.MakeSeed(),
-		maxPerShard: maxPerShard,
+		seed:            maphash.MakeSeed(),
+		maxPerShard:     maxPerShard,
+		resetOnOverflow: resetOnOverflow,
 	}
 }
 
@@ -60,6 +94,10 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 		sh.mu.RUnlock()
 		return canonical, true
 	}
+	if !in.resetOnOverflow && len(sh.m) >= in.maxPerShard {
+		sh.mu.RUnlock()
+		return nil, false
+	}
 	sh.mu.RUnlock()
 
 	sh.mu.Lock()
@@ -67,7 +105,13 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 		sh.mu.Unlock()
 		return canonical, true
 	}
-	if sh.m == nil || len(sh.m) >= in.maxPerShard {
+	if sh.m == nil {
+		sh.m = make(map[string]any)
+	} else if len(sh.m) >= in.maxPerShard {
+		if !in.resetOnOverflow {
+			sh.mu.Unlock()
+			return nil, false
+		}
 		sh.m = make(map[string]any)
 	}
 	c := strings.Clone(s)
@@ -93,9 +137,35 @@ func (in *boundedStringInterner) reset() {
 	}
 }
 
+// isSecretBearingUnstructuredKind reports whether a dynamic object's Kind is a
+// standard Secret-bearing resource (e.g., Secret, ExposedSecretReport,
+// SealedSecret, ExternalSecret, SecretStore). As defense-in-depth within a
+// cache's lifetime, string values on these kinds bypass value interning while
+// map keys are still interned. (Arbitrary CRDs that embed inline credentials in
+// generic fields remain scoped to the owning DynamicResourceCache and are freed
+// when Stop runs.)
+func isSecretBearingUnstructuredKind(kind string) bool {
+	// Zero-alloc ASCII case-insensitive check for "secret".
+	const needle = "secret"
+	if len(kind) < len(needle) {
+		return false
+	}
+	for i := 0; i <= len(kind)-len(needle); i++ {
+		if (kind[i]|0x20) == 's' &&
+			(kind[i+1]|0x20) == 'e' &&
+			(kind[i+2]|0x20) == 'c' &&
+			(kind[i+3]|0x20) == 'r' &&
+			(kind[i+4]|0x20) == 'e' &&
+			(kind[i+5]|0x20) == 't' {
+			return true
+		}
+	}
+	return false
+}
+
 // skipInternUnstructuredValueKey identifies high-cardinality fields whose
 // string values are virtually always unique (UUIDs, resourceVersions,
-// timestamps, and top-level metadata.name), avoiding table churn.
+// timestamps, digests, IPs, and top-level metadata.name), avoiding table churn.
 func skipInternUnstructuredValueKey(k string, isRootMetadata bool) bool {
 	if isRootMetadata && k == "name" {
 		return true
@@ -104,36 +174,46 @@ func skipInternUnstructuredValueKey(k string, isRootMetadata bool) bool {
 	case "uid", "resourceVersion", "selfLink",
 		"creationTimestamp", "deletionTimestamp",
 		"lastTransitionTime", "lastUpdateTime", "lastHeartbeatTime", "lastProbeTime",
-		"startTime", "completionTime", "startedAt", "finishedAt", "updateTimestamp":
+		"lastScheduleTime", "lastSyncTime", "lastHandledReconcileAt",
+		"reconciledAt", "deployedAt", "observedAt",
+		"startTime", "completionTime", "startedAt", "finishedAt", "updateTimestamp",
+		"lastAppliedRevision", "digest", "checksum",
+		"podIP", "hostIP", "providerID":
 		return true
 	}
 	return false
 }
 
-// internUnstructuredObject walks u.Object in place, interning repeated map keys
-// and short string values. Go's map assignment replaces an existing key's
-// backing string header in place, so untouched maps incur zero map allocations
-// and warm-table passes allocate zero bytes.
-func internUnstructuredObject(root map[string]any) {
-	if len(root) == 0 {
+// internObject walks root in place, interning repeated map keys (on maps with
+// <= maxInternedKeyMapLen entries) and, when internValues is true, short string
+// values. Go's map assignment replaces an existing key's backing string header
+// in place, so untouched maps incur zero map allocations and warm-table passes
+// allocate zero bytes.
+func (in *unstructuredInterners) internObject(root map[string]any, internValues bool) {
+	if in == nil || len(root) == 0 {
 		return
 	}
+	internKeys := len(root) <= maxInternedKeyMapLen
 	for k, v := range root {
-		ik := unstructuredKeyInterner.intern(k)
+		ik := k
+		changed := false
+		if internKeys {
+			ik = in.keys.intern(k)
+			changed = unsafe.StringData(ik) != unsafe.StringData(k)
+		}
 		newV := v
-		changed := unsafe.StringData(ik) != unsafe.StringData(k)
 		switch val := v.(type) {
 		case string:
-			if !skipInternUnstructuredValueKey(k, false) {
-				if boxed, ok := unstructuredValInterner.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
+			if internValues && !skipInternUnstructuredValueKey(k, false) {
+				if boxed, ok := in.vals.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
 					newV = boxed
 					changed = true
 				}
 			}
 		case map[string]any:
-			internUnstructuredMap(val, k == "metadata")
+			in.internMap(val, k == "metadata", internValues)
 		case []any:
-			internUnstructuredSlice(val)
+			in.internSlice(val, internValues)
 		}
 		if changed {
 			root[ik] = newV
@@ -141,26 +221,31 @@ func internUnstructuredObject(root map[string]any) {
 	}
 }
 
-func internUnstructuredMap(m map[string]any, isRootMetadata bool) {
+func (in *unstructuredInterners) internMap(m map[string]any, isRootMetadata, internValues bool) {
 	if len(m) == 0 {
 		return
 	}
+	internKeys := len(m) <= maxInternedKeyMapLen
 	for k, v := range m {
-		ik := unstructuredKeyInterner.intern(k)
+		ik := k
+		changed := false
+		if internKeys {
+			ik = in.keys.intern(k)
+			changed = unsafe.StringData(ik) != unsafe.StringData(k)
+		}
 		newV := v
-		changed := unsafe.StringData(ik) != unsafe.StringData(k)
 		switch val := v.(type) {
 		case string:
-			if !skipInternUnstructuredValueKey(k, isRootMetadata) {
-				if boxed, ok := unstructuredValInterner.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
+			if internValues && !skipInternUnstructuredValueKey(k, isRootMetadata) {
+				if boxed, ok := in.vals.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
 					newV = boxed
 					changed = true
 				}
 			}
 		case map[string]any:
-			internUnstructuredMap(val, false)
+			in.internMap(val, false, internValues)
 		case []any:
-			internUnstructuredSlice(val)
+			in.internSlice(val, internValues)
 		}
 		if changed {
 			m[ik] = newV
@@ -168,17 +253,19 @@ func internUnstructuredMap(m map[string]any, isRootMetadata bool) {
 	}
 }
 
-func internUnstructuredSlice(s []any) {
+func (in *unstructuredInterners) internSlice(s []any, internValues bool) {
 	for i, v := range s {
 		switch val := v.(type) {
 		case string:
-			if boxed, ok := unstructuredValInterner.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
-				s[i] = boxed
+			if internValues {
+				if boxed, ok := in.vals.internAny(val); ok && unsafe.StringData(boxed.(string)) != unsafe.StringData(val) {
+					s[i] = boxed
+				}
 			}
 		case map[string]any:
-			internUnstructuredMap(val, false)
+			in.internMap(val, false, internValues)
 		case []any:
-			internUnstructuredSlice(val)
+			in.internSlice(val, internValues)
 		}
 	}
 }

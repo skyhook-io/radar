@@ -154,6 +154,10 @@ type DynamicResourceCache struct {
 	lateCRDScanning bool
 	lateCRDRetries  int
 	lateCRDMu       sync.Mutex
+	// interners deduplicates repeated map keys and short string values across
+	// this cache's dynamic informers; owned per cache so Stop/context-switch
+	// releases all interned strings.
+	interners *unstructuredInterners
 }
 
 // NewDynamicResourceCache creates a dynamic resource cache with the given config.
@@ -196,6 +200,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		gvrHandlers:      make(map[schema.GroupVersionResource][]cache.ResourceEventHandler),
 		seenCRDs:         make(map[string]struct{}),
 		pendingCRDs:      make(map[string]struct{}),
+		interners:        newUnstructuredInterners(),
 	}
 
 	log.Println("Dynamic resource cache initialized")
@@ -684,6 +689,10 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	return nil
 }
 
+func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners)
+}
+
 // startInformerLocked starts the informer for key (gvr, scopeNS), replacing
 // the emptyKindWatch entry replaces when it is non-nil. Everything such an
 // informer's first list delivers was created after the kind was seen empty,
@@ -697,7 +706,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	if err := informer.SetTransform(DropUnstructuredManagedFields); err != nil {
+	if err := informer.SetTransform(d.transformUnstructured); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}
 	// The factory makes one informer per GVR and Radar never drops a
@@ -3509,6 +3518,7 @@ func (d *DynamicResourceCache) Stop() {
 				for _, f := range nsFactories {
 					f.Shutdown()
 				}
+				d.interners.reset()
 				close(done)
 			}()
 			select {

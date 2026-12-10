@@ -256,10 +256,11 @@ func isHelmReleaseValueDigest(value []byte) bool {
 //     cluster-wide would be a meaningful memory regression to power a
 //     per-page diagnostic.
 //
-// Also interns repeated map keys and short string values (<=256 bytes,
-// excluding high-cardinality metadata/timestamp fields) in place via bounded
-// sharded tables so identical decoded strings share backing memory across
-// objects and GC cycles without unbounded growth.
+// DynamicResourceCache's informer transform also interns repeated map keys and
+// short string values (<=256 bytes, excluding high-cardinality metadata/timestamp
+// fields and Secret-bearing kinds' values) in place via per-cache bounded
+// sharded tables. Direct callers of DropUnstructuredManagedFields skip
+// interning so no process-wide table retains strings across contexts.
 //
 // For Longhorn Engines, also strips the status maps in
 // longhornEngineUnreadStatus.
@@ -301,6 +302,10 @@ func isHelmReleaseValueDigest(value []byte) bool {
 var longhornEngineUnreadStatus = []string{"snapshots", "backupStatus", "restoreStatus", "purgeStatus", "cloneStatus", "replicaTransitionTimeMap"}
 
 func DropUnstructuredManagedFields(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, nil)
+}
+
+func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners) (any, error) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		// Dynamic informer should never hand us anything else, but be
@@ -322,20 +327,10 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		unstructured.RemoveNestedField(u.Object, "report", "components", "dependencies")
 		components, _, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "components", "components")
 		list, _ := components.([]any)
-		for i, c := range list {
-			m, ok := c.(map[string]any)
-			if !ok {
-				continue
-			}
-			origLen := len(m)
-			delete(m, "properties")
-			delete(m, "bom-ref")
-			if origLen > 8 && len(m) <= 8 {
-				compact := make(map[string]any, len(m))
-				for k, v := range m {
-					compact[k] = v
-				}
-				list[i] = compact
+		for _, c := range list {
+			if m, ok := c.(map[string]any); ok {
+				delete(m, "properties")
+				delete(m, "bom-ref")
 			}
 		}
 	}
@@ -406,7 +401,7 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		unstructured.RemoveNestedField(u.Object, "spec", "conversion")
 	}
 
-	internUnstructuredObject(u.Object)
+	interners.internObject(u.Object, !isSecretBearingUnstructuredKind(u.GetKind()))
 
 	return u, nil
 }
