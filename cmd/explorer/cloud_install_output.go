@@ -24,7 +24,7 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 	if prepared.Mode() == cloudinstall.ProvisionFresh {
 		fmt.Fprintln(w, "  Action: install a new connected Radar release")
 		fmt.Fprintf(w, "  Stable target: chart %s, Radar %s\n", prepared.ChartVersion(), prepared.AppVersion())
-		fmt.Fprintln(w, "  Cloud feature RBAC: enabled for Helm, Secrets, terminal, port-forward, and metrics")
+		fmt.Fprintln(w, "  Cloud feature RBAC: enabled for Helm, terminal, port-forward, and metrics")
 	} else {
 		current := prepared.CurrentValues()
 		fmt.Fprintln(w, "  Action: atomically upgrade and connect the existing native Helm release")
@@ -38,9 +38,9 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 			fmt.Fprintf(w, "  Image repository %q is preserved.\n", current.ImageRepository)
 		}
 		if enableCloudFeatures {
-			fmt.Fprintln(w, "  Cloud feature RBAC: explicitly enable Helm, Secrets, terminal, port-forward, and metrics")
+			fmt.Fprintln(w, "  Cloud feature RBAC: explicitly enable Helm, terminal, port-forward, and metrics")
 		} else {
-			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/Secrets/terminal/port-forward/metrics settings")
+			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/terminal/port-forward/metrics settings")
 		}
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
 	}
@@ -69,7 +69,7 @@ func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.Prep
 	fmt.Fprintf(w, "  Current image: %s\n", unknownCloudValue(plan.Target.Runtime.Image))
 	fmt.Fprintf(w, "  Stable target: chart %s, Radar %s\n", target.ChartVersion, target.AppVersion)
 	if enableCloudFeatures {
-		fmt.Fprintln(w, "  Cloud feature RBAC: the merge fragment will explicitly enable Helm, Secrets, terminal, port-forward, and metrics")
+		fmt.Fprintln(w, "  Cloud feature RBAC: the merge fragment will explicitly enable Helm, terminal, port-forward, and metrics")
 	} else {
 		fmt.Fprintln(w, "  Cloud feature RBAC: omitted from the merge fragment so existing settings stay unchanged")
 	}

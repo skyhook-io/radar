@@ -521,6 +521,9 @@ func validateProvisionConfig(cfg ProvisionConfig) error {
 
 // cloudInstallValues mirrors the wizard's fresh-install --set flags
 // (installCommand.ts): cloud.* + the rbac.* surface a cloud install needs.
+// rbac.secrets is left out on purpose: with cloud.enabled the chart already
+// grants Radar Secret read unless rbac.secretAccess is none or manual, and it
+// refuses those two while rbac.secrets is true.
 func cloudInstallValues(cloudURL, clusterID string, disableSelfUpgrade bool) map[string]any {
 	return map[string]any{
 		"cloud": map[string]any{
@@ -532,7 +535,6 @@ func cloudInstallValues(cloudURL, clusterID string, disableSelfUpgrade bool) map
 		"auth": map[string]any{"mode": "proxy"},
 		"rbac": map[string]any{
 			"helm":        true,
-			"secrets":     true,
 			"podExec":     true,
 			"portForward": true,
 			"metrics":     true,
@@ -549,7 +551,6 @@ func cloudAdoptionValues(cloudURL, clusterID string, enableCloudFeatures, disabl
 	rbac := map[string]any{"selfUpgrade": !disableSelfUpgrade}
 	if enableCloudFeatures {
 		rbac["helm"] = true
-		rbac["secrets"] = true
 		rbac["podExec"] = true
 		rbac["portForward"] = true
 		rbac["metrics"] = true

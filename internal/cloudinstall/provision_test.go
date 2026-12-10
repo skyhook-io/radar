@@ -38,8 +38,12 @@ func TestCloudInstallValues(t *testing.T) {
 	if auth, _ := v["auth"].(map[string]any); auth["mode"] != "proxy" {
 		t.Errorf("auth.mode must be proxy, got %v", v["auth"])
 	}
-	if rbac, _ := v["rbac"].(map[string]any); rbac["selfUpgrade"] != true {
+	rbac, _ := v["rbac"].(map[string]any)
+	if rbac["selfUpgrade"] != true {
 		t.Errorf("rbac.selfUpgrade must default on, got %v", v["rbac"])
+	}
+	if _, ok := rbac["secrets"]; ok {
+		t.Errorf("a fresh install must not set rbac.secrets, got %#v", rbac)
 	}
 }
 
@@ -63,10 +67,13 @@ func TestCloudAdoptionValuesPreserveFeatureRBACUnlessEnabled(t *testing.T) {
 
 	enabled := cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", true, true)
 	rbac, _ = enabled["rbac"].(map[string]any)
-	for _, key := range []string{"helm", "secrets", "podExec", "portForward", "metrics"} {
+	for _, key := range []string{"helm", "podExec", "portForward", "metrics"} {
 		if rbac[key] != true {
 			t.Errorf("rbac.%s = %v, want true", key, rbac[key])
 		}
+	}
+	if _, ok := rbac["secrets"]; ok {
+		t.Errorf("adoption must not set rbac.secrets, got %#v", rbac)
 	}
 	if rbac["selfUpgrade"] != false {
 		t.Errorf("rbac.selfUpgrade = %v, want explicit opt-out", rbac["selfUpgrade"])

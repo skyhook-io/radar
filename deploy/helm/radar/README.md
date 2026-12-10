@@ -180,7 +180,6 @@ there removes it.
      mode: proxy
    rbac:
      helm: true
-     secrets: true
      podExec: true
      portForward: true
      metrics: true
