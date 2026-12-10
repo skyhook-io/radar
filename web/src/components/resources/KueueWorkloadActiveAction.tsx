@@ -81,11 +81,10 @@ export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }:
       title: stopping ? `Stop Workload ${name}` : `Resume Workload ${name}`,
       fallbackEffect: stopping
         ? 'Deactivates this Kueue Workload. If it is admitted, Kueue evicts it and its pods stop; it stays out of the queue until resumed.'
-        : 'Reactivates this Kueue Workload so Kueue can queue and admit it again under its ClusterQueue rules.',
+        : 'Reactivates this Kueue Workload so Kueue can queue and admit it again. Admission can start its pods right away and, under its ClusterQueue preemption rules, evict other Workloads.',
       confirmLabel: stopping ? 'Stop' : 'Resume',
       pendingLabel: stopping ? 'Stopping…' : 'Resuming…',
       disruptive: stopping,
-      autoExecuteIfClean: !stopping,
     })
   }
 
