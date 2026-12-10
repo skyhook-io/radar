@@ -204,9 +204,9 @@ type WorkloadViewBaseProps = {
   /**
    * A workspace page's header: the title line holds the location and name,
    * with the page controls (investigate, share, refresh, collapse) at its
-   * right; kind, status and namespace go on the line below, and the object's
-   * own actions (`renderHeaderActions`) get a row of their own under that,
-   * apart from the page controls, as in the drawer.
+   * right; kind, status and namespace go on the line below. The object's own
+   * actions (`renderHeaderActions`) sit at the right of the tabs with the other
+   * object actions, apart from the page controls, as in a regular full view.
    */
   workspaceHeader?: boolean
   /** A note right after the namespace, e.g. that it is outside the namespace filter. */
@@ -1470,15 +1470,14 @@ export function WorkloadView({
       <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
     ),
   ].filter(Boolean)
-  // A workspace page's status line and action row span the header under the
-  // title line, so on a narrow pane the page controls wrap right below the name.
+  // A workspace page's status line spans the header under the title line, so on
+  // a narrow pane the page controls wrap right below the name.
   const workspaceSubheader = workspaceHeader ? (
     <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
         {coreBadges}
         {extraChips}
       </div>
-      {headerActions && <div className="mt-2.5 flex flex-wrap items-center gap-1.5">{headerActions}</div>}
       {!resourceGone && subheader && <div className="mt-2.5">{subheader}</div>}
     </>
   ) : null
@@ -1565,7 +1564,7 @@ export function WorkloadView({
       activeTab={effectiveTab}
       onTabChange={handleSetTab}
       scopeControls={scopeControls}
-      tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} />}
+      tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} leadingActions={workspaceHeader ? headerActions : undefined} />}
       wrapTabStripEnd
       overlay={saveSuccess ? <SaveSuccessAnimation /> : null}
       compactHeader={compactHeader}

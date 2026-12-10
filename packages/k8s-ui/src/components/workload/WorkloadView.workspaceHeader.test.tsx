@@ -40,23 +40,23 @@ function render(props: Partial<React.ComponentProps<typeof WorkloadView>>) {
 
 const lineOf = (el: Element) => el.parentElement!.parentElement!
 
-// A workspace page reads like a large drawer: location and name, then what the
-// object is, then its own actions, while the page controls stay at the top right.
+// A workspace page: location and name, then what the object is; its own actions
+// sit at the end of the tab bar, while the page controls stay at the top right.
 describe('a workspace page header', () => {
-  it('puts the name alone on the title line, the status below and the object actions on a row of their own', () => {
+  it('puts the name alone on the title line, the status below and the object actions at the end of the tab bar', () => {
     const el = render({ workspaceHeader: true })
     const title = lineOf(el.querySelector('h1')!)
     expect(title.textContent).toContain('Velero / Backups /')
     expect(title.textContent).not.toContain('Namespace')
-    const del = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Delete backup')!
-    const actions = del.parentElement!
-    const status = actions.previousElementSibling!
-    expect(status.textContent).toContain('Namespace: velero')
+    const status = [...el.querySelectorAll('span')].find((d) => d.textContent === 'Namespace: velero')!.closest('div')!
     expect(title.contains(status)).toBe(false)
-    // The page controls are not in the action row, and come before the status
-    // line, so on a narrow pane they wrap right under the name.
-    expect(actions.querySelector('[aria-label="Refresh"]')).toBeNull()
-    expect(actions.querySelector('[aria-label="Collapse to drawer"]')).toBeNull()
+    const del = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Delete backup')!
+    const tabBar = el.querySelector('[role="tablist"]')!.parentElement!
+    expect(tabBar.contains(del)).toBe(true)
+    expect(tabBar.querySelector('[aria-label="Refresh"]')).toBeNull()
+    expect(tabBar.querySelector('[aria-label="Collapse to drawer"]')).toBeNull()
+    // The page controls come before the status line, so on a narrow pane they
+    // wrap right under the name.
     const refresh = el.querySelector('[aria-label="Refresh"]')!
     expect(refresh.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
