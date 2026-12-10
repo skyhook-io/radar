@@ -4,6 +4,7 @@ import (
 	"hash/maphash"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -56,12 +57,12 @@ func newUnstructuredInterners() *unstructuredInterners {
 	}
 }
 
-func (u *unstructuredInterners) reset() {
+func (u *unstructuredInterners) close() {
 	if u == nil {
 		return
 	}
-	u.keys.reset()
-	u.vals.reset()
+	u.keys.close()
+	u.vals.close()
 }
 
 type internerShard struct {
@@ -73,6 +74,7 @@ type boundedStringInterner struct {
 	seed            maphash.Seed
 	maxPerShard     int
 	resetOnOverflow bool
+	closed          atomic.Bool
 	shards          [internerShardCount]internerShard
 }
 
@@ -85,11 +87,15 @@ func newBoundedStringInterner(maxPerShard int, resetOnOverflow bool) *boundedStr
 }
 
 func (in *boundedStringInterner) internAny(s string) (any, bool) {
-	if s == "" || len(s) > maxInternedUnstructuredStringLen {
+	if s == "" || len(s) > maxInternedUnstructuredStringLen || in.closed.Load() {
 		return nil, false
 	}
 	sh := &in.shards[maphash.String(in.seed, s)&(internerShardCount-1)]
 	sh.mu.RLock()
+	if in.closed.Load() {
+		sh.mu.RUnlock()
+		return nil, false
+	}
 	if canonical, ok := sh.m[s]; ok {
 		sh.mu.RUnlock()
 		return canonical, true
@@ -101,6 +107,10 @@ func (in *boundedStringInterner) internAny(s string) (any, bool) {
 	sh.mu.RUnlock()
 
 	sh.mu.Lock()
+	if in.closed.Load() {
+		sh.mu.Unlock()
+		return nil, false
+	}
 	if canonical, ok := sh.m[s]; ok {
 		sh.mu.Unlock()
 		return canonical, true
@@ -128,7 +138,8 @@ func (in *boundedStringInterner) intern(s string) string {
 	return s
 }
 
-func (in *boundedStringInterner) reset() {
+func (in *boundedStringInterner) close() {
+	in.closed.Store(true)
 	for i := range in.shards {
 		sh := &in.shards[i]
 		sh.mu.Lock()

@@ -157,7 +157,8 @@ type DynamicResourceCache struct {
 	// interners deduplicates repeated map keys and short string values across
 	// this cache's dynamic informers; owned per cache so Stop/context-switch
 	// releases all interned strings.
-	interners *unstructuredInterners
+	interners  *unstructuredInterners
+	informerWG sync.WaitGroup
 }
 
 // NewDynamicResourceCache creates a dynamic resource cache with the given config.
@@ -698,6 +699,9 @@ func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
 // informer's first list delivers was created after the kind was seen empty,
 // so those adds go out as live changes. Caller holds d.mu.
 func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, replaces *informerEntry) {
+	if d.stopped {
+		return
+	}
 	key := informerKey{gvr: gvr, ns: scopeNS}
 	factory := d.factoryForNs(scopeNS)
 	informer := factory.ForResource(gvr).Informer()
@@ -750,7 +754,11 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		}
 	}
 
-	go informer.RunWithContext(ctx)
+	d.informerWG.Add(1)
+	go func() {
+		defer d.informerWG.Done()
+		informer.RunWithContext(ctx)
+	}()
 
 	informerCount := len(d.informers)
 	scopeDesc := "cluster-wide"
@@ -3514,11 +3522,12 @@ func (d *DynamicResourceCache) Stop() {
 		go func() {
 			done := make(chan struct{})
 			go func() {
+				d.informerWG.Wait()
 				d.factory.Shutdown()
 				for _, f := range nsFactories {
 					f.Shutdown()
 				}
-				d.interners.reset()
+				d.interners.close()
 				close(done)
 			}()
 			select {

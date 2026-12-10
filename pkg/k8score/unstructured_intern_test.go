@@ -6,10 +6,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unsafe"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
 func TestDropUnstructuredManagedFields_InternsKeysAndRepeatedValuesAcrossGC(t *testing.T) {
@@ -409,10 +413,93 @@ func TestUnstructuredInterners_PerCacheIsolationAndReset(t *testing.T) {
 		t.Fatal("exported DropUnstructuredManagedFields unexpectedly shared strings across calls")
 	}
 
-	in1.reset()
+	in1.close()
 	for i := range in1.keys.shards {
 		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 {
-			t.Fatalf("reset() left entries in shard %d", i)
+			t.Fatalf("close() left entries in shard %d", i)
 		}
+	}
+
+	// Late transforms after close() must not repopulate the interner tables.
+	uLate := decode()
+	_, _ = dropUnstructuredManagedFields(uLate, in1)
+	for i := range in1.keys.shards {
+		if len(in1.keys.shards[i].m) != 0 || len(in1.vals.shards[i].m) != 0 {
+			t.Fatalf("late transform after close() repopulated shard %d", i)
+		}
+	}
+}
+
+func TestDynamicResourceCache_InternsAndClearsOnStop(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "widgets"}
+	scheme := k8sruntime.NewScheme()
+	obj1 := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "example.io/v1",
+			"kind":       "Widget",
+			"metadata":   map[string]any{"name": "w1", "namespace": "prod"},
+			"spec":       map[string]any{"tier": "backend"},
+		},
+	}
+	obj2 := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "example.io/v1",
+			"kind":       "Widget",
+			"metadata":   map[string]any{"name": "w2", "namespace": "prod"},
+			"spec":       map[string]any{"tier": "backend"},
+		},
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		scheme,
+		map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+		obj1, obj2,
+	)
+
+	dc, err := NewDynamicResourceCache(DynamicCacheConfig{DynamicClient: client})
+	if err != nil {
+		t.Fatalf("NewDynamicResourceCache: %v", err)
+	}
+	if err := dc.EnsureWatching(gvr); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	if !dc.WaitForSync(gvr, 5*time.Second) {
+		t.Fatal("WaitForSync timed out")
+	}
+
+	countEntries := func(in *boundedStringInterner) int {
+		total := 0
+		for i := range in.shards {
+			sh := &in.shards[i]
+			sh.mu.RLock()
+			total += len(sh.m)
+			sh.mu.RUnlock()
+		}
+		return total
+	}
+
+	if gotKeys, gotVals := countEntries(dc.interners.keys), countEntries(dc.interners.vals); gotKeys == 0 || gotVals == 0 {
+		t.Fatalf("expected DynamicResourceCache informer transform to populate interners, got keys=%d vals=%d", gotKeys, gotVals)
+	}
+
+	dc.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if dc.interners.keys.closed.Load() && dc.interners.vals.closed.Load() &&
+			countEntries(dc.interners.keys) == 0 && countEntries(dc.interners.vals) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !dc.interners.keys.closed.Load() || countEntries(dc.interners.keys) != 0 || countEntries(dc.interners.vals) != 0 {
+		t.Fatalf("Stop() did not close and clear interners: closed=%v keys=%d vals=%d",
+			dc.interners.keys.closed.Load(), countEntries(dc.interners.keys), countEntries(dc.interners.vals))
+	}
+
+	// Any late transform invocation after Stop() must leave tables empty.
+	_, _ = dc.transformUnstructured(&unstructured.Unstructured{
+		Object: map[string]any{"apiVersion": "example.io/v1", "kind": "Widget", "metadata": map[string]any{"name": "w3", "namespace": "prod"}},
+	})
+	if gotKeys, gotVals := countEntries(dc.interners.keys), countEntries(dc.interners.vals); gotKeys != 0 || gotVals != 0 {
+		t.Fatalf("late transform after Stop() repopulated interners: keys=%d vals=%d", gotKeys, gotVals)
 	}
 }
