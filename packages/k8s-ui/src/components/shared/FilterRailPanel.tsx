@@ -44,7 +44,7 @@ export function FilterRailPanel({
           <SlidersHorizontal className="h-4 w-4 text-theme-text-secondary" aria-hidden />
           Filters
           {activeCount > 0 && (
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-skyhook-500 px-1 text-[10px] font-semibold leading-none text-on-brand">
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-on-brand">
               {activeCount}
             </span>
           )}
