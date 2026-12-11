@@ -24,7 +24,8 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 	if prepared.Mode() == cloudinstall.ProvisionFresh {
 		fmt.Fprintln(w, "  Action: install a new connected Radar release")
 		fmt.Fprintf(w, "  Stable target: chart %s, Radar %s\n", prepared.ChartVersion(), prepared.AppVersion())
-		fmt.Fprintln(w, "  Cloud feature RBAC: enabled for Helm, Secrets, terminal, port-forward, and metrics")
+		fmt.Fprintln(w, "  Cloud feature RBAC: enabled for Helm, port-forward, and metrics")
+		fmt.Fprintf(w, "  Secrets: %s\n", secretsPlan(""))
 	} else {
 		current := prepared.CurrentValues()
 		fmt.Fprintln(w, "  Action: atomically upgrade and connect the existing native Helm release")
@@ -38,14 +39,41 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 			fmt.Fprintf(w, "  Image repository %q is preserved.\n", current.ImageRepository)
 		}
 		if enableCloudFeatures {
-			fmt.Fprintln(w, "  Cloud feature RBAC: explicitly enable Helm, Secrets, terminal, port-forward, and metrics")
+			fmt.Fprintln(w, "  Cloud feature RBAC: explicitly enable Helm, port-forward, and metrics")
 		} else {
-			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/Secrets/terminal/port-forward/metrics settings")
+			fmt.Fprintln(w, "  Cloud feature RBAC: preserve the existing release's Helm/port-forward/metrics settings")
 		}
+		if line := retainedExecPlan(cloudinstall.RetainsServiceAccountExec(current)); line != "" {
+			fmt.Fprintln(w, "  "+line)
+		}
+		fmt.Fprintf(w, "  Secrets: %s\n", secretsPlan(current.SecretAccess))
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
 	}
 	fmt.Fprintf(w, "  Future one-click agent upgrades: %s\n", selfUpgradePlan(prepared.SelfUpgradeDisabled(), prepared.SelfUpgradeOffReason()))
 	fmt.Fprintln(w)
+}
+
+// secretsPlan is the plan's Secrets line for the release's rbac.secretAccess.
+// A connected Radar reads Secrets under the default, whatever rbac.secrets
+// says, so the plan names the setting that limits it.
+func secretsPlan(secretAccess string) string {
+	switch secretAccess {
+	case "none":
+		return "none collected (the release sets rbac.secretAccess: none)"
+	case "manual":
+		return "read only where you grant Radar access yourself (the release sets rbac.secretAccess: manual)"
+	}
+	return "read wherever the chart's RBAC grants it, cluster-wide by default, and each person sees only the ones their own access allows; rbac.secretAccess none or manual limits Radar's reads (chart 1.23.0 and later)"
+}
+
+// retainedExecPlan is the plan's line for a release that already grants
+// Radar's ServiceAccount pods/exec: adoption keeps the release's values, and
+// once connected nothing uses that grant.
+func retainedExecPlan(retained bool) string {
+	if !retained {
+		return ""
+	}
+	return "Radar's own pod exec: the release's rbac.podExec: true is kept. Once connected, shells run as each signed-in person, so set rbac.podExec=false to drop the chart's exec rule for Radar"
 }
 
 // selfUpgradePlan is the plan's self-upgrade line. offReason is the existing
@@ -69,10 +97,11 @@ func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.Prep
 	fmt.Fprintf(w, "  Current image: %s\n", unknownCloudValue(plan.Target.Runtime.Image))
 	fmt.Fprintf(w, "  Stable target: chart %s, Radar %s\n", target.ChartVersion, target.AppVersion)
 	if enableCloudFeatures {
-		fmt.Fprintln(w, "  Cloud feature RBAC: the merge fragment will explicitly enable Helm, Secrets, terminal, port-forward, and metrics")
+		fmt.Fprintln(w, "  Cloud feature RBAC: the merge fragment will explicitly enable Helm, port-forward, and metrics")
 	} else {
 		fmt.Fprintln(w, "  Cloud feature RBAC: omitted from the merge fragment so existing settings stay unchanged")
 	}
+	fmt.Fprintln(w, "  Secrets: with the chart's RBAC, read cluster-wide by default unless rbac.secretAccess is none or manual (chart 1.23.0 and later); each person sees only the ones their own access allows")
 	fmt.Fprintln(w, "  Future one-click agent upgrades: disabled because live image patches would drift from Git")
 	fmt.Fprintln(w)
 }

@@ -28,7 +28,7 @@
 {{- end }}
 {{- /* With auth or Radar Cloud on, rbac.helm only grants people Helm roles,
        used under their own identity, so it stays allowed. */}}
-{{- if and .Values.rbac.helm (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
+{{- if and (include "radar.helmEnabled" . | eq "true") (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
 {{- if $secretsNone }}
 {{- fail "rbac.helm=true conflicts with rbac.secretAccess=none: without authentication or Radar Cloud, Radar manages Helm releases with its own ServiceAccount, which needs Secrets. Set rbac.helm=false." }}
 {{- else }}
@@ -62,7 +62,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if and .Values.disableHelmWrite .Values.rbac.helm }}
+{{- if and .Values.disableHelmWrite (include "radar.helmEnabled" . | eq "true") }}
 {{- fail "rbac.helm=true conflicts with disableHelmWrite=true: rbac.helm grants what installing, upgrading, rolling back and uninstalling Helm releases through Radar needs. Set rbac.helm=false. With authentication and Radar Cloud off, also set rbac.secrets=true to keep Helm release status and history." }}
 {{- end }}
 {{- if and .Values.disableSelfUpgrade .Values.rbac.selfUpgrade }}
@@ -147,7 +147,7 @@ rules:
       - podsecuritypolicies
     verbs: ["list"]
 
-  {{- if and .Values.rbac.helm (not .Values.disableHelmWrite) (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
+  {{- if and (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
   # Helm write operations require broad permissions because charts can create
   # any Kubernetes resource type. Read access for common resources is granted
   # by other rules in this ClusterRole. Secrets read access is auto-enabled below.
@@ -159,7 +159,7 @@ rules:
     verbs: ["create", "update", "patch", "delete"]
   {{- end }}
 
-  {{- if and (not $secretsOff) (or .Values.rbac.secrets .Values.rbac.helm (ne .Values.auth.mode "none") .Values.cloud.enabled) }}
+  {{- if and (not $secretsOff) (or .Values.rbac.secrets (include "radar.helmEnabled" . | eq "true") (ne .Values.auth.mode "none") .Values.cloud.enabled) }}
   # Secrets access - required for Helm release storage (rbac.helm) and for
   # showing secrets in the resource browser (rbac.secrets). Under auth / cloud
   # mode the shared cache holds Secrets and every read is re-checked against

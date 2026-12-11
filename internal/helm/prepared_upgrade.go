@@ -146,6 +146,11 @@ type CloudUpgradeValuesSummary struct {
 	// disableSelfUpgrade=true or with rbac.secretAccess=none.
 	DisableSelfUpgrade bool
 	SecretAccess       string
+	// DisableExec and KubernetesCredentials are the release's disableExec and
+	// auth.kubernetesCredentials, both of which keep the chart's
+	// ServiceAccount pods/exec rule out regardless of rbac.podExec.
+	DisableExec           bool
+	KubernetesCredentials string
 }
 
 // PreparedChartSummary is the verified identity of a chart archive resolved
@@ -634,16 +639,18 @@ func summarizeCloudUpgradeValues(rel *release.Release) (CloudUpgradeValuesSummar
 		imageTag = rel.Chart.Metadata.AppVersion
 	}
 	summary := CloudUpgradeValuesSummary{
-		AuthMode:            stringValue(effective, "auth", "mode"),
-		CloudEnabled:        boolValue(effective, "cloud", "enabled"),
-		CloudExistingSecret: stringValue(effective, "cloud", "existingSecret"),
-		CloudTokenSet:       stringValue(effective, "cloud", "token") != "",
-		ImageRepository:     stringValue(effective, "image", "repository"),
-		ImageTag:            stringValue(effective, "image", "tag"),
-		EffectiveImageTag:   imageTag,
-		RBAC:                map[string]bool{},
-		DisableSelfUpgrade:  boolValue(effective, "disableSelfUpgrade"),
-		SecretAccess:        stringValue(effective, "rbac", "secretAccess"),
+		AuthMode:              stringValue(effective, "auth", "mode"),
+		CloudEnabled:          boolValue(effective, "cloud", "enabled"),
+		CloudExistingSecret:   stringValue(effective, "cloud", "existingSecret"),
+		CloudTokenSet:         stringValue(effective, "cloud", "token") != "",
+		ImageRepository:       stringValue(effective, "image", "repository"),
+		ImageTag:              stringValue(effective, "image", "tag"),
+		EffectiveImageTag:     imageTag,
+		RBAC:                  map[string]bool{},
+		DisableSelfUpgrade:    boolValue(effective, "disableSelfUpgrade"),
+		SecretAccess:          stringValue(effective, "rbac", "secretAccess"),
+		DisableExec:           boolValue(effective, "disableExec"),
+		KubernetesCredentials: stringValue(effective, "auth", "kubernetesCredentials"),
 	}
 	if summary.AuthMode == "" {
 		summary.AuthMode = "none"
