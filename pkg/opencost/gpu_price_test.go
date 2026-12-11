@@ -237,3 +237,28 @@ func TestComputeGPUPricesWithholdsOnFailedOrPartialAnswers(t *testing.T) {
 		t.Errorf("no client: %+v", got)
 	}
 }
+
+// Two series for one node that disagree leave that figure unknown, so a
+// price, count and total from different records never combine into one row
+// nobody reported. Identical replicas still read.
+func TestComputeGPUPricesLeavesConflictingSeriesUnknown(t *testing.T) {
+	conflicting := func(low, high float64) []scriptedCase {
+		return []scriptedCase{
+			{contains: "max by (node) (node_gpu_hourly_cost", body: perNode(map[string]float64{"gpu-a": high})},
+			{contains: "min by (node) (node_gpu_hourly_cost", body: perNode(map[string]float64{"gpu-a": low})},
+			{contains: "node_gpu_count", body: perNode(map[string]float64{"gpu-a": 8})},
+			{contains: "node_total_hourly_cost", body: perNode(map[string]float64{"gpu-a": 20})},
+		}
+	}
+	got := ComputeGPUPrices(context.Background(), scriptedProm(t, conflicting(1, 2)), StoreScope{}, "USD")
+	if p := got.Nodes["gpu-a"]; p.PerGPUHourly != nil || p.GPUCount == nil || p.NodeTotalHourly == nil {
+		t.Fatalf("conflicting rates read %+v, want the rate unknown", p)
+	}
+	if r := PriceIdleGPU(quietGPU("gpu-a"), got); r.Withheld != IdleGPUNoPrice {
+		t.Errorf("conflicting rates priced: %+v", r)
+	}
+	got = ComputeGPUPrices(context.Background(), scriptedProm(t, conflicting(2, 2)), StoreScope{}, "USD")
+	if p := got.Nodes["gpu-a"]; p.PerGPUHourly == nil || *p.PerGPUHourly != 2 {
+		t.Fatalf("identical replicas read %+v, want 2", p)
+	}
+}

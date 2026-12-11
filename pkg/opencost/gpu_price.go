@@ -205,6 +205,9 @@ func PriceIdleGPUs(gpus []IdleGPU, prices GPUPriceTable) ([]IdleGPURate, IdleGPU
 // ComputeGPUPrices reads each node's per-GPU price, GPU count and total price
 // from OpenCost's metrics, kept to this cluster by scope. A failed or, under
 // a strict scope, partial answer withholds every price (cost_unavailable).
+// Each gauge is read as its maximum and minimum per node: series that
+// disagree leave that figure unknown, so figures from different records
+// never combine into a row no exporter reported.
 func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope, currency string) GPUPriceTable {
 	if client == nil {
 		return WithheldGPUPrices(IdleGPUCostUnavailable, currency)
@@ -212,26 +215,27 @@ func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope
 	q := &costQuerier{client: client}
 	nodes := map[string]GPUNodePrice{}
 	for _, read := range []struct {
-		expr  string
-		field func(*GPUNodePrice) **float64
+		metric string
+		field  func(*GPUNodePrice) **float64
 	}{
-		{nodePerGPUHourlyCostExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.PerGPUHourly }},
-		{nodeGPUCountExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.GPUCount }},
-		{nodeTotalHourlyCostExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.NodeTotalHourly }},
+		{MetricNodeGPUHourlyCost, func(p *GPUNodePrice) **float64 { return &p.PerGPUHourly }},
+		{MetricNodeGPUCount, func(p *GPUNodePrice) **float64 { return &p.GPUCount }},
+		{MetricNodeTotalHourlyCost, func(p *GPUNodePrice) **float64 { return &p.NodeTotalHourly }},
 	} {
-		result, err := q.Query(ctx, read.expr)
-		if err != nil {
-			log.Printf("[opencost] GPU price query failed: %v", err)
-			return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
-		}
-		for _, s := range result.Series {
-			node := s.Labels["node"]
-			if node == "" || len(s.DataPoints) == 0 {
-				continue
+		var bounds [2]map[string]float64
+		for i, agg := range []string{"max", "min"} {
+			result, err := q.Query(ctx, nodeGaugeExpr(scope.Filter, agg, read.metric))
+			if err != nil {
+				log.Printf("[opencost] GPU price query failed: %v", err)
+				return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
 			}
+			bounds[i] = lastValuePerLabel(result, nil, "node")
+		}
+		for node, high := range bounds[0] {
 			p := nodes[node]
-			v := s.DataPoints[len(s.DataPoints)-1].Value
-			*read.field(&p) = &v
+			if low, ok := bounds[1][node]; ok && low == high {
+				*read.field(&p) = &high
+			}
 			nodes[node] = p
 		}
 	}

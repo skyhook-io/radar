@@ -51,7 +51,7 @@ func TestGPUPricesJoinPricesAndDCGMInOneScope(t *testing.T) {
 		t.Errorf("metrics = %v, want %v", names, want)
 	}
 	queries := store.take()
-	if len(queries) != 3 {
+	if len(queries) != 6 {
 		t.Fatalf("queries = %q", queries)
 	}
 	for _, q := range queries {
@@ -71,6 +71,10 @@ func TestGPUPricesWithheldWhenTheScopeIsUnprovable(t *testing.T) {
 	if q := store.take(); len(q) != 0 {
 		t.Errorf("withheld prices still queried: %q", q)
 	}
+}
+
+func isPriceQuery(q string) bool {
+	return strings.HasPrefix(q, "max by (node) (") || strings.HasPrefix(q, "min by (node) (")
 }
 
 var identityProbeTag = regexp.MustCompile(`"radar_metric", "([^"]+)"`)
@@ -100,7 +104,7 @@ func (s *splitClusterStore) serve(t *testing.T) *httptest.Server {
 				}
 				rows = append(rows, fmt.Sprintf(`{"metric":{"radar_metric":%q,"cluster":%q},"value":[1700000000,"1"]}`, m[1], cluster))
 			}
-		case strings.HasPrefix(q, "max by (node) ("):
+		case isPriceQuery(q):
 			s.mu.Lock()
 			s.prices = append(s.prices, q)
 			s.mu.Unlock()
@@ -148,7 +152,7 @@ func TestGPUPricesRefuseToJoinTwoClusters(t *testing.T) {
 				}
 				return
 			}
-			if table.Withheld != "" || table.Nodes["gpu-a"].PerGPUHourly == nil || len(store.prices) != 3 {
+			if table.Withheld != "" || table.Nodes["gpu-a"].PerGPUHourly == nil || len(store.prices) != 6 {
 				t.Fatalf("table = %+v, price queries = %q", table, store.prices)
 			}
 		})
@@ -167,7 +171,7 @@ func (s *countingPriceStore) serve(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.FormValue("query")
-		if strings.HasPrefix(q, "max by (node) (") {
+		if isPriceQuery(q) {
 			s.mu.Lock()
 			s.prices++
 			s.mu.Unlock()
@@ -197,25 +201,25 @@ func TestManagerGPUPricesMemo(t *testing.T) {
 	ctx := context.Background()
 
 	first := m.GPUPrices(ctx, "USD")
-	if first.Withheld != "" || store.count() != 3 {
+	if first.Withheld != "" || store.count() != 6 {
 		t.Fatalf("first read = %+v after %d price queries", first, store.count())
 	}
 	m.GPUPrices(ctx, "USD")
-	if store.count() != 3 {
+	if store.count() != 6 {
 		t.Fatalf("memoized read queried again: %d", store.count())
 	}
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 6 {
+	if store.count() != 12 {
 		t.Fatalf("another currency served from memory: %d", store.count())
 	}
 	client.Configure(url+"/", nil)
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 9 {
+	if store.count() != 18 {
 		t.Fatalf("new metrics configuration served from memory: %d", store.count())
 	}
 	m.Reset()
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 12 {
+	if store.count() != 24 {
 		t.Fatalf("new cost configuration served from memory: %d", store.count())
 	}
 }
