@@ -88,9 +88,14 @@ export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInpu
       candidates = mig.filter((n) => sameMIGProfile(n.migProfile, row.migProfile!))
     }
     const profiles = new Set(candidates.map((n) => n.migProfile ?? ''))
-    entry = profiles.size === 1
-      ? candidates.find((n) => n.unit === 'mig_slice') ?? candidates.find((n) => n.unit === 'mig_compute_instance')
-      : undefined
+    const slice = candidates.find((n) => n.unit === 'mig_slice')
+    const ci = candidates.find((n) => n.unit === 'mig_compute_instance')
+    entry = profiles.size === 1 ? slice ?? ci : undefined
+    // DCGM can report a profile's memory per slice and its compute per compute instance.
+    if (entry && slice && ci) {
+      if (!slice.computeDevices) entry = { ...entry, computeDevices: ci.computeDevices, computeMeanPercent: ci.computeMeanPercent }
+      if (!slice.memoryDevices) entry = { ...entry, memoryDevices: ci.memoryDevices, fbUsedBytes: ci.fbUsedBytes, fbTotalBytes: ci.fbTotalBytes }
+    }
   } else {
     entry = forNode.find((n) => n.unit === 'physical_gpu')
   }

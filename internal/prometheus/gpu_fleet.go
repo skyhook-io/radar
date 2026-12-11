@@ -121,8 +121,8 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 	// is not an unpartitioned GPU.
 	partitioned := map[string]bool{}
 	for _, d := range resp.Devices {
-		if d.UUID != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
-			partitioned[d.Node+"\x00"+d.UUID] = true
+		if id := physicalGPUIdentity(d); id != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
+			partitioned[d.Node+"\x00"+id] = true
 		}
 	}
 	groups := map[key][]GPUDeviceTelemetry{}
@@ -130,7 +130,7 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 		if byName[d.Node] == nil {
 			continue
 		}
-		if gpuDeviceMeasurementUnit(d) == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+d.UUID] {
+		if gpuDeviceMeasurementUnit(d) == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+physicalGPUIdentity(d)] {
 			continue
 		}
 		k := key{node: d.Node, unit: gpuDeviceMeasurementUnit(d)}
@@ -161,6 +161,20 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Unit, b.Unit), cmp.Compare(a.MIGProfile, b.MIGProfile))
 	})
 	return out
+}
+
+// physicalGPUIdentity names the card a row belongs to, falling back to the
+// GPU index or device name when DCGM omits the UUID; empty when none is set.
+func physicalGPUIdentity(d GPUDeviceTelemetry) string {
+	switch {
+	case d.UUID != "":
+		return d.UUID
+	case d.GPU != "":
+		return "gpu:" + d.GPU
+	case d.Device != "":
+		return "device:" + d.Device
+	}
+	return ""
 }
 
 // expectedPhysicalGPUs is nil on a Node with MIG partitions: their cards

@@ -159,6 +159,22 @@ func TestGPUFleetNodesKeepsMIGProfilesApart(t *testing.T) {
 	}
 }
 
+func TestGPUFleetNodesDropsPartitionedParentWithoutUUID(t *testing.T) {
+	pct := func(v float64) *float64 { return &v }
+	node := &corev1.Node{}
+	node.Name = "mixed"
+	resp := GPUTelemetryResponse{Status: GPUTelemetryAvailable, Devices: []GPUDeviceTelemetry{
+		{Node: "mixed", GPU: "0", Fresh: true, ComputePercent: pct(70)},
+		{Node: "mixed", GPU: "1", Fresh: true, ComputePercent: pct(55)},
+		{Node: "mixed", GPU: "1", MIGInstanceID: "1", MIGProfile: "1g.5gb", Fresh: true, ComputePercent: pct(20)},
+	}}
+	for _, n := range GPUFleetNodes(resp, []*corev1.Node{node}) {
+		if n.Unit == GPUMeasurementUnitPhysicalGPU && (n.Devices != 1 || *n.ComputeMeanPercent != 70) {
+			t.Errorf("want only the unpartitioned GPU in the whole-GPU entry, got %+v", n)
+		}
+	}
+}
+
 func TestSummarizeGPUWorkloadReadingsCountsOtherUnits(t *testing.T) {
 	pct := func(v float64) *float64 { return &v }
 	r := SummarizeGPUWorkloadReadings([]GPUDeviceTelemetry{

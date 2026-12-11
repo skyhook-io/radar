@@ -106,6 +106,16 @@ describe('deviceTelemetryCell', () => {
     expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
   })
 
+  it('reads MIG memory per slice and compute per compute instance of one profile', () => {
+    const data = fleet({
+      nodes: [
+        { node: 'gpu-mig', unit: 'mig_slice', migProfile: '1g.10gb', sharing: 'mig', devices: 1, computeDevices: 0, memoryDevices: 1, fbUsedBytes: 3 * GiB, fbTotalBytes: 10 * GiB },
+        { node: 'gpu-mig', unit: 'mig_compute_instance', migProfile: '1g.10gb', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 60, memoryDevices: 0 },
+      ],
+    })
+    expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '1g.10gb' }), ready(data)))).toBe('60%1 MIG slice reporting|3.00 GiB / 10.0 GiB')
+  })
+
   it('never shows 0% for a Node without readings', () => {
     expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-5' }), ready(fleet())))).toBe('No readings|No readings')
   })
