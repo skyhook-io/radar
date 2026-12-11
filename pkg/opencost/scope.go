@@ -155,6 +155,12 @@ func (q *costQuerier) Query(ctx context.Context, query string) (*prom.QueryResul
 	return res, err
 }
 
+func (q *costQuerier) QueryAt(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	res, err := q.client.QueryAt(ctx, query, at)
+	q.note(res)
+	return res, err
+}
+
 func (q *costQuerier) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
 	res, err := q.client.QueryRange(ctx, query, start, end, step)
 	q.note(res)

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 func f64(v float64) *float64 { return &v }
@@ -260,5 +264,26 @@ func TestComputeGPUPricesLeavesConflictingSeriesUnknown(t *testing.T) {
 	got = ComputeGPUPrices(context.Background(), scriptedProm(t, conflicting(2, 2)), StoreScope{}, "USD")
 	if p := got.Nodes["gpu-a"]; p.PerGPUHourly == nil || *p.PerGPUHourly != 2 {
 		t.Fatalf("identical replicas read %+v, want 2", p)
+	}
+}
+
+// All six reads evaluate at one instant, so the bounds and the figures they
+// reconcile describe one snapshot even while prices roll out.
+func TestComputeGPUPricesReadsOneInstant(t *testing.T) {
+	var mu sync.Mutex
+	times := map[string]bool{}
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		times[r.FormValue("time")] = true
+		reads++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(perNode(map[string]float64{"gpu-a": 1})))
+	}))
+	t.Cleanup(srv.Close)
+	ComputeGPUPrices(context.Background(), prom.NewClient(prom.NewHTTPTransport(srv.URL, "", nil)), StoreScope{}, "USD")
+	if reads != 6 || len(times) != 1 || times[""] {
+		t.Fatalf("reads = %d at times %v, want 6 at one explicit time", reads, times)
 	}
 }

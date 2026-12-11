@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -206,14 +207,16 @@ func PriceIdleGPUs(gpus []IdleGPU, prices GPUPriceTable) ([]IdleGPURate, IdleGPU
 // ComputeGPUPrices reads each node's per-GPU price, GPU count and total price
 // from OpenCost's metrics, kept to this cluster by scope. A failed or, under
 // a strict scope, partial answer withholds every price (cost_unavailable).
-// Each gauge is read as its maximum and minimum per node: series that
-// disagree leave that figure unknown, so figures from different records
-// never combine into a row no exporter reported.
+// All reads evaluate at one instant. Each gauge is read as its maximum and
+// minimum per node: series that disagree leave that figure unknown, so
+// figures from different records never combine into a row no exporter
+// reported.
 func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope, currency string) GPUPriceTable {
 	if client == nil {
 		return WithheldGPUPrices(IdleGPUCostUnavailable, currency)
 	}
 	q := &costQuerier{client: client}
+	at := time.Now()
 	nodes := map[string]GPUNodePrice{}
 	for _, read := range []struct {
 		metric string
@@ -225,7 +228,7 @@ func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope
 	} {
 		var bounds [2]map[string]float64
 		for i, agg := range []string{"max", "min"} {
-			result, err := q.Query(ctx, nodeGaugeExpr(scope.Filter, agg, read.metric))
+			result, err := q.QueryAt(ctx, nodeGaugeExpr(scope.Filter, agg, read.metric), at)
 			if err != nil {
 				log.Printf("[opencost] GPU price query failed: %v", err)
 				return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
