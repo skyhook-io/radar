@@ -140,6 +140,51 @@ func TestGPUFleet_PassResolvesSetupOnceAndSharesOneLimiter(t *testing.T) {
 	}
 }
 
+// countGPUPodIndexes counts how often the GPU Pod index is built.
+func countGPUPodIndexes(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	t.Cleanup(func() { indexGPUPods = indexGPUPodsByNode })
+	indexGPUPods = func(cache *k8s.ResourceCache) (map[string][]*corev1.Pod, error) {
+		n.Add(1)
+		return indexGPUPodsByNode(cache)
+	}
+	return &n
+}
+
+func TestGPUFleet_PassBuildsTheGPUPodIndexOnce(t *testing.T) {
+	cache := fleetCluster(t, 4)
+	indexes := countGPUPodIndexes(t)
+	q := &fakeGPUQuerier{
+		onInstant: allDCGMPresent,
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if isComputeQuery(query) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(fleetNodeOf(query))}}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix"}, nil
+		},
+	}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("outcome = %v", outcome)
+	}
+	if got := indexes.Load(); got != 1 {
+		t.Fatalf("%d GPU Pod indexes for one pass over 4 Nodes, want 1", got)
+	}
+	for i := 1; i <= 4; i++ {
+		if n, _ := f.node(fmt.Sprintf("n%d", i)); len(n.Devices) != 1 || !n.Devices[0].Fire {
+			t.Fatalf("n%d = %+v, want its quiet GPU judged from the shared index", i, n)
+		}
+	}
+
+	indexes.Store(0)
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"}
+	resp, err := collectNodeGPUAdvisory(context.Background(), gpuDeps{q: q, cache: cache, resolve: singleClusterScopeResolver()}, target, GPUAdvisoryNodeAccess{}, advisoryNow)
+	if err != nil || len(resp.Devices) != 1 || indexes.Load() != 1 {
+		t.Fatalf("the per-Node route: err %v, %d devices, %d indexes; want its own index as before", err, len(resp.Devices), indexes.Load())
+	}
+}
+
 func TestGPUFleet_SetupWaitsForTheFleetLimiter(t *testing.T) {
 	cache := fleetCluster(t, 1)
 	q := advisoryQuerier()
@@ -550,7 +595,11 @@ func TestGPUFleet_OnlyNodesWithExclusiveWholeGPUsAreRead(t *testing.T) {
 		exclusiveGPUNode("idle"),
 		shared, gpuPod("ml", "slice", "uid-s", "shared", nil, nil),
 	)
-	targets, err := gpuFleetTargets(cache)
+	byNode, err := indexGPUPodsByNode(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := gpuFleetTargets(cache, byNode)
 	if err != nil || fmt.Sprint(targets) != "map[n1:true]" {
 		t.Fatalf("targets = %v, err %v; want only n1", targets, err)
 	}

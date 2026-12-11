@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	corev1 "k8s.io/api/core/v1"
 )
 
 // GPUFleetSettings bound the background fleet advisory read: the node advisory
@@ -331,7 +332,11 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 	f.mu.Lock()
 	f.resetIfChangedLocked()
 	owner, now := f.owner, f.now()
-	targets, err := gpuFleetTargets(f.cache)
+	gpuPods, err := indexGPUPods(f.cache)
+	var targets map[string]bool
+	if err == nil {
+		targets, err = gpuFleetTargets(f.cache, gpuPods)
+	}
 	if err != nil {
 		f.mu.Unlock()
 		return gpuFleetPassRetry
@@ -395,7 +400,7 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 	for range gpuFleetNodeConcurrency {
 		wg.Go(func() {
 			for name := range work {
-				result, ok, timedOut := f.readNode(passCtx, deps, setup, limit, name)
+				result, ok, timedOut := f.readNode(passCtx, deps, gpuTelemetryOptions{pass: setup, queryLimit: limit, gpuPods: gpuPods}, name)
 				if !ok || !f.publish(owner, []string{name}, result) {
 					cancel()
 					continue
@@ -452,12 +457,12 @@ func (f *gpuFleet) finishRefresh(owner gpuFleetIdentity) {
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
 // a closed connection or superseded discovery), leaving the old result.
 // timedOut is a read that hit nodeTimeout.
-func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, setup *gpuPassSetup, limit chan struct{}, name string) (result GPUFleetNode, ok, timedOut bool) {
+func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, opts gpuTelemetryOptions, name string) (result GPUFleetNode, ok, timedOut bool) {
 	now := f.now()
 	nodeCtx, cancel := context.WithTimeout(ctx, f.nodeTimeout)
 	defer cancel()
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: name}
-	resp, err := collectNodeGPUAdvisoryWith(nodeCtx, deps, target, GPUAdvisoryNodeAccess{}, now, gpuTelemetryOptions{pass: setup, queryLimit: limit})
+	resp, err := collectNodeGPUAdvisoryWith(nodeCtx, deps, target, GPUAdvisoryNodeAccess{}, now, opts)
 	if err != nil {
 		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
 			return GPUFleetNode{}, false, false
@@ -558,12 +563,8 @@ var errNodeListerUnavailable = errors.New("node lister unavailable")
 
 // gpuFleetTargets names the Nodes holding at least one bound, non-terminal Pod
 // that requests a whole GPU the Node advertises unshared: the only GPUs the
-// advisory can fire for. It needs the Pod cache synced across all namespaces.
-func gpuFleetTargets(cache *k8s.ResourceCache) (map[string]bool, error) {
-	byNode, err := indexGPUPodsByNode(cache)
-	if err != nil {
-		return nil, err
-	}
+// advisory can fire for. byNode is the pass's GPU Pod index.
+func gpuFleetTargets(cache *k8s.ResourceCache, byNode map[string][]*corev1.Pod) (map[string]bool, error) {
 	if synced, known := cache.InformerSynced("nodes"); cache.Nodes() == nil || !known || !synced {
 		return nil, errNodeListerUnavailable
 	}
