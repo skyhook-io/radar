@@ -105,7 +105,7 @@ func TestSearchKagentCredentialsAcrossRESTAndMCP(t *testing.T) {
 
 	check := func(t *testing.T, body, wantName, wantPath, wantSnippet string) {
 		t.Helper()
-		for _, literal := range []string{"fixture-bearer-token", "fixture-user", "fixture-pass", "fixture-url-token", "fixture-status-token", "fixture-env-token", "fixture-model-token"} {
+		for _, literal := range []string{"fixture-bearer-token", "fixture-user", "fixture-pass", "fixture-url-token", "fixture-status-token", "fixture-env-token", "fixture-model-token", "foreign-header-value"} {
 			if strings.Contains(body, literal) {
 				t.Errorf("response contains planted literal %q", literal)
 			}
