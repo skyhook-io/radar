@@ -185,11 +185,12 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		IncludeRegistrations:         includeRegistrations,
 		IncludeDestinations:          includeDestinations,
 		DestinationsDisabled:         s.noSveltosDestinations,
+		ResolveDestinations:          resolveDestinations,
 		FilterTargets:                filterTargets,
 		RegistrationNamespaceAllowed: regNamespaceAllowed,
 		Coverage:                     coverage,
 		ByteBudget:                   sveltos.DefaultByteBudget,
-	}, resolveDestinations)
+	})
 
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)

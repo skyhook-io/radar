@@ -160,16 +160,6 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 	)
 }
 
-// BuildOverview builds compact profile board rows, registration rows, and
-// pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
-// profiles and registrations are packed in worst-first order within the budget
-// (accounting for the trailing newline added by HTTP JSON encoders), Truncated
-// is set if any items are omitted, and ErrDetailTooLarge is returned if even
-// the envelope alone exceeds the budget.
-func BuildOverview(in OverviewInput) (Overview, error) {
-	return BuildOverviewWithDestinations(in, nil)
-}
-
 type DestinationTarget struct {
 	PullMode   bool
 	Endpoint   string
@@ -177,9 +167,13 @@ type DestinationTarget struct {
 	SecretKey  string
 }
 
-// BuildOverviewWithDestinations resolves destinations only for visible
-// registrations, before applying the overview's byte budget.
-func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) (Overview, error) {
+// BuildOverview builds compact profile board rows, registration rows, and
+// pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
+// profiles and registrations are packed in worst-first order within the budget
+// (accounting for the trailing newline added by HTTP JSON encoders), Truncated
+// is set if any items are omitted, and ErrDetailTooLarge is returned if even
+// the envelope alone exceeds the budget.
+func BuildOverview(in OverviewInput) (Overview, error) {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -260,7 +254,7 @@ func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]
 			Destinations:                 in.Destinations,
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
 			Redact:                       in.Redact,
-		}, evaluated, in.IncludeRegistrations, resolve)
+		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 		for _, r := range allRegs {

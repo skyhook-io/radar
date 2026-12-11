@@ -157,7 +157,7 @@ func matchSummaryRelease(in ManagersInput, sum *unstructured.Unstructured) (rawH
 	}
 	// DryRun publishes no release status; the spec snapshot supports dryRun
 	// evidence only for a literal release identity it names.
-	if nestedString(sum.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun" {
+	if SummarySyncMode(sum) == "DryRun" {
 		for _, item := range nestedSlice(sum.Object, "spec", "clusterProfileSpec", "helmCharts") {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -244,7 +244,7 @@ func classifyManagerEvidence(
 	}
 
 	dryRun := nestedString(profile.Object, "spec", "syncMode") == "DryRun" ||
-		nestedString(sum.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		SummarySyncMode(sum) == "DryRun"
 	ef := EffectiveFeatureState(featureMap, dryRun)
 	rawFeatureMsg := nestedString(featureMap, "failureMessage")
 
@@ -285,7 +285,7 @@ func releaseFailed(sum *unstructured.Unstructured, release rawHelmRelease, featu
 	if slices.ContainsFunc(releases, func(r rawHelmRelease) bool { return r.failureMessage != "" }) {
 		return false
 	}
-	if containsBoundedToken(featureMessage, "releaseNamespace="+namespace+", releaseName="+name, false) {
+	if containsBoundedToken(featureMessage, "releaseNamespace="+namespace+", releaseName="+name) {
 		return true
 	}
 	charts := nestedSlice(sum.Object, "spec", "clusterProfileSpec", "helmCharts")

@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -143,30 +141,6 @@ func getRESTJSON(t *testing.T, handler http.Handler, path string, headers http.H
 	}
 }
 
-func loadSveltosEKSFixtureForParity(t *testing.T) []runtime.Object {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "sveltos", "testdata", "sveltos-v1.18-eks.json"))
-	if err != nil {
-		t.Fatalf("read EKS fixture: %v", err)
-	}
-	var bundle struct {
-		Profiles           []map[string]any `json:"profiles"`
-		NamespacedProfiles []map[string]any `json:"namespacedProfiles"`
-		Summaries          []map[string]any `json:"summaries"`
-		Clusters           []map[string]any `json:"clusters"`
-	}
-	if err := json.Unmarshal(raw, &bundle); err != nil {
-		t.Fatalf("unmarshal EKS fixture: %v", err)
-	}
-	var objs []runtime.Object
-	for _, list := range [][]map[string]any{bundle.Profiles, bundle.NamespacedProfiles, bundle.Summaries, bundle.Clusters} {
-		for _, m := range list {
-			objs = append(objs, &unstructured.Unstructured{Object: m})
-		}
-	}
-	return objs
-}
-
 func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, namespaces []string, dynObjs []runtime.Object) {
 	t.Helper()
 	var typedObjs []runtime.Object
@@ -183,27 +157,15 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 		t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 	}
 
-	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
-	pGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
-	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
-	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
-	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta1", Resource: "clusters"}
-	listKinds := map[schema.GroupVersionResource]string{
-		cpGVR:   "ClusterProfileList",
-		pGVR:    "ProfileList",
-		sumGVR:  "ClusterSummaryList",
-		scGVR:   "SveltosClusterList",
-		capiGVR: "ClusterList",
+	resources := server.SveltosTestAPIResourcesWithCAPI()
+	gvrs := make([]schema.GroupVersionResource, 0, len(resources))
+	listKinds := make(map[schema.GroupVersionResource]string, len(resources))
+	for _, resource := range resources {
+		gvr := schema.GroupVersionResource{Group: resource.Group, Version: resource.Version, Resource: resource.Name}
+		gvrs = append(gvrs, gvr)
+		listKinds[gvr] = resource.Kind + "List"
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, dynObjs...)
-	verbs := []string{"get", "list", "watch"}
-	resources := []k8s.APIResource{
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "SveltosCluster", Name: "sveltosclusters", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true, Verbs: verbs},
-	}
 	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatalf("init dynamic cache: %v", err)
 	}
@@ -218,7 +180,7 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 	case <-time.After(10 * time.Second):
 		t.Fatal("CRD discovery timed out")
 	}
-	for _, gvr := range []schema.GroupVersionResource{cpGVR, pGVR, sumGVR, scGVR} {
+	for _, gvr := range gvrs {
 		if err := dc.EnsureWatching(gvr); err != nil || !dc.WaitForSync(gvr, 5*time.Second) {
 			t.Fatalf("sync %s failed: %v", gvr.Resource, err)
 		}
@@ -226,7 +188,7 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 }
 
 func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
-	objs := loadSveltosEKSFixtureForParity(t)
+	objs := server.LoadSveltosTestEKSFixture(t)
 	// Inject inline values into one ClusterProfile to verify MCP get_resource
 	// and diagnose strip inline config while deriving on unstripped objects.
 	for _, o := range objs {
@@ -1114,7 +1076,7 @@ func TestSveltosMCPRedactsSecretsAcrossTools(t *testing.T) {
 }
 
 func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
-	objs := loadSveltosEKSFixtureForParity(t)
+	objs := server.LoadSveltosTestEKSFixture(t)
 	capiObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": sveltos.CAPIGroup + "/v1beta1",
 		"kind":       "Cluster",
@@ -1319,7 +1281,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 }
 
 func TestSveltosClusterAuthParity(t *testing.T) {
-	objs := loadSveltosEKSFixtureForParity(t)
+	objs := server.LoadSveltosTestEKSFixture(t)
 	capiObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": sveltos.CAPIGroup + "/v1beta1",
 		"kind":       "Cluster",

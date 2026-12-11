@@ -170,7 +170,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			nestedString(s.Object, "status", "suspensionReason") == "Cluster is paused" {
 			hasClusterPausedTarget = true
 		}
-		summaryDryRun := dryRun || nestedString(s.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		summaryDryRun := dryRun || SummarySyncMode(s) == "DryRun"
 		for _, item := range nestedSlice(s.Object, "status", "featureSummaries") {
 			if fm, ok := item.(map[string]any); ok && EffectiveFeatureState(fm, summaryDryRun).NonRetriable {
 				hasNonRetriableFailure = true
@@ -292,7 +292,7 @@ func evaluateTarget(
 	read ScopeRead,
 	redact func(string) string,
 ) TargetDelivery {
-	summaryDryRun := summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
@@ -353,7 +353,7 @@ func evaluateTarget(
 		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
 			clusterPausedReason = summarySuspension
 		}
-		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
+		summaryModeNote = ModeNote(SummarySyncMode(summary))
 	}
 
 	detail := TargetDetail{
@@ -398,7 +398,7 @@ func evaluateCleanupRecord(
 	unmatched, cleaning bool,
 	redact func(string) string,
 ) CleanupRecord {
-	summaryDryRun := nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
