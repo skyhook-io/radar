@@ -22,6 +22,7 @@ export type TelemetryCell =
       expected?: number
       nameMatched?: boolean
       sharedPods?: number
+      silentPods?: number
     }
   | { state: 'shared'; device?: GPUReadingSummary }
 
@@ -112,6 +113,7 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
       unit: entry.reading.unit,
       nameMatched: entry.reading.provenance === 'pod_label_only',
       sharedPods: entry.sharedPods,
+      silentPods: Math.max(0, entry.scheduledPods - entry.readingPods - (entry.sharedPods ?? 0)),
     }
   }
   if (entry.sharedPods) {
@@ -157,14 +159,18 @@ function SharedValue({ device }: { device?: GPUReadingSummary }) {
 }
 
 function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporting: number): string {
+  const { devices } = cell.summary
   const count = cell.scope === 'workload'
-    ? `${reporting} ${unitNoun(cell.unit, reporting)}`
+    ? reporting < devices
+      ? `${reporting} of ${devices} ${unitNoun(cell.unit, devices)}`
+      : `${reporting} ${unitNoun(cell.unit, reporting)}`
     : cell.expected != null
       ? `${reporting} of ${cell.expected} reporting`
       : `${reporting} ${unitNoun(cell.unit, reporting)} reporting`
   const parts = [count]
   if (cell.nameMatched) parts.push('name-matched')
   if (cell.sharedPods) parts.push(`+${cell.sharedPods} on a shared GPU`)
+  if (cell.silentPods) parts.push(`${cell.silentPods} ${cell.silentPods === 1 ? 'Pod' : 'Pods'} without a reading`)
   return parts.join(' · ')
 }
 

@@ -217,7 +217,10 @@ func gpuSharingIsShared(mode accelerators.SharingMode) bool {
 
 // For returns the Pod's attributed and shared devices. A reading recorded
 // for a different UID belongs to an earlier Pod of the same name and is
-// dropped; so is one without a UID taken before this Pod was created.
+// dropped; so is one without a UID evaluated before this Pod was created,
+// which a memoized read can hold. Instant timestamps are evaluation times, so
+// a predecessor's last scrape can still match by name until its series goes
+// stale; such readings carry pod_label_only.
 func (v GPUFleetPodView) For(namespace, name string, uid types.UID, created time.Time) (attributed, shared []GPUDeviceTelemetry) {
 	k := namespace + "/" + name
 	ours := func(recorded string, d GPUDeviceTelemetry) bool {

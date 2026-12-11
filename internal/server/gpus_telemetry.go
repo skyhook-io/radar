@@ -30,6 +30,10 @@ type GPUWorkloadTelemetry struct {
 	// SharedDevices summarizes those shared GPUs' device readings, for callers
 	// who can list Nodes, as the Devices tab shows them.
 	SharedDevices *prometheuspkg.GPUReadingSummary `json:"sharedDevices,omitempty"`
+	// ScheduledPods counts the workload's scheduled GPU Pods; those neither in
+	// ReadingPods nor SharedPods have no reading at all.
+	ScheduledPods int `json:"scheduledPods"`
+	ReadingPods   int `json:"readingPods"`
 }
 
 // GPUFleetTelemetryResponse is GET /api/gpus/telemetry.
@@ -131,9 +135,11 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 
 func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUWorkloadRef, selected []string, view prometheuspkg.GPUFleetPodView, deviceReadings bool) []GPUWorkloadTelemetry {
 	type agg struct {
-		attributed []prometheuspkg.GPUDeviceTelemetry
-		shared     []prometheuspkg.GPUDeviceTelemetry
-		sharedPods int
+		attributed  []prometheuspkg.GPUDeviceTelemetry
+		shared      []prometheuspkg.GPUDeviceTelemetry
+		sharedPods  int
+		scheduled   int
+		readingPods int
 	}
 	byRoot := map[string]*agg{}
 	for _, pod := range snap.pods {
@@ -158,8 +164,11 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 			byRoot[id] = a
 		}
 		attributed, shared := view.For(pod.Namespace, pod.Name, pod.UID, pod.CreationTimestamp.Time)
+		a.scheduled++
 		a.attributed = append(a.attributed, attributed...)
-		if len(attributed) == 0 && len(shared) > 0 {
+		if len(attributed) > 0 {
+			a.readingPods++
+		} else if len(shared) > 0 {
 			a.sharedPods++
 			a.shared = append(a.shared, shared...)
 		}
@@ -167,9 +176,11 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 	out := make([]GPUWorkloadTelemetry, 0, len(byRoot))
 	for id, a := range byRoot {
 		entry := GPUWorkloadTelemetry{
-			ID:         id,
-			Reading:    prometheuspkg.SummarizeGPUWorkloadReadings(a.attributed),
-			SharedPods: a.sharedPods,
+			ID:            id,
+			Reading:       prometheuspkg.SummarizeGPUWorkloadReadings(a.attributed),
+			SharedPods:    a.sharedPods,
+			ScheduledPods: a.scheduled,
+			ReadingPods:   a.readingPods,
 		}
 		if deviceReadings {
 			entry.SharedDevices = prometheuspkg.SummarizeGPUDevices(a.shared)

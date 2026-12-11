@@ -474,6 +474,9 @@ export interface GPUWorkloadTelemetry {
   sharedPods?: number
   /** Shared GPUs' device readings; only for callers who can list Nodes. */
   sharedDevices?: GPUReadingSummary
+  /** Scheduled GPU Pods; those neither reading nor shared have no reading at all. */
+  scheduledPods: number
+  readingPods: number
 }
 
 export interface GPUFleetTelemetryResponse {

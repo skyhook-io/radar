@@ -125,7 +125,8 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 	}
 
 	trainer := byID["apps/Deployment/ml/trainer"]
-	if trainer.Reading == nil || *trainer.Reading.ComputeMeanPercent != 80 || trainer.Reading.Provenance != prometheuspkg.GPUProvenanceUIDVerified || trainer.SharedPods != 0 {
+	if trainer.Reading == nil || *trainer.Reading.ComputeMeanPercent != 80 || trainer.Reading.Provenance != prometheuspkg.GPUProvenanceUIDVerified || trainer.SharedPods != 0 ||
+		trainer.ScheduledPods != 1 || trainer.ReadingPods != 1 {
 		t.Errorf("trainer %+v", trainer)
 	}
 	notebook := byID["/Pod/research/notebook-0"]
@@ -133,7 +134,7 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 		t.Errorf("notebook %+v", notebook)
 	}
 	tsA := byID["/Pod/ml/ts-a"]
-	if tsA.Reading != nil || tsA.SharedPods != 1 || tsA.SharedDevices == nil || *tsA.SharedDevices.ComputeMeanPercent != 50 {
+	if tsA.Reading != nil || tsA.SharedPods != 1 || tsA.ScheduledPods != 1 || tsA.ReadingPods != 0 || tsA.SharedDevices == nil || *tsA.SharedDevices.ComputeMeanPercent != 50 {
 		t.Errorf("ts-a: a Pod on a shared GPU gets no reading of its own, the device reading for a Node reader; got %+v", tsA)
 	}
 

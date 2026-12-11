@@ -77,11 +77,12 @@ const fleet = (over: Partial<GPUFleetTelemetryResponse> = {}): GPUFleetTelemetry
     { node: 'gpu-mig', unit: 'mig_compute_instance', migProfile: '3g.20gb', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 90, memoryDevices: 0 },
   ],
   workloads: [
-    { id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent: 0, memoryDevices: 1, fbUsedBytes: GiB / 2, fbTotalBytes: 80 * GiB } },
-    { id: '/Pod/ml/notebook', reading: { unit: 'physical_gpu', provenance: 'pod_label_only', devices: 2, computeDevices: 2, computeMeanPercent: 42, memoryDevices: 2, fbUsedBytes: GiB, fbTotalBytes: 2 * GiB } },
-    { id: '/Pod/ml/ts-a', sharedPods: 1, sharedDevices: { devices: 1, computeDevices: 1, computeMeanPercent: 57, memoryDevices: 1, fbUsedBytes: 9 * GiB, fbTotalBytes: 22 * GiB } },
-    { id: '/Pod/ml/ts-b', sharedPods: 1 },
-    { id: '/Pod/ml/silent' },
+    { id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent: 0, memoryDevices: 1, fbUsedBytes: GiB / 2, fbTotalBytes: 80 * GiB }, scheduledPods: 1, readingPods: 1 },
+    { id: '/Pod/ml/notebook', reading: { unit: 'physical_gpu', provenance: 'pod_label_only', devices: 2, computeDevices: 2, computeMeanPercent: 42, memoryDevices: 2, fbUsedBytes: GiB, fbTotalBytes: 2 * GiB }, scheduledPods: 3, readingPods: 2 },
+    { id: '/Pod/ml/ts-a', sharedPods: 1, sharedDevices: { devices: 1, computeDevices: 1, computeMeanPercent: 57, memoryDevices: 1, fbUsedBytes: 9 * GiB, fbTotalBytes: 22 * GiB }, scheduledPods: 1, readingPods: 0 },
+    { id: '/Pod/ml/ts-b', sharedPods: 1, scheduledPods: 1, readingPods: 0 },
+    { id: '/Pod/ml/silent', scheduledPods: 1, readingPods: 0 },
+    { id: '/Pod/ml/partial', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 2, computeDevices: 1, computeMeanPercent: 0, memoryDevices: 2, fbUsedBytes: GiB, fbTotalBytes: 2 * GiB }, scheduledPods: 1, readingPods: 1 },
   ],
   selectedNamespaces: [],
   ...over,
@@ -131,7 +132,11 @@ describe('workloadTelemetryCell', () => {
   })
 
   it('marks readings matched by Pod name', () => {
-    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched|1.00 GiB / 2.00 GiB')
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1.00 GiB / 2.00 GiB')
+  })
+
+  it('says when only some GPUs report compute', () => {
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/partial' }), ready(fleet())))).toBe('0%1 of 2 GPUs|1.00 GiB / 2.00 GiB')
   })
 
   it('gives a Pod on a shared GPU no number of its own', () => {
