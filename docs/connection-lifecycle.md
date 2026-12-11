@@ -32,7 +32,7 @@ The live update stream's change reader, deferred-sync watch and topology builds 
 
 The outage timestamp (`disconnectedAt`) starts when a context first reports disconnected. It carries through errors and connecting statuses for the same context, including retries. A connected status clears it. Changing contexts ends the previous context's outage and starts a fresh timestamp if the new context reports disconnected.
 
-A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. Startup installs a candidate and runs cache initialization in parallel with its connectivity check. It takes the operation gate for admission, so offline settings saves can complete while the caches warm up.
+A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. Startup installs a candidate and checks connectivity first; cache initialization starts only once that check passes, because each discovery, permission and list call runs the exec credential plugin again. It takes the operation gate for admission, so offline settings saves can complete while the caches warm up.
 
 ```mermaid
 sequenceDiagram
@@ -41,7 +41,7 @@ sequenceDiagram
   participant A as Cluster A
   participant B as Cluster B
   Note over Radar: start · nothing serving · writes get 503
-  Radar->>A: install a candidate, probe and build caches in parallel
+  Radar->>A: install a candidate, probe, then build caches
   Radar->>Radar: admit K7QXM2RDTA-1
   Radar-->>Tab: connected A · K7QXM2RDTA-1
   Tab->>Radar: writes send X-Radar-Connection: K7QXM2RDTA-1

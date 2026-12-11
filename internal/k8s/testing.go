@@ -773,6 +773,8 @@ func SetTestAPIUnreachable(unreachable bool) {
 func ResetTestState() {
 	// Join the old recovery worker before replacing hooks or state it may still use.
 	runtimeAuthRecoveryOwed.Store(false)
+	runtimeAuthRecoveryRetryLimit.Store(0)
+	resetAutomaticRetries()
 	deadline := time.Now().Add(connectionTestOperationTimeout() + time.Second)
 	for runtimeAuthRecoveryActive.Load() {
 		select {
