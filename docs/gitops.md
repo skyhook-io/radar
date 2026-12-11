@@ -1,4 +1,4 @@
-# GitOps (Argo CD & Flux)
+# GitOps (Argo CD, Flux and Sveltos)
 
 Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
 
@@ -15,6 +15,7 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 |------|-------|
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
+| **Sveltos** | `ClusterProfile`, `Profile`, `ClusterSummary`, `SveltosCluster` |
 | **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
 
 ## Fleet view
@@ -90,6 +91,22 @@ For Flux, the rows come from the object's own `status.history`, newest first. A 
 ApplicationSet fleet/detail health, resource badges and drawer banners use the controller's `status.health.status` when populated. GitOps health tooltips and non-healthy drawer banners preserve its message. When health is absent or empty (older controllers, or status not yet rewritten after an upgrade), conditions resolve in order: `ErrorOccurred=True`, `RolloutProgressing=True`, `ResourcesUpToDate=True`, then Unknown. Generation success does not imply a progressive rollout has finished. Health is controller-reported state, not proof the controller is currently running.
 
 In resource conditions, `InvalidRolloutConfig=True` is a problem independently of overall health. `RolloutProgressing` describes activity: neither True nor False is rendered as a failed condition.
+
+## Sveltos profiles
+
+On the management cluster, **GitOps** shows Sveltos ClusterProfiles and Profiles. Select **Sveltos** in the Tool filter to see them together. Destination counts the clusters Sveltos currently lists in the profile's `status.matchingClusters`. Sync shows reported delivery, failures, Helm conflicts, blocked or in-progress targets, targets that haven't started or whose state is unknown, and observed cleanup. Health is empty because these rows describe delivery. A Helm source shows the declared chart repository and version, labelling templated fields as set per cluster. Raw manifests sourced from ConfigMaps or Secrets show a reference count.
+
+Open a profile for its selector, explicit cluster and set references, dependencies, sync mode, rollout limit and tier. **Managed by** links to an Argo CD Application or Flux reconciler when Radar's ownership answer identifies it. The **Clusters** tab links to the cluster registrations and shows feature statuses, Helm release status and errors, dependency messages and cleanup. **Spec** and **YAML** show the profile configuration and the full object.
+
+Radar joins ClusterSummaries by profile owner UID. Delivery means Sveltos reports `Provisioned` for all the target's features without a Helm conflict. A failed profile update leaves earlier feature status visible and keeps that target out of the delivery count. A Helm release in `Managing` can still fail to install, and a release in `Conflict` shows the conflicting claim. A configured feature without a status reads **Not reported**. A matched cluster without a summary reads **Not started** when Radar read that namespace. Elsewhere it reads **Unknown**, and positive counts may be lower bounds. Cleanup keeps controller removal states and summaries for clusters that no longer match. Profile failures for former targets stay out of the current count.
+
+DryRun reads **Dry run · nothing applied**: Sveltos writes a dry run's plan to ClusterReport, which Radar does not read yet. OneTime applies once and does not apply later spec changes. Paused profiles keep their recorded failures visible. When a paused profile has no recorded target list, Sync reads **Paused · targets not evaluated** and Destination shows a dash. The profile header shows any suspension reason Sveltos recorded. Issues surfaces failed features, summary reconciliation failures, Helm conflicts and SveltosCluster connection failures. The cluster drawer shows reported readiness and connection status separately.
+
+Namespaced ClusterSummary reads follow the same namespace visibility policy as Argo CD Applications and Flux HelmReleases. Sveltos overview and reverse-lookup routes (`GET /api/sveltos/overview`, `GET /api/sveltos/profiles/{kind}/{namespace}/{name}`, `GET /api/sveltos/managers`, advertised by `sveltosDelivery`) additionally require per-kind `list` access on SveltosClusters, Profiles and cluster-scoped ClusterProfiles, and single-resource reads attach derived `sveltos` drawer facts. In-cluster operators can control collection with `rbac.crdGroups.sveltos`. AI resource summaries and detail omit inline Helm and Kustomize values and patch contents.
+
+On the managed cluster, the resource header and the MCP `get_resource` and AI detail manager answers read Sveltos ownership annotations on raw and Kustomize objects. Radar opens a readable local ClusterProfile when it finds one. A ClusterProfile absent locally is attributed to another cluster based on the annotation, and a Profile without a namespace stays unresolved. The write guard warns that Sveltos may revert edits when the live object claims a profile.
+
+In Radar Hub, a Helm release or a resource carrying Helm release annotations can link to the Sveltos profile on its management cluster. The same lookup can link an annotated raw resource to its profile across clusters. The header distinguishes reported delivery, management, conflict, failure, dry run, pause and removal. Matches based on the cluster name are labelled as inferred. Helm does not stamp the Sveltos profile onto the release, so standalone Radar has no Helm attribution.
 
 ## Diagnosis pipeline
 
@@ -476,7 +493,7 @@ Radar's caches strip `managedFields` and the last-applied annotation, so the bro
 - a wildcard path (`containers[*].image`) is judged per entry of the live object: the source must declare every container, or a rule cover every container, before the verdict is certain. When the source declares only some, the field is `partial` and the verdict is **may revert**; a wildcard that matches nothing (no init containers) is `empty` and adds no verdict. Set image uses the wildcard only until the dialog lists the containers; then it asks about each container by name (so the evidence can't predate the list) and judges the ones you change;
 - and the owner's sync policy (auto, self-heal, prune, suspended).
 
-The response also includes `manager`, the server's answer from the live target ([states](ownership.md#what-manages-an-object)); it replaces whatever the browser cached or sent as a hint, and its lead picks the policy read. `ownerTracksTarget` says whether that Application's status lists the target. The dialog asks every time it opens. If the server couldn't finish (`managerUnavailable`), or the request fails while the cached answer names a manager, the dialog asks for an acknowledgment instead of trusting the old answer, says why in words, and, when the cause is passing (still loading, a read that failed), to reopen it. A failed request while the cached answer names no manager stays quiet: an object adopted since the cache last saw it goes unwarned, accepted so a flaky request doesn't warn on every edit.
+The response also includes `manager`, the server's answer from the live target ([states](ownership.md#what-manages-an-object)); it replaces whatever the browser cached or sent as a hint, and its lead picks the policy read for Argo CD or Flux. A Sveltos claim carries the named profile and the registration from the annotation when present. The guard treats these as a **may revert** warning. `ownerTracksTarget` says whether that Application's status lists the target. The dialog asks every time it opens. If the server couldn't finish (`managerUnavailable`), or the request fails while the cached answer names a manager, the dialog asks for an acknowledgment instead of trusting the old answer, says why in words, and, when the cause is passing (still loading, a read that failed), to reopen it. A failed request while the cached answer names no manager stays quiet: an object adopted since the cache last saw it goes unwarned, accepted so a flaky request doesn't warn on every edit.
 
 | Answer | Field write | Delete |
 |---|---|---|

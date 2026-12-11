@@ -31,7 +31,9 @@ import (
 // cover it — plus the owner's sync policy. Both managedFields and last-applied
 // are stripped from Radar's caches, so this reads the object directly, as the
 // caller. Only derived facts leave the server, never the annotation or the
-// managedFields themselves.
+// managedFields themselves. For Sveltos, the answer includes the live
+// object's claim and any locally resolved profile. It does not infer whether
+// the profile will reconcile the requested fields.
 
 const (
 	maxWriteEvidenceRequestBytes = 16 << 10

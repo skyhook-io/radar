@@ -34,6 +34,10 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 
 	// Known CRD extractors
 	switch {
+	case group == "config.projectsveltos.io" && (kind == "ClusterProfile" || kind == "Profile" || kind == "ClusterSummary"):
+		return summarizeSveltosDelivery(obj)
+	case group == "lib.projectsveltos.io" && kind == "SveltosCluster":
+		return summarizeSveltosCluster(obj)
 	case group == "opentelemetry.io" && kind == "OpenTelemetryCollector":
 		return summarizeOpenTelemetryCollector(obj)
 	case group == "opentelemetry.io" && kind == "Instrumentation":

@@ -15,6 +15,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/perfstats"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -486,14 +487,26 @@ var gitopsChangeGroups = map[string]bool{
 	"notification.toolkit.fluxcd.io": true,
 }
 
+func isSveltosDeliveryChange(change k8s.ResourceChange) bool {
+	if change.Group != sveltos.ConfigGroup {
+		return false
+	}
+	switch change.Kind {
+	case "ClusterProfile", "Profile", "ClusterSummary":
+		return true
+	default:
+		return false
+	}
+}
+
 // streamsChangeFrame reports whether a change is sent as a k8s_event frame.
 // Every frame is still gated per client by clientCanSeeChange.
 func streamsChangeFrame(change k8s.ResourceChange) bool {
 	switch {
-	case change.Kind == "Event", change.Operation == "delete", change.Diff != nil:
+	case change.Kind == "Event", change.Operation == "delete", change.Diff != nil, change.NotifySSE:
 		return true
 	case change.Operation == "add":
-		return change.Kind == "Pod" || gitopsChangeGroups[change.Group]
+		return change.Kind == "Pod" || gitopsChangeGroups[change.Group] || isSveltosDeliveryChange(change)
 	}
 	return false
 }

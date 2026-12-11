@@ -1,3 +1,5 @@
+import { CrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
+import { useResourceCrossClusterManagers } from '../../hooks/useCrossClusterManagers'
 import { podDebugAccessKey } from '../../api/podDebug'
 import { SUBSTRATE_WORKER_POOL_LABEL } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { SubstrateWorkerPodScope } from '../substrate/SubstrateWorkerPodContext'
@@ -138,7 +140,7 @@ import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { capacityActionForIssue } from '../issues/IssuesPane'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
-import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames } from '@skyhook-io/k8s-ui'
+import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames, sveltosManagerClaims } from '@skyhook-io/k8s-ui'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
 import { ScheduledWorkloadLogsViewer } from '../logs/ScheduledWorkloadLogsViewer'
@@ -814,6 +816,7 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
+  const sveltosFacts = resourceResponse?.sveltos
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -825,6 +828,27 @@ export function WorkloadView({
         : null,
     [apiKind, imageTargetOwnership, name, namespace],
   )
+  const crossClusterManagers = useResourceCrossClusterManagers(rest.active !== false && resource?.kind && resource?.metadata ? {
+    kind: resource.kind,
+    group: apiVersionToGroup(resource.apiVersion),
+    namespace: resource.metadata.namespace ?? '',
+    name: resource.metadata.name,
+    annotations: resource.metadata.annotations,
+  } : undefined, relationships?.ownership?.manager?.direct.claims?.some(claim => claim.source === 'sveltos-profile' && claim.weak))
+  // Hub found the profile the object's annotation names delivering it: Hub's
+  // link says the same with stronger evidence, so the local claim's chip goes.
+  const localManager = relationships?.ownership?.manager
+  const localSveltosClaims = localManager ? sveltosManagerClaims(localManager.via ?? localManager.direct) : []
+  const managerChipConfirmedByHost = localSveltosClaims.length === 1 && Boolean(crossClusterManagers.raw?.some(m =>
+    m.profile.kind === localSveltosClaims[0].manager.kind &&
+    m.profile.name === localSveltosClaims[0].manager.name &&
+    (!localSveltosClaims[0].manager.namespace || m.profile.namespace === localSveltosClaims[0].manager.namespace)))
+  const crossClusterManagerLinks = (crossClusterManagers.helm?.length || crossClusterManagers.raw?.length) ? (
+    <>
+      {crossClusterManagers.helm?.length ? <CrossClusterManagerLinks managers={crossClusterManagers.helm} /> : null}
+      {crossClusterManagers.raw?.length ? <CrossClusterManagerLinks managers={crossClusterManagers.raw} /> : null}
+    </>
+  ) : undefined
   const workloadOwnership = useResolvedGitOpsOwner({
     kind: apiKind,
     group: rest.group,
@@ -1446,6 +1470,7 @@ export function WorkloadView({
         onOpenApplication={handleOpenApplication}
         certificateInfo={certificateInfo}
         certificateSigningRequest={certificateSigningRequest}
+        sveltos={sveltosFacts}
         hpaDiagnosis={hpaDiagnosis}
         workloadPods={supportsWorkloadPods ? workloadPodsQuery.data?.pods : undefined}
         onEvaluateCapacity={
@@ -1713,6 +1738,8 @@ export function WorkloadView({
         operationalIssuesPending={issuesPending}
         // A manager answer's chip links only managers the server found; a
         // disagreement has no lead, so no owner object, but its managers link.
+        headerManagerLinks={crossClusterManagerLinks}
+        managerChipConfirmedByHost={managerChipConfirmedByHost}
         onOpenGitOpsResource={gitopsOwnerObject || relationships?.ownership?.manager ? handleOpenGitOpsResource : undefined}
         resolvedGitOpsOwner={gitopsOwner}
         gitOpsOwnerVerified={gitOpsOwnerVerified}

@@ -75,6 +75,10 @@ type ResourceChange struct {
 	// Resource is the plural REST name (e.g. "secrets", "deployments").
 	Group    string
 	Resource string
+
+	// NotifySSE lets an update with Diff == nil (e.g. a delivery timestamp
+	// excluded from timeline storage) still pass through the SSE change gate.
+	NotifySSE bool
 }
 
 // DiffInfo contains the diff details for an update operation.
@@ -393,6 +397,9 @@ type DynamicCacheConfig struct {
 	// May be nil.
 	ComputeDiff func(kind string, oldObj, newObj any) *DiffInfo
 
+	// ShouldNotifySSE reports whether an update with no timeline diff should
+	// still stream as an SSE change frame through the per-client gate.
+	ShouldNotifySSE func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool
 	// SkipValueInterning, when non-nil, reports whether objects of gvr may
 	// carry inline credentials or secret material and must therefore bypass
 	// string-value interning (map keys are still interned). Evaluated once

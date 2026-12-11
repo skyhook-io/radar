@@ -31,6 +31,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // Type aliases — canonical definitions live in pkg/k8score.
@@ -44,6 +45,9 @@ type kindDiffFunc func(oldObj, newObj any) ([]FieldChange, []string)
 type kindDiffRegistration struct {
 	group string
 	diff  kindDiffFunc
+	// prepare optionally sanitizes a deep copy of an unstructured object before
+	// both the explicit differ and the spec backstop read it.
+	prepare func(*unstructured.Unstructured) *unstructured.Unstructured
 	// backstopRoot names the field whose changes the backstop reports when
 	// the diff function has no row for them (see untrackedSpecChanges): spec,
 	// or webhooks for admission webhook configurations. Set it only for kinds
@@ -110,6 +114,10 @@ var diffFunctions = map[string]kindDiffRegistration{
 	"ClusterRoleBinding":             {group: "rbac.authorization.k8s.io", diff: diffRBACBinding},
 	"Workload":                       {group: "kueue.x-k8s.io", diff: diffKueueWorkload, backstopRoot: "spec"},
 	"ProvisioningRequest":            {group: "autoscaling.x-k8s.io", diff: diffProvisioningRequest, backstopRoot: "spec"},
+	"ClusterProfile":                 {group: sveltos.ConfigGroup, diff: diffSveltosProfile, prepare: prepareSveltosInlineConfig, backstopRoot: "spec", backstopIgnored: sveltosInlineConfigCovered},
+	"Profile":                        {group: sveltos.ConfigGroup, diff: diffSveltosProfile, prepare: prepareSveltosInlineConfig, backstopRoot: "spec", backstopIgnored: sveltosInlineConfigCovered},
+	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltosClusterSummary},
+	"ClusterReport":                  {group: sveltos.ConfigGroup, diff: diffSveltosClusterReport, prepare: prepareSveltosClusterReport},
 }
 
 // ComputeDiff computes the diff between old and new objects based on kind and
@@ -145,6 +153,11 @@ func ComputeDiff(kind string, oldObj, newObj any) *DiffInfo {
 	backstopOld, backstopNew := oldObj, newObj
 	var projectedOld, projectedNew any
 	if oldU, newU, unstructured := unstructuredPair(oldObj, newObj); unstructured {
+		if registration.prepare != nil {
+			oldU = registration.prepare(oldU.DeepCopy())
+			newU = registration.prepare(newU.DeepCopy())
+			backstopOld, backstopNew = oldU, newU
+		}
 		oldObj = diffInputForUnstructured(kind, oldU)
 		newObj = diffInputForUnstructured(kind, newU)
 		projectedOld, projectedNew = oldObj, newObj

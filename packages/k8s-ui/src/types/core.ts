@@ -1,4 +1,5 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
+import type { SveltosResourceFacts } from '../components/gitops/sveltos-display'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ResourceReadCoverage } from './resource-coverage'
@@ -255,6 +256,7 @@ export interface FeatureCapabilities {
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
+  sveltosDelivery?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean
@@ -924,8 +926,10 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release'
-  check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
+  check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked' | 'local' | 'off-cluster'
+  /** The destination registration named in the Sveltos annotation. */
+  registeredCluster?: string
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean
   /** Copied, or an instance label or Helm release annotation on an object a controller owns: it doesn't stop the walk. One that isn't copied can still answer when nothing on the chain settles it. */
@@ -1086,6 +1090,8 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Single-object Sveltos drawer facts computed by the server. */
+  sveltos?: SveltosResourceFacts
 }
 
 // API Resource (from discovery endpoint)

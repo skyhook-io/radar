@@ -1673,8 +1673,14 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 	}
 
 	var diff *DiffInfo
-	if op == OpUpdate && oldObj != nil && obj != nil && d.config.ComputeDiff != nil {
-		d.safeCallback("ComputeDiff", func() { diff = d.config.ComputeDiff(kind, oldObj, obj) })
+	var notifySSE bool
+	if op == OpUpdate && oldObj != nil && obj != nil {
+		if d.config.ComputeDiff != nil {
+			d.safeCallback("ComputeDiff", func() { diff = d.config.ComputeDiff(kind, oldObj, obj) })
+		}
+		if diff == nil && d.config.ShouldNotifySSE != nil {
+			d.safeCallback("ShouldNotifySSE", func() { notifySSE = d.config.ShouldNotifySSE(kind, gvr, oldObj, obj) })
+		}
 	}
 
 	change := ResourceChange{
@@ -1686,6 +1692,7 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 		Diff:      diff,
 		Group:     gvr.Group,
 		Resource:  gvr.Resource,
+		NotifySSE: notifySSE,
 	}
 
 	// Always fire OnChange (even during sync adds — Radar uses this for timeline)

@@ -25,7 +25,29 @@ import (
 // the tree surgery, deep-copy discipline, and tail-trim semantics live in
 // pkg/prune. pkg/ai/context prunes the same way for a different policy
 // (token budget); see that package before inventing a third mechanism.
+var sveltosProfileListStrip = prune.Profile{
+	Drop: [][]string{{"metadata", "managedFields"}, {"spec", "patches"}},
+	ElementDrops: []prune.ElementDrop{
+		{Path: []string{"spec", "helmCharts"}, Keys: []string{"values"}},
+		{Path: []string{"spec", "kustomizationRefs"}, Keys: []string{"values"}},
+	},
+}
+
 var summaryStripProfiles = map[string]prune.Profile{
+	"config.projectsveltos.io/ClusterProfile": sveltosProfileListStrip,
+	"config.projectsveltos.io/Profile":        sveltosProfileListStrip,
+	"config.projectsveltos.io/ClusterSummary": {
+		Drop: [][]string{
+			{"metadata", "managedFields"},
+			{"spec", "clusterProfileSpec", "patches"},
+			{"status", "deployedGVKs"},
+		},
+		ElementDrops: []prune.ElementDrop{
+			{Path: []string{"spec", "clusterProfileSpec", "helmCharts"}, Keys: []string{"values"}},
+			{Path: []string{"spec", "clusterProfileSpec", "kustomizationRefs"}, Keys: []string{"values"}},
+			{Path: []string{"status", "featureSummaries"}, Keys: []string{"driftHistory", "deployedGroupVersionKind"}},
+		},
+	},
 	"argoproj.io/Application": {
 		Drop: [][]string{
 			{"metadata", "managedFields"},

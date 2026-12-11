@@ -1,0 +1,208 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import {
+  SVELTOS_CAPI_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CONFIG_GROUP,
+  type SveltosCleanupRecord,
+  type SveltosDeliveryCounts,
+  type SveltosTargetDetail,
+} from './sveltos-display'
+import { SveltosTargetList, type SveltosTargetListProps } from './SveltosTargetList'
+
+const spokeA: SveltosTargetDetail = {
+  ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+  state: 'delivered',
+  summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-sveltos-spoke-a' },
+  features: [{ featureID: 'Helm', status: 'Provisioned' }],
+}
+
+const spokeB: SveltosTargetDetail = {
+  ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+  state: 'failed',
+  reason: 'podinfo/podinfo: no chart version found for podinfo-99.0.0',
+  summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-sveltos-spoke-b' },
+  features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: 'no chart version found for podinfo-99.0.0' }],
+  helmReleases: [{
+    releaseNamespace: 'podinfo',
+    releaseName: 'podinfo',
+    status: 'Install failed',
+    rawStatus: 'Managing',
+    failureMessage: 'no chart version found for podinfo-99.0.0',
+    repeatsFeatureFailure: true,
+  }],
+}
+
+const render = (props: Partial<SveltosTargetListProps> & { targets: SveltosTargetDetail[] }) =>
+  renderToStaticMarkup(<SveltosTargetList paused={false} renderTarget={ref => <span>{ref.name}</span>} {...props} />)
+
+describe('SveltosTargetList', () => {
+  it('renders worst-first server-ordered targets with derived reasons and folds delivered ones', () => {
+    const html = render({
+      targets: [spokeB, spokeA],
+      counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
+    })
+    expect(html.indexOf('spoke-b')).toBeLessThan(html.indexOf('spoke-a'))
+    expect(html).toContain('Failed')
+    expect(html).toContain('no chart version found for podinfo-99.0.0')
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
+    expect(html).not.toContain('Filter target clusters')
+  })
+
+  it('opens only a deep-linked target, pinned first, even when delivered or out-of-page via pinnedTarget', () => {
+    const html = render({
+      targets: [spokeB, spokeA],
+      counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
+      selected: 'fleet/spoke-a',
+    })
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
+    expect(html.indexOf('spoke-a')).toBeLessThan(html.indexOf('spoke-b'))
+
+    // Out-of-page server pin (pinnedTarget returned separately from targets[])
+    const outOfPageHtml = render({
+      targets: [spokeB],
+      targetsTotal: 2,
+      counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
+      pinnedTarget: spokeA,
+      selected: 'fleet/spoke-a',
+      hasMore: true,
+      nextOffset: 1,
+      onLoadMore: () => {},
+    })
+    expect(outOfPageHtml.indexOf('spoke-a')).toBeLessThan(outOfPageHtml.indexOf('spoke-b'))
+    expect(outOfPageHtml.match(/aria-expanded="true"/g)).toHaveLength(1)
+    expect(outOfPageHtml).toContain('Show 1 more')
+
+    expect(render({
+      targets: [spokeB, spokeA],
+      selected: 'fleet/elsewhere',
+      pinnedTargetMissing: true,
+    })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
+
+    // Omitted pinnedTargetMissing (e.g. partial coverage or filtered-out target) must not claim it is untargeted.
+    expect(render({
+      targets: [spokeB],
+      selected: 'fleet/elsewhere',
+    })).not.toContain("doesn&#x27;t target")
+  })
+
+  it('tells a Cluster API Cluster from a SveltosCluster of the same name', () => {
+    const targets: SveltosTargetDetail[] = [
+      {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'prod' },
+        state: 'not-started',
+        reason: 'No ClusterSummary yet',
+        features: [],
+      },
+      {
+        ref: { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace: 'fleet', name: 'prod' },
+        state: 'not-started',
+        reason: 'No ClusterSummary yet',
+        features: [],
+      },
+    ]
+    const pinned = (selected: string) => {
+      const html = render({ targets, selected, renderTarget: ref => <span>{ref.kind}</span> })
+      return html.slice(html.indexOf('aria-expanded="true"')).match(/(SveltosCluster|Cluster)<\/span>/)?.[0]
+    }
+    expect(pinned('capi:fleet/prod')).toBe('Cluster</span>')
+    expect(pinned('fleet/prod')).toBe('SveltosCluster</span>')
+  })
+
+  it('renders the server-derived reason directly without re-selecting in TS', () => {
+    const target: SveltosTargetDetail = {
+      ...spokeB,
+      reason: 'Resources: apply failed',
+      features: [{ featureID: 'Resources', status: 'Failed', failing: true, failureMessage: 'apply failed' }],
+      helmReleases: [{ releaseNamespace: 'cache', releaseName: 'redis', status: 'Conflict', rawStatus: 'Conflict', conflictMessage: 'claimed elsewhere' }],
+    }
+    const html = render({ targets: [target] })
+    expect(html).toContain('title="Resources: apply failed"')
+  })
+
+  it('offers search, fleet-wide state filter chips, and pagination for a large fleet', () => {
+    const targets: SveltosTargetDetail[] = Array.from({ length: 50 }, (_, i) => ({
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: `spoke-${i}` },
+      state: 'not-started',
+      reason: 'No ClusterSummary yet',
+      features: [],
+    }))
+    const counts: SveltosDeliveryCounts = { total: 60, notStarted: 60 }
+    const html = render({
+      targets,
+      targetsTotal: 60,
+      counts,
+      hasMore: true,
+      nextOffset: 50,
+      limit: 50,
+      onLoadMore: () => {},
+      onQueryChange: () => {},
+      onStateFilterChange: () => {},
+    })
+    expect(html).toContain('Filter target clusters')
+    expect(html).toContain('60 not started')
+    expect(html).toContain('Show 10 more<')
+  })
+
+  it('renders cleanup truncation notice and pinnedCleanup without duplicating entries', () => {
+    const pinnedCleanup: SveltosCleanupRecord = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-spoke' },
+      summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-old-spoke', uid: 'u-old' },
+      unmatched: true,
+      state: 'cleanup',
+      cleaning: true,
+      reason: 'Removing features',
+    }
+    const html = render({
+      targets: [spokeA],
+      cleanup: [pinnedCleanup],
+      cleanupTotal: 12,
+      cleanupTruncated: true,
+      pinnedCleanup,
+      selected: 'fleet/old-spoke',
+    })
+    expect(html).toContain('Cleanup · 12 records')
+    expect(html).toContain('No longer matched')
+    expect(html).toContain('Cleaning up')
+    expect(html).toContain('List shortened (showing 1 of 12 cleanup records).')
+    expect(html.match(/old-spoke/g)).toHaveLength(1)
+  })
+
+  it('shows a quiet note when a target row was truncated to fit the response budget', () => {
+    const html = render({
+      targets: [{ ...spokeB, truncated: true }],
+    })
+    expect(html).toContain('Some target details were shortened to fit the response size limit.')
+  })
+
+  it('promotes and reveals a cleanup record matched by selected inside cleanup even past the 50-row slice', () => {
+    const cleanup: SveltosCleanupRecord[] = Array.from({ length: 55 }, (_, i) => ({
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: `old-${i}` },
+      summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: `sum-${i}`, uid: `uid-${i}` },
+      unmatched: true,
+      state: 'cleanup',
+      cleaning: true,
+    }))
+    const html = render({
+      targets: [spokeA],
+      cleanup,
+      cleanupTotal: 55,
+      selected: 'fleet/old-52',
+    })
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('old-52')
+    expect(html.indexOf('old-52')).toBeLessThan(html.indexOf('old-0'))
+    expect(html).toContain('List shortened (showing 50 of 55 cleanup records).')
+  })
+
+  it('shows cleanup truncation even when the cleanup list itself is empty', () => {
+    const html = render({
+      targets: [spokeA],
+      cleanup: [],
+      cleanupTotal: 1,
+      cleanupTruncated: true,
+    })
+    expect(html).toContain('Cleanup · 1 record')
+    expect(html).toContain('List shortened (showing 0 of 1 cleanup records).')
+  })
+})

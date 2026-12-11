@@ -1072,6 +1072,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 	conn := k8s.BoundOrCurrent(ctx)
 	started := currentReadCache(conn)
+	startedDynamic := conn.DynamicResourceCache()
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
 	refreshDiscoveryForKind(conn, kind, group)
@@ -1252,6 +1253,13 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var warnings []string
 	if !skipContext {
 		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, rawObj), issueSummary, nil, input.Relationship)
+		if resourceCtx != nil {
+			sveltosCtx, sveltosChanged := buildMCPSveltosContext(ctx, conn, started, startedDynamic, rawObj, nil)
+			if sveltosChanged {
+				return nil, nil, errConnectionChanged()
+			}
+			resourceCtx.Sveltos = sveltosCtx
+		}
 
 		// State-derived advisory warnings (deletionTimestamp, external manager,
 		// terminating namespace, workload health-condition history, PVC stuck
@@ -1324,7 +1332,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		result["nodeCertificateReport"] = nodeCertificateReport
 	}
 	if includes["issues"] || includes["scheduling-blocker"] {
-		attachRelatedIssueDetails(result, issueRows)
+		attachRelatedIssueDetails(result, redactSveltosIssueRows(rawObj, issueRows))
 	}
 	if resourceCtx != nil {
 		result["resourceContext"] = resourceCtx

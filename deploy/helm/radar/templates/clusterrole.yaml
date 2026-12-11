@@ -208,6 +208,14 @@ rules:
   {{- end }}
   {{- end }}
 
+  {{- $sveltosSecretNames := dig "sveltos" "destinations" "secretNames" (list) (.Values | merge (dict)) }}
+  {{- if and (not $secretsOff) $sveltosSecretNames (dig "sveltos" "destinations" "enabled" true (.Values | merge (dict))) (not (or .Values.rbac.secrets .Values.rbac.helm (ne .Values.auth.mode "none") .Values.cloud.enabled)) }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ $sveltosSecretNames | toJson }}
+    verbs: ["get"]
+  {{- end }}
+
   # Workload resources (read-only)
   - apiGroups: ["apps"]
     resources:
@@ -536,6 +544,17 @@ rules:
       - vaultdynamicsecrets
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.sveltos }}
+  # ClusterReports hold dry-run diffs; Radar withholds the ones that can carry
+  # Secret data before any reader sees them.
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterprofiles", "profiles", "clustersummaries", "clusterconfigurations", "clusterreports"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["lib.projectsveltos.io"]
+    resources: ["sveltosclusters"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+
   {{- if .Values.rbac.crdGroups.flux }}
   - apiGroups: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
     resources: ["*"]

@@ -66,6 +66,7 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
+import type { SveltosResourceFacts } from '../gitops/sveltos-display'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -243,6 +244,8 @@ type WorkloadViewBaseProps = {
   certificateInfo?: any
   /** Decoded request and certificate for CertificateSigningRequest detail responses */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Single-object Sveltos drawer facts computed by the server */
+  sveltos?: SveltosResourceFacts
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
   hpaDiagnosis?: HPADiagnosis
   /** Compact diagnosis for autoscalers controlling this workload */
@@ -342,6 +345,9 @@ type WorkloadViewBaseProps = {
    * is rendered as a non-interactive label so the relationship is still
    * visible (useful for hosts that haven't routed the GitOps tab yet).
    */
+  headerManagerLinks?: ReactNode
+  /** The host's links already show a confirmed answer for the manager the chip would name, so the chip would repeat it with weaker evidence. */
+  managerChipConfirmedByHost?: boolean
   onOpenGitOpsResource?: (ref: GitOpsOwnerRef) => void
   /** Owner ref resolved by the host when relationships lack enough detail, e.g. Argo labels without namespace. */
   resolvedGitOpsOwner?: GitOpsOwnerRef | null
@@ -546,6 +552,7 @@ export function WorkloadView({
   relationships,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -633,6 +640,8 @@ export function WorkloadView({
   // Pod env expansion
   resolvedEnvFrom,
   // GitOps
+  headerManagerLinks,
+  managerChipConfirmedByHost = false,
   onOpenGitOpsResource,
   resolvedGitOpsOwner,
   gitOpsOwnerVerified = true,
@@ -868,7 +877,7 @@ export function WorkloadView({
   const helmOwner = manager
     ? manager.lead?.kind === 'HelmRelease' && !manager.lead.group ? { namespace: manager.lead.namespace, name: manager.lead.name } : null
     : resolvedHelmOwner
-  const showGitOpsChip = manager ? !helmOwner && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
+  const showGitOpsChip = manager ? !helmOwner && !managerChipConfirmedByHost && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
   const listing = useMemo(
     () => managerListing(gitopsOwner, relationships?.managers, gitOpsOwnerVerified, !relationships?.ownership?.managers),
     [gitopsOwner, relationships?.managers, relationships?.ownership?.managers, gitOpsOwnerVerified],
@@ -998,7 +1007,7 @@ export function WorkloadView({
   const workflowShutdownBadge = !resourceGone && <WorkflowShutdownBadge data={resource} />
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
-    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource)
+    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1066,7 +1075,7 @@ export function WorkloadView({
     group,
     namespace,
     name,
-    health: diagnoseHealthHint(apiKind, resource),
+    health: diagnoseHealthHint(apiKind, resource, sveltos),
     createdAt: resource?.metadata?.creationTimestamp,
   })
 
@@ -1261,13 +1270,14 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || headerManagerLinks || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
+                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenPath={onNavigateGitOpsPath} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
                 {gitOpsResourcePath && onNavigateGitOpsPath && (
                   <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
                 )}
+                {headerManagerLinks}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
               </div>
             )}
@@ -1343,6 +1353,7 @@ export function WorkloadView({
                 trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
                 certificateSigningRequest={certificateSigningRequest}
+                sveltos={sveltos}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
                 workloadPods={workloadPods}
@@ -1457,7 +1468,7 @@ export function WorkloadView({
       </Tooltip>
     ),
     showGitOpsChip && (
-      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
+      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenPath={onNavigateGitOpsPath} variant="block" />
     ),
     helmOwner && (
       <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
@@ -1465,6 +1476,7 @@ export function WorkloadView({
     gitOpsResourcePath && onNavigateGitOpsPath && (
       <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
     ),
+    headerManagerLinks && <span key="cross-cluster-managers" className="inline-flex flex-wrap gap-1.5">{headerManagerLinks}</span>,
     onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
     relationships?.owner && !showOwnershipHeading && (
       <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
@@ -1607,6 +1619,7 @@ export function WorkloadView({
               trackedBy={trackedBy}
               certificateInfo={certificateInfo}
               certificateSigningRequest={certificateSigningRequest}
+              sveltos={sveltos}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
               workloadPods={workloadPods}
@@ -2316,6 +2329,7 @@ function InfoTab({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -2359,6 +2373,7 @@ function InfoTab({
   trackedBy?: string
   certificateInfo?: any
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -2431,6 +2446,7 @@ function InfoTab({
           trackedBy={trackedBy}
           certificateInfo={certificateInfo}
           certificateSigningRequest={certificateSigningRequest}
+          sveltos={sveltos}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}
           onCopy={onCopy}

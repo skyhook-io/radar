@@ -120,6 +120,7 @@ After `make <name>-demo`, run `kubectl config use-context kind-radar-<name>-demo
 | Demo | Target | Use when working on |
 |------|--------|---------------------|
 | GitOps | `make gitops-demo` | Argo CD / Flux UI. `-drift` induces live OutOfSync |
+| Sveltos | `make sveltos-demo` | Sveltos profiles in the GitOps view and the Hub reverse jump. Three clusters (management + 2 managed), Flux applying the profiles; one spoke fails on purpose |
 | Kyverno | `make kyverno-demo` | Policy renderers, report-family selection, admission attribution. Scenarios `openreports` / `modern-only` |
 | Velero | `make velero-demo` | Backup/restore surfaces — all 13 Backup phases at once. `-live` for states the controller actually produced |
 | CloudNativePG | `make cnpg-demo` | CNPG renderers/badges. `-live` for real failovers; `-runtime` adds real backups/restore, load, lock chain + Prometheus; fixtures have strict ordering constraints |

@@ -2267,3 +2267,12 @@ Reference resolution is not admission success or a prediction of the combined we
 Supported sources are Pods, apps workloads, Jobs/CronJobs and inline Argo Rollout Pod templates. An absent block does not establish that no requests exist: unreadable Namespace defaults or unresolved templates may be outside the evidence. The outer `autoInstrumentation` object is not an exhaustive injector inventory; native provider blocks retain their own selection rules. An unavailable OTel observation records field `autoInstrumentation.openTelemetry` in `omitted`, without declaring other providers unavailable.
 
 REST AI and MCP detail reads share this projection. Basic list summaries do not perform related-object lookups. UI inspection uses existing annotations, YAML and events; this configuration context creates no global Issue, additional Pod warning banner or outage classification.
+
+## Sveltos delivery context
+
+`list_resources`, `get_resource`, and `diagnose` reuse Radar's caller-authorized Sveltos readers (`pkg/sveltos` + `ClusterSummary` joins) with namespace sets capped at `16` (`MCPSetLimit`):
+
+- **`list_resources` (`clusterprofiles`, `profiles`):** attaches a compact `sveltos` delivery block on each row (`syncMode`, `paused`, `pauseState`, `worst`, `boardState`, `deliveryLabel`, `counts`, `targetCount`) unless `context=none`, and reports `clustersummaries` coverage in `relatedCoverage.clustersummaries`.
+- **`get_resource` (`ClusterProfile`, `Profile`, `ClusterSummary`):** keeps the redacted raw object (inline Helm/Kustomize values and patches stripped) and attaches a bounded `resourceContext.sveltos` block (up to 20 worst-first targets, cleanup, and `clustersummaries` coverage for profiles; single-object evaluated features and Helm releases for summaries).
+- **`diagnose` (`ClusterProfile`, `Profile`, `ClusterSummary`):** accepts an empty or `_` namespace for cluster-scoped `ClusterProfile`; returns the stripped object, derived `sveltos` delivery facts (with caller-authorized parent profile context for `ClusterSummary`), and related Sveltos issues.
+

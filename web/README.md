@@ -92,3 +92,10 @@ GET retrieves a retained scan and returns JSON null before the first scan.
 New Radar instances advertise `features.resourceReadCoverage` and return `{items, coverage, kind, group}` for resource lists, with `columns`/`cells` when table mode is requested. `coverage` describes the scope the answer covers, what Radar read of it, and coded gaps; namespace sets are `{count, names?}`, listing every member or none, and a gap's set may instead be `{"extent": "all"}` or `{"extent": "unknown"}`. A failed read answers `{error, error_code, coverage?}`. Lists fail when there is no usable inventory: nothing readable, an oversized result, or a changed connection. Partial lists with loading gaps refetch with 5s, 10s, 20s, then 30s delays; complete coverage or a changed query resets the backoff.
 
 Hosts making their own requests can call `normalizeResourceList(body)` from this package. It reads the body by its shape, so it needs no capabilities: a bare array or a table envelope without `coverage` (an older instance) produces `coverage.status: 'unknown'`, which cannot establish absence. The adapter returns `{items, coverage, printerTable}`. `fetchResourceList(kind, options)` uses Radar's configured API base/authentication and applies a server list budget, which older instances ignore.
+
+
+### Cross-cluster Sveltos attribution
+
+Embedded hosts can pass `navSlots.crossClusterManagers` to look up Sveltos delivery evidence for a resource the user is viewing. The callback accepts `CrossClusterManagerRef` and returns `CrossClusterManager[]`. A native release is requested as `helm.sh/HelmRelease`. A resource can also be requested by its Kubernetes group and kind with its Sveltos ownership annotations. The host supplies profile URLs and limits answers to evidence the caller can view. Radar renders the result in the release or resource header and passes profile links to `navSlots.onHostNavigate` when supplied.
+
+`CrossClusterManager.match` accepts `exact`, `inferred` (matched by cluster name), and `annotated` (matched by the object's Sveltos annotation).

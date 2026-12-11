@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { renderToString } from 'react-dom/server'
+import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import {
   buildFluxSourceUrlMap,
+  computeGitOpsModeCounts,
   GitOpsTableView,
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  sveltosOverviewToGitOpsRow,
 } from './GitOpsTableView'
+import { SVELTOS_CLUSTER_GROUP, type SveltosProfileOverview } from './sveltos-display'
 
 describe('GitOps board rows for Argo CD and Flux', () => {
   it('resolves Flux Kustomization and HelmRelease source URLs using sourceRef.namespace', () => {
@@ -177,5 +180,115 @@ describe('GitOpsTableView Destination column', () => {
     const html = renderToString(<GitOpsTableView rows={[argo('local', { server: 'https://kubernetes.default.svc' }), argo('remote', { server: 'https://10.0.0.1' })]} counts={{ 'argoproj.io/Application': 2 }} onRowClick={() => {}} />)
     expect(html).toContain('>in-cluster</div>')
     expect(html).toContain('>10.0.0.1</div>')
+  })
+})
+
+describe('Flux sources from the Hub and mode counts', () => {
+  it('uses a source the Hub resolved or named as unresolved', () => {
+    const hubResolved = normalizeFluxHelmRelease({
+      metadata: { namespace: 'apps', name: 'hub-chart' },
+      spec: {
+        chartRef: { kind: 'ExternalArtifact', name: 'rendered' },
+      },
+      _sourceUrl: 'oci://registry.internal/org/rendered',
+    })
+    expect(hubResolved.repository).toBe('oci://registry.internal/org/rendered')
+
+    const explicitUnresolvedHr = normalizeFluxHelmRelease({
+      metadata: { namespace: 'apps', name: 'team-release' },
+      spec: {
+        chartRef: { kind: 'HelmChart', namespace: 'shared', name: 'team-chart' },
+      },
+      _sourceUnresolved: 'HelmChart/shared/team-chart',
+    })
+    expect(explicitUnresolvedHr.repository).toBe('HelmChart/shared/team-chart')
+
+    const explicitUnresolvedKs = normalizeFluxKustomization({
+      metadata: { namespace: 'apps', name: 'team-ks' },
+      spec: {
+        sourceRef: { kind: 'GitRepository', namespace: 'shared', name: 'team-repo' },
+      },
+      _sourceUnresolved: 'GitRepository/shared/team-repo',
+    })
+    expect(explicitUnresolvedKs.repository).toBe('GitRepository/shared/team-repo')
+  })
+
+  it('includes Flux Bucket in source mode counts', () => {
+    const counts = computeGitOpsModeCounts(
+      {
+        'source.toolkit.fluxcd.io/GitRepository': 3,
+        'source.toolkit.fluxcd.io/OCIRepository': 2,
+        'source.toolkit.fluxcd.io/HelmRepository': 1,
+        'source.toolkit.fluxcd.io/Bucket': 4,
+        'argoproj.io/AppProject': 2,
+        'notification.toolkit.fluxcd.io/Alert': 5,
+      },
+      7,
+    )
+    expect(counts).toEqual({
+      applications: 7,
+      sources: 10,
+      projects: 2,
+      alerts: 5,
+    })
+  })
+})
+
+describe('sveltosOverviewToGitOpsRow', () => {
+  const canaryConfig: SveltosProfileOverview = {
+    kind: 'ClusterProfile',
+    namespace: '',
+    name: 'canary-config',
+    uid: 'uid-canary',
+    labels: { 'sveltos-demo': 'true' },
+    syncMode: 'Continuous',
+    paused: false,
+    pauseAnnotationPresent: false,
+    pauseState: 'active',
+    maxUpdate: '1',
+    source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+    worst: 'failed',
+    boardState: 'failed',
+    deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
+    counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+    targetCount: 2,
+  }
+
+  it('maps Go ProfileOverview rows cleanly including scoped projections and halted/drift badges', () => {
+    const row = sveltosOverviewToGitOpsRow(canaryConfig)
+    expect(row.id).toBe('sveltos/clusterprofiles//canary-config')
+    expect(row.sync).toBe('0/2 delivered · 1 failed · 1 not started')
+    expect(row.sveltosState).toBe('failed')
+    expect(row.sveltosFailedTargets).toBe(1)
+    expect(row.destination).toBe('2 clusters')
+    expect(row.repository).toBe('1 referenced ConfigMap/Secret')
+    expect(row.labels).toEqual({ 'sveltos-demo': 'true' })
+
+    const scopedRow = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      scoped: {
+        deliveryLabel: 'Not started',
+        worst: 'not-started',
+        boardState: 'not-started',
+        attention: 0,
+        destination: 'fleet/spoke-b',
+      },
+    })
+    expect(scopedRow.sync).toBe('Not started')
+    expect(scopedRow.sveltosState).toBe('not-started')
+    expect(scopedRow.sveltosFailedTargets).toBe(0)
+    expect(scopedRow.destination).toBe('fleet/spoke-b')
+
+    const haltedAndDrifted = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
+      driftTargets: 2,
+      hasDrift: true,
+    })
+    const html = renderToStaticMarkup(
+      <GitOpsTableView rows={[haltedAndDrifted]} counts={{}} onRowClick={() => {}} />,
+    )
+    expect(html).toContain('Rollout halted')
+    expect(html).toContain('2 drifted')
   })
 })

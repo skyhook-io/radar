@@ -779,3 +779,27 @@ func TestWriteEvidenceFluxPluralOwnerPolicy(t *testing.T) {
 		t.Fatalf("plural helmreleases policy = %+v", hrResp.Policy)
 	}
 }
+
+func TestGitOpsWriteEvidenceUsesLiveSveltosClaim(t *testing.T) {
+	target := evidenceTarget(t, nil, nil)
+	target.SetAnnotations(map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile",
+		"projectsveltos.io/owner-name": "baseline",
+		"projectsveltos.io/cluster":    "sveltos/fleet/spoke-a",
+	})
+	seedCNPGWorkspace(t, []k8s.APIResource{
+		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}},
+	}, target)
+	r := httptest.NewRequest(http.MethodPost, "/api/gitops/write-evidence", strings.NewReader(`{"kind":"Deployment","group":"apps","namespace":"prod","name":"api","paths":["spec.replicas"]}`))
+	w := httptest.NewRecorder()
+	(&Server{}).handleGitOpsWriteEvidence(w, r)
+	var got gitOpsWriteEvidenceResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Manager == nil {
+		t.Fatalf("response = %d %s", w.Code, w.Body.String())
+	}
+	claims := got.Manager.Direct.Claims
+	if len(claims) != 1 || claims[0].Check != "off-cluster" || claims[0].Manager.Name != "baseline" ||
+		claims[0].RegisteredCluster != "sveltos/fleet/spoke-a" || got.Policy != nil {
+		t.Fatalf("response = %s", w.Body.String())
+	}
+}

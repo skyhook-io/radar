@@ -134,6 +134,11 @@ func TestSourceConformsOnManagerClaims(t *testing.T) {
 	b.Meta(b.Add("", "ConfigMap", "alpha", "chart"), nil, map[string]string{"meta.helm.sh/release-name": "web", "meta.helm.sh/release-namespace": "alpha"})
 	b.Manager(ownership.ArgoApplication, "beta", "web", recorded, "alpha", d.Ref, cm.Ref)
 	b.Manager(ownership.ArgoApplication, "beta", "old", recorded, "alpha")
+	b.Add("config.projectsveltos.io", "ClusterProfile", "", "baseline")
+	b.Meta(b.Add("", "ConfigMap", "alpha", "sveltos"), nil, map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "baseline",
+		"projectsveltos.io/cluster": "sveltos/fleet/spoke-a",
+	})
 	conform(t, b.World())
 }
 

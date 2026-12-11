@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
+import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { Input } from '../ui/Input'
 import { PageHeader } from '../ui/PageHeader'
@@ -39,12 +40,14 @@ import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
+import { SVELTOS_CONFIG_GROUP, sveltosSyncBucket, type SveltosProfileOverview, type SveltosTargetState } from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
 import { parseContextName } from '../../utils/context-name'
 import { getFluxDeployedRelease, getFluxHelmChartVersion, getFluxLastApply, getFluxLastStatusChange } from '../../utils/flux-history'
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format'
+import { pluralize } from '../../utils/pluralize'
 import { FilterRailPanel } from '../shared/FilterRailPanel'
 
 // =============================================================================
@@ -94,7 +97,8 @@ export type GitOpsViewMode = 'table' | 'tiles'
 export type SortKey = 'urgency' | 'name' | 'health' | 'sync' | 'lastSync' | 'project'
 
 function isGitOpsCountKey(key: string): boolean {
-  return GITOPS_COUNT_GROUP_PREFIXES.some((prefix) => key.startsWith(prefix))
+  return key === `${SVELTOS_CONFIG_GROUP}/ClusterProfile` || key === `${SVELTOS_CONFIG_GROUP}/Profile` ||
+    GITOPS_COUNT_GROUP_PREFIXES.some((prefix) => key.startsWith(prefix))
 }
 
 /** Whether objects of this API group count toward the GitOps table's totals. */
@@ -151,7 +155,7 @@ export interface FleetDestinationStamp {
 export interface GitOpsRow {
   id: string
   mode: GitOpsMode
-  tool: 'argo' | 'flux'
+  tool: 'argo' | 'flux' | 'sveltos'
   kindName: string // URL-segment kind ('applications', 'kustomizations', …)
   kind: string     // human-facing kind ('Application', 'Kustomization', …)
   group: string
@@ -160,6 +164,14 @@ export interface GitOpsRow {
   project: string
   labels: Record<string, string>
   sync: string
+  /** Targets with controller-reported failures or conflicts in the Sveltos delivery summary. */
+  sveltosFailedTargets?: number
+  /** The worst delivery state across a Sveltos profile's targets. */
+  sveltosState?: SveltosTargetState
+  /** True when a staged Sveltos rollout is halted on failed updating clusters. */
+  sveltosRolloutHalted?: boolean
+  /** Count of targets with unreconciled drift reported on a Sveltos profile. */
+  sveltosDriftTargets?: number
   health: string
   suspended: boolean
   /**
@@ -217,6 +229,10 @@ export interface GitOpsTableViewProps {
   // contributes to them. `unknown` (the default) keeps the presentation that
   // predates coverage; only `partial` qualifies the view.
   coverageStatus?: 'complete' | 'partial' | 'unknown'
+  // Optional override for the partial-coverage banner when results are partial
+  // for a reason other than unread namespaces (e.g. response size truncation or
+  // an unsupported Radar capability).
+  partialCoverageMessage?: string
   countsUnavailable?: string[]
   // Count keys whose counts are lower bounds.
   countsPartial?: string[]
@@ -310,7 +326,10 @@ export interface GitOpsTableViewProps {
 
 // ----- Main component --------------------------------------------------------
 
+const GITOPS_TOOL_LABELS: Record<GitOpsRow['tool'], string> = { argo: 'ArgoCD', flux: 'FluxCD', sveltos: 'Sveltos' }
+
 const GITOPS_FILTER_SCHEMA = defineFilterSchema({
+  tool: { param: 'tool', type: 'set' },
   q: { param: 'q', type: 'text' },
   sync: { param: 'sync', type: 'set' },
   health: { param: 'health', type: 'set' },
@@ -332,6 +351,7 @@ export function GitOpsTableView({
   countsUnavailable,
   countsPartial,
   coverageStatus = 'unknown',
+  partialCoverageMessage,
   freshnessSlot,
   headerSlot,
   onRowClick,
@@ -367,6 +387,7 @@ export function GitOpsTableView({
   const search = filters.values.q
   const syncFilters = filters.values.sync
   const healthFilters = filters.values.health
+  const toolFilters = filters.values.tool
   const projectFilters = filters.values.project
   const labelFilters = filters.values.labels
   const automationFilters = filters.values.automation as Set<'auto' | 'manual' | 'suspended'>
@@ -395,6 +416,7 @@ export function GitOpsTableView({
 
   const hasLocalFilters =
     !!search ||
+    toolFilters.size > 0 ||
     syncFilters.size > 0 ||
     healthFilters.size > 0 ||
     projectFilters.size > 0 ||
@@ -426,18 +448,16 @@ export function GitOpsTableView({
 
   // Per-mode counts (Applications/Sources/Projects/Alerts) — fed from the
   // caller's counts map.
-  const modeCounts: Record<GitOpsMode, number> = {
-    applications: allRows.length,
-    sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0),
-    projects: counts['argoproj.io/AppProject'] ?? 0,
-    alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
-  }
+  const modeCounts = computeGitOpsModeCounts(counts, allRows.length)
   const partialCountKeys = new Set(countsPartial ?? [])
   const modeCountsPartial: Record<GitOpsMode, boolean> = {
     applications: coverageStatus === 'partial',
-    sources: ['source.toolkit.fluxcd.io/GitRepository', 'source.toolkit.fluxcd.io/OCIRepository', 'source.toolkit.fluxcd.io/HelmRepository'].some(key => partialCountKeys.has(key)),
+    sources: [
+      'source.toolkit.fluxcd.io/GitRepository',
+      'source.toolkit.fluxcd.io/OCIRepository',
+      'source.toolkit.fluxcd.io/HelmRepository',
+      'source.toolkit.fluxcd.io/Bucket',
+    ].some(key => partialCountKeys.has(key)),
     projects: partialCountKeys.has('argoproj.io/AppProject'),
     alerts: partialCountKeys.has('notification.toolkit.fluxcd.io/Alert'),
   }
@@ -458,19 +478,20 @@ export function GitOpsTableView({
     () => countValues(allRows.map((row) => row.namespace || '(cluster)').filter(Boolean)),
     [allRows],
   )
-  const syncCounts = useMemo(() => countMap(allRows.map((row) => row.sync)), [allRows])
-  const healthCounts = useMemo(() => countMap(allRows.map((row) => row.health)), [allRows])
+  const syncCounts = useMemo(() => countMap(allRows.map(gitOpsSyncState)), [allRows])
+  const healthCounts = useMemo(() => countMap(allRows.filter((row) => row.tool !== 'sveltos').map((row) => row.health)), [allRows])
+  const toolCounts = useMemo(() => countMap(allRows.map((row) => row.tool)), [allRows])
   const automationCounts = useMemo(() => {
     const policyRows = allRows.filter(hasSyncPolicy)
     return {
       auto: policyRows.filter((row) => row.autoSync).length,
       manual: policyRows.filter((row) => !row.autoSync).length,
-      suspended: policyRows.filter((row) => row.suspended).length,
+      suspended: allRows.filter(canSuspend).filter((row) => row.suspended).length,
     }
   }, [allRows])
   const kindCounts = useMemo(() => ({
-    Application: allRows.filter((row) => row.kind === 'Application').length,
-    ApplicationSet: allRows.filter((row) => row.kind === 'ApplicationSet').length,
+    Application: allRows.filter(row => row.tool === 'argo' && row.kind === 'Application').length,
+    ApplicationSet: allRows.filter(row => row.tool === 'argo' && row.kind === 'ApplicationSet').length,
   }), [allRows])
   // The Destination column earns its width only when some row deploys elsewhere
   // — in single-cluster OSS every row is the local cluster, however it is
@@ -479,6 +500,7 @@ export function GitOpsTableView({
     // Fleet/Hub mode owns the Destination column outright (it's the multi-cluster
     // product surface — the destination filter + cross-cluster matching live here).
     if (onDestinationFilterChange) return true
+    if (allRows.some((r) => r.tool === 'sveltos')) return true
     if (allRows.some((r) => r._destination && r._destination.match !== 'in_cluster')) return true
     return allRows.some((r) => r.destination && compactClusterURL(r.destination.trim()) !== 'in-cluster')
   }, [allRows, onDestinationFilterChange])
@@ -504,22 +526,23 @@ export function GitOpsTableView({
         row.targetRevision,
         row.kind,
       ].some((value) => value.toLowerCase().includes(q))) return false
-      if (syncFilters.size > 0 && !syncFilters.has(row.sync)) return false
-      if (healthFilters.size > 0 && !healthFilters.has(row.health)) return false
+      if (toolFilters.size > 0 && !toolFilters.has(row.tool)) return false
+      if (syncFilters.size > 0 && !syncFilters.has(gitOpsSyncState(row))) return false
+      if (healthFilters.size > 0 && (row.tool === 'sveltos' || !healthFilters.has(row.health))) return false
       if (projectFilters.size > 0 && !projectFilters.has(row.project || '(none)')) return false
       if (namespaceFilters.size > 0 && !namespaceFilters.has(row.namespace || '(cluster)')) return false
       if (activeLabels.length > 0 && !activeLabels.every(({ key, value }) => row.labels[key] === value)) return false
-      if (automationFilters.size > 0 && (!hasSyncPolicy(row) || !(
-        (automationFilters.has('auto') && row.autoSync) ||
-        (automationFilters.has('manual') && !row.autoSync) ||
-        (automationFilters.has('suspended') && row.suspended)
-      ))) return false
+      if (automationFilters.size > 0 && !(
+        (hasSyncPolicy(row) && automationFilters.has('auto') && row.autoSync) ||
+        (hasSyncPolicy(row) && automationFilters.has('manual') && !row.autoSync) ||
+        (canSuspend(row) && automationFilters.has('suspended') && row.suspended)
+      )) return false
       if (lifecycleFilter === 'terminating' && !row.terminating) return false
       if (lifecycleFilter === 'active' && row.terminating) return false
       // Only constrains Argo Application/ApplicationSet rows — Flux kinds
       // (Kustomization, HelmRelease) are never affected by this filter, by
       // design (see GITOPS_FILTER_SCHEMA comment on `kind`).
-      if (kindFilters.size > 0 && (row.kind === 'Application' || row.kind === 'ApplicationSet') && !kindFilters.has(row.kind)) return false
+      if (kindFilters.size > 0 && row.tool === 'argo' && (row.kind === 'Application' || row.kind === 'ApplicationSet') && !kindFilters.has(row.kind)) return false
       if (destinationFilter && destinationFilter !== 'all') {
         const match = row._destination?.match
         if (destinationFilter === 'this-cluster' && match !== 'in_cluster') return false
@@ -534,7 +557,7 @@ export function GitOpsTableView({
     })
     const eff = sort ?? { key: 'urgency' as SortKey, dir: 'asc' as SortDir }
     return [...rows].sort((a, b) => compareRows(a, b, eff.key) * (eff.dir === 'asc' ? 1 : -1))
-  }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, mode, namespaceFilters, projectFilters, search, sort, syncFilters, destinationFilter])
+  }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, mode, namespaceFilters, projectFilters, search, sort, syncFilters, toolFilters, destinationFilter])
 
   const terminatingCount = useMemo(() => allRows.filter((row) => row.terminating).length, [allRows])
 
@@ -551,6 +574,7 @@ export function GitOpsTableView({
   const noOtherFiltersActive = useCallback(
     () =>
       search === '' &&
+      toolFilters.size === 0 &&
       syncFilters.size === 0 &&
       healthFilters.size === 0 &&
       projectFilters.size === 0 &&
@@ -562,6 +586,7 @@ export function GitOpsTableView({
       (!destinationFilter || destinationFilter === 'all'),
     [
       search,
+      toolFilters,
       syncFilters,
       healthFilters,
       projectFilters,
@@ -593,7 +618,7 @@ export function GitOpsTableView({
               {emptyStateTitle ?? 'No GitOps resources detected'}
             </h2>
             <p className="mt-1 text-sm text-theme-text-secondary">
-              {emptyStateBody ?? 'No ArgoCD Applications or FluxCD resources were found.'}
+              {emptyStateBody ?? 'No Argo CD, Flux or Sveltos resources were found.'}
             </p>
           </div>
         </div>
@@ -683,7 +708,7 @@ export function GitOpsTableView({
           page="gitops"
           icon={GitBranch}
           title="GitOps"
-          description="Applications and reconciliations with source, destination, sync, and health state."
+          description="Applications, reconciliations and delivery profiles."
           actions={
             <>
               {freshnessSlot}
@@ -717,6 +742,9 @@ export function GitOpsTableView({
         onModeChange={setMode}
         modeCounts={modeCounts}
         modeCountsPartial={modeCountsPartial}
+        toolCounts={toolCounts}
+        toolFilters={toolFilters}
+        onToggleTool={(value) => filters.toggle('tool', value)}
         syncCounts={syncCounts}
         syncFilters={syncFilters}
         onToggleSync={(value) => filters.toggle('sync', value)}
@@ -830,7 +858,9 @@ export function GitOpsTableView({
         </div>
 
         {coverageStatus === 'partial' && (
-          <p role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">Partial results. Radar couldn't read every namespace for some GitOps resources or sources, so counts are lower bounds.</p>
+          <p role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">
+            {partialCoverageMessage ?? "Partial results. Radar couldn't read every namespace for some GitOps resources or sources, so counts are lower bounds."}
+          </p>
         )}
 
         {/* pb-20 keeps the last row (and its three-dot menu) scrollable clear
@@ -905,6 +935,9 @@ function GitOpsFilterSidebar({
   onModeChange,
   modeCounts,
   modeCountsPartial,
+  toolCounts,
+  toolFilters,
+  onToggleTool,
   syncCounts,
   syncFilters,
   onToggleSync,
@@ -933,6 +966,9 @@ function GitOpsFilterSidebar({
   onModeChange: (mode: GitOpsMode) => void
   modeCounts: Record<GitOpsMode, number>
   modeCountsPartial: Record<GitOpsMode, boolean>
+  toolCounts: Map<string, number>
+  toolFilters: Set<string>
+  onToggleTool: (value: string) => void
   syncCounts: Map<string, number>
   syncFilters: Set<string>
   onToggleSync: (value: string) => void
@@ -966,7 +1002,7 @@ function GitOpsFilterSidebar({
     >
       <FilterRailPanel
         activeCount={
-          syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
+          toolFilters.size + syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
           projectFilters.size + namespaceFilters.size + (lifecycleFilter === 'all' ? 0 : 1)
         }
         clear={
@@ -1009,20 +1045,31 @@ function GitOpsFilterSidebar({
         </GitOpsFilterSection>
         )}
 
-        <GitOpsFilterSection icon={CheckCircle2} title="Sync">
+        {(toolCounts.has('sveltos') || toolFilters.size > 0) && (
+          <GitOpsFilterSection icon={Layers} title="Tool">
+            {Object.entries(GITOPS_TOOL_LABELS).filter(([tool]) => toolCounts.has(tool) || toolFilters.has(tool)).map(([tool, label]) => (
+              <GitOpsFacetButton key={tool} label={label} count={toolCounts.get(tool) ?? 0} active={toolFilters.has(tool)} onClick={() => onToggleTool(tool)} />
+            ))}
+          </GitOpsFilterSection>
+        )}
+
+        {(syncCounts.size > 0 || syncFilters.size > 0) && <GitOpsFilterSection icon={CheckCircle2} title="Sync">
           <GitOpsFacetButton label="Synced" count={syncCounts.get('Synced') ?? 0} active={syncFilters.has('Synced')} tone="success" onClick={() => onToggleSync('Synced')} />
           <GitOpsFacetButton label="OutOfSync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
+          {((syncCounts.get('DryRun') ?? 0) > 0 || syncFilters.has('DryRun')) && (
+            <GitOpsFacetButton label="Dry run" count={syncCounts.get('DryRun') ?? 0} active={syncFilters.has('DryRun')} onClick={() => onToggleSync('DryRun')} />
+          )}
           <GitOpsFacetButton label="Unknown" count={syncCounts.get('Unknown') ?? 0} active={syncFilters.has('Unknown')} onClick={() => onToggleSync('Unknown')} />
-        </GitOpsFilterSection>
+        </GitOpsFilterSection>}
 
-        <GitOpsFilterSection icon={HeartPulse} title="Health">
+        {(healthCounts.size > 0 || healthFilters.size > 0) && <GitOpsFilterSection icon={HeartPulse} title="Health">
           <GitOpsFacetButton label="Healthy" count={healthCounts.get('Healthy') ?? 0} active={healthFilters.has('Healthy')} tone="success" onClick={() => onToggleHealth('Healthy')} />
           <GitOpsFacetButton label="Progressing" count={healthCounts.get('Progressing') ?? 0} active={healthFilters.has('Progressing')} tone="info" onClick={() => onToggleHealth('Progressing')} />
           <GitOpsFacetButton label="Degraded" count={healthCounts.get('Degraded') ?? 0} active={healthFilters.has('Degraded')} tone="error" onClick={() => onToggleHealth('Degraded')} />
           <GitOpsFacetButton label="Suspended" count={healthCounts.get('Suspended') ?? 0} active={healthFilters.has('Suspended')} tone="info" onClick={() => onToggleHealth('Suspended')} />
           <GitOpsFacetButton label="Unknown" count={healthCounts.get('Unknown') ?? 0} active={healthFilters.has('Unknown')} onClick={() => onToggleHealth('Unknown')} />
-        </GitOpsFilterSection>
+        </GitOpsFilterSection>}
 
         {/* Stays rendered while a kind filter is set even if this scope has no
             ApplicationSets - otherwise the facet vanishes while still hiding
@@ -1293,15 +1340,21 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // → total > rows.length → flex distorts proportions). Use health for
   // the bar — sync state is visible elsewhere (the OutOfSync summary
   // tile, the Sync column, the filter rail).
+  // Sveltos reports delivery, not health: its profiles take a neutral share
+  // of the bar instead of vanishing from it, so the bar cannot read all green
+  // over profiles it knows nothing about.
+  if (rows.length === 0) return null
   const summary = summarizeGitOpsRows(rows)
+  const noHealth = rows.filter(row => row.tool === 'sveltos').length
   return (
     <DistributionBar
-      ariaLabel="Health distribution"
+      ariaLabel={noHealth ? `Health distribution; ${noHealth} Sveltos ${noHealth === 1 ? 'profile reports' : 'profiles report'} no health` : 'Health distribution'}
       segments={[
         { key: 'degraded', count: summary.degraded, fillClass: 'bg-red-500' },
         { key: 'progressing', count: summary.progressing, fillClass: 'bg-sky-500' },
         { key: 'healthy', count: summary.healthy, fillClass: 'bg-emerald-500' },
-        { key: 'unknown', count: Math.max(0, rows.length - summary.healthy - summary.progressing - summary.degraded), fillClass: 'bg-theme-text-tertiary/40' },
+        { key: 'unknown', count: Math.max(0, rows.length - noHealth - summary.healthy - summary.progressing - summary.degraded), fillClass: 'bg-theme-text-tertiary/40' },
+        { key: 'no-health', count: noHealth, fillClass: 'bg-theme-text-tertiary/20' },
       ]}
     />
   )
@@ -1395,7 +1448,7 @@ function GitOpsTable({
                       <div className="truncate font-medium text-theme-text-primary">{row.name}</div>
                     )}
                     <div className="truncate text-xs text-theme-text-tertiary">
-                      {row.tool === 'argo' ? 'ArgoCD' : 'FluxCD'} {row.kind}
+                      {GITOPS_TOOL_LABELS[row.tool]} {row.kind}{row.tool === 'sveltos' && row.namespace ? ` · ${row.namespace}` : ''}
                       {row._cluster && (
                         <span title={row._cluster.name !== shortClusterName(row._cluster.name) ? row._cluster.name : undefined}>
                           {' · '}{shortClusterName(row._cluster.name)}
@@ -1407,7 +1460,15 @@ function GitOpsTable({
               </TableCell>
               <TableCell>{row.project || '-'}</TableCell>
               <TableCell>
-                {row.terminating
+                {row.tool === 'sveltos'
+                  ? (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+                      {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
+                      {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+                    </div>
+                  )
+                  : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : (
                     <span className="inline-flex items-center gap-1 min-w-0">
@@ -1417,7 +1478,7 @@ function GitOpsTable({
                   )}
               </TableCell>
               <TableCell>
-                {row.terminating
+                {row.tool === 'sveltos' ? null : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : <HealthStatusBadge health={row.health as any} />}
               </TableCell>
@@ -1428,7 +1489,7 @@ function GitOpsTable({
               {showDestination && (
                 <TableCell>
                   <DestinationCell row={row} onDestinationClick={onDestinationClick} destinationHrefFor={destinationHrefFor} />
-                  <div className="truncate text-xs text-theme-text-tertiary">{destinationNamespaceLabel(row) || '-'}</div>
+                  <div className="truncate text-xs text-theme-text-tertiary">{row.tool !== 'sveltos' && (destinationNamespaceLabel(row) || '-')}</div>
                 </TableCell>
               )}
               <TableCell>
@@ -1479,7 +1540,7 @@ export function buildRowActionItems(
   // 404s or, when an Application happens to share the name, mutates that
   // unrelated Application instead. The detail page gates the same actions the
   // same way.
-  if (row.kindName === 'applications') {
+  if (row.tool === 'argo' && row.kindName === 'applications') {
     const operationInProgress = isArgoOperationInProgress(row.raw)
     items.push({
       key: 'sync',
@@ -1632,7 +1693,7 @@ function GitOpsTile({
   const source = compactRepoSource(row.repository || row.chart, row.path || row.chart)
   const revision = row.targetRevision || ''
   const activity = activityText(row)
-  const dest = row.destination ? compactClusterURL(row.destination) : ''
+  const dest = row.tool === 'sveltos' ? row.destination : row.destination ? compactClusterURL(row.destination) : ''
   const ns = destinationNamespaceLabel(row)
   const tileClass = clsx(
     'group relative flex min-w-0 flex-col overflow-hidden rounded-md border border-theme-border bg-theme-surface text-left shadow-theme-sm transition-all hover:border-theme-text-tertiary/40 hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-text-primary/20',
@@ -1646,7 +1707,13 @@ function GitOpsTile({
           {row.name}
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {row.terminating ? (
+          {row.tool === 'sveltos' ? (
+            <>
+              <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+              {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
+              {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+            </>
+          ) : row.terminating ? (
             <span className="badge border border-orange-500/40 bg-orange-500/15 text-orange-400" title="Pending deletion — finalizers still running">
               <Trash2 className="h-3 w-3" />
               Terminating
@@ -1733,7 +1800,7 @@ function DestinationCell({
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
 }) {
   const dest = row._destination
-  if (!dest) {
+  if (!dest || row.tool === 'sveltos') {
     return <div className="block truncate text-theme-text-primary" title={row.destination || undefined}>{row.destination ? compactClusterURL(row.destination) : '-'}</div>
   }
   if (dest.match === 'in_cluster') {
@@ -1831,12 +1898,13 @@ function TableCell({ children }: { children: ReactNode }) {
 export function summarizeGitOpsRows(rows: GitOpsRow[]) {
   return rows.reduce(
     (summary, row) => {
-      if (row.sync === 'OutOfSync') summary.outOfSync++
+      const sync = gitOpsSyncState(row)
+      if (sync === 'OutOfSync') summary.outOfSync++
       if (row.health === 'Degraded') summary.degraded++
       if (row.health === 'Healthy') summary.healthy++
       if (row.health === 'Progressing') summary.progressing++
       if (row.suspended) summary.suspended++
-      if (row.sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
+      if (sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
       return summary
     },
     { outOfSync: 0, degraded: 0, healthy: 0, progressing: 0, suspended: 0, reconciling: 0 },
@@ -1855,11 +1923,24 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
 // a namespace it never deploys to.
 export function destinationNamespaceLabel(row: GitOpsRow): string {
   if (row.destinationNamespace) return row.destinationNamespace
-  return row.kind === 'ApplicationSet' ? '' : row.namespace
+  return row.tool === 'sveltos' || row.kind === 'ApplicationSet' ? '' : row.namespace
 }
 
 export function hasSyncPolicy(row: GitOpsRow): boolean {
-  return row.kind !== 'ApplicationSet'
+  return row.tool !== 'sveltos' && row.kind !== 'ApplicationSet'
+}
+
+// A Sveltos profile has no auto/manual policy, but pausing it is the same act
+// as suspending an Argo CD or Flux object.
+function canSuspend(row: GitOpsRow): boolean {
+  return hasSyncPolicy(row) || row.tool === 'sveltos'
+}
+
+// The Sync bucket a row counts in on the tiles, filters and sort. A Sveltos
+// row's Sync cell reads as delivery counts; its bucket comes from its worst
+// target.
+export function gitOpsSyncState(row: GitOpsRow): string {
+  return row.tool === 'sveltos' ? sveltosSyncBucket(row.sveltosState) : row.sync
 }
 
 // Natural direction per column, used the first time a column is clicked: the
@@ -1872,7 +1953,7 @@ const SORT_DEFAULT_DIR: Record<SortKey, SortDir> = { urgency: 'asc', name: 'asc'
 function compareRows(a: GitOpsRow, b: GitOpsRow, sortKey: SortKey) {
   if (sortKey === 'urgency') return urgencyRank(a) - urgencyRank(b) || a.name.localeCompare(b.name)
   if (sortKey === 'health') return healthRank(a) - healthRank(b) || a.name.localeCompare(b.name)
-  if (sortKey === 'sync') return syncRank(a.sync) - syncRank(b.sync) || a.name.localeCompare(b.name)
+  if (sortKey === 'sync') return syncRank(gitOpsSyncState(a)) - syncRank(gitOpsSyncState(b)) || a.name.localeCompare(b.name)
   if (sortKey === 'lastSync') return (Date.parse(a.lastSync || a.createdAt) || 0) - (Date.parse(b.lastSync || b.createdAt) || 0)
   if (sortKey === 'project') return a.project.localeCompare(b.project) || a.name.localeCompare(b.name)
   return a.name.localeCompare(b.name)
@@ -1898,18 +1979,19 @@ function healthRank(row: GitOpsRow): number {
 //   0 broken (Terminating/Degraded/Missing) · 1 OutOfSync, manual · 2 OutOfSync,
 //   auto · 3 Progressing/Reconciling · 4 Unknown · 5 Suspended · 6 Synced+Healthy.
 function urgencyRank(row: GitOpsRow): number {
-  if (row.terminating) return 0
+  if (row.terminating || row.sveltosFailedTargets || row.sveltosRolloutHalted) return 0
   if (row.health === 'Degraded' || row.health === 'Missing') return 0
-  if (row.sync === 'OutOfSync' && !row.autoSync) return 1
-  if (row.sync === 'OutOfSync') return 2
-  if (row.health === 'Progressing' || row.sync === 'Reconciling') return 3
+  const sync = gitOpsSyncState(row)
+  if (sync === 'OutOfSync' && !row.autoSync) return 1
+  if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 2
+  if (row.health === 'Progressing' || sync === 'Reconciling') return 3
   if (row.suspended || row.health === 'Suspended') return 5
-  if (row.health === 'Healthy' && row.sync === 'Synced') return 6
+  if (sync === 'Synced' && (row.health === 'Healthy' || row.tool === 'sveltos')) return 6
   return 4
 }
 
 function syncRank(sync: string) {
-  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, Synced: 3 } as Record<string, number>)[sync] ?? 2
+  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, DryRun: 3, Synced: 4 } as Record<string, number>)[sync] ?? 2
 }
 
 function modeLabel(mode: GitOpsMode) {
@@ -1918,8 +2000,10 @@ function modeLabel(mode: GitOpsMode) {
 
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
+  if (row.sveltosFailedTargets || row.sveltosRolloutHalted) return 'bg-semantic-error'
+  if (row.sveltosState === 'blocked' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
   if (row.health === 'Degraded') return 'bg-red-500'
-  if (row.health === 'Progressing' || row.sync === 'Reconciling') return 'bg-sky-500'
+  if (row.health === 'Progressing' || gitOpsSyncState(row) === 'Reconciling') return 'bg-sky-500'
   if (row.sync === 'OutOfSync') return 'bg-amber-500'
   if (row.health === 'Healthy' && row.sync === 'Synced') return 'bg-emerald-500'
   return 'bg-theme-text-tertiary'
@@ -2013,6 +2097,58 @@ function pendingFor(startedAt?: string): string {
 // fetch+normalize pipeline (OSS fetches per-kind from the radar API;
 // hub-web fetches via the fleet endpoint then maps the response).
 // =============================================================================
+
+export function computeGitOpsModeCounts(counts: Record<string, number>, applicationCount: number): Record<GitOpsMode, number> {
+  return {
+    applications: applicationCount,
+    sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/Bucket'] ?? 0),
+    projects: counts['argoproj.io/AppProject'] ?? 0,
+    alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
+  }
+}
+
+export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
+  const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const scoped = profile.scoped
+  return {
+    id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
+    mode: 'applications',
+    tool: 'sveltos',
+    kindName,
+    kind: profile.kind,
+    group: SVELTOS_CONFIG_GROUP,
+    name: profile.name,
+    namespace: profile.namespace,
+    project: '',
+    labels: profile.labels ?? {},
+    sync: scoped ? scoped.deliveryLabel : profile.deliveryLabel,
+    sveltosFailedTargets: scoped ? (scoped.attention ?? 0) : (profile.counts.attention ?? 0),
+    sveltosState: scoped ? scoped.boardState : profile.boardState,
+    sveltosRolloutHalted: Boolean(profile.rolloutHaltedBy?.length),
+    sveltosDriftTargets: profile.driftTargets ?? 0,
+    health: '',
+    suspended: profile.paused,
+    repository: profile.source.label || profile.source.repositoryURL || '',
+    targetRevision: profile.source.chartVersion ?? '',
+    path: '',
+    chart: profile.source.chartName ?? '',
+    destination: scoped
+      ? scoped.destination
+      : profile.targetsNotEvaluated
+        ? '—'
+        : pluralize(profile.targetCount, 'cluster'),
+    destinationNamespace: '',
+    createdAt: profile.creationTimestamp ?? '',
+    lastSync: scoped ? (scoped.lastApplied ?? '') : (profile.lastApplied ?? ''),
+    autoSync: false,
+    terminating: Boolean(profile.deletionTimestamp),
+    terminationStartedAt: profile.deletionTimestamp || undefined,
+    raw: profile,
+  }
+}
 
 export function normalizeArgoApplication(resource: any): GitOpsRow {
   const status = getGitOpsResourceStatus('applications', resource)
@@ -2144,7 +2280,7 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
 function fluxDestination(resource: any): string {
   const secretName = resource.spec?.kubeConfig?.secretRef?.name
   if (secretName) return `remote (${secretName})`
-  if (resource.spec?.kubeConfig) return 'remote'
+  if (resource.spec?.kubeConfig || resource._remoteDestination) return 'remote'
   return 'in-cluster'
 }
 
@@ -2155,7 +2291,10 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
   const sourceName = sourceRef?.name ?? ''
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
-  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
+  const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
+    || fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName))
+    || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
+    || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2202,7 +2341,10 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const sourceName = sourceRef?.name ?? ''
   const sourceKind = sourceRef?.kind ?? ''
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
-  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
+  const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
+    || fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName))
+    || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
+    || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',

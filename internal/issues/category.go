@@ -109,6 +109,15 @@ func Classify(in classifyInput) issuesapi.Category {
 		// Generic CRD .status.conditions[]=False fallback. Discriminate the
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
+		switch in.Reason {
+		case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+			return issuesapi.CategoryGitOpsOperationFailed
+		case "SveltosHelmConflict":
+			return issuesapi.CategoryGitOpsSyncFailed
+		case "SveltosHelmWouldConflict":
+			// A dry run's preview: nothing synced, so nothing failed to.
+			return issuesapi.CategoryGitOpsResourceWarning
+		}
 		switch {
 		case g == kagent.Group:
 			return issuesapi.CategoryAgentConfiguration

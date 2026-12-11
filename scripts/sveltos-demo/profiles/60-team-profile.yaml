@@ -1,0 +1,31 @@
+# A namespaced Profile: it can only target clusters registered in its own
+# namespace (fleet).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: team-a-config
+  namespace: fleet
+data:
+  team-a.yaml: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: team-a-settings
+      namespace: default
+    data:
+      owner: team-a
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: Profile
+metadata:
+  name: team-a
+  namespace: fleet
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  syncMode: Continuous
+  policyRefs:
+  - kind: ConfigMap
+    name: team-a-config
+    namespace: fleet

@@ -1,0 +1,870 @@
+// Package sveltos implements pure Sveltos delivery evaluation, overview and
+// detail projections, single-object drawer facts, reverse-lookup manager
+// matching, and inline-config stripping over unstructured Kubernetes objects.
+package sveltos
+
+import (
+	"errors"
+	"slices"
+
+	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/topology"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const (
+	ConfigGroup         = "config.projectsveltos.io"
+	ClusterGroup        = "lib.projectsveltos.io"
+	CAPIGroup           = "cluster.x-k8s.io"
+	PauseAnnotation     = "profile.projectsveltos.io/paused"
+	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
+	DryRunMessage       = "mode is DryRun. Nothing is reconciled"
+	SecretDiffWithheld  = "Radar withheld this diff: it holds the contents of a Secret."
+	ValuesDiffWithheld  = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
+
+	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
+	DefaultByteBudget = 2 << 20
+	// MinByteBudget is the minimum byte budget enforced by BuildProfileDetail (4 KiB).
+	MinByteBudget = 4 << 10
+	// MaxProblemTargets is the maximum number of non-delivered targets embedded per profile in Overview.
+	MaxProblemTargets = 10
+	// DefaultTargetsLimit is the default page size for BuildProfileDetail.
+	DefaultTargetsLimit = 50
+	// MaxTargetsLimit is the maximum page size for BuildProfileDetail.
+	MaxTargetsLimit = 200
+	// MaxDiagnosticBytes caps repeated diagnostic strings (reasons, failure messages, annotations).
+	MaxDiagnosticBytes = 4096
+	// MaxSpecSummaryItems caps each SpecSummary list, selector collection, and profile dependency list.
+	MaxSpecSummaryItems = 50
+	// MaxEnvelopeAnnotations caps the number of annotations included in ProfileDetail.
+	MaxEnvelopeAnnotations = 50
+	// MaxEnvelopeLabels caps the number of labels included in ProfileDetail.
+	MaxEnvelopeLabels = 50
+)
+
+// ErrDetailTooLarge is returned by BuildProfileDetail when the required minimum
+// response (envelope plus first target row and any pinned target) exceeds the byte budget.
+var ErrDetailTooLarge = errors.New("profile detail exceeds byte budget")
+
+const dryRunLabel = "Dry run · nothing applied"
+
+// TargetState describes the evaluated delivery state of a profile on one target cluster.
+// Non-cleanup states are ordered worst-first in StateOrder.
+type TargetState string
+
+const (
+	StateFailed        TargetState = "failed"
+	StateConflict      TargetState = "conflict"
+	StateWouldConflict TargetState = "wouldConflict"
+	StateBlocked       TargetState = "blocked"
+	StateProvisioning  TargetState = "provisioning"
+	StateWaiting       TargetState = "waiting"
+	StatePrevious      TargetState = "previous"
+	StateNotStarted    TargetState = "not-started"
+	StateUnknown       TargetState = "unknown"
+	StatePaused        TargetState = "paused"
+	StateDryRun        TargetState = "dry-run"
+	StateDelivered     TargetState = "delivered"
+	// StateCleanup ranks after all non-cleanup states and is excluded from non-cleanup counters and Worst.
+	StateCleanup TargetState = "cleanup"
+)
+
+// StateOrder lists all non-cleanup TargetState values from worst to best.
+var StateOrder = []TargetState{
+	StateFailed,
+	StateConflict,
+	StateWouldConflict,
+	StateBlocked,
+	StateProvisioning,
+	StateWaiting,
+	StatePrevious,
+	StateNotStarted,
+	StateUnknown,
+	StatePaused,
+	StateDryRun,
+	StateDelivered,
+}
+
+// StateRank returns the worst-first sort rank of state. StateCleanup ranks
+// immediately after StateOrder; unrecognized or empty states rank last.
+func StateRank(state TargetState) int {
+	if idx := slices.Index(StateOrder, state); idx >= 0 {
+		return idx
+	}
+	if state == StateCleanup {
+		return len(StateOrder)
+	}
+	return len(StateOrder) + 1
+}
+
+// PauseState describes the reconciliation pause lifecycle of a profile.
+type PauseState string
+
+const (
+	PauseActive          PauseState = "active"
+	PausePaused          PauseState = "paused"
+	PauseRequested       PauseState = "pause-requested"
+	PauseResumeRequested PauseState = "resume-requested"
+	PauseSuspended       PauseState = "suspended"
+)
+
+// RolloutPosition describes where a target sits in a staged rollout.
+type RolloutPosition string
+
+const (
+	RolloutCurrent  RolloutPosition = "current"
+	RolloutPrevious RolloutPosition = "previous"
+	RolloutWaiting  RolloutPosition = "waiting"
+)
+
+// ScopeRead is an uncapped predicate describing which namespaces or cluster
+// scope a read actually covered. Callers that hold an uncapped list result
+// should populate this directly before projecting a capped resourceapi.Coverage.
+// A zero ScopeRead means nothing is verified read (unknown).
+type ScopeRead struct {
+	// Complete is true when the entire cluster / all-namespaces scope was read
+	// with zero gaps and zero narrowing.
+	Complete bool
+	// ClusterComplete is true when a cluster-scoped kind list succeeded with
+	// zero gaps.
+	ClusterComplete bool
+	// Covers reports whether namespace ns was verified read. Nil means no
+	// namespace is verified read (unknown).
+	Covers func(ns string) bool
+}
+
+func (s ScopeRead) coversNamespace(ns string) bool {
+	return ns != "" && s.Covers != nil && s.Covers(ns)
+}
+
+// ScopeReadFromCoverage derives a conservative ScopeRead from a projected wire
+// resourceapi.Coverage. When cov is nil, carries an unknown status or
+// unrecognized/incompatible scope or read type, is partial or narrowed on
+// all_namespaces, or when a namespace list was capped (Names omitted), Covers
+// returns false so absence is reported as unknown rather than assumed empty.
+func ScopeReadFromCoverage(cov *resourceapi.Coverage) ScopeRead {
+	never := func(string) bool { return false }
+	if cov == nil || cov.Read == nil {
+		return ScopeRead{Covers: never}
+	}
+	if cov.Status != resourceapi.CoverageComplete && cov.Status != resourceapi.CoveragePartial {
+		return ScopeRead{Covers: never}
+	}
+	noGaps := cov.Status == resourceapi.CoverageComplete && len(cov.Gaps) == 0
+	unnarrowed := len(cov.NarrowedBy) == 0
+
+	switch cov.Scope.Type {
+	case resourceapi.ScopeCluster:
+		if cov.Read.Type != resourceapi.ScopeCluster {
+			return ScopeRead{Covers: never}
+		}
+		return ScopeRead{
+			Complete:        noGaps && unnarrowed,
+			ClusterComplete: noGaps,
+			Covers:          never,
+		}
+	case resourceapi.ScopeAllNamespaces:
+		switch cov.Read.Type {
+		case resourceapi.ScopeAllNamespaces:
+			if !noGaps || !unnarrowed {
+				return ScopeRead{Covers: never}
+			}
+			return ScopeRead{
+				Complete: true,
+				Covers:   func(ns string) bool { return ns != "" },
+			}
+		case resourceapi.ScopeNamespaces:
+			return listedNamespacesScopeRead(cov.Read.Namespaces, never)
+		default:
+			return ScopeRead{Covers: never}
+		}
+	case resourceapi.ScopeNamespaces:
+		if cov.Read.Type != resourceapi.ScopeNamespaces {
+			return ScopeRead{Covers: never}
+		}
+		return listedNamespacesScopeRead(cov.Read.Namespaces, never)
+	default:
+		return ScopeRead{Covers: never}
+	}
+}
+
+func listedNamespacesScopeRead(nsSet *resourceapi.NameSet, never func(string) bool) ScopeRead {
+	if nsSet == nil || nsSet.Extent != "" || len(nsSet.Names) == 0 {
+		return ScopeRead{Covers: never}
+	}
+	// Names are omitted past the response cap; never infer membership when
+	// Count disagrees with the listed names.
+	if nsSet.Count < 0 || (nsSet.Count > 0 && len(nsSet.Names) != nsSet.Count) {
+		return ScopeRead{Covers: never}
+	}
+	covered := make(map[string]bool, len(nsSet.Names))
+	for _, ns := range nsSet.Names {
+		if ns != "" {
+			covered[ns] = true
+		}
+	}
+	if len(covered) == 0 {
+		return ScopeRead{Covers: never}
+	}
+	return ScopeRead{
+		Covers: func(ns string) bool { return covered[ns] },
+	}
+}
+
+// ObjectRef identifies a Kubernetes object in responses (ClusterSummary, Profile, etc.).
+type ObjectRef struct {
+	Group     string `json:"group,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
+}
+
+// OwnerRef mirrors metadata.ownerReferences entries needed by GitOps write guards.
+type OwnerRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid,omitempty"`
+	Controller *bool  `json:"controller,omitempty"`
+}
+
+// ClusterRef identifies a target cluster (SveltosCluster or Cluster API Cluster).
+type ClusterRef struct {
+	Group     string `json:"group"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
+}
+
+// Key returns the normalized TargetKey for c (API version and UID excluded).
+func (c ClusterRef) Key() TargetKey {
+	return TargetKey{
+		Group:     c.Group,
+		Kind:      c.Kind,
+		Namespace: c.Namespace,
+		Name:      c.Name,
+	}
+}
+
+// TargetKey is the normalized map key (Group, Kind, Namespace, Name); API version is ignored.
+type TargetKey struct {
+	Group     string
+	Kind      string
+	Namespace string
+	Name      string
+}
+
+func normalizeTargetKey(k TargetKey) TargetKey {
+	if k.Group == "" {
+		switch k.Kind {
+		case "SveltosCluster":
+			k.Group = ClusterGroup
+		case "Cluster":
+			k.Group = CAPIGroup
+		}
+	}
+	return k
+}
+
+// HelmTarget names a literal Helm release eligible for deep-linking.
+type HelmTarget struct {
+	ReleaseNamespace string `json:"releaseNamespace"`
+	ReleaseName      string `json:"releaseName"`
+}
+
+// ProfileSource summarizes a profile's chart or referenced ConfigMap/Secret source.
+type ProfileSource struct {
+	RepositoryURL   string `json:"repositoryURL,omitempty"`
+	ChartName       string `json:"chartName,omitempty"`
+	ChartVersion    string `json:"chartVersion,omitempty"`
+	ReferencedCount int    `json:"referencedCount,omitempty"`
+	Label           string `json:"label,omitempty"`
+}
+
+// EffectiveFeature is the shared output of EffectiveFeatureState used by
+// delivery evaluation, Issues, drawer facts, and Timeline diffs.
+type EffectiveFeature struct {
+	FeatureID           string `json:"featureID"`
+	RawStatus           string `json:"rawStatus,omitempty"`
+	DisplayStatus       string `json:"displayStatus"`
+	Failing             bool   `json:"failing"`
+	Retrying            bool   `json:"retrying,omitempty"`
+	NonRetriable        bool   `json:"nonRetriable,omitempty"`
+	BenignDryRun        bool   `json:"benignDryRun,omitempty"`
+	Cleaning            bool   `json:"cleaning,omitempty"`
+	FailureMessage      string `json:"failureMessage,omitempty"`
+	FailureReason       string `json:"failureReason,omitempty"`
+	ConsecutiveFailures int64  `json:"consecutiveFailures,omitempty"`
+	LastAppliedTime     string `json:"lastAppliedTime,omitempty"`
+}
+
+// DestinationIdentity carries sanitized cluster endpoint and CA fingerprints.
+type DestinationIdentity struct {
+	Server           string   `json:"server,omitempty"`
+	PathHash         string   `json:"pathHash,omitempty"`
+	CAFingerprints   []string `json:"caFingerprints,omitempty"`
+	IdentitySource   string   `json:"identitySource,omitempty"`
+	UnresolvedReason string   `json:"unresolvedReason,omitempty"`
+}
+
+// HubMatch records cross-cluster correlation stamped by Radar Hub.
+type HubMatch struct {
+	ClusterID   string `json:"clusterId,omitempty"`
+	ClusterName string `json:"clusterName,omitempty"`
+	Match       string `json:"match"`
+	Reason      string `json:"reason"`
+}
+
+// DeliveryCounts aggregates matched-target delivery states and cleanup records.
+type DeliveryCounts struct {
+	Total         int `json:"total"`
+	Delivered     int `json:"delivered,omitempty"`
+	Failed        int `json:"failed,omitempty"`
+	Conflict      int `json:"conflict,omitempty"`
+	WouldConflict int `json:"wouldConflict,omitempty"`
+	Blocked       int `json:"blocked,omitempty"`
+	Provisioning  int `json:"provisioning,omitempty"`
+	Waiting       int `json:"waiting,omitempty"`
+	Previous      int `json:"previous,omitempty"`
+	NotStarted    int `json:"notStarted,omitempty"`
+	Unknown       int `json:"unknown,omitempty"`
+	Paused        int `json:"paused,omitempty"`
+	DryRun        int `json:"dryRun,omitempty"`
+	Cleanup       int `json:"cleanup,omitempty"`
+	Attention     int `json:"attention,omitempty"`
+}
+
+// TargetSummary is the compact per-target record used in problemTargets[],
+// projectedTargets[], and target lists.
+type TargetSummary struct {
+	Ref             ClusterRef      `json:"ref"`
+	State           TargetState     `json:"state"`
+	Cleaning        bool            `json:"cleaning,omitempty"`
+	Unmatched       bool            `json:"unmatched,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
+	RolloutPosition RolloutPosition `json:"rolloutPosition,omitempty"`
+	HasDrift        bool            `json:"hasDrift,omitempty"`
+	DriftReconciled bool            `json:"driftReconciled,omitempty"`
+	LastApplied     string          `json:"lastApplied,omitempty"`
+	SummaryRef      *ObjectRef      `json:"summaryRef,omitempty"`
+	HelmTargets     []HelmTarget    `json:"helmTargets,omitempty"`
+	HubMatch        *HubMatch       `json:"hubMatch,omitempty"`
+}
+
+// ProfileOverview is one compact board row for a ClusterProfile or Profile.
+type ProfileOverview struct {
+	Kind                    string             `json:"kind"`
+	Namespace               string             `json:"namespace"`
+	Name                    string             `json:"name"`
+	UID                     string             `json:"uid"`
+	ResourceVersion         string             `json:"resourceVersion,omitempty"`
+	Labels                  map[string]string  `json:"labels,omitempty"`
+	CreationTimestamp       string             `json:"creationTimestamp,omitempty"`
+	DeletionTimestamp       string             `json:"deletionTimestamp,omitempty"`
+	SyncMode                string             `json:"syncMode"`
+	ModeNote                string             `json:"modeNote,omitempty"`
+	Paused                  bool               `json:"paused"`
+	PauseAnnotationPresent  bool               `json:"pauseAnnotationPresent"`
+	PauseState              PauseState         `json:"pauseState"`
+	ReconciliationLabel     string             `json:"reconciliationLabel,omitempty"`
+	TargetsNotEvaluated     bool               `json:"targetsNotEvaluated,omitempty"`
+	Tier                    *int64             `json:"tier,omitempty"`
+	MaxUpdate               string             `json:"maxUpdate,omitempty"`
+	DependsOn               []string           `json:"dependsOn,omitempty"`
+	Source                  ProfileSource      `json:"source"`
+	Worst                   TargetState        `json:"worst,omitempty"`
+	BoardState              TargetState        `json:"boardState,omitempty"`
+	DeliveryLabel           string             `json:"deliveryLabel"`
+	Partial                 bool               `json:"partial,omitempty"`
+	Counts                  DeliveryCounts     `json:"counts"`
+	RolloutHaltedBy         []ClusterRef       `json:"rolloutHaltedBy,omitempty"`
+	DriftTargets            int                `json:"driftTargets,omitempty"`
+	HasDrift                bool               `json:"hasDrift,omitempty"`
+	LastApplied             string             `json:"lastApplied,omitempty"`
+	TargetCount             int                `json:"targetCount"`
+	ProblemTargets          []TargetSummary    `json:"problemTargets,omitempty"`
+	ProblemTargetsTruncated bool               `json:"problemTargetsTruncated,omitempty"`
+	ProjectedTargets        []TargetSummary    `json:"projectedTargets,omitempty"`
+	Scoped                  *ScopedProfileView `json:"scoped,omitempty"`
+}
+
+// ScopedProfileView carries a profile's delivery projected onto a selected subset of target keys.
+type ScopedProfileView struct {
+	DeliveryLabel string      `json:"deliveryLabel"`
+	Reason        string      `json:"reason,omitempty"`
+	Worst         TargetState `json:"worst,omitempty"`
+	BoardState    TargetState `json:"boardState,omitempty"`
+	Attention     int         `json:"attention,omitempty"`
+	CleanupCount  int         `json:"cleanupCount,omitempty"`
+	LastApplied   string      `json:"lastApplied,omitempty"`
+	Destination   string      `json:"destination"`
+}
+
+// RegistrationOverview describes one registered target (SveltosCluster or
+// profile-derived CAPI Cluster).
+type RegistrationOverview struct {
+	Ref                 ClusterRef           `json:"ref"`
+	APIVersion          string               `json:"apiVersion,omitempty"`
+	Labels              map[string]string    `json:"labels,omitempty"`
+	Ready               *bool                `json:"ready,omitempty"`
+	Disconnected        bool                 `json:"disconnected,omitempty"`
+	ConnectionStatus    string               `json:"connectionStatus,omitempty"`
+	Reason              string               `json:"reason,omitempty"`
+	KubernetesVersion   string               `json:"kubernetesVersion,omitempty"`
+	Paused              bool                 `json:"paused,omitempty"`
+	PullMode            bool                 `json:"pullMode,omitempty"`
+	AgentLastReportTime string               `json:"agentLastReportTime,omitempty"`
+	KubeconfigSecret    string               `json:"kubeconfigSecret,omitempty"`
+	ProfileCount        int                  `json:"profileCount,omitempty"`
+	Counts              *DeliveryCounts      `json:"counts,omitempty"`
+	DeliveryLabel       string               `json:"deliveryLabel,omitempty"`
+	HasDeliveryProblem  bool                 `json:"hasDeliveryProblem,omitempty"`
+	Partial             bool                 `json:"partial,omitempty"`
+	Destination         *DestinationIdentity `json:"destination,omitempty"`
+	HubMatch            *HubMatch            `json:"hubMatch,omitempty"`
+}
+
+// OverviewInput feeds BuildOverview. Objects should be unstripped.
+type OverviewInput struct {
+	Context              string
+	Installed            bool
+	ClusterProfiles      []*unstructured.Unstructured
+	Profiles             []*unstructured.Unstructured
+	Summaries            []*unstructured.Unstructured
+	SveltosClusters      []*unstructured.Unstructured
+	ClusterProfilesRead  ScopeRead
+	ProfilesRead         ScopeRead
+	SummariesRead        ScopeRead
+	SveltosClustersRead  ScopeRead
+	IncludeProfiles      bool
+	IncludeRegistrations bool
+	IncludeDestinations  bool
+	DestinationsDisabled bool
+	Destinations         map[TargetKey]DestinationIdentity
+	FilterTargets        map[TargetKey]bool
+	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
+	// profile-derived CAPI Cluster refs before building registrations[] and totals.
+	RegistrationNamespaceAllowed func(ns string) bool
+	Coverage                     map[string]*resourceapi.Coverage
+	// ByteBudget caps the serialized Overview JSON size. 0 disables packing truncation.
+	ByteBudget int
+	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
+	Redact func(string) string
+}
+
+// OverviewCounts reports exact pre-truncation totals across the overview.
+type OverviewCounts struct {
+	ClusterProfiles   int `json:"clusterProfiles"`
+	Profiles          int `json:"profiles"`
+	Registrations     int `json:"registrations"`
+	AttentionProfiles int `json:"attentionProfiles"`
+	HaltedRollouts    int `json:"haltedRollouts,omitempty"`
+	DriftProfiles     int `json:"driftProfiles,omitempty"`
+}
+
+// Overview is the wire response for GET /api/sveltos/overview.
+type Overview struct {
+	Context              string                           `json:"context"`
+	Installed            bool                             `json:"installed"`
+	Truncated            bool                             `json:"truncated"`
+	Partial              bool                             `json:"partial,omitempty"`
+	DestinationsDisabled bool                             `json:"destinationsDisabled,omitempty"`
+	TotalProfiles        int                              `json:"totalProfiles,omitempty"`
+	TotalRegistrations   int                              `json:"totalRegistrations,omitempty"`
+	Counts               OverviewCounts                   `json:"counts"`
+	Profiles             []ProfileOverview                `json:"profiles,omitzero"`
+	Registrations        []RegistrationOverview           `json:"registrations,omitzero"`
+	Coverage             map[string]*resourceapi.Coverage `json:"coverage"`
+}
+
+// ProfileDetailInput feeds BuildProfileDetail.
+type ProfileDetailInput struct {
+	Context       string
+	Profile       *unstructured.Unstructured
+	Summaries     []*unstructured.Unstructured
+	SummariesRead ScopeRead
+	Relationships *topology.Relationships
+	PinnedTarget  *TargetKey
+	Offset        int
+	Limit         int
+	Query         string
+	StateFilter   TargetState
+	Coverage      map[string]*resourceapi.Coverage
+	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
+	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
+	ByteBudget int
+	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
+	Redact func(string) string
+}
+
+// LabelSelectorRequirement mirrors a Kubernetes label selector match expression.
+type LabelSelectorRequirement struct {
+	Key      string   `json:"key"`
+	Operator string   `json:"operator"`
+	Values   []string `json:"values,omitempty"`
+}
+
+// LabelSelector summarizes a profile's spec.clusterSelector.
+type LabelSelector struct {
+	MatchLabels           map[string]string          `json:"matchLabels,omitempty"`
+	MatchLabelsTotal      int                        `json:"matchLabelsTotal,omitempty"`
+	MatchExpressions      []LabelSelectorRequirement `json:"matchExpressions,omitempty"`
+	MatchExpressionsTotal int                        `json:"matchExpressionsTotal,omitempty"`
+}
+
+// PolicyRefSummary summarizes one spec.policyRefs entry.
+type PolicyRefSummary struct {
+	Kind           string `json:"kind"`
+	Namespace      string `json:"namespace,omitempty"`
+	Name           string `json:"name"`
+	DeploymentType string `json:"deploymentType,omitempty"`
+}
+
+// HelmChartSummary summarizes one spec.helmCharts entry with inline values omitted.
+type HelmChartSummary struct {
+	RepositoryURL    string `json:"repositoryURL,omitempty"`
+	RepositoryName   string `json:"repositoryName,omitempty"`
+	ChartName        string `json:"chartName,omitempty"`
+	ChartVersion     string `json:"chartVersion,omitempty"`
+	ReleaseName      string `json:"releaseName,omitempty"`
+	ReleaseNamespace string `json:"releaseNamespace,omitempty"`
+	HelmChartAction  string `json:"helmChartAction,omitempty"`
+}
+
+// KustomizationRefSummary summarizes one spec.kustomizationRefs entry with inline values omitted.
+type KustomizationRefSummary struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Path      string `json:"path,omitempty"`
+}
+
+// SpecSummary holds the safe, inline-config-free summary of a profile spec.
+type SpecSummary struct {
+	ClusterSelector        *LabelSelector            `json:"clusterSelector,omitempty"`
+	ClusterRefs            []ClusterRef              `json:"clusterRefs,omitempty"`
+	ClusterRefsTotal       int                       `json:"clusterRefsTotal,omitempty"`
+	SetRefs                []string                  `json:"setRefs,omitempty"`
+	SetRefsTotal           int                       `json:"setRefsTotal,omitempty"`
+	HelmCharts             []HelmChartSummary        `json:"helmCharts,omitempty"`
+	HelmChartsTotal        int                       `json:"helmChartsTotal,omitempty"`
+	PolicyRefs             []PolicyRefSummary        `json:"policyRefs,omitempty"`
+	PolicyRefsTotal        int                       `json:"policyRefsTotal,omitempty"`
+	KustomizationRefs      []KustomizationRefSummary `json:"kustomizationRefs,omitempty"`
+	KustomizationRefsTotal int                       `json:"kustomizationRefsTotal,omitempty"`
+	SuspensionReason       string                    `json:"suspensionReason,omitempty"`
+}
+
+// FeatureDetail is the evaluated per-feature status inside TargetDetail and SummaryDrawerFacts.
+type FeatureDetail struct {
+	FeatureID           string        `json:"featureID"`
+	Status              string        `json:"status"`
+	Failing             bool          `json:"failing,omitempty"`
+	Retrying            bool          `json:"retrying,omitempty"`
+	NonRetriable        bool          `json:"nonRetriable,omitempty"`
+	FailureMessage      string        `json:"failureMessage,omitempty"`
+	FailureReason       string        `json:"failureReason,omitempty"`
+	ConsecutiveFailures int64         `json:"consecutiveFailures,omitempty"`
+	LastAppliedTime     string        `json:"lastAppliedTime,omitempty"`
+	Drift               *FeatureDrift `json:"drift,omitempty"`
+}
+
+// HelmReleaseDetail is the evaluated per-release status inside TargetDetail and SummaryDrawerFacts.
+type HelmReleaseDetail struct {
+	ReleaseNamespace      string `json:"releaseNamespace"`
+	ReleaseName           string `json:"releaseName"`
+	Status                string `json:"status"`
+	RawStatus             string `json:"rawStatus,omitempty"`
+	ChartVersion          string `json:"chartVersion,omitempty"`
+	LatestVersion         string `json:"latestVersion,omitempty"`
+	ConflictMessage       string `json:"conflictMessage,omitempty"`
+	FailureMessage        string `json:"failureMessage,omitempty"`
+	RepeatsFeatureFailure bool   `json:"repeatsFeatureFailure,omitempty"`
+}
+
+// TargetDetail holds the full per-target delivery evaluation for ProfileDetail.
+type TargetDetail struct {
+	TargetSummary
+	SummaryPaused          bool                `json:"summaryPaused,omitempty"`
+	SummarySuspension      string              `json:"summarySuspension,omitempty"`
+	HasNonRetriableFailure bool                `json:"hasNonRetriableFailure,omitempty"`
+	ClusterPausedReason    string              `json:"clusterPausedReason,omitempty"`
+	ModeNote               string              `json:"modeNote,omitempty"`
+	ProfileFailure         string              `json:"profileFailure,omitempty"`
+	SummaryFailure         string              `json:"summaryFailure,omitempty"`
+	Dependencies           string              `json:"dependencies,omitempty"`
+	DependencyBlockers     []string            `json:"dependencyBlockers,omitempty"`
+	Features               []FeatureDetail     `json:"features"`
+	HelmReleases           []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	Truncated              bool                `json:"truncated,omitempty"`
+}
+
+// CleanupRecord describes an owned ClusterSummary that is terminating, removing
+// features, or targeting a cluster no longer in matchingClusters.
+type CleanupRecord struct {
+	Ref        ClusterRef  `json:"ref"`
+	SummaryRef ObjectRef   `json:"summaryRef"`
+	Unmatched  bool        `json:"unmatched"`
+	State      TargetState `json:"state"`
+	Cleaning   bool        `json:"cleaning"`
+	Reason     string      `json:"reason,omitempty"`
+	HubMatch   *HubMatch   `json:"hubMatch,omitempty"`
+}
+
+// ProfileDetail is the wire response for GET /api/sveltos/profiles/{kind}/{namespace}/{name}.
+type ProfileDetail struct {
+	Context string `json:"context"`
+	ProfileOverview
+	HasClusterPausedTarget bool                             `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure bool                             `json:"hasNonRetriableFailure,omitempty"`
+	Annotations            map[string]string                `json:"annotations,omitempty"`
+	OwnerReferences        []OwnerRef                       `json:"ownerReferences,omitempty"`
+	Relationships          *topology.Relationships          `json:"relationships,omitempty"`
+	SpecSummary            SpecSummary                      `json:"specSummary"`
+	EnvelopeTruncated      []string                         `json:"envelopeTruncated,omitempty"`
+	Targets                []TargetDetail                   `json:"targets"`
+	TargetsTotal           int                              `json:"targetsTotal"`
+	Offset                 int                              `json:"offset"`
+	Limit                  int                              `json:"limit"`
+	NextOffset             *int                             `json:"nextOffset,omitempty"`
+	HasMore                bool                             `json:"hasMore"`
+	PinnedTarget           *TargetDetail                    `json:"pinnedTarget,omitempty"`
+	PinnedTargetMissing    bool                             `json:"pinnedTargetMissing,omitempty"`
+	Cleanup                []CleanupRecord                  `json:"cleanup"`
+	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
+	CleanupTruncated       bool                             `json:"cleanupTruncated,omitempty"`
+	PinnedCleanup          *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
+	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
+}
+
+// DriftResourceRef identifies one drifted resource recorded in feature driftHistory.
+type DriftResourceRef struct {
+	Group        string `json:"group,omitempty"`
+	Kind         string `json:"kind"`
+	Namespace    string `json:"namespace,omitempty"`
+	Name         string `json:"name"`
+	DetectedTime string `json:"detectedTime,omitempty"`
+}
+
+// FeatureDrift summarizes a feature's driftHistory.
+type FeatureDrift struct {
+	LastDetected string             `json:"lastDetected"`
+	Reconciled   bool               `json:"reconciled"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	Latest       []DriftResourceRef `json:"latest,omitempty"`
+	Other        []DriftResourceRef `json:"other,omitempty"`
+	OtherLabel   string             `json:"otherLabel,omitempty"`
+}
+
+// ProfileDrawerFacts holds single-object facts for ClusterProfile and Profile drawers.
+type ProfileDrawerFacts struct {
+	MatchingCount          int         `json:"matchingCount"`
+	TargetsNotEvaluated    bool        `json:"targetsNotEvaluated,omitempty"`
+	SyncMode               string      `json:"syncMode"`
+	ModeNote               string      `json:"modeNote,omitempty"`
+	Paused                 bool        `json:"paused"`
+	PauseAnnotationPresent bool        `json:"pauseAnnotationPresent"`
+	PauseState             PauseState  `json:"pauseState"`
+	ReconciliationLabel    string      `json:"reconciliationLabel,omitempty"`
+	SpecSummary            SpecSummary `json:"specSummary"`
+	MaxUpdate              string      `json:"maxUpdate,omitempty"`
+	Tier                   *int64      `json:"tier,omitempty"`
+	DependsOn              []string    `json:"dependsOn,omitempty"`
+}
+
+// SummaryDrawerFacts holds single-object facts for ClusterSummary drawers.
+type SummaryDrawerFacts struct {
+	Target           *ClusterRef         `json:"target,omitempty"`
+	Paused           bool                `json:"paused"`
+	SuspensionReason string              `json:"suspensionReason,omitempty"`
+	ModeNote         string              `json:"modeNote,omitempty"`
+	FailureMessage   string              `json:"failureMessage,omitempty"`
+	Dependencies     string              `json:"dependencies,omitempty"`
+	Features         []FeatureDetail     `json:"features"`
+	HelmReleases     []HelmReleaseDetail `json:"helmReleases,omitempty"`
+}
+
+// ClusterDrawerFacts holds single-object facts for SveltosCluster drawers.
+type ClusterDrawerFacts struct {
+	Ready               *bool  `json:"ready,omitempty"`
+	Disconnected        bool   `json:"disconnected"`
+	ConnectionStatus    string `json:"connectionStatus,omitempty"`
+	FailureMessage      string `json:"failureMessage,omitempty"`
+	KubernetesVersion   string `json:"kubernetesVersion,omitempty"`
+	Paused              bool   `json:"paused"`
+	PullMode            bool   `json:"pullMode"`
+	AgentLastReportTime string `json:"agentLastReportTime,omitempty"`
+	KubeconfigSecret    string `json:"kubeconfigSecret,omitempty"`
+}
+
+// ResourceFacts is attached as resourceReadResponse.Sveltos for generic resource drawers.
+type ResourceFacts struct {
+	Profile *ProfileDrawerFacts `json:"profile,omitempty"`
+	Summary *SummaryDrawerFacts `json:"summary,omitempty"`
+	Cluster *ClusterDrawerFacts `json:"cluster,omitempty"`
+}
+
+// ManagerEvidence classifies how a profile manages a target Helm release or object.
+type ManagerEvidence string
+
+const (
+	EvidenceProvisioned ManagerEvidence = "provisioned"
+	EvidenceManaging    ManagerEvidence = "managing"
+	EvidenceFailed      ManagerEvidence = "failed"
+	EvidenceRemoving    ManagerEvidence = "removing"
+	EvidencePaused      ManagerEvidence = "paused"
+	EvidenceDryRun      ManagerEvidence = "dryRun"
+	EvidenceConflict    ManagerEvidence = "conflict"
+)
+
+// ManagersInput feeds FindManagers for per-management-cluster reverse lookup.
+type ManagersInput struct {
+	Kind            string
+	Group           string
+	Namespace       string
+	Name            string
+	Helm            bool
+	Targets         []TargetKey
+	AnnotatedTarget *TargetKey
+	OwnerKind       string
+	OwnerName       string
+	Summaries       []*unstructured.Unstructured
+	ClusterProfiles []*unstructured.Unstructured
+	Profiles        []*unstructured.Unstructured
+}
+
+// ManagerMatch is one UID-verified profile managing a spoke Helm release or object.
+type ManagerMatch struct {
+	Profile        ObjectRef       `json:"profile"`
+	ClusterSummary ObjectRef       `json:"clusterSummary"`
+	RegisteredAs   ClusterRef      `json:"registeredAs"`
+	Evidence       ManagerEvidence `json:"evidence"`
+	Message        string          `json:"message,omitempty"`
+}
+
+// ManagersResponse is the wire response for GET /api/sveltos/managers.
+type ManagersResponse struct {
+	Context  string                           `json:"context"`
+	Managers []ManagerMatch                   `json:"managers"`
+	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
+}
+
+// ModeNote returns the user-facing sync mode note for DryRun and OneTime modes,
+// or an empty string for other sync modes.
+func ModeNote(syncMode string) string {
+	switch syncMode {
+	case "DryRun":
+		return dryRunLabel
+	case "OneTime":
+		return "OneTime: later spec changes are not applied"
+	default:
+		return ""
+	}
+}
+
+// PauseAnnotationPresent reports whether obj carries the Sveltos pause annotation
+// (any value, including empty string, pauses reconciliation).
+func PauseAnnotationPresent(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	_, ok := obj.GetAnnotations()[PauseAnnotation]
+	return ok
+}
+
+// IsPaused reports whether a ClusterProfile, Profile, or ClusterSummary is paused
+// via either the pause annotation or status.reconciliationSuspended.
+func IsPaused(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	if PauseAnnotationPresent(obj) {
+		return true
+	}
+	suspended, _, _ := unstructured.NestedBool(obj.Object, "status", "reconciliationSuspended")
+	return suspended
+}
+
+// SummaryTarget extracts the target ClusterRef from a ClusterSummary's spec.
+// Returns ok=false when clusterName, clusterNamespace, or clusterType is missing or unknown.
+func SummaryTarget(summary *unstructured.Unstructured) (ClusterRef, bool) {
+	if summary == nil {
+		return ClusterRef{}, false
+	}
+	name := nestedString(summary.Object, "spec", "clusterName")
+	namespace := nestedString(summary.Object, "spec", "clusterNamespace")
+	clusterType := nestedString(summary.Object, "spec", "clusterType")
+	if name == "" || namespace == "" {
+		return ClusterRef{}, false
+	}
+	switch clusterType {
+	case "Sveltos":
+		return ClusterRef{
+			Group:     ClusterGroup,
+			Kind:      "SveltosCluster",
+			Namespace: namespace,
+			Name:      name,
+		}, true
+	case "Capi":
+		return ClusterRef{
+			Group:     CAPIGroup,
+			Kind:      "Cluster",
+			Namespace: namespace,
+			Name:      name,
+		}, true
+	default:
+		return ClusterRef{}, false
+	}
+}
+
+func isSveltosPauseSuspension(reason string) bool {
+	return reason == "ClusterProfile is paused" || reason == "Profile is paused"
+}
+
+func profilePauseState(profile *unstructured.Unstructured) (PauseState, string) {
+	if profile == nil {
+		return PauseActive, ""
+	}
+	annPresent := PauseAnnotationPresent(profile)
+	suspended, _, _ := unstructured.NestedBool(profile.Object, "status", "reconciliationSuspended")
+	reason := nestedString(profile.Object, "status", "suspensionReason")
+	if suspended {
+		if isSveltosPauseSuspension(reason) {
+			if annPresent {
+				return PausePaused, "Paused"
+			}
+			return PauseResumeRequested, "Resume requested"
+		}
+		return PauseSuspended, "Suspended"
+	}
+	if annPresent {
+		// Sveltos v1.18 Profile reconciler returns before persisting status,
+		// so the annotation is the only evidence of a paused Profile.
+		if profile.GetKind() == "Profile" {
+			return PausePaused, "Paused"
+		}
+		return PauseRequested, "Pause requested"
+	}
+	return PauseActive, ""
+}
+
+func isProfileObject(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	if resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) != ConfigGroup {
+		return false
+	}
+	k := obj.GetKind()
+	return k == "ClusterProfile" || k == "Profile"
+}
+
+func isSummaryObject(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ConfigGroup && obj.GetKind() == "ClusterSummary"
+}

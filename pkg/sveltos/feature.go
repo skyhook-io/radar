@@ -1,0 +1,375 @@
+package sveltos
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func isCleanupStatus(status string) bool {
+	return status == "Removing" || status == "AgentRemoving" || status == "Removed"
+}
+
+// EffectiveFeatureState classifies a single entry from ClusterSummary
+// status.featureSummaries. It accounts for retry cycles (Provisioning with
+// failureMessage and consecutiveFailures > 0) and normalizes benign DryRun
+// statuses without erasing real retry failures.
+func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
+	if f == nil {
+		return EffectiveFeature{DisplayStatus: "Not reported"}
+	}
+	featureID := nestedString(f, "featureID")
+	rawStatus := nestedString(f, "status")
+	failureMsg := nestedString(f, "failureMessage")
+	failureReason := nestedString(f, "failureReason")
+	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
+	lastApplied := nestedString(f, "lastAppliedTime")
+
+	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
+	// A retry sets the feature back to Provisioning while retaining the last
+	// failure message and consecutive failure count.
+	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0 && !benignDryRun
+	nonRetriable := rawStatus == "FailedNonRetriable" && !benignDryRun
+	failing := ((rawStatus == "Failed" || rawStatus == "FailedNonRetriable") && !benignDryRun) || retrying
+	cleaning := isCleanupStatus(rawStatus)
+
+	ef := EffectiveFeature{
+		FeatureID:           featureID,
+		RawStatus:           rawStatus,
+		Failing:             failing,
+		Retrying:            retrying,
+		NonRetriable:        nonRetriable,
+		BenignDryRun:        benignDryRun,
+		Cleaning:            cleaning,
+		FailureMessage:      failureMsg,
+		FailureReason:       failureReason,
+		ConsecutiveFailures: consecutiveFailures,
+		LastAppliedTime:     lastApplied,
+	}
+
+	switch {
+	case dryRun && (benignDryRun || (rawStatus == "Provisioning" && !retrying)):
+		ef.DisplayStatus = "Dry run"
+		ef.FailureMessage = ""
+		ef.FailureReason = ""
+	case retrying:
+		ef.DisplayStatus = "Failed · retrying"
+	case rawStatus == "":
+		ef.DisplayStatus = "Not reported"
+	default:
+		ef.DisplayStatus = rawStatus
+	}
+	return ef
+}
+
+func configuredFeatureIDs(spec map[string]any) []string {
+	if spec == nil {
+		return nil
+	}
+	var ids []string
+	if len(nestedSlice(spec, "policyRefs")) > 0 {
+		ids = append(ids, "Resources")
+	}
+	if len(nestedSlice(spec, "helmCharts")) > 0 {
+		ids = append(ids, "Helm")
+	}
+	if len(nestedSlice(spec, "kustomizationRefs")) > 0 {
+		ids = append(ids, "Kustomize")
+	}
+	return ids
+}
+
+func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, dryRun bool, redact func(string) string) ([]EffectiveFeature, []FeatureDetail) {
+	if summary == nil {
+		return nil, []FeatureDetail{}
+	}
+	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+	order := make([]string, 0, len(rawFeatures)+3)
+	byID := make(map[string]EffectiveFeature, len(rawFeatures)+3)
+
+	for _, item := range rawFeatures {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ef := EffectiveFeatureState(fm, dryRun)
+		if _, exists := byID[ef.FeatureID]; !exists {
+			order = append(order, ef.FeatureID)
+		}
+		byID[ef.FeatureID] = ef
+	}
+
+	for _, id := range configuredFeatureIDs(spec) {
+		if _, exists := byID[id]; !exists {
+			order = append(order, id)
+			byID[id] = EffectiveFeature{
+				FeatureID:     id,
+				DisplayStatus: "Not reported",
+			}
+		}
+	}
+
+	effective := make([]EffectiveFeature, 0, len(order))
+	details := make([]FeatureDetail, 0, len(order))
+	for _, id := range order {
+		ef := byID[id]
+		effective = append(effective, ef)
+		details = append(details, FeatureDetail{
+			FeatureID:           ef.FeatureID,
+			Status:              ef.DisplayStatus,
+			Failing:             ef.Failing,
+			Retrying:            ef.Retrying,
+			NonRetriable:        ef.NonRetriable,
+			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes),
+			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
+			ConsecutiveFailures: ef.ConsecutiveFailures,
+			LastAppliedTime:     ef.LastAppliedTime,
+		})
+	}
+	return effective, details
+}
+
+func isSummaryCleaning(summary *unstructured.Unstructured) bool {
+	if summary == nil {
+		return false
+	}
+	if summary.GetDeletionTimestamp() != nil {
+		return true
+	}
+	for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
+		fm, ok := item.(map[string]any)
+		if ok && isCleanupStatus(nestedString(fm, "status")) {
+			return true
+		}
+	}
+	return false
+}
+
+type rawHelmRelease struct {
+	releaseNamespace string
+	releaseName      string
+	status           string
+	conflictMessage  string
+	failureMessage   string
+	chartVersion     string
+	latestVersion    string
+}
+
+func readRawHelmReleases(summary *unstructured.Unstructured) []rawHelmRelease {
+	if summary == nil {
+		return nil
+	}
+	raw := nestedSlice(summary.Object, "status", "helmReleaseSummaries")
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]rawHelmRelease, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, rawHelmRelease{
+			releaseNamespace: nestedString(m, "releaseNamespace"),
+			releaseName:      nestedString(m, "releaseName"),
+			status:           nestedString(m, "status"),
+			conflictMessage:  nestedString(m, "conflictMessage"),
+			failureMessage:   nestedString(m, "failureMessage"),
+			chartVersion:     nestedString(m, "chartVersion"),
+			latestVersion:    nestedString(m, "latestVersion"),
+		})
+	}
+	return out
+}
+
+func hasMatchingInstallChart(summary *unstructured.Unstructured, releaseNamespace, releaseName string) bool {
+	if summary == nil {
+		return false
+	}
+	for _, item := range nestedSlice(summary.Object, "spec", "clusterProfileSpec", "helmCharts") {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if nestedString(m, "helmChartAction") == "Install" &&
+			nestedString(m, "releaseNamespace") == releaseNamespace &&
+			nestedString(m, "releaseName") == releaseName {
+			return true
+		}
+	}
+	return false
+}
+
+func evaluateHelmReleases(summary *unstructured.Unstructured, features []EffectiveFeature, summaryDryRun bool, redact func(string) string) ([]HelmReleaseDetail, []rawHelmRelease) {
+	raw := readRawHelmReleases(summary)
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var helmFailure string
+	for _, f := range features {
+		if f.FeatureID == "Helm" {
+			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
+			break
+		}
+	}
+
+	details := make([]HelmReleaseDetail, 0, len(raw))
+	var conflicts []rawHelmRelease
+	for _, r := range raw {
+		if r.status == "Conflict" {
+			conflicts = append(conflicts, r)
+		}
+		failure := strings.TrimSpace(r.failureMessage)
+		sentFailure := clipDiagnostic(redact, r.failureMessage, MaxDiagnosticBytes)
+		sentFailureTrimmed := strings.TrimSpace(sentFailure)
+		// Compare against the redacted, clipped text actually sent, and require
+		// the feature failure to name this exact release so a shared suffix on
+		// another release is never suppressed.
+		repeats := helmFeatureRepeatsReleaseFailure(helmFailure, r.releaseNamespace, r.releaseName, sentFailureTrimmed)
+		installFailed := failure != "" && r.status == "Managing" && r.chartVersion == "" &&
+			hasMatchingInstallChart(summary, r.releaseNamespace, r.releaseName)
+
+		var statusLabel string
+		switch {
+		case failure != "":
+			if installFailed {
+				statusLabel = "Install failed"
+			} else {
+				statusLabel = "Reconciliation failed"
+			}
+		case r.status == "Managing":
+			statusLabel = "Managing"
+		case r.status == "Conflict" && summaryDryRun:
+			statusLabel = "Would conflict"
+		default:
+			statusLabel = r.status
+		}
+
+		details = append(details, HelmReleaseDetail{
+			ReleaseNamespace:      r.releaseNamespace,
+			ReleaseName:           r.releaseName,
+			Status:                statusLabel,
+			RawStatus:             r.status,
+			ChartVersion:          r.chartVersion,
+			LatestVersion:         r.latestVersion,
+			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, MaxDiagnosticBytes),
+			FailureMessage:        sentFailure,
+			RepeatsFeatureFailure: repeats,
+		})
+	}
+	return details, conflicts
+}
+
+func helmFeatureRepeatsReleaseFailure(helmFailure, releaseNamespace, releaseName, sentFailure string) bool {
+	if sentFailure == "" || helmFailure == "" || releaseName == "" {
+		return false
+	}
+	if !strings.HasSuffix(helmFailure, sentFailure) {
+		return false
+	}
+	prefix := strings.TrimSuffix(helmFailure, sentFailure)
+	if len(prefix) == 0 || isIdentChar(prefix[len(prefix)-1]) {
+		return false
+	}
+	return helmFailureNamesRelease(prefix, releaseNamespace, releaseName)
+}
+
+func helmFailureNamesRelease(prefix, releaseNamespace, releaseName string) bool {
+	if strings.Contains(prefix, "releaseName=") || strings.Contains(prefix, "releaseNamespace=") {
+		if !containsBoundedToken(prefix, "releaseName="+releaseName, true) {
+			return false
+		}
+		if releaseNamespace == "" {
+			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=", true)
+		}
+		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace, true)
+	}
+	if releaseNamespace == "" {
+		return false
+	}
+	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName, true)
+}
+
+func isReleaseNameByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '-' || b == '_' || b == '.'
+}
+
+func isIdentChar(b byte) bool {
+	return isReleaseNameByte(b) || b == '/'
+}
+
+func containsBoundedToken(s, token string, wholeIdentifier bool) bool {
+	if token == "" {
+		return false
+	}
+	for offset := 0; offset < len(s); {
+		idx := strings.Index(s[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		if wholeIdentifier {
+			if (start == 0 || !isIdentChar(s[start-1])) && (end == len(s) || !isIdentChar(s[end])) {
+				return true
+			}
+			offset = start + 1
+			continue
+		}
+		if end == len(s) || !isReleaseNameByte(s[end]) {
+			return true
+		}
+		offset = end
+	}
+	return false
+}
+
+func helmConflictExplainsFailure(message string, conflicts []rawHelmRelease) bool {
+	trimmed := strings.TrimSpace(message)
+	if !strings.HasPrefix(trimmed, "cannot manage chart ") {
+		return false
+	}
+	for _, r := range conflicts {
+		if r.conflictMessage != "" && trimmed == fmt.Sprintf("cannot manage chart %s/%s. %s.", r.releaseNamespace, r.releaseName, r.conflictMessage) {
+			return true
+		}
+	}
+	return false
+}
+
+func meaningfulDependencies(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "no dependencies" || trimmed == "All dependencies deployed" {
+		return ""
+	}
+	return trimmed
+}
+
+func dependencyBlockers(dependencies string, dependsOn []string) []string {
+	if dependencies == "" || len(dependsOn) == 0 {
+		return nil
+	}
+	words := make(map[string]bool)
+	for token := range strings.FieldsFuncSeq(dependencies, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == ';'
+	}) {
+		w := strings.TrimRight(token, ".:")
+		if w != "" {
+			words[w] = true
+		}
+	}
+	var named []string
+	for _, dep := range dependsOn {
+		if words[dep] {
+			named = append(named, dep)
+		}
+	}
+	if len(named) > 0 {
+		return named
+	}
+	return slices.Clone(dependsOn)
+}

@@ -20,6 +20,7 @@
 //   - web/src/components/gitops/GitOpsView.tsx isGitOpsDetailRef
 // If a kind is added or removed here, update those too.
 
+import { SVELTOS_CONFIG_GROUP } from '../components/gitops/sveltos-display'
 import type { GitOpsOwnerRef } from './gitops-owner'
 
 export interface GitOpsResource {
@@ -53,10 +54,15 @@ export function gitOpsRouteForResource(resource: GitOpsResource | null | undefin
 
   const plural = portalPluralFor(kind, group)
   if (!plural) return null
-  return gitOpsDetailUrl(plural, ns, name)
+  return gitOpsDetailUrl(plural, ns, name, group)
 }
 
 function portalPluralFor(kindLower: string, group: string): string | null {
+  if (group === SVELTOS_CONFIG_GROUP) {
+    if (kindLower === 'clusterprofile') return 'clusterprofiles'
+    if (kindLower === 'profile') return 'profiles'
+    return null
+  }
   if (group === 'argoproj.io') {
     if (kindLower === 'application') return 'applications'
     if (kindLower === 'applicationset') return 'applicationsets'
@@ -74,9 +80,10 @@ function apiGroup(apiVersion: string | undefined): string {
   return slash < 0 ? '' : apiVersion.slice(0, slash)
 }
 
-function gitOpsDetailUrl(kindPlural: string, namespace: string, name: string): string {
+function gitOpsDetailUrl(kindPlural: string, namespace: string, name: string, group?: string): string {
   const ns = encodeURIComponent(namespace || '_')
-  return `/gitops/detail/${encodeURIComponent(kindPlural)}/${ns}/${encodeURIComponent(name)}`
+  const search = group === SVELTOS_CONFIG_GROUP ? `?apiGroup=${encodeURIComponent(group)}` : ''
+  return `/gitops/detail/${encodeURIComponent(kindPlural)}/${ns}/${encodeURIComponent(name)}${search}`
 }
 
 // gitOpsRouteForKind accepts an exact group when the caller has one. Callers
@@ -93,7 +100,7 @@ export function gitOpsRouteForKind(
   if (!kind || !name) return null
   if (identityResolved) {
     const plural = portalPluralFor(kind.toLowerCase(), group ?? '')
-    return plural ? gitOpsDetailUrl(plural, namespace, name) : null
+    return plural ? gitOpsDetailUrl(plural, namespace, name, group) : null
   }
   switch (kind) {
     case 'Application':

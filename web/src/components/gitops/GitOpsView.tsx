@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
+import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings'
 import {
   GitOpsActivityInsightView,
@@ -39,8 +40,12 @@ import {
   normalizeArgoApplicationSet,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  sveltosOverviewToGitOpsRow,
+  isSveltosProfileKind,
+  SVELTOS_CONFIG_GROUP,
   parseArgoRollbackID,
   radarUpgradeNoteText,
+  RadarUpgradeNote,
   toggleSet,
   type APIResource,
   type ArgoActionHandlers,
@@ -62,6 +67,7 @@ import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
+import { SveltosProfileDetail } from './SveltosProfileDetail'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -89,6 +95,7 @@ import {
   useResource,
 } from '../../api/client'
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
+import { useSveltosOverview } from '../../api/sveltos'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
 import { combinedListStatus, lowerBound, narrowedByUserAccess } from '../../api/resourceLists'
@@ -140,6 +147,13 @@ interface GitOpsViewProps {
 export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
   if (location.pathname.startsWith('/gitops/detail/')) {
+    const [, , kind, ns, rawName] = location.pathname.split('/').filter(Boolean)
+    const group = new URLSearchParams(location.search).get('apiGroup')
+    if (kind && isSveltosProfileKind(kind, group ?? undefined)) {
+      const namespace = ns === '_' ? '' : decodePathPart(ns ?? '')
+      const name = decodePathPart(rawName ?? '')
+      return <SveltosProfileDetail key={location.pathname} kind={kind} namespace={namespace} name={name} namespaces={namespaces} onOpenResource={onOpenResource} />
+    }
     return <GitOpsDetailView namespaces={namespaces} onOpenResource={onOpenResource} onOpenSettings={onOpenSettings} />
   }
   return <GitOpsTableView namespaces={namespaces} onClearNamespaces={onClearNamespaces} />
@@ -186,12 +200,21 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }
 
 
-  const hasGitOpsRowResource = useMemo(() => (
+  const hasArgoFluxRowResource = useMemo(() => (
     hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
     hasAPIResource(apiResources, 'applicationsets', 'argoproj.io') ||
     hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io') ||
     hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
   ), [apiResources])
+  const hasSveltosClusterProfiles = useMemo(
+    () => hasAPIResource(apiResources, 'clusterprofiles', SVELTOS_CONFIG_GROUP),
+    [apiResources],
+  )
+  const hasSveltosNamespacedProfiles = useMemo(
+    () => hasAPIResource(apiResources, 'profiles', SVELTOS_CONFIG_GROUP),
+    [apiResources],
+  )
+  const hasSveltosProfiles = hasSveltosClusterProfiles || hasSveltosNamespacedProfiles
 
   // Counts come from radar's /api/resource-counts. The extracted
   // GitOpsTableView reads only the GitOps keys for mode tabs + empty-state
@@ -207,22 +230,21 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     refetchInterval: 60_000,
   })
 
-  // Row-producing fetch: Applications + Kustomizations + HelmReleases,
-  // plus the Flux source CRs (GitRepository / HelmRepository /
-  // OCIRepository / Bucket) for sourceRef→URL resolution. We skip per-
-  // kind requests when the cluster doesn't have the CRD installed; the
-  // capability map comes from useAPIResources.
+  // Row-producing fetch for Argo CD and Flux: Applications + Kustomizations +
+  // HelmReleases, plus the Flux source CRs (GitRepository / HelmRepository /
+  // OCIRepository / Bucket) for sourceRef→URL resolution. Sveltos profiles come
+  // from a single server-derived /api/sveltos/overview request below.
   const rowsQuery = useQuery({
     queryKey: ['gitops-rows-main', namespaces, apiResources?.length ?? 0],
     queryFn: async () => {
-      const coverage: ResourceCoverage[] = []
+      const coverageByKind: Record<string, ResourceCoverage> = {}
       const failures: unknown[] = []
-      const fetchResourceList = async (kind: string, group: string, namespacesParam: string): Promise<any[]> => {
+      const fetchResourceList = async <T = any,>(kind: string, group: string, namespacesParam: string): Promise<T[]> => {
         try {
           // Summary drops status.resources / status.inventory, which the rows
           // never read and which dominate the payload on large fleets.
-          const result = await fetchCoveredResourceList<any>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
-          coverage.push(result.coverage)
+          const result = await fetchCoveredResourceList<T>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
+          coverageByKind[`${group}/${kind}`] = result.coverage
           return result.items
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
@@ -249,26 +271,86 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasBuckets ? fetchResourceList('buckets', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
       ])
+      const coverage = Object.values(coverageByKind)
       if (coverage.length === 0 && failures.length > 0) throw failures[0]
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
-      const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
-      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered)
-      return { coverageStatus, // With namespaces picked, the user's pick narrowed the rows, not their access.
-      userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage), rows: [
-        ...applications.map((r) => normalizeArgoApplication(r)),
-        ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
-        ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
-        ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
-      ] }
+      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasArgoFluxRowResource)
+      return {
+        coverageStatus,
+        // With namespaces picked, the user's pick narrowed the rows, not their access.
+        userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage),
+        rows: [
+          ...applications.map((r) => normalizeArgoApplication(r)),
+          ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
+          ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
+          ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
+        ],
+      }
     },
     enabled: !apiResourcesLoading,
     staleTime: 30_000,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
 
-  const syncDialogRow = rowsQuery.data?.rows.find((row) => row.id === syncDialogRowId)
+  const sveltosOverview = useSveltosOverview(namespaces, {
+    enabled: !apiResourcesLoading && hasSveltosProfiles,
+    refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
+  })
+  const sveltosUnsupported = hasSveltosProfiles && sveltosOverview.support === 'unsupported'
+  const sveltosActive = hasSveltosProfiles && !sveltosUnsupported
+  const hasActiveGitOpsRowResource = hasArgoFluxRowResource || sveltosActive
+  const sveltosRows = useMemo(
+    () => (sveltosActive ? (sveltosOverview.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
+    [sveltosActive, sveltosOverview.data?.profiles],
+  )
+  const combinedRows = useMemo(
+    () => [...(rowsQuery.data?.rows ?? []), ...sveltosRows],
+    [rowsQuery.data?.rows, sveltosRows],
+  )
+  const baseCoveragePartial = rowsQuery.data?.coverageStatus === 'partial'
+  const sveltosCoveragePartial = sveltosActive && (Boolean(sveltosOverview.data?.partial) || sveltosOverview.isError)
+  const sveltosBudgetTruncated = sveltosActive && Boolean(sveltosOverview.data?.truncated)
+  const combinedCoverageStatus: 'complete' | 'partial' | 'unknown' = useMemo(() => {
+    const baseStatus = rowsQuery.data?.coverageStatus ?? 'unknown'
+    if (sveltosUnsupported) return 'partial'
+    if (!sveltosActive) return baseStatus
+    if (sveltosCoveragePartial || sveltosBudgetTruncated) return 'partial'
+    if (baseStatus === 'partial') return 'partial'
+    if (baseStatus === 'complete' && sveltosOverview.data) return 'complete'
+    return 'unknown'
+  }, [rowsQuery.data?.coverageStatus, sveltosUnsupported, sveltosActive, sveltosCoveragePartial, sveltosBudgetTruncated, sveltosOverview.data])
+  const partialCoverageMessage = useMemo(() => {
+    if (combinedCoverageStatus !== 'partial') return undefined
+    const returned = sveltosOverview.data?.profiles?.length ?? 0
+    const total = sveltosOverview.data?.totalProfiles ?? returned
+    const hasNamespaceGap = baseCoveragePartial || sveltosCoveragePartial
+    if (sveltosUnsupported) {
+      return hasNamespaceGap
+        ? "Partial results. Sveltos profiles are unavailable on this Radar version, and Radar couldn't read every namespace for some GitOps resources or sources."
+        : 'Partial results. Sveltos profiles are unavailable on this Radar version, so counts are lower bounds.'
+    }
+    if (sveltosBudgetTruncated) {
+      return hasNamespaceGap
+        ? `Partial results. Showing ${returned} of ${total} Sveltos profiles (response size limit reached), and Radar couldn't read every namespace for some GitOps resources or sources.`
+        : `Partial results. Showing ${returned} of ${total} Sveltos profiles because the response size limit was reached.`
+    }
+    return undefined
+  }, [combinedCoverageStatus, sveltosUnsupported, sveltosBudgetTruncated, baseCoveragePartial, sveltosCoveragePartial, sveltosOverview.data])
+  const combinedCountsUnavailable = useMemo(() => {
+    const base = countsQuery.data?.unavailable ?? []
+    if (!sveltosUnsupported) return countsQuery.data?.unavailable
+    const extra: string[] = []
+    if (hasSveltosClusterProfiles) extra.push(`${SVELTOS_CONFIG_GROUP}/ClusterProfile`)
+    if (hasSveltosNamespacedProfiles) extra.push(`${SVELTOS_CONFIG_GROUP}/Profile`)
+    return [...new Set([...base, ...extra])]
+  }, [countsQuery.data?.unavailable, sveltosUnsupported, hasSveltosClusterProfiles, hasSveltosNamespacedProfiles])
+  const combinedError = rowsQuery.error ?? (!hasArgoFluxRowResource && sveltosActive ? sveltosOverview.error : null)
+  // Only the Argo CD and Flux read reports whether the caller's access narrowed it.
+  const emptyInUserNamespaces = rowsQuery.data?.userAccess === true && !sveltosActive
+
+  const syncDialogRow = combinedRows.find((row) => row.id === syncDialogRowId)
   const activeSyncDialog = useActiveSyncDialog(syncDialogRow ? syncSelection : null)
   const { disabledReasons: syncDialogDisabledReasons } = useGitOpsActionCapabilities(
     syncDialogRow?.kindName ?? '', syncDialogRow?.group, syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '', !!syncDialogRow,
@@ -288,10 +370,18 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   // manual refresh reuses refetchTable so rows + counts stay in sync.
   // Return the combined promise so the toolbar's refresh animation waits for the
   // real fetches to settle before showing its success checkmark.
-  const refetchTable = () => Promise.all([rowsQuery.refetch(), countsQuery.refetch()])
+  const refetchArgoFluxTable = () => Promise.all([
+    rowsQuery.refetch(),
+    countsQuery.refetch(),
+  ])
+  const refetchTable = () => Promise.all([
+    rowsQuery.refetch(),
+    countsQuery.refetch(),
+    ...(sveltosActive ? [sveltosOverview.refetch()] : []),
+  ])
   const refetchTableAfterMutation = () => {
-    refetchTable()
-    window.setTimeout(refetchTable, 1200)
+    refetchArgoFluxTable()
+    window.setTimeout(refetchArgoFluxTable, 1200)
   }
 
   // Cold-cache catch-up: right after a cluster/namespace switch (or first open)
@@ -307,19 +397,20 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const [coldRetrying, setColdRetrying] = useState(false)
   useEffect(() => { coldRetriesRef.current = 0; setColdRetrying(false) }, [apiResources, namespacesParam])
   useEffect(() => {
-    if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
-    if (apiResourcesLoading || rowsQuery.isFetching) return
-    if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
+    if (!hasActiveGitOpsRowResource || combinedError) { setColdRetrying(false); return }
+    if (apiResourcesLoading || rowsQuery.isFetching || (sveltosActive && sveltosOverview.isFetching)) return
+    if (combinedRows.length > 0) { setColdRetrying(false); return }
     // Radar read every namespace this person can see, so empty is the answer.
-    if (rowsQuery.data?.userAccess) { setColdRetrying(false); return }
+    if (emptyInUserNamespaces) { setColdRetrying(false); return }
     if (coldRetriesRef.current >= 4) { setColdRetrying(false); return }
     setColdRetrying(true)
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
+  }, [combinedRows.length, rowsQuery.isFetching, sveltosActive, sveltosOverview.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource, emptyInUserNamespaces])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
+    if (row.tool === 'sveltos') return
     const { kindName: kind, namespace, name, id } = row
     const settle = { onSuccess: refetchTableAfterMutation, onSettled: () => markAction(id, action, false) }
     markAction(id, action, true)
@@ -362,21 +453,41 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
+  const headerSlot = (fluxReportsServed || sveltosUnsupported) ? (
+    <>
+      {sveltosUnsupported && (
+        <div className="px-4 pt-3">
+          {sveltosOverview.upgrade ? (
+            <RadarUpgradeNote requirement={sveltosOverview.upgrade} />
+          ) : (
+            <AlertBanner
+              variant="info"
+              title="Sveltos profiles need a newer Radar"
+              message="Upgrade Radar on this cluster to view Sveltos delivery profiles."
+            />
+          )}
+        </div>
+      )}
+      {fluxReportsServed && <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} />}
+    </>
+  ) : undefined
+
   return (
     <>
       <SharedGitOpsTableView
-        headerSlot={fluxReportsServed ? <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} /> : undefined}
-        rows={rowsQuery.data?.rows ?? []}
-        coverageStatus={rowsQuery.data?.coverageStatus ?? 'unknown'}
-        loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || coldRetrying}
-        error={rowsQuery.error}
+        headerSlot={headerSlot}
+        rows={combinedRows}
+        coverageStatus={combinedCoverageStatus}
+        partialCoverageMessage={partialCoverageMessage}
+        loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || (sveltosActive && sveltosOverview.isLoading) || coldRetrying}
+        error={combinedError}
         counts={countsQuery.data?.counts ?? {}}
-        countsUnavailable={countsQuery.data?.unavailable}
+        countsUnavailable={combinedCountsUnavailable}
         countsPartial={Object.entries(countsQuery.data?.coverage ?? {}).filter(([, c]) => lowerBound(c)).map(([key]) => key)}
         freshnessSlot={
           <FreshnessControl
             mode="auto"
-            dataUpdatedAt={rowsQuery.dataUpdatedAt}
+            dataUpdatedAt={Math.max(rowsQuery.dataUpdatedAt, sveltosActive ? sveltosOverview.dataUpdatedAt : 0)}
             onRefresh={refetchTable}
             connectionState={connection.state}
           />
@@ -393,8 +504,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
-        emptyStateTitle={rowsQuery.data?.userAccess ? 'No GitOps resources in your namespaces' : undefined}
-        emptyStateBody={rowsQuery.data?.userAccess ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
+        emptyStateTitle={emptyInUserNamespaces ? 'No GitOps resources in your namespaces' : undefined}
+        emptyStateBody={emptyInUserNamespaces ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />
@@ -1218,6 +1329,7 @@ function decodePathPart(value: string): string {
 
 function isGitOpsDetailRef(ref: GitOpsTreeRef | GitOpsInsightRef): boolean {
   const kind = ref.kind.toLowerCase()
+  if (ref.group === SVELTOS_CONFIG_GROUP) return kind === 'clusterprofile' || kind === 'profile'
   if (ref.group === 'argoproj.io') {
     return kind === 'application' || kind === 'applicationset' || kind === 'appproject'
   }

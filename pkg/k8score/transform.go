@@ -316,6 +316,7 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 
 	unstructured.RemoveNestedField(u.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", lastAppliedAnnotation)
+	RedactSveltosUnstructured(u)
 
 	if u.GetKind() == "Engine" && strings.HasPrefix(u.GetAPIVersion(), "longhorn.io/") {
 		for _, field := range longhornEngineUnreadStatus {
@@ -496,6 +497,7 @@ func stripUnstructuredFields(u *unstructured.Unstructured, preserveLastApplied b
 
 	cp := u.DeepCopy()
 	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
+	RedactSveltosUnstructured(cp)
 	if !preserveLastApplied {
 		if annotations := cp.GetAnnotations(); annotations != nil {
 			delete(annotations, lastAppliedAnnotation)

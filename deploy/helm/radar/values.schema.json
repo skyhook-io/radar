@@ -185,6 +185,7 @@
             "sealedSecrets": { "type": "boolean" },
             "secretsStoreCsi": { "type": "boolean" },
             "strimzi": { "type": "boolean" },
+            "sveltos": { "type": "boolean" },
             "tekton": { "type": "boolean" },
             "traefik": { "type": "boolean" },
             "trivy": { "type": "boolean" },
@@ -600,6 +601,24 @@
           "then": { "properties": { "prometheusUrl": { "pattern": "\\S" } }, "required": ["prometheusUrl"] }
         }
       ]
+    },
+    "sveltos": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "destinations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretNames": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
     },
     "argocd": {
       "type": "object",

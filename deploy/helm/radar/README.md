@@ -461,6 +461,14 @@ Prefer `argocd.existingSecret` over the inline `argocd.token` so the token never
 lands in the Helm release state. Rotation requires a pod restart. See
 [docs/gitops.md](../../../docs/gitops.md#provisioning-the-token-per-deployment-shape).
 
+### Sveltos destination inventory
+
+`sveltos.destinations.enabled` defaults to `true`. Radar derives API server identity for registered clusters so Hub can correlate Sveltos delivery with connected clusters. The endpoint uses Radar's own access. It returns the scheme, host and port and a hash of a non-root path. It does not send Secret data or dial the destination. On a shared listener without authentication anyone who can reach Radar can read these identities.
+
+The endpoint reuses the existing Secret read grant used by the Argo destination inventory. In a deployment without that grant, list exact kubeconfig Secret names in `sveltos.destinations.secretNames` to grant Radar `get` on those names only. Names apply throughout Radar's chart RBAC scope, which is cluster-wide unless `rbac.namespaces` is set. To restrict individual names to individual namespaces, grant namespaced Roles separately. Kubernetes does not support Secret RBAC by label. `rbac.secretAccess: manual` requires operator-managed Secret grants, and `none` prevents Radar from reading Secrets.
+
+Set `sveltos.destinations.enabled: false` to disable the endpoint and drop its named Secret grant. The general grants for Helm, the resource browser, auth and Cloud are governed by their own settings.
+
 ### Connecting to Kubecost 3
 
 Auto mode uses working OpenCost-compatible Prometheus metrics first, then a
@@ -935,6 +943,7 @@ retain their finite grants.
 | `envoyGateway` | `gateway.envoyproxy.io` |
 | `externalDns` | `externaldns.k8s.io` |
 | `externalSecrets` | `external-secrets.io`; `generators.external-secrets.io` (every generator except `fakes`, `generatorstates`, `clustergenerators` and `webhooks`, which are granted only when Secrets are granted, see below) |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration, ClusterReport), `lib.projectsveltos.io` (SveltosCluster). Read-only, on by default. Radar withholds ClusterReport diffs that can carry Secret data. |
 | `flagger` | `flagger.app` (`canaries`, `metrictemplates` only); **off by default**. Enable `rbac.crdGroups.flagger=true` for native browsing and failed-rollout Issues. |
 | `flux` | `*.toolkit.fluxcd.io`, `source.extensions.fluxcd.io` (ArtifactGenerator) |
 | `fluxOperator` | `fluxcd.controlplane.io` (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider) |

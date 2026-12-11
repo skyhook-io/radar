@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"net/url"
+	"os"
 	pathpkg "path"
 	"reflect"
 	"regexp"
@@ -123,6 +124,7 @@ type Server struct {
 	promURLFlag             bool
 	promHeaderFlags         bool
 	authConfig              auth.Config
+	noSveltosDestinations   bool
 	permCache               *auth.PermissionCache
 	oidcHandler             *auth.OIDCHandler
 	mcpOAuth                *auth.MCPOAuthServer
@@ -302,6 +304,7 @@ func New(cfg Config) *Server {
 		integrationRuntime:      cfg.IntegrationRuntime,
 		currencyManaged:         cfg.OpenCostManaged,
 		authConfig:              cfg.AuthConfig,
+		noSveltosDestinations:   os.Getenv("RADAR_SVELTOS_DESTINATIONS_ENABLED") == "false",
 		cloudConnectCfg:         cfg.CloudConnect,
 		topoMemo:                topology.NewMemoizer(5 * time.Second),
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
@@ -993,6 +996,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
+
+			// Sveltos read routes
+			r.Get("/sveltos/overview", s.handleSveltosOverview)
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfileDetail)
+			r.Get("/sveltos/managers", s.handleSveltosManagers)
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/validate-resource", resourceactions.ActionArgoAppValidateResource, s.bindWrite(s.handleArgoValidateResource))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/refresh", resourceactions.ActionArgoAppRefresh, s.bindWrite(s.handleArgoRefresh))
@@ -1688,6 +1696,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ServiceEndpointSlices:        true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
+		SveltosDelivery:              true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,
@@ -1763,6 +1772,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
 	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
 	caps.Features = advertisedFeatures()
+	caps.SveltosInstalled = sveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         s.resourceActionEngine().ActionIDs(),

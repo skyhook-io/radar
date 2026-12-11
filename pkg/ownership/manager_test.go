@@ -2,6 +2,7 @@ package ownership_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -540,5 +541,77 @@ func TestManagerKeepsFluxLabelsWhoseListCannotBeRead(t *testing.T) {
 	legacy := resourceid.Ref{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease", Namespace: "apps", Name: "legacy"}
 	if got.Via != nil || len(got.Direct.Claims) != 1 || got.Direct.Claims[0].Weak || got.Lead == nil || *got.Lead != legacy {
 		t.Fatalf("answer %+v; want the Pod's own unreadable-list claim to answer", got)
+	}
+}
+
+func TestSveltosProfileClaims(t *testing.T) {
+	group := "config.projectsveltos.io"
+	for _, tc := range []struct {
+		description string
+		kind        string
+		profile     string
+		cold        bool
+		denied      bool
+		want        ownership.ClaimCheck
+	}{
+		{description: "spoke without Sveltos", kind: "ClusterProfile", want: ownership.ClaimOffCluster},
+		{description: "absent profile on a cluster that serves the API", kind: "ClusterProfile", profile: "another", want: ownership.ClaimOffCluster},
+		{description: "local profile", kind: "ClusterProfile", profile: "baseline", want: ownership.ClaimLocal},
+		{description: "uncollected profile", kind: "ClusterProfile", profile: "baseline", cold: true, want: ownership.ClaimUnchecked},
+		{description: "withheld profile", kind: "ClusterProfile", profile: "baseline", denied: true, want: ownership.ClaimWithheld},
+		{description: "namespaced profile without a namespace", kind: "Profile", profile: "baseline", want: ownership.ClaimUnresolved},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			b := ownershiptest.NewBuilder()
+			gk := resourceid.GroupKind{Group: group, Kind: tc.kind}
+			if tc.profile != "" {
+				ns := ""
+				if tc.kind == "Profile" {
+					ns = "shop"
+				}
+				b.Add(group, tc.kind, ns, tc.profile)
+			}
+			subject := b.Meta(b.Add("", "ConfigMap", "shop", "settings"), nil, map[string]string{
+				"projectsveltos.io/owner-kind": tc.kind,
+				"projectsveltos.io/owner-name": "baseline",
+				"projectsveltos.io/cluster":    "sveltos/fleet/spoke-a",
+				helmRelease:                    "web", helmNamespace: "shop",
+			})
+			w := b.World()
+			if tc.profile == "" {
+				w.Resources = slices.DeleteFunc(w.Resources, func(r ownership.ServedResource) bool { return r.Group == group })
+			}
+			if tc.cold {
+				w.Collection[gk] = ownershiptest.Collection{State: ownershiptest.Loading, OnDemand: true}
+			}
+			caller := ownership.Unrestricted()
+			if tc.denied {
+				caller = access{denied: []resourceid.GroupKind{gk}}
+			}
+			got := view(t, w, caller).Manager(subject.Ref)
+			want := resourceid.Ref{Group: group, Kind: tc.kind, Name: "baseline"}
+			if got.Lead == nil || *got.Lead != want || got.State != ownership.ManagerClaimed || checkOf(got.Direct, want) != tc.want {
+				t.Fatalf("manager = %+v, want %v checked %s", got, want, tc.want)
+			}
+			for _, claim := range got.Direct.Claims {
+				if claim.Manager == want && claim.RegisteredCluster != "sveltos/fleet/spoke-a" {
+					t.Fatalf("cluster registration lost: %+v", claim)
+				}
+			}
+		})
+	}
+}
+
+func TestSveltosClaimOnReplicaSetCanComeFromDeployment(t *testing.T) {
+	b := ownershiptest.NewBuilder()
+	annotations := map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile",
+		"projectsveltos.io/owner-name": "baseline",
+	}
+	deployment := b.Meta(b.Add("apps", "Deployment", "shop", "web"), nil, annotations)
+	replicaSet := b.Meta(b.Add("apps", "ReplicaSet", "shop", "web-rs", deployment.OwnerRef(true)), nil, annotations)
+	answer := view(t, b.World(), ownership.Unrestricted()).Manager(replicaSet.Ref)
+	if answer.Via == nil || answer.Via.Object != deployment.Ref || len(answer.Direct.Claims) != 1 || !answer.Direct.Claims[0].Weak {
+		t.Fatalf("manager = %+v, want the Deployment with a weak ReplicaSet claim", answer)
 	}
 }

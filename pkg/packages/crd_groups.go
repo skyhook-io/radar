@@ -27,6 +27,9 @@ var crdGroupToChart = map[string]string{
 	// install identity.
 	"argoproj.io": "argo-cd",
 
+	"config.projectsveltos.io": "projectsveltos",
+	"lib.projectsveltos.io":    "projectsveltos",
+
 	// Flux v2 (toolkit)
 	"source.toolkit.fluxcd.io":       "flux",
 	"source.extensions.fluxcd.io":    "flux",

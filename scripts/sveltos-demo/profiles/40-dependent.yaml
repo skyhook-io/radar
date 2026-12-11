@@ -1,0 +1,32 @@
+# Depends on ClusterProfile podinfo: deployed where podinfo is Provisioned
+# (spoke-a), Blocked where it failed (spoke-b).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-config
+  namespace: sveltos-fixtures
+data:
+  monitoring.yaml: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: podinfo-monitoring
+      namespace: podinfo
+    data:
+      scrapeInterval: 30s
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: podinfo-monitoring
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  dependsOn:
+  - podinfo
+  syncMode: Continuous
+  policyRefs:
+  - kind: ConfigMap
+    name: monitoring-config
+    namespace: sveltos-fixtures

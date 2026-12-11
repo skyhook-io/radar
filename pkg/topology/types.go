@@ -837,7 +837,7 @@ type ManagerClaim struct {
 	// doesn't say.
 	Manager ResourceRef `json:"manager"`
 	// Source is the metadata: "flux-helm-labels", "flux-kustomize-labels",
-	// "argo-tracking-id", "argo-instance-label" or "helm-release". Source,
+	// "argo-tracking-id", "argo-instance-label", "helm-release" or "sveltos-profile". Source,
 	// Check and the answer's State and ChainEnd may gain values: a reader
 	// shows an unfamiliar one generically and never treats it as confirming.
 	Source string `json:"source"`
@@ -847,8 +847,12 @@ type ManagerClaim struct {
 	// is this one), "missing" (no such manager here), "not-recording" (a
 	// native Helm release, which keeps no list), "unresolved" (no namespace,
 	// and no listing manager has its name), "withheld" (the caller may not
-	// read it) or "unchecked" (Radar couldn't establish what its list says).
+	// read it), "unchecked" (Radar couldn't establish what its list says),
+	// "local" (the Sveltos profile exists here) or "off-cluster" (the named
+	// ClusterProfile is absent locally and cannot be checked on another cluster).
 	Check string `json:"check"`
+	// RegisteredCluster is the destination registration named by a Sveltos claim.
+	RegisteredCluster string `json:"registeredCluster,omitempty"`
 	// Copied: an Argo CD tracking ID naming another object.
 	Copied bool `json:"copied,omitempty"`
 	// Weak: the claim doesn't stop the walk up the controller chain, being

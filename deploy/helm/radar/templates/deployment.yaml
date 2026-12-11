@@ -417,6 +417,8 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
           env:
+            - name: RADAR_SVELTOS_DESTINATIONS_ENABLED
+              value: {{ dig "sveltos" "destinations" "enabled" true (.Values | merge (dict)) | toString | quote }}
             - name: RADAR_SUBSTRATE_API_ENABLED
               value: {{ $substrateEnabled | toString | quote }}
             - name: RADAR_SUBSTRATE_ENDPOINT

@@ -1,5 +1,6 @@
 .PHONY: build install clean dev frontend backend test test-changed test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
 .PHONY: calico-demo calico-demo-down calico-demo-status
+.PHONY: sveltos-demo sveltos-demo-down sveltos-demo-status
 .PHONY: kueue-demo kueue-demo-down kueue-demo-status kueue-demo-verify
 .PHONY: cilium-demo cilium-demo-down cilium-demo-status
 .PHONY: gpu-ecosystem-demo gpu-ecosystem-demo-down gpu-ecosystem-demo-status
@@ -192,6 +193,17 @@ gitops-demo-status:
 
 gitops-demo-drift:
 	./scripts/gitops-demo.sh drift
+
+# Bootstrap a Sveltos management cluster and two managed clusters (kind), with
+# Flux applying the ClusterProfiles. See scripts/sveltos-demo/README.md.
+sveltos-demo:
+	./scripts/sveltos-demo.sh up
+
+sveltos-demo-down:
+	./scripts/sveltos-demo.sh down
+
+sveltos-demo-status:
+	./scripts/sveltos-demo.sh status
 
 # Bootstrap a kind cluster pre-loaded with Kyverno 1.18.2 and curated policy
 # fixtures (both API families, the four enforcement-posture cases, dual-API
@@ -592,6 +604,7 @@ help:
 	@echo ""
 	@echo "Demo clusters:"
 	@echo "  make gitops-demo      - GitOps fixtures (Argo CD + Flux)"
+	@echo "  make sveltos-demo     - Sveltos management cluster + 2 managed clusters, Flux-applied profiles"
 	@echo "  make crossplane-demo  - Crossplane fixtures"
 	@echo "  make kyverno-demo     - Live Kyverno policy + report fixtures"
 	@echo "  make rollouts-demo    - Argo Rollouts progression fixtures"

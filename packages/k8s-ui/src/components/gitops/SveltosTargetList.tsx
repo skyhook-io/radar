@@ -1,0 +1,443 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { clsx } from 'clsx'
+import { Badge } from '../ui/Badge'
+import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
+import { StatusDot } from '../ui/status-tone'
+import { AlertBanner } from '../ui/drawer-components'
+import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
+import {
+  SVELTOS_STATE_LABEL,
+  SVELTOS_STATE_ORDER,
+  SVELTOS_STATE_TONE,
+  parseSveltosTargetParam,
+  sveltosClusterKey,
+  sveltosDeliveryCountForState,
+  sveltosTargetParam,
+  type SveltosCleanupRecord,
+  type SveltosClusterRef,
+  type SveltosDeliveryCounts,
+  type SveltosRowTargetState,
+  type SveltosTargetDetail,
+  type SveltosTargetState,
+} from './sveltos-display'
+
+// Past this many targets the list gets a search box and state filters.
+const FILTER_THRESHOLD = 10
+const PAGE = 50
+// Problems open on arrival only while there are few enough to read at once.
+const MAX_OPEN_PROBLEMS = 3
+
+const PROBLEM_STATES = new Set<SveltosRowTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
+
+function firstLine(text: string | undefined): string | undefined {
+  return text?.split('\n').find(line => line.trim())?.trim()
+}
+
+function cleanupRecordKey(record: SveltosCleanupRecord): string {
+  return record.summaryRef.uid || `${record.summaryRef.namespace ?? ''}/${record.summaryRef.name}`
+}
+
+function targetMatchesSelected(ref: SveltosClusterRef, selected: string | undefined): boolean {
+  if (!selected) return false
+  if (sveltosTargetParam(ref) === selected) return true
+  const parsed = parseSveltosTargetParam(selected)
+  return Boolean(parsed && parsed.param === sveltosTargetParam(ref))
+}
+
+export interface SveltosTargetListProps {
+  targets: SveltosTargetDetail[]
+  targetsTotal?: number
+  counts?: SveltosDeliveryCounts
+  cleanup?: SveltosCleanupRecord[]
+  cleanupTotal?: number
+  cleanupTruncated?: boolean
+  pinnedTarget?: SveltosTargetDetail
+  pinnedCleanup?: SveltosCleanupRecord
+  pinnedTargetMissing?: boolean
+  targetsNotEvaluated?: boolean
+  paused: boolean
+  loading?: boolean
+  hasMore?: boolean
+  nextOffset?: number
+  limit?: number
+  onLoadMore?: (nextOffset: number) => void
+  loadingMore?: boolean
+  query?: string
+  onQueryChange?: (q: string) => void
+  stateFilter?: SveltosTargetState
+  onStateFilterChange?: (state: SveltosTargetState | undefined) => void
+  /** The target's name, linked to the cluster wherever the host can take the user. */
+  renderTarget: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
+  /** Extra per-target context shown when the row is expanded, e.g. how the host matched it. */
+  renderTargetDetails?: (target: SveltosTargetDetail) => ReactNode
+  /** Optional link/renderer for a cleanup record's ClusterSummary. */
+  renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
+  /** Additional text local search matches when server-side search isn't wired. */
+  targetSearchText?: (ref: SveltosClusterRef) => string | undefined
+  /** "namespace/name" (or "capi:namespace/name") of a target to open and reveal. */
+  selected?: string
+  onOpenDependency?: (profile: string, target: SveltosClusterRef) => void
+}
+
+export function SveltosTargetList({
+  targets,
+  targetsTotal,
+  counts,
+  cleanup = [],
+  cleanupTotal,
+  cleanupTruncated = false,
+  pinnedTarget,
+  pinnedCleanup,
+  pinnedTargetMissing,
+  targetsNotEvaluated = false,
+  paused,
+  loading = false,
+  hasMore = false,
+  nextOffset,
+  limit = PAGE,
+  onLoadMore,
+  loadingMore = false,
+  query: controlledQuery,
+  onQueryChange,
+  stateFilter: controlledStateFilter,
+  onStateFilterChange,
+  renderTarget,
+  renderTargetDetails,
+  renderCleanupSummary,
+  targetSearchText,
+  selected,
+  onOpenDependency,
+}: SveltosTargetListProps) {
+  const panelBase = useId()
+  const serverControlled = Boolean(onQueryChange || onStateFilterChange || onLoadMore)
+  const [localQuery, setLocalQuery] = useState('')
+  const [localStateFilter, setLocalStateFilter] = useState<SveltosTargetState | undefined>()
+  const [shown, setShown] = useState(PAGE)
+
+  const query = controlledQuery ?? localQuery
+  const stateFilter = onStateFilterChange ? controlledStateFilter : localStateFilter
+  const setQuery = (next: string) => {
+    if (onQueryChange) onQueryChange(next)
+    else setLocalQuery(next)
+    setShown(PAGE)
+  }
+  const setStateFilter = (next: SveltosTargetState | undefined) => {
+    if (onStateFilterChange) onStateFilterChange(next)
+    else setLocalStateFilter(next)
+    setShown(PAGE)
+  }
+
+  const matchedCleanup = useMemo(
+    () => pinnedCleanup ?? (selected ? cleanup.find(record => targetMatchesSelected(record.ref, selected)) : undefined),
+    [cleanup, pinnedCleanup, selected],
+  )
+
+  const effectiveCleanup = useMemo(() => {
+    if (!matchedCleanup) return cleanup
+    const pinKey = cleanupRecordKey(matchedCleanup)
+    return [matchedCleanup, ...cleanup.filter(record => cleanupRecordKey(record) !== pinKey)]
+  }, [cleanup, matchedCleanup])
+
+  const effectiveCleanupTotal = cleanupTotal ?? effectiveCleanup.length
+  const [cleanupOpen, setCleanupOpen] = useState(
+    Boolean(matchedCleanup) || effectiveCleanup.length <= MAX_OPEN_PROBLEMS,
+  )
+  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map())
+  // Which rows start open is decided once, after the first read settles, so a
+  // refresh never closes a panel someone is reading.
+  const [defaults, setDefaults] = useState<ReadonlySet<string> | null>(null)
+  // A new deep link on the same page starts the list over around that target.
+  const [prevSelected, setPrevSelected] = useState(selected)
+  if (selected !== prevSelected) {
+    setPrevSelected(selected)
+    setToggled(new Map())
+    setDefaults(null)
+    if (!onQueryChange) setLocalQuery('')
+    if (!onStateFilterChange) setLocalStateFilter(undefined)
+    setShown(PAGE)
+    if (matchedCleanup) setCleanupOpen(true)
+  }
+
+  const currentMatchedCleanupKey = matchedCleanup ? cleanupRecordKey(matchedCleanup) : undefined
+  const [prevMatchedCleanupKey, setPrevMatchedCleanupKey] = useState(currentMatchedCleanupKey)
+  if (currentMatchedCleanupKey !== prevMatchedCleanupKey) {
+    setPrevMatchedCleanupKey(currentMatchedCleanupKey)
+    if (currentMatchedCleanupKey) setCleanupOpen(true)
+  }
+
+  const selectedInTargets = selected ? targets.find(row => targetMatchesSelected(row.ref, selected)) : undefined
+  const selectedRow = pinnedTarget ?? selectedInTargets
+  const selectedKey = selectedRow ? sveltosClusterKey(selectedRow.ref) : undefined
+
+  if (defaults === null && !loading) {
+    const problems = targets.filter(row => PROBLEM_STATES.has(row.state))
+    setDefaults(new Set(
+      selectedKey
+        ? [selectedKey]
+        : problems.length <= MAX_OPEN_PROBLEMS
+          ? problems.map(row => sveltosClusterKey(row.ref))
+          : [],
+    ))
+  }
+  const openByDefault = defaults ?? new Set(selectedKey ? [selectedKey] : [])
+  const isOpenRow = (key: string) => toggled.get(key) ?? openByDefault.has(key)
+  const toggle = (key: string) => setToggled(current => new Map(current).set(key, !(current.get(key) ?? openByDefault.has(key))))
+
+  const toggles = useRef(new Map<string, HTMLButtonElement>())
+  const revealed = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (loading || !selectedKey || revealed.current === selectedKey) return
+    revealed.current = selectedKey
+    const button = toggles.current.get(selectedKey)
+    button?.closest('li')?.scrollIntoView?.({ block: 'center' })
+    button?.focus({ preventScroll: true })
+  }, [loading, selectedKey])
+
+  const stateCounts = useMemo(() => {
+    const byState = new Map<SveltosTargetState, number>()
+    if (counts) {
+      for (const state of SVELTOS_STATE_ORDER) {
+        const n = sveltosDeliveryCountForState(counts, state)
+        if (n > 0) byState.set(state, n)
+      }
+      return byState
+    }
+    for (const row of targets) {
+      if (row.state !== 'cleanup') byState.set(row.state, (byState.get(row.state) ?? 0) + 1)
+    }
+    return byState
+  }, [counts, targets])
+
+  const fleetTotal = counts?.total ?? targetsTotal ?? targets.length
+  const filtering = query !== '' || stateFilter !== undefined
+  const filterable = fleetTotal > FILTER_THRESHOLD || filtering
+  const needle = query.trim().toLowerCase()
+
+  const visible = useMemo(() => {
+    const base = serverControlled
+      ? targets
+      : targets.filter(row => {
+          if (stateFilter && row.state !== stateFilter) return false
+          return !needle || [sveltosTargetParam(row.ref), targetSearchText?.(row.ref)].some(text => text?.toLowerCase().includes(needle))
+        })
+    if (pinnedTarget) {
+      const pinKey = sveltosClusterKey(pinnedTarget.ref)
+      return [pinnedTarget, ...base.filter(row => sveltosClusterKey(row.ref) !== pinKey)]
+    }
+    if (selectedInTargets && base.includes(selectedInTargets)) {
+      return [selectedInTargets, ...base.filter(row => row !== selectedInTargets)]
+    }
+    return base
+  }, [needle, pinnedTarget, selectedInTargets, serverControlled, stateFilter, targetSearchText, targets])
+
+  const page = serverControlled ? visible : visible.slice(0, shown)
+  const localRemaining = serverControlled ? 0 : visible.length - page.length
+  const serverRemaining = serverControlled && targetsTotal != null ? Math.max(0, targetsTotal - targets.length) : 0
+  const resetFilters = () => {
+    setQuery('')
+    setStateFilter(undefined)
+    setShown(PAGE)
+  }
+  const chipStates = SVELTOS_STATE_ORDER.filter(state => stateCounts.has(state) || state === stateFilter)
+  const showMissingSelected = Boolean(selected && !loading && pinnedTargetMissing === true)
+
+  return (
+    <div className="space-y-3">
+      {showMissingSelected && (
+        <p className="text-xs text-theme-text-secondary">
+          {targetsNotEvaluated
+            ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
+            : `This profile doesn't target ${selected}.`}
+        </p>
+      )}
+      {filterable && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            placeholder={`Filter ${fleetTotal} clusters…`}
+            aria-label="Filter target clusters"
+            className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+          />
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by delivery state">
+            {chipStates.map(state => (
+              <button
+                key={state}
+                type="button"
+                aria-pressed={stateFilter === state}
+                onClick={() => setStateFilter(stateFilter === state ? undefined : state)}
+                className={clsx(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs',
+                  stateFilter === state ? 'border-accent text-theme-text-primary' : 'border-theme-border text-theme-text-secondary hover:text-theme-text-primary',
+                )}
+              >
+                <StatusDot tone={SVELTOS_STATE_TONE[state].dot} />
+                {stateCounts.get(state) ?? 0} {SVELTOS_STATE_LABEL[state].toLowerCase()}
+              </button>
+            ))}
+          </div>
+          {filtering && (
+            <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
+      {page.length > 0 ? (
+        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+          {page.map(row => {
+            const key = sveltosClusterKey(row.ref)
+            const isOpen = isOpenRow(key)
+            const panelId = disclosurePanelId(panelBase, key)
+            const reason = row.reason
+            const details = renderTargetDetails?.(row)
+            const tone = SVELTOS_STATE_TONE[row.state] ?? SVELTOS_STATE_TONE.unknown
+            const label = SVELTOS_STATE_LABEL[row.state] ?? row.state
+            return (
+              <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
+                <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-sm">
+                  <button
+                    ref={element => { if (element) toggles.current.set(key, element); else toggles.current.delete(key) }}
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-controls={panelId}
+                    aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
+                    onClick={() => toggle(key)}
+                    className="rounded p-1.5 hover:bg-theme-hover"
+                  >
+                    <CollapseChevron open={isOpen} className="h-4 w-4" />
+                  </button>
+                  <span className="min-w-0 max-w-[45%] truncate font-medium text-theme-text-primary">
+                    {renderTarget(row.ref, row)}
+                  </span>
+                  <Badge severity={tone.badge}>{label}</Badge>
+                  {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
+                  {reason && (
+                    <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>
+                      {firstLine(reason)}
+                    </span>
+                  )}
+                </div>
+                <Collapse open={isOpen} id={panelId} mountLazily>
+                  <div className="space-y-2.5 px-3 pb-3 pl-11">
+                    {details && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
+                        {details}
+                      </div>
+                    )}
+                    {row.summaryRef ? (
+                      <SveltosSummaryFacts
+                        facts={{
+                          paused: row.summaryPaused,
+                          suspensionReason: row.summarySuspension,
+                          clusterPausedReason: row.clusterPausedReason,
+                          modeNote: row.modeNote,
+                          profileFailure: row.profileFailure,
+                          failureMessage: row.summaryFailure,
+                          dependencies: row.dependencies,
+                          dependencyBlockers: row.dependencyBlockers,
+                          features: row.features,
+                          helmReleases: row.helmReleases,
+                          truncated: row.truncated,
+                        }}
+                        paused={paused}
+                        onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
+                      />
+                    ) : (
+                      <>
+                        {row.profileFailure && (
+                          <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} />
+                        )}
+                        {reason && reason !== row.profileFailure && (
+                          <p className="text-xs text-theme-text-secondary">{reason}</p>
+                        )}
+                        {row.truncated && (
+                          <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </Collapse>
+              </li>
+            )
+          })}
+        </ul>
+      ) : fleetTotal > 0 && (
+        <p className="text-xs text-theme-text-tertiary">
+          No clusters match.{' '}
+          {filtering && (
+            <button type="button" onClick={resetFilters} className="text-accent-text hover:underline">
+              Clear filters
+            </button>
+          )}
+        </p>
+      )}
+      {serverControlled && hasMore && nextOffset != null && onLoadMore && (
+        <button
+          type="button"
+          disabled={loadingMore}
+          onClick={() => onLoadMore(nextOffset)}
+          className="text-xs text-accent-text hover:underline disabled:opacity-60"
+        >
+          {loadingMore
+            ? 'Loading more…'
+            : serverRemaining > 0
+              ? `Show ${Math.min(limit, serverRemaining)} more${serverRemaining > limit ? ` of ${serverRemaining}` : ''}`
+              : 'Show more'}
+        </button>
+      )}
+      {!serverControlled && localRemaining > 0 && (
+        <button type="button" onClick={() => setShown(count => count + PAGE)} className="text-xs text-accent-text hover:underline">
+          Show {Math.min(PAGE, localRemaining)} more{localRemaining > PAGE ? ` of ${localRemaining}` : ''}
+        </button>
+      )}
+      {(effectiveCleanup.length > 0 || cleanupTruncated) && (
+        <section className="space-y-2">
+          <button
+            type="button"
+            aria-expanded={cleanupOpen}
+            aria-controls={`${panelBase}-cleanup`}
+            onClick={() => setCleanupOpen(open => !open)}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
+          >
+            <CollapseChevron open={cleanupOpen} className="h-4 w-4" />
+            Cleanup · {effectiveCleanupTotal} {effectiveCleanupTotal === 1 ? 'record' : 'records'}
+          </button>
+          <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
+            {effectiveCleanup.length > 0 && (
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+                {effectiveCleanup.slice(0, PAGE).map(record => {
+                  const recordKey = cleanupRecordKey(record)
+                  const isPinned = Boolean(
+                    (matchedCleanup && cleanupRecordKey(matchedCleanup) === recordKey) ||
+                    targetMatchesSelected(record.ref, selected),
+                  )
+                  const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
+                  const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
+                  return (
+                    <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                        {renderTarget(record.ref)}
+                        {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                        {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
+                        {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
+                        {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
+                      </div>
+                      {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {(cleanupTruncated || effectiveCleanup.length > PAGE) && (
+              <p className={clsx('text-xs text-theme-text-tertiary', effectiveCleanup.length > 0 && 'pt-2')}>
+                List shortened (showing {Math.min(effectiveCleanup.length, PAGE)} of {effectiveCleanupTotal} cleanup records).
+              </p>
+            )}
+          </Collapse>
+        </section>
+      )}
+    </div>
+  )
+}
