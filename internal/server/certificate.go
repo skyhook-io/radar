@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log"
+	"math"
 	"net/http"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -379,9 +382,71 @@ type DashboardCertificateHealth struct {
 	// Partial: some of the scope's Secrets were not read, by the caller's
 	// access or Radar's collection, so the counts may be short.
 	Partial bool `json:"partial,omitempty"`
-	// Unread: the caller may read Secrets nowhere in scope, so nothing was
-	// read and the zero counts say nothing. Set with Partial.
+	// Unread: the caller may read Secrets nowhere in scope and no cert-manager
+	// Certificate stood in, so the zero counts say nothing. Set with Partial.
 	Unread bool `json:"unread,omitempty"`
+	// CertManager counts the certificates taken from cert-manager Certificates
+	// in namespaces whose TLS Secrets weren't read. Other TLS Secrets there
+	// stay unknown, so it comes with Partial.
+	CertManager int `json:"certManager,omitempty"`
+}
+
+// collectedAmong narrows the namespaces a caller may read Secrets in (nil:
+// all) to those Radar collects them in (nil: all), the ones a TLS Secret read
+// actually covered.
+func collectedAmong(allowed, collected []string) []string {
+	switch {
+	case collected == nil:
+		return allowed
+	case allowed == nil:
+		return collected
+	}
+	out := []string{}
+	for _, ns := range allowed {
+		if slices.Contains(collected, ns) {
+			out = append(out, ns)
+		}
+	}
+	return out
+}
+
+// addCertManagerHealth counts, by expiry, the cert-manager Certificates in
+// namespaces (nil: all) that lie outside secretNamespaces (nil: all), where
+// the TLS Secret read didn't reach. A Certificate not yet issued has no
+// expiry and isn't counted. It returns how many it counted.
+func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespaces, secretNamespaces []string, health *DashboardCertificateHealth, now time.Time) int {
+	if secretNamespaces == nil {
+		return 0
+	}
+	items, err := cache.ListDynamicWithGroup(ctx, "certificates", "", "cert-manager.io")
+	if err != nil {
+		if !errors.Is(err, k8s.ErrUnknownDynamicKind) {
+			log.Printf("[certificate] cert-manager Certificate list failed for dashboard health: %v", err)
+		}
+		return 0
+	}
+	added := 0
+	for _, it := range items {
+		in := projectCertManagerCert(it.Object)
+		if in.NotAfter == nil || !topology.MatchesNamespace(namespaces, in.Namespace) || slices.Contains(secretNamespaces, in.Namespace) {
+			continue
+		}
+		added++
+		days := int(math.Floor(in.NotAfter.Sub(now).Hours() / 24))
+		switch {
+		case !in.NotAfter.After(now):
+			health.Expired++
+		case days < certExpiryCriticalDays:
+			health.Critical++
+		case days < certExpiryWarningDays:
+			health.Warning++
+		default:
+			health.Healthy++
+		}
+	}
+	health.Total += added
+	health.CertManager += added
+	return added
 }
 
 // getDashboardCertificateHealth scans TLS secrets in the given

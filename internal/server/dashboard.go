@@ -551,7 +551,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				resp.CertificateHealth = &DashboardCertificateHealth{}
 			}
 			resp.CertificateHealth.Partial = true
-			resp.CertificateHealth.Unread = certNamespaces != nil && len(certNamespaces) == 0
+			// Where Secrets weren't read, cert-manager's Certificates still
+			// say when their certificates expire.
+			added := addCertManagerHealth(ctx, cache, namespaces, collectedAmong(certNamespaces, cache.KindNamespaces(k8score.Secrets)), resp.CertificateHealth, time.Now())
+			resp.CertificateHealth.Unread = certNamespaces != nil && len(certNamespaces) == 0 && added == 0
 		}
 	}
 	if cache.CustomResourcesPendingWith(conn.DynamicResourceCache()) {

@@ -132,6 +132,23 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		}
 	})
 
+	t.Run("cert-manager Certificates stand in where secrets cannot be read", func(t *testing.T) {
+		installDashboardCache(t, func() error { return k8s.InitTestResourceCache(fake.NewClientset()) })
+		soon := certManagerCertificate("soon")
+		soon.Object["status"] = map[string]any{"notAfter": time.Now().Add(3 * 24 * time.Hour).UTC().Format(time.RFC3339)}
+		pending := certManagerCertificate("pending")
+		pending.Object["status"] = map[string]any{}
+		useCertManagerFixture(t, certManagerCertificate("api"), soon, pending)
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms.SetCanI("list", "", "secrets", "", false)
+		env.srv.seedUserPerms("viewer", nil, perms)
+		got := decodeDashboard(t, env.authGet(t, "/api/dashboard", "viewer", "")).CertificateHealth
+		if got == nil || !got.Partial || got.Unread || got.Total != 2 || got.CertManager != 2 || got.Healthy != 1 || got.Critical != 1 {
+			t.Fatalf("certificateHealth = %+v, want the two issued Certificates counted from cert-manager, still partial", got)
+		}
+	})
+
 	t.Run("readable namespaces hold no TLS secrets", func(t *testing.T) {
 		installDashboardCache(t, func() error { return k8s.InitTestResourceCache(fake.NewClientset()) })
 		env := newAuthTestServer(t)
@@ -791,5 +808,26 @@ func TestDashboardFluxKindControllerScaledToZero(t *testing.T) {
 	}
 	if slices.ContainsFunc(got.Controllers, func(c DashboardGitOpsController) bool { return c.Name == "kustomize-controller" }) {
 		t.Fatalf("controllers = %+v, want no kustomize-controller row where Kustomizations aren't served", got.Controllers)
+	}
+}
+
+func TestCollectedAmong(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		allowed, collected []string
+		want               []string
+	}{
+		{"both everywhere", nil, nil, nil},
+		{"Radar collects everywhere", []string{"a"}, nil, []string{"a"}},
+		{"caller reads everywhere", nil, []string{"a"}, []string{"a"}},
+		{"only where both", []string{"a", "b"}, []string{"b", "c"}, []string{"b"}},
+		{"none in common", []string{"a"}, []string{"b"}, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := collectedAmong(tc.allowed, tc.collected)
+			if (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+				t.Fatalf("collectedAmong(%v, %v) = %#v, want %#v", tc.allowed, tc.collected, got, tc.want)
+			}
+		})
 	}
 }

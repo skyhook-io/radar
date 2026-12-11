@@ -82,9 +82,9 @@ describe('HomeTop when nodes cannot be listed', () => {
   it('says so rather than claiming zero nodes, all ready', () => {
     const c = dashboard().resourceCounts
     const host = render(dashboard({ resourceCounts: { ...c, nodes: { total: 0, ready: 0, notReady: 0, cordoned: 0 }, restricted: ['nodes'] }, metrics: null }))
-    expect(text(host)).toContain('Nodes can’t be listed here')
+    expect(text(host)).toContain('Capacity isn’t shown: Nodes can’t be listed here.')
     expect(text(host)).not.toContain('all ready')
-    expect(text(host)).toContain('CPU and memory need permission to list Nodes')
+    expect(text(host)).not.toContain('CPU requested')
     expect(text(host)).not.toContain('metrics-server')
   })
 })

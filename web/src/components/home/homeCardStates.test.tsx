@@ -156,7 +156,8 @@ describe('Failed and empty reads', () => {
     state.lists.applications = { data: [], coverage: { status: 'complete' } }
     const data = { gitopsControllers: { status: 'unknown', controllers: [], unreadNamespaces: ['argocd'], uncheckedTools: ['argocd'] } } as unknown as DashboardResponse
     const out = html(<GitOpsCard namespaces={[]} apiResources={argo} onNavigate={() => {}} data={data} />)
-    expect(out).toContain('No applications')
+    expect(out).toContain('None you can see')
+    expect(out).toContain('No Argo CD applications in what Radar could read here.')
     expect(out).toContain('controller health not checked')
     expect(out).not.toContain('0 apps')
   })

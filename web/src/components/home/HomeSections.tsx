@@ -12,6 +12,7 @@ import { trafficSourceName } from '../traffic/sourceName'
 import { HomeCard, Figure, formatCount, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { withZeros } from './HomeTop'
 import { cardGridLayout } from './cardGrid'
+import { UnreadAreasLine, UnreadAreasProvider } from './homeUnread'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import { lowerBound } from '../../api/resourceLists'
@@ -73,6 +74,7 @@ export function HomeSections(props: Props) {
   ]
   return (
     <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-4 2xl:gap-y-6', className)}>
+      <UnreadAreasProvider render={(areas) => <UnreadAreasLine areas={areas} />}>
       <Explore data={data} namespaces={namespaces} apiResources={apiResources} trafficDisabled={trafficDisabled} onNavigateToView={onNavigateToView} />
       <Section label="Delivery">
         <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
@@ -83,7 +85,8 @@ export function HomeSections(props: Props) {
       <Section label="Posture">
         {!checksDisabled && <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} />}
         {!checksDisabled && <VulnerabilitiesCard row={vulnerabilities} />}
-        <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (() => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
+        {/* Counted only from cert-manager, the certificates are its Certificates, not Secrets the user can't list. */}
+        <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (data.certificateHealth?.certManager && data.certificateHealth.certManager === data.certificateHealth.total ? () => onNavigateToResourceKind('certificates', 'cert-manager.io') : () => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
         {!costDisabled && <CostCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />}
         <RightsizingCard data={data} prometheus={prometheus} />
         <AlsoInRadarCard features={features} />
@@ -93,6 +96,7 @@ export function HomeSections(props: Props) {
         <BackupsCard apiResources={apiResources} />
         <AgentsCard namespaces={namespaces} apiResources={apiResources} />
       </Section>
+      </UnreadAreasProvider>
     </div>
   )
 }
