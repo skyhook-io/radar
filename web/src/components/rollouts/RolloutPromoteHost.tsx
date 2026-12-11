@@ -1,17 +1,19 @@
-import { useState, type ReactNode } from 'react'
-import { ConfirmDialog, RolloutPromoteContext, type RolloutPromoteTarget } from '@skyhook-io/k8s-ui'
+import { useCallback, useState, type ReactNode } from 'react'
+import { ConfirmDialog, RolloutPromoteChip, RolloutPromoteContext, type RolloutPromoteTarget } from '@skyhook-io/k8s-ui'
 import { useRadarFeature, useRolloutAction, useRolloutCapabilities } from '../../api/client'
 
 /** Lets the GitOps tree and topology promote an Argo Rollout that waits for a
  *  person, behind a confirmation. The promote names the pause the card showed,
  *  so a card drawn before the Rollout moved on cannot lift a later pause. A
- *  Radar that can't bind a promote to a pause gets no button. */
+ *  Radar that can't bind a promote to a pause gets no button, and neither does
+ *  a user who may not promote that Rollout. */
 export function RolloutPromoteHost({ children }: { children: ReactNode }) {
   const { support } = useRadarFeature('rolloutPromoteGate')
   const [target, setTarget] = useState<RolloutPromoteTarget | null>(null)
   const open = target !== null
   const { data: capabilities, isLoading } = useRolloutCapabilities(target?.namespace ?? '', target?.name ?? '', open)
   const promote = useRolloutAction()
+  const renderPromote = useCallback((t: RolloutPromoteTarget) => <PromoteIfAllowed target={t} onOpen={setTarget} />, [])
 
   const denied = capabilities && (!capabilities.promote || capabilities.terminating)
     ? capabilities.terminating
@@ -20,7 +22,7 @@ export function RolloutPromoteHost({ children }: { children: ReactNode }) {
     : null
 
   return (
-    <RolloutPromoteContext.Provider value={support === 'unsupported' ? null : setTarget}>
+    <RolloutPromoteContext.Provider value={support === 'unsupported' ? null : renderPromote}>
       {children}
       {target && (
         <ConfirmDialog
@@ -44,4 +46,12 @@ export function RolloutPromoteHost({ children }: { children: ReactNode }) {
       )}
     </RolloutPromoteContext.Provider>
   )
+}
+
+// Shares its cache entry with the drawer and the dialog, so each waiting
+// Rollout is asked about once.
+function PromoteIfAllowed({ target, onOpen }: { target: RolloutPromoteTarget; onOpen: (t: RolloutPromoteTarget) => void }) {
+  const { data } = useRolloutCapabilities(target.namespace, target.name)
+  if (!data?.promote || data.terminating) return null
+  return <RolloutPromoteChip onClick={() => onOpen(target)} />
 }
