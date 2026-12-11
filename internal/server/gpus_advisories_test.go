@@ -181,7 +181,7 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 	if dep := resp.Rows[1]; dep.Workload.Kind != "Deployment" || dep.Workload.Name != "trainer" || dep.GPUs[0].EvaluatedAt != advisoryT1.Unix() {
 		t.Fatalf("Deployment row = %+v", dep)
 	}
-	if f := resp.Fleet; f.NodesFailing != 1 || f.NodesWaiting != 3 || *f.LastRefreshSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
+	if f := resp.Fleet; *f.NodesFailing != 1 || *f.NodesWaiting != 3 || *f.LastRefreshSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
 		t.Fatalf("fleet = %+v", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-cluster-wide.json", body)
@@ -200,12 +200,12 @@ func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
 	withFleet(s, fleet, nil)
 	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=ml", nil))
 	// gpu-1 was attempted a minute ago; gpu-3 was never read.
-	if f := resp.Fleet; f.NodesWaiting != 1 || f.NodesFailing != 0 || f.FailedPasses == nil || *f.FailedPasses != 2 {
+	if f := resp.Fleet; *f.NodesWaiting != 1 || *f.NodesFailing != 0 || f.FailedPasses == nil || *f.FailedPasses != 2 {
 		t.Fatalf("fleet = %+v: %s", f, body)
 	}
 	withFleet(s, prometheuspkg.GPUFleetSnapshot{Status: prometheuspkg.GPUFleetPodCacheScoped}, nil)
-	if resp, _ := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)); resp.Fleet.NodesWaiting != 0 {
-		t.Fatalf("a read that never runs has %d Nodes waiting", resp.Fleet.NodesWaiting)
+	if resp, _ := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)); *resp.Fleet.NodesWaiting != 0 {
+		t.Fatalf("a read that never runs has %d Nodes waiting", *resp.Fleet.NodesWaiting)
 	}
 }
 
@@ -235,7 +235,7 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	if resp.RowsTotal != 1 || resp.Rows[0].Workload.Name != "trainer" {
 		t.Fatalf("rows = %+v", resp.Rows)
 	}
-	if f := resp.Fleet; f.NodesFailing != 0 || f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshSeconds != nil {
+	if f := resp.Fleet; *f.NodesFailing != 0 || *f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshSeconds != nil {
 		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted and no whole-read figures, which hidden Nodes move", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-namespace-scoped.json", body)
@@ -256,6 +256,9 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 	}
 	if strings.Contains(string(body), "hidden-0") {
 		t.Fatalf("hidden namespace leaked: %s", body)
+	}
+	if f := resp.Fleet; f.NodesWaiting != nil || f.NodesFailing != nil {
+		t.Fatalf("Node counts without proven exclusive GPUs: %+v", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-no-node-access.json", body)
 }

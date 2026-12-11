@@ -73,7 +73,9 @@ type GPUAdvisoriesResponse struct {
 }
 
 // GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The Node
-// counts cover only the Nodes behind the caller's GPUs. The refresh and pass
+// counts cover only the Nodes behind the caller's proven exclusive GPUs, so
+// a caller who cannot list Nodes gets none: a Node read only for another
+// namespace's GPU would otherwise show. The refresh and pass
 // figures are the whole read's, which hidden namespaces' Nodes move, so only
 // a caller who reads Pods in every namespace gets them.
 type GPUAdvisoryFleetHealth struct {
@@ -88,8 +90,8 @@ type GPUAdvisoryFleetHealth struct {
 	// NodesWaiting counts the caller's Nodes not read yet or due for a read;
 	// NodesFailing those whose latest read failed (a decision they hold is
 	// still counted until it expires).
-	NodesWaiting int64 `json:"nodesWaiting"`
-	NodesFailing int64 `json:"nodesFailing"`
+	NodesWaiting *int64 `json:"nodesWaiting,omitempty"`
+	NodesFailing *int64 `json:"nodesFailing,omitempty"`
 }
 
 // GPUAdvisoryCoverage is how much of the caller's exclusive GPU requests the
@@ -273,7 +275,9 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		if !hasGPU || (nodesReadable && len(units) == 0) {
 			continue
 		}
-		callerNodes[pod.Spec.NodeName] = true
+		if nodesReadable {
+			callerNodes[pod.Spec.NodeName] = true
+		}
 		node, read := fleet.nodes[pod.Spec.NodeName]
 		if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
 			oldest = node.EvaluatedAt
@@ -384,18 +388,22 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		at := oldest.Unix()
 		resp.Coverage.OldestEvaluatedAt = &at
 	}
-	// A Pod cache that does not cover every namespace never runs the read,
-	// so nothing is waiting for it.
-	if fleet.status != string(prometheuspkg.GPUFleetPodCacheScoped) {
-		for name := range callerNodes {
-			node, read := fleet.nodes[name]
-			if !read || resp.GeneratedAt.Sub(node.LastAttemptAt) >= fleet.settings.RefreshInterval {
-				resp.Fleet.NodesWaiting++
-			}
-			if read && node.LastError != "" {
-				resp.Fleet.NodesFailing++
+	if nodesReadable {
+		var waiting, failing int64
+		// A Pod cache that does not cover every namespace never runs the
+		// read, so nothing is waiting for it.
+		if fleet.status != string(prometheuspkg.GPUFleetPodCacheScoped) {
+			for name := range callerNodes {
+				node, read := fleet.nodes[name]
+				if !read || resp.GeneratedAt.Sub(node.LastAttemptAt) >= fleet.settings.RefreshInterval {
+					waiting++
+				}
+				if read && node.LastError != "" {
+					failing++
+				}
 			}
 		}
+		resp.Fleet.NodesWaiting, resp.Fleet.NodesFailing = &waiting, &failing
 	}
 	for _, row := range rows {
 		resp.Rows = append(resp.Rows, *row)

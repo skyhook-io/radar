@@ -8,10 +8,7 @@
     "oldestEvaluatedAt": 1700086280,
     "total": null
   },
-  "fleet": {
-    "nodesFailing": 0,
-    "nodesWaiting": 2
-  },
+  "fleet": {},
   "generatedAt": "\u003cgeneratedAt\u003e",
   "lowerBound": true,
   "mode": "on",
