@@ -11,3 +11,12 @@ describe('SplitBar', () => {
     expect(segments[1]).toContain('min-width:6px')
   })
 })
+
+describe('needAttention', () => {
+  it('agrees with its count, and a lower bound is plural', async () => {
+    const { needAttention } = await import('./HomeCard')
+    expect(needAttention(1)).toBe('1 needs attention')
+    expect(needAttention(3)).toBe('3 need attention')
+    expect(needAttention(1, true)).toBe('≥1 need attention')
+  })
+})

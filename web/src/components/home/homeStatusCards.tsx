@@ -39,7 +39,7 @@ import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeN
 import { DEFAULT_COST_CURRENCY, formatProjectedDailyCost, formatProjectedDailyRate, formatProjectedMonthlyRate } from '../cost/format'
 import { costWithheldScope } from '../cost/source'
 import { useUnreadArea } from './homeUnread'
-import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
+import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
 import { getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
@@ -158,7 +158,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
       title="Recent changes"
       art="changes"
       tone="info"
-      status={events ? `${capped ? 'newest ' : ''}${total} in 24h` : isError ? 'Couldn’t load' : undefined}
+      status={events ? `${capped ? 'newest ' : ''}${formatCount(total)} ${total === 1 ? 'change' : 'changes'} in 24h` : isError ? 'Couldn’t load' : undefined}
       calm={!!events && relevant.length === 0 && !isError}
       partial={isError && events ? 'the timeline didn’t refresh' : undefined}
       // Capped, the ring may hold only filtered-out kinds; that isn't a quiet day.
@@ -212,7 +212,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
           {/* The track's time axis, under the track column. Each marker's tooltip says what the change was. */}
           <div className="grid grid-cols-[minmax(0,56%)_minmax(0,1fr)_28px] gap-2.5 text-[10px] leading-3 text-theme-text-tertiary">
             {/* The count covers the day; the lanes are only its newest objects, over a shorter span. */}
-            <span className="truncate">{objects > Math.min(LANES, lanes.length) ? `Newest ${Math.min(LANES, lanes.length)} of ${formatCount(objects)} changed objects` : ''}</span>
+            <span className="truncate">{objects > Math.min(LANES, lanes.length) ? `Newest ${Math.min(LANES, lanes.length)} of the ${formatCount(objects)} objects that changed` : ''}</span>
             <span className="flex items-center justify-between gap-2">
               <span className="whitespace-nowrap">{SPAN_LABEL[span]}</span>
               <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
@@ -482,7 +482,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
       title={title}
       art="gitops"
       tone={crashing || unhealthy ? 'crit' : controllerDown || degraded || outOfSync ? 'warn' : rows.length ? 'ok' : 'quiet'}
-      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? `${bad.length} need attention` : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
+      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? needAttention(bad.length) : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
       calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread}
       partial={failedSources.length ? `${failedSources.join(' and ')} couldn’t be read` : staleSources.length ? `${staleSources.join(' and ')} didn’t refresh` : partlyRead ? 'some namespaces weren’t read' : controllersUnread ? `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}` : undefined}
       partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText([appsQ.coverage, kssQ.coverage, hrsQ.coverage]) : undefined}
@@ -600,7 +600,7 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
       title="Postgres"
       art="cnpg"
       tone={attention.some((r) => r.problems.some((p) => p.severity === 'critical')) ? 'crit' : attention.length ? 'warn' : 'ok'}
-      status={attention.length ? `${fleet.attentionCount} need attention` : `${fleet.rows.length} clusters`}
+      status={attention.length ? needAttention(fleet.attentionCount) : `${fleet.rows.length} clusters`}
       calm={attention.length === 0 && notReady.length === 0}
       // Cached clusters whose latest refresh failed can't certify the present.
       partial={query.isError ? 'Postgres didn’t refresh' : incomplete}
@@ -646,7 +646,7 @@ export function BackupsCard({ apiResources }: { apiResources?: APIResource[] }) 
   if (data.schedules.length === 0) {
     if (attention.lowerBound && !attention.count) return <UncheckedCard title="Backups" art="velero" what="Velero schedules" onNavigate={() => navigate('/velero')} />
     // No schedules, but Velero itself or a one-off run can still need a look.
-    return attention.count ? <HomeCard title="Backups" art="velero" tone="warn" status={`${attention.lowerBound ? '≥' : ''}${attention.count} need attention`} partial={attention.lowerBound ? 'some Velero data couldn’t be read' : undefined} onNavigate={() => navigate('/velero')} /> : null
+    return attention.count ? <HomeCard title="Backups" art="velero" tone="warn" status={needAttention(attention.count, attention.lowerBound)} partial={attention.lowerBound ? 'some Velero data couldn’t be read' : undefined} onNavigate={() => navigate('/velero')} /> : null
   }
   const newestGood = data.schedules
     .map((s) => s.runs.newestCompleted?.completed)
@@ -669,7 +669,7 @@ export function BackupsCard({ apiResources }: { apiResources?: APIResource[] }) 
       title="Backups"
       art="velero"
       tone={failedNewest.length ? 'crit' : n ? 'warn' : 'ok'}
-      status={n ? `${attention.lowerBound ? '≥' : ''}${n} need attention` : unassessed ? `${unassessed} with timing unknown` : newestGood ? `Last good ${ago(newestGood)} ago` : undefined}
+      status={n ? needAttention(n, attention.lowerBound) : unassessed ? `${unassessed} with timing unknown` : newestGood ? `Last good ${ago(newestGood)} ago` : undefined}
       calm={n === 0 && failedNewest.length === 0 && paused === 0 && unassessed === 0 && runsUnread === 0 && neverGood === 0}
       // Cached schedules whose latest refresh failed can't certify the present.
       partial={isError ? 'Velero didn’t refresh' : attention.lowerBound ? "some Velero data couldn’t be read" : runsUnread ? `backups weren’t read for ${runsUnread} ${runsUnread === 1 ? 'schedule' : 'schedules'}` : undefined}
@@ -736,7 +736,7 @@ export function AgentsCard({ namespaces, apiResources }: { namespaces: string[];
     rows.push({
       key: 'substrate', label: 'Agent Substrate', path: '/substrate',
       figures: [a && `${a.total} actors`, w && `${w.active}/${w.total} workers`].filter(Boolean).join(' · '),
-      problem: substrate.needsAttention.length ? `${substrate.needsAttention.length} need attention${a?.crashed ? ` · ${a.crashed} crashed` : ''}` : undefined,
+      problem: substrate.needsAttention.length ? `${needAttention(substrate.needsAttention.length)}${a?.crashed ? ` · ${a.crashed} crashed` : ''}` : undefined,
       tone: crit ? 'crit' : substrate.needsAttention.length ? 'warn' : 'ok',
     })
   }
@@ -745,7 +745,7 @@ export function AgentsCard({ namespaces, apiResources }: { namespaces: string[];
     rows.push({
       key: 'sandbox', label: 'Agent Sandbox', path: '/agent-sandbox',
       figures: s ? `${s.running} running of ${s.total}` : '',
-      problem: sandbox.attentionTotal ? `${sandbox.attentionTotal} need attention${s?.unschedulable ? ` · ${s.unschedulable} unschedulable` : ''}` : undefined,
+      problem: sandbox.attentionTotal ? `${needAttention(sandbox.attentionTotal)}${s?.unschedulable ? ` · ${s.unschedulable} unschedulable` : ''}` : undefined,
       tone: sandbox.attentionTotal ? 'warn' : 'ok',
     })
   }
@@ -786,7 +786,7 @@ export function AgentsCard({ namespaces, apiResources }: { namespaces: string[];
       title={only?.label ?? 'AI agents'}
       art="agents"
       tone={worst}
-      status={bad.length ? (only ? only.problem : `${bad.length} need attention`) : undefined}
+      status={bad.length ? (only ? only.problem : needAttention(bad.length)) : undefined}
       calm={rows.length > 0 && bad.length === 0}
       partial={partial.length ? partial.join('; ') : undefined}
       calmText={<>{rows.map((r) => <div key={r.key}><span className="font-medium text-theme-text-primary">{r.label}</span> · {r.figures}</div>)}<div className="text-theme-text-tertiary">Nothing needs attention.</div></>}

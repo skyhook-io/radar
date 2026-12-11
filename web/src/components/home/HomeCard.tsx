@@ -195,6 +195,11 @@ export function SplitBar({ parts, className }: { parts: { value: number; tone: C
   )
 }
 
+/** "1 needs attention", "3 need attention"; `atLeast` marks a lower bound. */
+export function needAttention(n: number, atLeast = false): string {
+  return `${atLeast ? '≥' : ''}${formatCount(n)} ${n === 1 && !atLeast ? 'needs' : 'need'} attention`
+}
+
 /** One named thing that needs attention, with its reason. */
 export function AttentionLine({ tone, name, reason, age, keepReason }: { tone: CardTone; name: ReactNode; reason: ReactNode; age?: string; keepReason?: boolean }) {
   return (
