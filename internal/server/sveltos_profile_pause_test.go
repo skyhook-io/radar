@@ -427,7 +427,7 @@ func TestSveltosProfileDetailRefreshLiveReadback(t *testing.T) {
 	)
 	cachedProfile.SetResourceVersion("7")
 	cachedProfile.SetUID("uid-old")
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cachedProfile)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cachedProfile)
 
 	var (
 		mu             sync.Mutex

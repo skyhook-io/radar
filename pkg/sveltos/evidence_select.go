@@ -363,7 +363,7 @@ func SelectProfileMembership(
 			nestedString(s.Object, "status", "suspensionReason") == "Cluster is paused" {
 			hasClusterPausedTarget = true
 		}
-		summaryDryRun := dryRun || nestedString(s.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		summaryDryRun := dryRun || SummarySyncMode(s) == "DryRun"
 		for _, item := range nestedSlice(s.Object, "status", "featureSummaries") {
 			if fm, ok := item.(map[string]any); ok && EffectiveFeatureState(fm, summaryDryRun).NonRetriable {
 				hasNonRetriableFailure = true

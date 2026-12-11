@@ -33,6 +33,8 @@ type fakeGPUQuerier struct {
 	rangeCalls   []string
 	onInstant    func(query string) (*prom.QueryResult, error)
 	onRange      func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error)
+	// keepScrapeTimes passes timestamp() queries to onRange unchanged.
+	keepScrapeTimes bool
 }
 
 func (f *fakeGPUQuerier) QueryAtPost(_ context.Context, query string, _ time.Time) (*prom.QueryResult, error) {
@@ -49,10 +51,23 @@ func (f *fakeGPUQuerier) QueryRangePost(_ context.Context, query string, start, 
 	f.mu.Lock()
 	f.rangeCalls = append(f.rangeCalls, query)
 	f.mu.Unlock()
-	if f.onRange != nil {
-		return f.onRange(query, start, end, step)
+	if f.onRange == nil {
+		return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{}}, nil
 	}
-	return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{}}, nil
+	res, err := f.onRange(query, start, end, step)
+	if err != nil || res == nil || f.keepScrapeTimes || !strings.HasPrefix(strings.TrimLeft(query, "("), "timestamp(") {
+		return res, err
+	}
+	// Unless a test serves scrape times itself, every step is a fresh scrape.
+	out := &prom.QueryResult{ResultType: res.ResultType}
+	for _, s := range res.Series {
+		pts := make([]prom.DataPoint, len(s.DataPoints))
+		for i, dp := range s.DataPoints {
+			pts[i] = prom.DataPoint{Timestamp: dp.Timestamp, Value: float64(dp.Timestamp)}
+		}
+		out.Series = append(out.Series, prom.Series{Labels: s.Labels, DataPoints: pts})
+	}
+	return out, nil
 }
 
 func gpuPresenceResult(metrics ...string) *prom.QueryResult {
@@ -2198,11 +2213,11 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 	})
 
 	t.Run("selector_parity_kubernetes_node_exported_pod_and_50_pod_batching", func(t *testing.T) {
-		nodeQ := buildNodeDCGMQuery(dcgmMetricDevGPUUtil, "node-a", "")
+		nodeQ := buildNodeDCGMQuery(vectorSelector, dcgmMetricDevGPUUtil, "node-a", "")
 		if !strings.Contains(nodeQ, `kubernetes_node="node-a"`) {
 			t.Fatalf("buildNodeDCGMQuery missing kubernetes_node selector: %s", nodeQ)
 		}
-		wlQueries := buildWorkloadDCGMQueries(dcgmMetricDevGPUUtil, "", "ml", []string{"pod-1"})
+		wlQueries := buildWorkloadDCGMQueries(vectorSelector, dcgmMetricDevGPUUtil, "", "ml", []string{"pod-1"})
 		if len(wlQueries) != 1 || !strings.Contains(wlQueries[0], `exported_namespace="",namespace="ml",exported_pod=~"^(pod-1)$"`) {
 			t.Fatalf("buildWorkloadDCGMQueries missing exported_pod + direct namespace branch: %v", wlQueries)
 		}
@@ -2210,7 +2225,7 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 		for i := 0; i < 120; i++ {
 			manyPods = append(manyPods, fmt.Sprintf("gpu-worker-%04d", i))
 		}
-		batched := buildWorkloadDCGMQueries(dcgmMetricDevGPUUtil, "", "ml", manyPods)
+		batched := buildWorkloadDCGMQueries(vectorSelector, dcgmMetricDevGPUUtil, "", "ml", manyPods)
 		if len(batched) != 3 {
 			t.Fatalf("expected 50-pod POST batching to split 120 short pods into 3 queries, got %d", len(batched))
 		}
@@ -2222,7 +2237,7 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 			}
 			longPods = append(longPods, name)
 		}
-		longBatched := buildWorkloadDCGMQueries(dcgmMetricGREngineUtilRatio, "", "ml", longPods)
+		longBatched := buildWorkloadDCGMQueries(vectorSelector, dcgmMetricGREngineUtilRatio, "", "ml", longPods)
 		if len(longBatched) < 2 {
 			t.Fatalf("expected 50 x 80-byte pod names to split below prom.MaxWorkloadQueryBytes (%d), got %d query", prom.MaxWorkloadQueryBytes, len(longBatched))
 		}

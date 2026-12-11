@@ -352,6 +352,7 @@ func foldGroup(members []Issue) Issue {
 		AffectedRefs:      rep.AffectedRefs,
 		ChangeContext:     rep.ChangeContext,
 		Degraded:          rep.Degraded,
+		ReviewedActions:   rep.ReviewedActions,
 	}
 	reads := map[EvidenceRead]bool{}
 	g.SchedulingBlocker = rep.SchedulingBlocker

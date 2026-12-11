@@ -219,7 +219,7 @@ export function CNPGDetailPage({
           hideBackButton
           onCollapseToDrawer={collapseToDrawer}
           titlePrefix={titlePrefix}
-          inlineBadges
+          workspaceHeader
           namespaceNote={namespaceNote}
           hideKindBadge={cnpgViewNamedForKind(target.plural)}
           onNavigateToResource={openRelated}

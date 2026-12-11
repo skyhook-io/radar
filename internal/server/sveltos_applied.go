@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 
+	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -91,36 +91,41 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	// Stage reads so profiles/summaries, registrations, then ClusterConfigurations
 	// consume the shared 64-SAR budget in priority order.
 	var cpRead, pRead, sumRead, scRead, capiRead, cfgRead sveltosKindRead
-	var wg sync.WaitGroup
+	var wg errgroup.Group
 	if parsed.needCP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cpRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			return nil
 		})
 	}
 	if parsed.needP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			pRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindProfiles, parsed.profileNS)
+			return nil
 		})
 	}
-	wg.Go(func() {
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, parsed.targetNS)
+		return nil
 	})
-	wg.Wait()
+	_ = wg.Wait()
 	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
 	if len(parsed.sveltosNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, parsed.sveltosNS)
+			return nil
 		})
 	}
 	if len(parsed.capiNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			capiRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, parsed.capiNS)
+			return nil
 		})
 	}
-	wg.Wait()
+	_ = wg.Wait()
 	if scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return

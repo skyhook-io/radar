@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -316,17 +316,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 	baseBudget := readscope.NewAccessBudget(sveltosOverviewBaseBudget)
 	r = withRequestAccessBudget(r, baseBudget)
 
-	var pinSpecs []sveltosKindSpec
-	if needP {
-		pinSpecs = append(pinSpecs, sveltosKindProfiles)
-	}
-	if needSum {
-		pinSpecs = append(pinSpecs, sveltosKindClusterSummaries)
-	}
-	if needSC {
-		pinSpecs = append(pinSpecs, sveltosKindSveltosClusterRegistrations)
-	}
-	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
+	pinFail := checkExplicitOutsidePin(conn, requested, false)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
@@ -340,23 +330,26 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 
 	var cpRead, pRead, scRead sveltosKindRead
 
-	var wg sync.WaitGroup
+	var wg errgroup.Group
 	if needCP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cpRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			return nil
 		})
 	}
 	if needP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			pRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
+			return nil
 		})
 	}
 	if needSC {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
+			return nil
 		})
 	}
-	wg.Wait()
+	_ = wg.Wait()
 
 	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -438,7 +431,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 			rolloutRegs = append(rolloutRegs, capiRead.Items...)
 		}
 	}
-	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
+	var resolveDestinations func(map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity
 	if includeDestinations && !s.noSveltosDestinations {
 		destAuth := readAuth
 		destAuth.Budget = readscope.NewAccessBudget(sveltosDestinationsBudget)
@@ -454,10 +447,35 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 			return (targetAllowed == nil || targetAllowed(ns)) &&
 				destRead.ScopeRead.Covers != nil && destRead.ScopeRead.Covers(ns)
 		}
-		destinations = resolveSveltosDestinations(r.Context(), conn, started, destRead.Items, cpRead.Items, pRead.Items, destAllowNS)
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
-			return
+		authorized := make(map[sveltos.TargetKey]sveltos.DestinationTarget)
+		for _, sc := range destRead.Items {
+			if sc == nil || sc.GetName() == "" || !destAllowNS(sc.GetNamespace()) {
+				continue
+			}
+			key := sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: sc.GetNamespace(), Name: sc.GetName()}
+			authorized[key] = sveltos.RegistrationDestinationTarget(sc)
+		}
+		resolveDestinations = func(visible map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity {
+			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+				return nil
+			}
+			targets := make(map[sveltos.TargetKey]sveltos.DestinationTarget)
+			for key, target := range authorized {
+				if _, ok := visible[key]; ok {
+					targets[key] = target
+				}
+			}
+			for _, profile := range slices.Concat(cpRead.Items, pRead.Items) {
+				if profile == nil {
+					continue
+				}
+				for _, key := range sveltosCAPITargets(profile, destAllowNS) {
+					if target, ok := visible[key]; ok {
+						targets[key] = target
+					}
+				}
+			}
+			return resolveSveltosDestinations(r.Context(), conn, started, targets)
 		}
 	}
 
@@ -483,7 +501,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		displayAllowed = targetAllowed
 		regAllowed = targetAllowed
 	}
-	overview, buildErr := sveltos.BuildOverview(sveltos.OverviewInput{
+	overview, buildErr := buildSveltosOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
 		ProfilesFilterHash:           params.ProfilesFilterHash,
 		RegistrationsFilterHash:      params.RegistrationsFilterHash,
@@ -508,7 +526,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		IncludeRegistrations:         includeRegistrations,
 		IncludeDestinations:          includeDestinations,
 		DestinationsDisabled:         s.noSveltosDestinations,
-		Destinations:                 destinations,
+		ResolveDestinations:          resolveDestinations,
 		FilterTargets:                filterTargets,
 		ProfilesLimit:                params.ProfilesLimit,
 		ProfilesCursor:               params.ProfilesCursor,
@@ -518,7 +536,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		DisplayNamespaceAllowed:      displayAllowed,
 		RegistrationNamespaceAllowed: regAllowed,
 		Coverage:                     coverage,
-		ByteBudget:                   sveltosOverviewByteBudget,
+		ByteBudget:                   sveltos.DefaultByteBudget,
 		Redact:                       aicontext.RedactSecrets,
 	})
 
@@ -614,8 +632,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	r = withRequestAccessBudget(r, budget)
 
-	pinSpecs := []sveltosKindSpec{sveltosKindProfiles, sveltosKindClusterSummaries, sveltosKindSveltosClusterRegistrations}
-	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
+	pinFail := checkExplicitOutsidePin(conn, requested, false)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
@@ -628,28 +645,33 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	readAuth := s.sveltosReadAuth(r)
 
 	var cpRead, pRead, sumRead, scRead, capiRead sveltosKindRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		cpRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+		return nil
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		pRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
+		return nil
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+		return nil
 	})
-	wg.Wait()
+	_ = wg.Wait()
 	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
-	wg.Go(func() {
+	wg.Go(func() error {
 		scRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
+		return nil
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		capiRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, requested)
+		return nil
 	})
-	wg.Wait()
+	_ = wg.Wait()
 
 	if scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -830,6 +852,17 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if pinFail := outsideNamespacePin(conn, namespace); pinFail != nil {
+		s.writeReadFailure(w, kindPlural, pinFail, nil)
+		return
+	}
+	if kindPlural == "clusterprofiles" {
+		if pinFail := checkExplicitOutsidePin(conn, requestedNS, false); pinFail != nil {
+			s.writeReadFailure(w, kindPlural, pinFail, nil)
+			return
+		}
+	}
+
 	// Enforce an exact per-kind `get` decision on the requested profile kind so
 	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
@@ -852,10 +885,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if namespace != "" {
-		if pinFail := outsideNamespacePin(conn, namespace); pinFail != nil {
-			s.writeReadFailure(w, kindPlural, pinFail, nil)
-			return
-		}
 		if auth.UserFromContext(r.Context()) == nil {
 			if missing := started.KnownMissingNamespaces([]string{namespace}); len(missing) > 0 {
 				s.writeReadFailure(w, kindPlural, readFailuref(readreason.NamespaceNotFound, "namespace %q doesn't exist in this cluster", namespace), nil)
@@ -875,17 +904,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 		s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindUnknown, "cannot resolve %q in group %q", kindPlural, sveltos.ConfigGroup), nil)
 		return
-	}
-	if kindPlural == "clusterprofiles" && requestedNS != nil {
-		pinFail := s.checkExplicitOutsidePin(r, conn, requestedNS, []sveltosKindSpec{sveltosKindClusterSummaries}, false)
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-			return
-		}
-		if pinFail != nil {
-			s.writeReadFailure(w, kindPlural, pinFail, nil)
-			return
-		}
 	}
 
 	var obj *unstructured.Unstructured
@@ -928,7 +946,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	setTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	var rels *topology.Relationships
 	if !(includeExplainCandidates && !includeEvidence && !includePlanOverview && len(explainTargets) == 0 && selectedTarget == nil && stateFilter == "" && cursor == "") {
 		rels = s.relationshipsFor(r, obj)
@@ -1050,8 +1068,11 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 
 	notFoundBody := fmt.Sprintf("%s %s/%s not found", target.Kind, target.Namespace, target.Name)
 
-	// Gate target.Namespace before reading anything so hidden or out-of-pin
-	// namespaces never disclose existence, pin membership, or secondary coverage.
+	if outsideNamespacePin(conn, target.Namespace) != nil {
+		s.writeErrorCode(w, http.StatusNotFound, string(readreason.ObjectNotFound), notFoundBody)
+		return
+	}
+
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	r = withRequestAccessBudget(r, budget)
 	readAuth := s.sveltosReadAuth(r)
@@ -1178,7 +1199,7 @@ func (s *Server) readSveltosClusterRegistration(
 			Coverage:    singleNamespaceGapCoverage(target.Namespace, failure.code),
 		}, failure, false
 	}
-	setTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	return SveltosClusterRegistrationRead{Object: obj}, nil, false
 }
 
@@ -1256,11 +1277,7 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	r = withRequestAccessBudget(r, budget)
 
-	pinSpecs := []sveltosKindSpec{sveltosKindClusterSummaries}
-	if needP {
-		pinSpecs = append(pinSpecs, sveltosKindProfiles)
-	}
-	pinFail := s.checkExplicitOutsidePin(r, conn, targetNS, pinSpecs, true)
+	pinFail := checkExplicitOutsidePin(conn, targetNS, true)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
@@ -1287,31 +1304,36 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	capiTargetNS = slices.Compact(capiTargetNS)
 
 	var sumRead, cpRead, pRead, scRead, capiRead sveltosKindRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, targetNS)
+		return nil
 	})
 	if needCP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			return nil
 		})
 	}
 	if needP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, targetNS)
+			return nil
 		})
 	}
 	if len(scTargetNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusters, scTargetNS)
+			return nil
 		})
 	}
 	if len(capiTargetNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, capiTargetNS)
+			return nil
 		})
 	}
-	wg.Wait()
+	_ = wg.Wait()
 
 	if sumRead.Changed || cpRead.Changed || pRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -1363,87 +1385,21 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) checkExplicitOutsidePin(r *http.Request, conn *k8s.Connection, requested []string, specs []sveltosKindSpec, requireAll bool) *resourceReadFailure {
-	if !k8s.ForceNamespaceScope || len(requested) == 0 {
-		return nil
-	}
-	outsideReq := make([]string, 0, len(requested))
-	seen := make(map[string]bool, len(requested))
+func checkExplicitOutsidePin(conn *k8s.Connection, requested []string, requireAll bool) *resourceReadFailure {
+	var firstFail *resourceReadFailure
 	for _, ns := range requested {
-		if seen[ns] {
-			continue
-		}
-		seen[ns] = true
-		if outsideNamespacePin(conn, ns) == nil {
+		fail := outsideNamespacePin(conn, ns)
+		if fail == nil {
 			if requireAll {
 				return nil
 			}
-			continue
-		}
-		outsideReq = append(outsideReq, ns)
-	}
-	if len(outsideReq) == 0 {
-		return nil
-	}
-	if auth.UserFromContext(r.Context()) == nil {
-		return outsideNamespacePin(conn, outsideReq[0])
-	}
-
-	var ceiling []string
-	var ceilingLoaded, ceilingFailed bool
-	loadCeiling := func() ([]string, bool) {
-		if !ceilingLoaded {
-			ceiling, ceilingFailed = s.getUserNamespacesWithStatus(r, nil)
-			ceilingLoaded = true
-		}
-		return ceiling, ceilingFailed
-	}
-
-	for _, spec := range specs {
-		if spec.ClusterScoped {
-			continue
-		}
-		if spec.RequirePerKindListSAR {
-			clusterAllowed, clusterChecked := s.canReadDecision(r, spec.Group, spec.Resource, "", "list")
-			if clusterAllowed {
-				return outsideNamespacePin(conn, outsideReq[0])
-			}
-			if !clusterChecked {
-				break
-			}
-			for _, ns := range outsideReq {
-				allowed, checked := s.canReadDecision(r, spec.Group, spec.Resource, ns, "list")
-				if allowed {
-					return outsideNamespacePin(conn, ns)
-				}
-				if !checked {
-					break
-				}
-			}
-			continue
-		}
-		c, failed := loadCeiling()
-		if failed {
-			continue
-		}
-		exactGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), spec.Resource, spec.Group)
-		for _, ns := range outsideReq {
-			if c != nil && !slices.Contains(c, ns) {
-				continue
-			}
-			if exactResource != "" {
-				allowed, checked := s.canReadDecision(r, exactGroup, exactResource, ns, "list")
-				if !allowed {
-					if !checked {
-						break
-					}
-					continue
-				}
-			}
-			return outsideNamespacePin(conn, ns)
+		} else if !requireAll {
+			return fail
+		} else if firstFail == nil {
+			firstFail = fail
 		}
 	}
-	return nil
+	return firstFail
 }
 
 func parseSveltosNamespaces(q url.Values) ([]string, error) {

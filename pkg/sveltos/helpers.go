@@ -52,7 +52,7 @@ func nestedInt64(obj map[string]any, fields ...string) (int64, bool) {
 		if math.Trunc(n) == n && !math.IsInf(n, 0) && !math.IsNaN(n) {
 			return int64(n), true
 		}
-		return int64(n), true
+		return 0, false
 	default:
 		return 0, false
 	}
@@ -166,9 +166,6 @@ func parseTimestamp(s string) (time.Time, bool) {
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t, true
 	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
 	return time.Time{}, false
 }
 
@@ -195,15 +192,6 @@ func pluralize(n int, singular, plural string) string {
 		return fmt.Sprintf("%d %s", n, singular)
 	}
 	return fmt.Sprintf("%d %s", n, plural)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func firstReasonLine(text string) string {

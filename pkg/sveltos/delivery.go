@@ -468,7 +468,7 @@ func evaluateTarget(
 			NeedsAttention: profileFailure != "",
 		}
 	}
-	summaryDryRun := summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
@@ -525,7 +525,7 @@ func evaluateTarget(
 		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
 			clusterPausedReason = summarySuspension
 		}
-		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
+		summaryModeNote = ModeNote(SummarySyncMode(summary))
 		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
 	}
 	deps := meaningfulDependencies(rawDeps)
@@ -622,7 +622,7 @@ func evaluateCleanupRecord(
 	unmatched, cleaning bool,
 	redact func(string) string,
 ) CleanupRecord {
-	summaryDryRun := nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
@@ -849,12 +849,12 @@ func rawTargetReason(
 		// Prefer a failing feature not already explained by a Helm conflict.
 		for _, f := range features {
 			if f.Failing && !(f.FeatureID == "Helm" && helmConflictExplainsFailure(f.FailureMessage, conflicts)) {
-				return fmt.Sprintf("%s: %s", f.FeatureID, firstNonEmpty(f.FailureMessage, f.FailureReason, f.RawStatus))
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
 			}
 		}
 		for _, f := range features {
 			if f.Failing {
-				return fmt.Sprintf("%s: %s", f.FeatureID, firstNonEmpty(f.FailureMessage, f.FailureReason, f.RawStatus))
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
 			}
 		}
 		if summaryFailure != "" {
@@ -866,7 +866,7 @@ func rawTargetReason(
 	case StateConflict, StateWouldConflict:
 		if len(conflicts) > 0 {
 			c := conflicts[0]
-			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, firstNonEmpty(c.conflictMessage, "claimed by another profile"))
+			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, cmp.Or(c.conflictMessage, "claimed by another profile"))
 		}
 		if len(planConflicts) > 0 {
 			return formatPlanConflictReason(planConflicts)
@@ -901,7 +901,7 @@ func rawTargetReason(
 }
 
 func formatPausedSummaryReason(suspensionReason string, pending []PendingFeature) string {
-	base := firstNonEmpty(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
+	base := cmp.Or(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
 	if len(pending) == 0 {
 		return base + ": delivery not yet applied"
 	}

@@ -437,6 +437,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		resp.PartialData = append(resp.PartialData, "custom resources")
 	} else {
 		resp.NetworkPolicyCoverage = s.getDashboardNetworkPolicyCoverage(r, cache, namespaces)
+		if dyn := conn.DynamicResourceCache(); dyn != nil && dyn.FirstSyncPending() {
+			resp.PartialData = append(resp.PartialData, "custom resources")
+		}
 	}
 	resp.Audit = s.getDashboardAudit(r, cache, namespaces)
 	resp.GitOpsControllers = s.getDashboardGitOpsControllers(cache, namespaces)

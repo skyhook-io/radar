@@ -160,7 +160,7 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 
 func TestSveltosReportTextChurnDoesNotCrowdArgoAndFluxOutOfDelta(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
-	seedSyncedCNPGWorkspace(t, append(sveltosEvidenceAPIResources(),
+	seedSyncedCNPGWorkspace(t, append(append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...),
 		k8s.APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		k8s.APIResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Kind: "Kustomization", Name: "kustomizations", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 	))

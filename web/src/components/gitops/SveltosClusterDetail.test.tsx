@@ -387,7 +387,7 @@ it('shows unknown connection and capi target links for a CAPI cluster without ca
 it('shows the upgrade note when features.sveltos is absent and handles list_too_large cleanly', async () => {
   const older = await renderCluster({ sveltos: false })
   try {
-    await older.contains('Sveltos cluster details need a newer Radar')
+    await older.contains('Sveltos views need a newer Radar')
     expect(older.fetch).not.toHaveBeenCalled()
   } finally {
     await older.cleanup()
@@ -579,7 +579,7 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
     await pending.click('Applied')
     await act(async () => {})
     expect(pending.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
-    expect(pending.host.textContent).not.toContain('Applied objects need a newer Radar')
+    expect(pending.host.textContent).not.toContain('Sveltos views need a newer Radar')
     expect(pending.host.textContent).not.toContain('No ClusterConfiguration found')
   } finally {
     await pending.cleanup()

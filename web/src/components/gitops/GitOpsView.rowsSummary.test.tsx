@@ -200,7 +200,7 @@ it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles w
   }
 })
 
-it('shows the upgrade note and partial coverage when Sveltos is installed on an older Radar without sveltosDelivery', async () => {
+it('shows the upgrade note and partial coverage when Sveltos is installed on an older Radar without the sveltos capability', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
   ]
@@ -227,7 +227,7 @@ it('shows the upgrade note and partial coverage when Sveltos is installed on an 
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Sveltos profiles need a newer Radar')
+      expect(host.textContent).toContain('Sveltos views need a newer Radar on this cluster')
     })
     expect(fetchedUrls.some(u => u.startsWith('/api/sveltos/'))).toBe(false)
     expect(lists).not.toHaveBeenCalled()

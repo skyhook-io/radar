@@ -50,6 +50,8 @@ Pass `navSlots.disabledFeatures` (`Array<'cost' | 'capacity' | 'checks' | 'traff
 
 The package can be newer than the Radar it talks to. Features that need a newer Radar show an inline "needs Radar vX or newer" note instead of an error. Radar decides this from the `features` block of `/api/capabilities`, or from the Radar's version when it predates a flag. Pass `radarVersion` so Radar can skip those calls before `/api/version-check` answers. Pass `onRequestRadarUpgrade` to run your own upgrade flow from the note's "Upgrade Radar" button. Without it, the note links to the upgrade instructions.
 
+Investigation Findings show whether an issue-linked investigation's original issue is still detected only when you pass `originalIssueRecovery`. Set it when your backend serves `GET {apiBase}/diagnose/runs/{id}/original-issue`. Without it, Findings makes no such request and does not hold back Apply on it.
+
 ## Tailwind
 
 Radar uses Tailwind v4 classes throughout. Your app's Tailwind config must scan Radar's source:

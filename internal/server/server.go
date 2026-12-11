@@ -644,6 +644,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Post("/diagnose/runs", s.bindWrite(s.handleDiagnoseStart))
 			r.Get("/diagnose/runs", s.handleDiagnoseList)
 			r.Get("/diagnose/runs/{id}", s.handleDiagnoseGet)
+			r.Get("/diagnose/runs/{id}/original-issue", s.handleDiagnoseOriginalIssue)
 			r.Post("/diagnose/runs/{id}/turns", s.bindWrite(s.handleDiagnoseTurn))
 			r.Post("/diagnose/runs/{id}/stop", s.handleDiagnoseStop)
 			r.Post("/diagnose/history/clear", s.handleDiagnoseHistoryClear)
@@ -1741,6 +1742,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		NodeAllocatedResources:       true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
+		GPUAdvisory:                  true,
 	}
 }
 
@@ -1778,6 +1780,9 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.OwnerAccessSetup = readOwnerAccessSetup()
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
+	gpuAdvisoryMode := prometheuspkg.GPUAdvisoryModeFromEnv()
+	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
+	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
 	caps.Features = advertisedFeatures()
 	caps.SveltosInstalled = sveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
@@ -3264,12 +3269,6 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-// setTypeMeta sets the APIVersion and Kind fields on typed resources.
-// Delegates to k8s.SetTypeMeta.
-func setTypeMeta(resource any) {
-	k8s.SetTypeMeta(resource)
-}
-
 func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
@@ -3423,7 +3422,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		setTypeMeta(dynObj)
+		dynObj = k8s.WithTypeMeta(dynObj)
 		var reportFacts *sveltos.ReportDrawerFacts
 		var projected *unstructured.Unstructured
 		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
@@ -3673,7 +3672,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		setTypeMeta(dynObj)
+		dynObj = k8s.WithTypeMeta(dynObj)
 		var projected *unstructured.Unstructured
 		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
 		if projected == nil {
@@ -3697,7 +3696,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set APIVersion and Kind for typed resources (informers don't populate these)
-	setTypeMeta(resource)
+	resource = k8s.WithTypeMeta(resource)
 
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.

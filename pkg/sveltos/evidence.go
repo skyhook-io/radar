@@ -81,7 +81,7 @@ func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedApplied
 	}
 	ownerUIDs := configOwnerUIDs(config)
 	build := func(kind, namespace, name string, entry map[string]any) parsedAppliedGroup {
-		explicitUID := firstNonEmpty(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID"))
+		explicitUID := cmp.Or(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID"))
 		refUIDs := ownerUIDs[profileOwnerKey{kind: kind, name: name}]
 		resolvedUID := explicitUID
 		if resolvedUID == "" && len(refUIDs) == 1 {
@@ -453,13 +453,13 @@ func formatPlanConflictObject(c planConflict) string {
 	case c.Namespace != "" && c.Name != "":
 		ref = c.Namespace + "/" + c.Name
 	default:
-		ref = firstNonEmpty(c.Name, c.Namespace)
+		ref = cmp.Or(c.Name, c.Namespace)
 	}
 	switch {
 	case c.Kind != "" && ref != "":
 		return c.Kind + " " + ref
 	default:
-		return firstNonEmpty(c.Kind, ref, "resource")
+		return cmp.Or(c.Kind, ref, "resource")
 	}
 }
 
@@ -649,7 +649,7 @@ func ReadPlanWithOptions(
 			Ref: PlanEntryRef{
 				Kind:             "Helm release",
 				Namespace:        releaseNS,
-				Name:             firstNonEmpty(releaseName, chartName),
+				Name:             cmp.Or(releaseName, chartName),
 				ChartName:        chartName,
 				ReleaseName:      releaseName,
 				ReleaseNamespace: releaseNS,

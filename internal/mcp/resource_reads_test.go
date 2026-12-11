@@ -317,10 +317,17 @@ func TestResourceReadsReportFailedAndDisabledTypedKinds(t *testing.T) {
 
 func TestResourceReadsDynamicPendingAndCollectorDenial(t *testing.T) {
 	previousWait := dynamicSyncWait
-	dynamicSyncWait = 200 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collectorDenied=%v", denied), func(t *testing.T) {
+			// Without denial every initial list fails, so each read waits out
+			// both bounds before reporting kind_sync_pending; short bounds prove
+			// the same. A denial must reach the informer within the bound.
+			dynamicSyncWait = 200 * time.Millisecond
+			if !denied {
+				dynamicSyncWait = 10 * time.Millisecond
+				t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(10 * time.Millisecond))
+			}
 			if err := k8s.InitTestResourceCache(fake.NewClientset(fixtureNamespaces()...)); err != nil {
 				t.Fatal(err)
 			}
@@ -1268,7 +1275,7 @@ func TestResourceReadsDynamicStallIsPerNamespace(t *testing.T) {
 		}
 	}))
 	t.Cleanup(api.Close)
-	client, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+	client, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1972,6 +1979,7 @@ func TestDiagnoseRejectsUnsyncedDynamicTargets(t *testing.T) {
 	previousWait := dynamicSyncWait
 	dynamicSyncWait = 20 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
+	t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(500 * time.Millisecond))
 	listKinds := map[schema.GroupVersionResource]string{}
 	var resources []k8s.APIResource
 	for _, b := range []resourceid.Builtin{

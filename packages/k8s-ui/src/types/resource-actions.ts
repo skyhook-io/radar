@@ -234,6 +234,7 @@ export interface ResourceActionClientAdapter {
     connectionId?: string
     lockKey: string
     suppressToast?: boolean
+    successMessage?: string
   }) => Promise<ResourceActionExecuteResult>
   invalidateBulk?: () => void
   reportBulkResult?: (params: {

@@ -3,10 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   SveltosClusterDetailView,
   kindToPluralWithGroup,
-  radarUpgradeNoteText,
   sveltosClusterType,
   sveltosTargetParam,
-  type RadarUpgradeRequirement,
   type ResourceCoverage,
   type SelectedResource,
   type SveltosClusterDetailHost,
@@ -14,7 +12,6 @@ import {
   type SveltosNonTargetingProfile,
 } from '@skyhook-io/k8s-ui'
 import { isListTooLargeError, useResource } from '../../api/client'
-import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import {
   useSveltosClusterApplied,
   useSveltosClusterDetail,
@@ -25,17 +22,7 @@ import {
 import { useOptionalTheme } from '../../context/ThemeContext'
 import { withCrossViewParams } from '../../utils/navigation'
 import { sveltosClustersLocation, useGitOpsDetailNav } from './gitops-navigation'
-
-function formatUnsupportedNote(
-  support: string,
-  error: unknown,
-  upgrade: RadarUpgradeRequirement | null | undefined,
-  fallback: string,
-): string | undefined {
-  if (support !== 'unsupported' && !isRadarFeatureUnsupported(error)) return undefined
-  const req = error instanceof RadarFeatureUnsupportedError ? error.radarUpgrade : upgrade
-  return req ? radarUpgradeNoteText(req) : fallback
-}
+import { sveltosUpgradeNote } from './SveltosUpgradeNote'
 
 function hasCoverageGap(cov: ResourceCoverage | undefined): boolean {
   if (!cov) return false
@@ -106,7 +93,7 @@ export function SveltosClusterDetail({
         loading: appliedQuery.isLoading,
         error: appliedQuery.error?.message,
         support: appliedQuery.support,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           appliedQuery.support,
           appliedQuery.error,
           appliedQuery.upgrade,
@@ -122,7 +109,7 @@ export function SveltosClusterDetail({
         target: evidenceQuery.target,
         loading: evidenceQuery.isLoading,
         error: evidenceQuery.error?.message,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           evidenceQuery.support,
           evidenceQuery.error,
           evidenceQuery.upgrade,
@@ -141,7 +128,7 @@ export function SveltosClusterDetail({
         loading: explainQuery.isLoading,
         error: explainQuery.error?.message,
         support: explainQuery.support,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           explainQuery.support,
           explainQuery.error,
           explainQuery.upgrade,
@@ -187,7 +174,7 @@ export function SveltosClusterDetail({
         onLoadMore: () => { void nonTargetingQuery.fetchNextPage() },
         error: nonTargetingQuery.error?.message,
         support: nonTargetingQuery.support,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           nonTargetingQuery.support,
           nonTargetingQuery.error,
           nonTargetingQuery.upgrade,
@@ -204,7 +191,7 @@ export function SveltosClusterDetail({
       detail={detailQuery.data}
       loading={detailQuery.isLoading}
       error={detailQuery.error?.message}
-      unsupportedNote={formatUnsupportedNote(
+      unsupportedNote={sveltosUpgradeNote(
         detailQuery.support,
         detailQuery.error,
         detailQuery.upgrade,

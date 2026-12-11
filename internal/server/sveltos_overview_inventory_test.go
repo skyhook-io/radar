@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,7 +139,7 @@ func seedOverviewRunningExampleObjects() []runtime.Object {
 
 func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), seedOverviewRunningExampleObjects()...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), seedOverviewRunningExampleObjects()...)
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
@@ -256,7 +255,7 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 
 func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), seedOverviewRunningExampleObjects()...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), seedOverviewRunningExampleObjects()...)
 
 	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
 		if strings.Contains(req.URL.Path, "subjectaccessreviews") {
@@ -363,7 +362,7 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 		}})
 		objs = append(objs, sum)
 	}
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), objs...)
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
@@ -456,7 +455,7 @@ func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
 		dynObjs = append(dynObjs, cp)
 
 		useTestResourceCache(t, fake.NewClientset(nsObjs...))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), dynObjs...)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), dynObjs...)
 
 		var leaked []string
 		client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
@@ -577,7 +576,7 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 	objs := append(seedOverviewRunningExampleObjects(),
 		cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "other", "outside-spoke", nil, map[string]any{"ready": true}),
 	)
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), objs...)
 
 	prevForce := k8s.ForceNamespaceScope
 	k8s.ForceNamespaceScope = true
@@ -616,7 +615,7 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 	}
 
 	t.Run("collector-denied kind reports radar_forbidden on POST routes", func(t *testing.T) {
-		kinds := sveltosAPIResources()
+		kinds := SveltosTestAPIResources()
 		listKinds := map[schema.GroupVersionResource]string{}
 		for _, k := range kinds {
 			listKinds[schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Name}] = k.Kind + "List"
@@ -658,7 +657,7 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 
 func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
-	seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources())
+	seedSyncedCNPGWorkspace(t, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...))
 
 	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 200}); err != nil {
 		t.Fatalf("init timeline store: %v", err)
@@ -794,7 +793,7 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), sveltosOverviewTestListKinds(), cpPod, cpAlpha, sc)
-	if err := k8s.InitTestDynamicResourceCache(dyn, sveltosEvidenceAPIResources()); err != nil {
+	if err := k8s.InitTestDynamicResourceCache(dyn, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...)); err != nil {
 		t.Fatalf("init dynamic cache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
@@ -847,7 +846,7 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	}
 }
 
-func TestSveltosOverviewExplicitOutsidePinBoundedSARs(t *testing.T) {
+func TestSveltosOverviewExplicitPinRefusalAndSARBudgets(t *testing.T) {
 	nsObjs := []runtime.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}}
 	explicitNS := make([]string, 0, 80)
 	explicitNS = append(explicitNS, "fleet")
@@ -877,7 +876,7 @@ func TestSveltosOverviewExplicitOutsidePinBoundedSARs(t *testing.T) {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), sveltosOverviewTestListKinds(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "platform", nil, nil),
 	)
-	if err := k8s.InitTestDynamicResourceCache(dyn, sveltosEvidenceAPIResources()); err != nil {
+	if err := k8s.InitTestDynamicResourceCache(dyn, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...)); err != nil {
 		t.Fatalf("init dynamic cache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
@@ -894,46 +893,55 @@ func TestSveltosOverviewExplicitOutsidePinBoundedSARs(t *testing.T) {
 		AuthConfig: auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
 	})
 	t.Cleanup(srv.Stop)
-	// Seed namespace visibility only (no Sveltos canI entries) so Sveltos RBAC
-	// checks start cold without triggering unrelated namespace discovery SARs.
-	srv.seedUserPerms("cold-get-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}})
-	srv.seedUserPerms("cold-post-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}})
-	h := srv.Handler()
-
-	// Cold GET with 80 explicit namespaces must stay within the 48-check base budget (64 with destinations).
-	sarCalls.Store(0)
-	wGet := serveSveltosGet(h, "/api/sveltos/overview?include=profiles,registrations&namespaces="+strings.Join(explicitNS, ","), "cold-get-user", "", "same-origin")
-	if wGet.Code != http.StatusOK {
-		t.Fatalf("GET status=%d body=%s", wGet.Code, wGet.Body.String())
-	}
-	if got := sarCalls.Load(); got > 48 {
-		t.Fatalf("GET cold SAR count = %d, want <= 48", got)
-	}
-
-	// Cold POST with 80 explicit namespaces + destinations must stay within MaxAccessChecks (64).
-	sarCalls.Store(0)
+	getPath := "/api/sveltos/overview?include=profiles,registrations&namespaces=" + strings.Join(explicitNS, ",")
 	postBody, _ := json.Marshal(map[string]any{
 		"include":    []string{"profiles", "registrations", "destinations"},
 		"namespaces": explicitNS,
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/sveltos/overview", bytes.NewReader(postBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Forwarded-User", "cold-post-user")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	wPost := httptest.NewRecorder()
-	h.ServeHTTP(wPost, req)
-	if wPost.Code != http.StatusOK {
-		t.Fatalf("POST status=%d body=%s", wPost.Code, wPost.Body.String())
-	}
-	if got := sarCalls.Load(); got > readscope.MaxAccessChecks {
-		t.Fatalf("POST cold SAR count = %d, want <= %d", got, readscope.MaxAccessChecks)
+
+	for _, tc := range []struct {
+		method string
+		budget int32
+	}{
+		{http.MethodGet, 48},
+		{http.MethodPost, readscope.MaxAccessChecks},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			request := func(user string) *httptest.ResponseRecorder {
+				srv.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}})
+				sarCalls.Store(0)
+				if tc.method == http.MethodGet {
+					return serveSveltosGet(srv.Handler(), getPath, user, "", "same-origin")
+				}
+				return serveSveltosPost(srv.Handler(), "/api/sveltos/overview", string(postBody), user, "", "same-origin")
+			}
+
+			pinned := request(tc.method + "-pinned")
+			var body resourceapi.ReadError
+			if pinned.Code != http.StatusConflict || json.Unmarshal(pinned.Body.Bytes(), &body) != nil || body.ErrorCode != readreason.OutsideNamespacePin {
+				t.Fatalf("pinned request = %d %s, want 409 outside_namespace_pin", pinned.Code, pinned.Body.String())
+			}
+			if got := sarCalls.Load(); got != 0 {
+				t.Fatalf("pinned request made %d SARs, want zero", got)
+			}
+
+			k8s.ForceNamespaceScope = false
+			t.Cleanup(func() { k8s.ForceNamespaceScope = true })
+			unpinned := request(tc.method + "-unpinned")
+			if unpinned.Code != http.StatusOK {
+				t.Fatalf("unpinned request = %d %s, want 200", unpinned.Code, unpinned.Body.String())
+			}
+			if got := sarCalls.Load(); got == 0 || got > tc.budget {
+				t.Fatalf("unpinned request made %d SARs, want 1–%d", got, tc.budget)
+			}
+		})
 	}
 }
 
 func TestSveltosSessionGenOnJoinInventoryAndApplied(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
 	objs := seedOverviewRunningExampleObjects()
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), objs...)
 	k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "mgmt-1"})
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})

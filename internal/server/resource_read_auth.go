@@ -224,16 +224,25 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
-	var pin *string
-	if k8s.ForceNamespaceScope {
-		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
-		pin = &target
+	access := readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}
+	return resolveListNamespaces(cache, requested, access, namespaceScopePin(k8s.BoundOrCurrent(r.Context())), !failed && ceiling == nil)
+}
+
+func namespaceScopePin(conn *k8s.Connection) *string {
+	if !k8s.ForceNamespaceScope {
+		return nil
 	}
+	pin := conn.NamespaceScopeTarget()
+	return &pin
+}
+
+func resolveListNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string, canSeeAllNamespaces bool) (readscope.Selection, readreason.Code) {
 	var missing []string
-	if !failed && ceiling == nil && requested != nil {
+	// A cluster-wide kind grant does not establish visibility of every namespace.
+	if canSeeAllNamespaces && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
-	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, pin, missing)
+	return readscope.ResolveNamespaces(requested, access, pin, missing)
 }
 
 // outsideNamespacePin refuses a read of one namespace Radar's --namespace-scope

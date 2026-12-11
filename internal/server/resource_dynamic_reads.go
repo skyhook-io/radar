@@ -45,12 +45,12 @@ func dynamicReadHandles(conn *k8s.Connection, cache *k8s.ResourceCache, kind, gr
 	return dynamicCache, gvr, nil
 }
 
-func namespaceReadFailure(dynamicCache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string) *resourceReadFailure {
+func namespaceReadFailure(dynamicCache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string, clusterScoped bool) *resourceReadFailure {
 	var target []string
-	if namespace != "" {
+	if !clusterScoped && namespace != "" {
 		target = []string{namespace}
 	}
-	plan := readplan.Dynamic(dynamicCache, gvr, target, false)
+	plan := readplan.Dynamic(dynamicCache, gvr, target, clusterScoped)
 	for _, part := range plan.Partitions {
 		if part.Verdict.State != readplan.Readable {
 			return dynamicPlanFailure(gvr.Resource, part.Verdict.Code)
@@ -95,6 +95,27 @@ type dynamicList struct {
 	collected, uncovered []string
 }
 
+type dynamicListOptions struct {
+	clusterScoped bool
+	explicit      bool
+	readOnly      bool // Read shared informer objects in place and never bypass the cache.
+	syncWait      time.Duration
+	limit         int
+}
+
+func (opts dynamicListOptions) cachedList(ctx context.Context, cache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string, waitForSync bool) ([]*unstructured.Unstructured, bool, error) {
+	list, listBlocking := cache.ListContext, cache.ListBlockingContext
+	if opts.readOnly {
+		list, listBlocking = cache.ListReadOnlyContext, cache.ListBlockingReadOnlyContext
+	}
+	return readCachedDynamicList(cache, gvr, namespace, func(first bool) ([]*unstructured.Unstructured, error) {
+		if first && waitForSync {
+			return listBlocking(ctx, gvr, namespace, opts.syncWait)
+		}
+		return list(ctx, gvr, namespace)
+	})
+}
+
 // readDynamicResourceList lists a dynamic kind in namespaces (nil: every
 // namespace). Each namespace is a separate read: one that fails is a gap, and
 // the list fails only when none succeeds — or when the list is over its size
@@ -116,14 +137,29 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 		return dynamicList{}, errReadHandlesChanged
 	}
 	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
-	direct := k8s.ShouldBypassDynamicInformer(gvr)
+	return collectDynamicResourceList(r.Context(), dynamicCache, gvr, kind, namespaces, current, dynamicListOptions{
+		clusterScoped: clusterScoped, explicit: explicit, syncWait: resourceListDynamicSyncWait, limit: limit,
+	})
+}
+
+func collectDynamicResourceList(
+	ctx context.Context,
+	dynamicCache *k8s.DynamicResourceCache,
+	gvr schema.GroupVersionResource,
+	kind string,
+	namespaces []string,
+	current func() bool,
+	opts dynamicListOptions,
+) (dynamicList, error) {
+	direct := !opts.readOnly && k8s.ShouldBypassDynamicInformer(gvr)
+	limit := opts.limit
 	targets := namespaces
 	var collected, unanswered []string
 	var unansweredCode readreason.Code
 	var unknownGaps []resourceapi.Gap
 	if namespaces == nil {
 		if direct {
-			items, listErr := dynamicCache.ListDirectBounded(r.Context(), gvr, "", limit)
+			items, listErr := dynamicCache.ListDirectBounded(ctx, gvr, "", limit)
 			if listErr == nil {
 				if !current() {
 					return dynamicList{}, errReadHandlesChanged
@@ -136,35 +172,35 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 			if errors.Is(listErr, k8score.ErrResourceListTooLarge) {
 				return dynamicList{}, &resourceReadFailure{code: readreason.ListTooLarge, message: "Too many resources to load; select fewer namespaces", count: limit + 1, limit: limit}
 			}
-			if !apierrors.IsForbidden(listErr) || clusterScoped {
+			if !apierrors.IsForbidden(listErr) || opts.clusterScoped {
 				return dynamicList{}, listErr
 			}
 			targets = dynamicCache.FallbackNamespaces()
 		} else {
-			items, settled, listErr := readCachedDynamicList(dynamicCache, gvr, "", func(bool) ([]*unstructured.Unstructured, error) {
-				return dynamicCache.ListContext(r.Context(), gvr, "")
-			})
+			items, settled, listErr := opts.cachedList(ctx, dynamicCache, gvr, "", opts.readOnly)
 			if !current() {
 				return dynamicList{}, errReadHandlesChanged
 			}
-			if listErr != nil && collectionFailure(gvr.Resource, listErr).code == readreason.ListTooLarge {
+			if limit > 0 && listErr != nil && collectionFailure(gvr.Resource, listErr).code == readreason.ListTooLarge {
 				return dynamicList{}, &resourceReadFailure{code: readreason.ListTooLarge, message: "Too many resources to load; select fewer namespaces", count: limit + 1, limit: limit}
 			}
+			clusterPlan := opts.readOnly && opts.clusterScoped
 			if listErr == nil && settled {
 				if !current() {
 					return dynamicList{}, errReadHandlesChanged
 				}
-				if failure := namespaceReadFailure(dynamicCache, gvr, ""); failure != nil {
+				if failure := namespaceReadFailure(dynamicCache, gvr, "", clusterPlan); failure == nil {
+					return dynamicList{rows: items}, nil
+				} else if !opts.readOnly || opts.clusterScoped || dynamicCache.Observation(gvr).Scope != k8score.DynamicObservationScopeExplicitNamespaces {
 					return dynamicList{}, failure
 				}
-				return dynamicList{rows: items}, nil
 			}
 			observation := dynamicCache.Observation(gvr)
-			if observation.Scope != k8score.DynamicObservationScopeExplicitNamespaces {
+			if clusterPlan || observation.Scope != k8score.DynamicObservationScopeExplicitNamespaces {
 				if listErr != nil {
 					return dynamicList{}, probeRetryFailure(dynamicCache, gvr, listErr)
 				}
-				failure := namespaceReadFailure(dynamicCache, gvr, "")
+				failure := namespaceReadFailure(dynamicCache, gvr, "", clusterPlan)
 				if failure == nil {
 					// The store finished loading after the read: a retry
 					// reads it.
@@ -175,7 +211,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 			}
 			targets = observation.Namespaces
 			unanswered = observation.UnansweredNamespaces
-			facts := readplan.Dynamic(dynamicCache, gvr, nil, clusterScoped)
+			facts := readplan.Dynamic(dynamicCache, gvr, nil, opts.clusterScoped)
 			for _, part := range facts.Partitions {
 				if part.Verdict.State == readplan.Gap && part.Extent == readplan.UnknownNamespaces {
 					unknownGaps = append(unknownGaps, partitionGap(part))
@@ -197,7 +233,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 		collected = slices.Compact(slices.Sorted(slices.Values(slices.Concat(targets, unanswered))))
 	}
 	targets = slices.Compact(slices.Sorted(slices.Values(targets)))
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var mu sync.Mutex
 	var rows []*unstructured.Unstructured
@@ -219,14 +255,9 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 				items, readErr = dynamicCache.ListDirectBounded(ctx, gvr, namespace, limit)
 			} else {
 				var settled bool
-				items, settled, readErr = readCachedDynamicList(dynamicCache, gvr, namespace, func(first bool) ([]*unstructured.Unstructured, error) {
-					if first {
-						return dynamicCache.ListBlockingContext(ctx, gvr, namespace, resourceListDynamicSyncWait)
-					}
-					return dynamicCache.ListContext(ctx, gvr, namespace)
-				})
+				items, settled, readErr = opts.cachedList(ctx, dynamicCache, gvr, namespace, true)
 				if readErr == nil {
-					if failure := namespaceReadFailure(dynamicCache, gvr, namespace); failure != nil {
+					if failure := namespaceReadFailure(dynamicCache, gvr, namespace, false); failure != nil {
 						readErr = failure
 					} else if !settled {
 						readErr = dynamicPlanFailure(gvr.Resource, readreason.KindSyncPending)
@@ -236,7 +267,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 			mu.Lock()
 			defer mu.Unlock()
 			if readErr != nil {
-				if errors.Is(readErr, k8score.ErrResourceListTooLarge) {
+				if limit > 0 && errors.Is(readErr, k8score.ErrResourceListTooLarge) {
 					// Bounded direct reads prove at least one item beyond the limit.
 					count += limit + 1
 				}
@@ -252,7 +283,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 			}
 			read = append(read, namespace)
 			count += len(items)
-			if count <= limit {
+			if limit == 0 || count <= limit {
 				rows = append(rows, items...)
 			}
 			return nil
@@ -265,7 +296,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 	// Radar not collecting, or being refused, a namespace the request didn't
 	// name narrows it, once something was read.
 	var uncovered []string
-	if count <= limit && !explicit && !clusterScoped && len(read) > 0 {
+	if (limit == 0 || count <= limit) && !opts.explicit && !opts.clusterScoped && len(read) > 0 {
 		for _, code := range []readreason.Code{readreason.RadarNamespaceNotCollected, readreason.RadarForbidden} {
 			uncovered = append(uncovered, failures[code]...)
 			delete(failures, code)
@@ -288,11 +319,11 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 	}
 	gaps := unknownGaps
 	for _, code := range slices.Sorted(maps.Keys(failures)) {
-		if code != readreason.ListTooLarge {
+		if limit == 0 || code != readreason.ListTooLarge {
 			gaps = append(gaps, gapOf(code, failures[code]))
 		}
 	}
-	if count > limit {
+	if limit > 0 && count > limit {
 		return dynamicList{}, &resourceReadFailure{code: readreason.ListTooLarge, message: "Too many resources to load; select fewer namespaces", gaps: gaps, count: count, limit: limit}
 	}
 	if len(read) == 0 {
@@ -345,7 +376,7 @@ func readDynamicResourceGet(ctx context.Context, cache *k8s.ResourceCache, kind,
 		return nil, err
 	}
 	if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
-		if failure := namespaceReadFailure(dynamicCache, gvr, namespace); failure != nil {
+		if failure := namespaceReadFailure(dynamicCache, gvr, namespace, false); failure != nil {
 			return nil, failure
 		}
 		if !authoritative {
@@ -357,7 +388,7 @@ func readDynamicResourceGet(ctx context.Context, cache *k8s.ResourceCache, kind,
 				return resource, nil
 			}
 			if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
-				if failure := namespaceReadFailure(dynamicCache, gvr, namespace); failure != nil {
+				if failure := namespaceReadFailure(dynamicCache, gvr, namespace, false); failure != nil {
 					return nil, failure
 				}
 				if !authoritative {

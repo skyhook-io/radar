@@ -1,3 +1,4 @@
+import type { IssueReviewedAction } from '../components/issues/types'
 import type { ClusterScope } from './cluster-scope'
 
 /** Mirrors the GPU telemetry wire types in internal/prometheus/gpu.go. */
@@ -66,4 +67,40 @@ export interface GPUTelemetryResponse {
   pods?: number
   podsTotal?: number
   devices: GPUDeviceTelemetry[]
+}
+
+/** Mirrors the efficiency advisory wire types in internal/prometheus/gpu_advisory.go; reasons come from pkg/gpuadvisory. */
+export interface GPUAdvisoryDevice {
+  node: string
+  gpu?: string
+  uuid?: string
+  modelName?: string
+  migProfile?: string
+  migInstanceId?: string
+  migComputeInstanceId?: string
+  sharing: GPUSharingMode | string
+  pod?: GPUPodRef
+  /** Set on a firing GPU in a node read: the Pod's controller, as far as the caller can read it. */
+  workload?: { kind: string; group?: string; name: string }
+  computeMetricFamily?: GPUMetricFamily | string
+  fire: boolean
+  reason?: string
+  windowStart?: number
+  windowEnd?: number
+  p50Percent?: number
+  p95Percent?: number
+  vramUsedBytes?: number
+}
+
+export interface GPUAdvisoryResponse {
+  status: GPUTelemetryState | string
+  reason?: string
+  error?: string
+  windowSeconds: number
+  thresholdPercent: number
+  pods?: number
+  podsTotal?: number
+  devices: GPUAdvisoryDevice[]
+  /** Set only when every GPU of a Deployment or StatefulSet fired: its reviewed scale action. */
+  reviewedActions?: IssueReviewedAction[]
 }

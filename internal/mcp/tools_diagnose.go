@@ -439,7 +439,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if expectedOwner != nil && !ownedByOperator(obj, *expectedOwner) {
 		return nil, fmt.Errorf("workload no longer has the observed operator owner; retry diagnose")
 	}
-	k8s.SetTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read resource metadata: %w", err)

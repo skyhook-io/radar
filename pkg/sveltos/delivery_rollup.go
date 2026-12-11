@@ -1,6 +1,7 @@
 package sveltos
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -684,7 +685,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		urgency = DeliveryUrgencyInfo
 		badgeSeverity = BadgeSeverityInfo
 		state = StatePaused
-		badgeLabel = firstNonEmpty(p.reconciliationLabel, targetStateLabel(StatePaused))
+		badgeLabel = cmp.Or(p.reconciliationLabel, targetStateLabel(StatePaused))
 
 	case p.dryRun || counts.DryRun > 0:
 		bucket = DeliveryBucketDryRun

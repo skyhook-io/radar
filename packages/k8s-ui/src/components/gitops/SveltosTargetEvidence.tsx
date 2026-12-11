@@ -314,7 +314,7 @@ export interface SveltosTargetEvidenceProps extends SveltosAppliedRenderers {
   plan?: SveltosPlanEvidence
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 /**
@@ -355,7 +355,11 @@ export function SveltosTargetEvidence({
         </p>
       )}
       {dryRun && (
-        unsupportedNote ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {unsupportedNote}</p>
+        unsupportedNote ? (
+          typeof unsupportedNote === 'string'
+            ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {unsupportedNote}</p>
+            : unsupportedNote
+        )
           : error ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {error}</p>
           : plan?.unavailable ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {plan.unavailable}</p>
           : loading && !plan ? <p className="text-theme-text-secondary">Reading the dry-run plan…</p>
@@ -406,7 +410,11 @@ export function SveltosTargetEvidence({
           )
       )}
       {!dryRun && (
-        unsupportedNote ? <p className="text-theme-text-secondary">Applied objects unavailable: {unsupportedNote}</p>
+        unsupportedNote ? (
+          typeof unsupportedNote === 'string'
+            ? <p className="text-theme-text-secondary">Applied objects unavailable: {unsupportedNote}</p>
+            : unsupportedNote
+        )
           : error ? <p className="text-theme-text-secondary">Applied objects unavailable: {error}</p>
           : applied?.unavailable ? <p className="text-theme-text-secondary">Applied objects unavailable: {applied.unavailable}</p>
           : applied?.state === 'ownerMismatch' ? (
@@ -458,7 +466,7 @@ export interface SveltosPlanOverviewProps {
   unavailableCount?: number
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
   truncated?: boolean
   /** Optional click handler to focus/pin a representative target cluster to inspect its per-target report. */
   onSelectTarget?: (target: SveltosClusterRef) => void

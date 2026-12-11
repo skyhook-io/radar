@@ -15,7 +15,8 @@ func TestNodeFaultsSharedVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Vectors []struct {
+		Conditions []NodeFaultCondition `json:"conditions"`
+		Vectors    []struct {
 			Name   string      `json:"name"`
 			Node   corev1.Node `json:"node"`
 			Faults []NodeFault `json:"faults"`
@@ -23,6 +24,11 @@ func TestNodeFaultsSharedVectors(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
+	}
+	gotTable, _ := json.Marshal(NodeFaultConditions)
+	wantTable, _ := json.Marshal(fixture.Conditions)
+	if !bytes.Equal(gotTable, wantTable) {
+		t.Fatalf("conditions in testdata/node_faults.json differ from NodeFaultConditions: got %s; want %s", gotTable, wantTable)
 	}
 	for _, v := range fixture.Vectors {
 		t.Run(v.Name, func(t *testing.T) {

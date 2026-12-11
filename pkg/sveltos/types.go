@@ -691,6 +691,15 @@ type ClusterDetail struct {
 	TargetingDisagreementsTotalIsLowerBound bool                  `json:"-"`
 }
 
+type DestinationTarget struct {
+	PullMode                 bool
+	Endpoint                 string
+	CASecretName             string
+	WorkloadIdentityInsecure bool
+	SecretName               string
+	SecretKey                string
+}
+
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
 	Context                    string
@@ -719,11 +728,14 @@ type OverviewInput struct {
 	IncludeDestinations        bool
 	DestinationsDisabled       bool
 	Destinations               map[TargetKey]DestinationIdentity
-	FilterTargets              map[TargetKey]bool
-	ProfilesLimit              int
-	ProfilesCursor             string
-	RegistrationsLimit         int
-	RegistrationsCursor        string
+	// ResolveDestinations supplies destination identities for visible registrations.
+	// When set and enabled, its result takes precedence over Destinations.
+	ResolveDestinations func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity
+	FilterTargets       map[TargetKey]bool
+	ProfilesLimit       int
+	ProfilesCursor      string
+	RegistrationsLimit  int
+	RegistrationsCursor string
 	// TargetNamespaceAllowed, when non-nil, projects target membership through
 	// the caller's target-namespace visibility before building rows, counts,
 	// reasons, coverage, cursors, or revisions.

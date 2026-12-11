@@ -7,6 +7,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -32,32 +33,40 @@ type listTarget struct {
 }
 
 func (t listTarget) scope() resourceapi.Scope {
+	return t.scopeWithLimit(resourceapi.RESTSetLimit)
+}
+
+func (t listTarget) scopeWithLimit(limit int) resourceapi.Scope {
 	switch {
 	case t.clusterScoped:
 		return resourceapi.Scope{Type: resourceapi.ScopeCluster}
 	case t.explicit:
-		return resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.named, resourceapi.RESTSetLimit)}
+		return resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.named, limit)}
 	case t.namespaces == nil:
 		return resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
 	default:
-		return resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, resourceapi.RESTSetLimit)}
+		return resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, limit)}
 	}
 }
 
 // coverage is a successful list's coverage: read is the namespaces read, or
 // nil when Radar read the whole scope.
 func (t listTarget) coverage(read []string, gaps []resourceapi.Gap) resourceapi.Coverage {
-	gaps = t.placeGaps(append(slices.Clone(t.gaps), gaps...), read)
-	cov := resourceapi.Coverage{Status: resourceapi.CoverageComplete, Scope: t.scope(), NarrowedBy: t.narrowedBy, Gaps: gaps}
+	return t.coverageWithNamespaceLimit(read, gaps, resourceapi.RESTSetLimit)
+}
+
+func (t listTarget) coverageWithNamespaceLimit(read []string, gaps []resourceapi.Gap, limit int) resourceapi.Coverage {
+	gaps = t.placeGapsWithLimit(append(slices.Clone(t.gaps), gaps...), read, limit)
+	cov := resourceapi.Coverage{Status: resourceapi.CoverageComplete, Scope: t.scopeWithLimit(limit), NarrowedBy: t.narrowedBy, Gaps: gaps}
 	readScope := cov.Scope
 	switch {
 	case t.clusterScoped:
 	case read != nil:
-		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(read, resourceapi.RESTSetLimit)}
+		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(read, limit)}
 	case t.namespaces != nil:
 		// The whole readable target was read, which never includes named
 		// namespaces the caller can't see or the pin excludes.
-		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, resourceapi.RESTSetLimit)}
+		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, limit)}
 	}
 	cov.Read = &readScope
 	if len(gaps) > 0 {
@@ -90,11 +99,15 @@ func (s *Server) requestListTarget(r *http.Request, cache *k8s.ResourceCache) li
 // code, if any.
 func (s *Server) namespaceListTarget(r *http.Request, cache *k8s.ResourceCache, requested []string) (listTarget, readreason.Code) {
 	selection, code := s.requestNamespaceSelection(r, cache, requested)
+	return listTargetFromSelection(selection), code
+}
+
+func listTargetFromSelection(selection readscope.Selection) listTarget {
 	t := listTarget{namespaces: selection.Namespaces, named: selection.Named, explicit: selection.Named != nil, narrowedBy: selection.NarrowedBy}
 	for _, gap := range selection.Gaps {
 		t.gaps = append(t.gaps, gapOf(gap.Code, gap.Namespaces))
 	}
-	return t, code
+	return t
 }
 
 // readCache is the typed cache a read would use on conn. A handler captures it
@@ -264,6 +277,10 @@ func typedReadCoverageFrom(cache *k8s.ResourceCache, permissions *k8s.Permission
 // A cluster-scoped answer's gaps have no namespace axis. read is the
 // namespaces read; nil when none were.
 func (t listTarget) placeGaps(gaps []resourceapi.Gap, read []string) []resourceapi.Gap {
+	return t.placeGapsWithLimit(gaps, read, resourceapi.RESTSetLimit)
+}
+
+func (t listTarget) placeGapsWithLimit(gaps []resourceapi.Gap, read []string, limit int) []resourceapi.Gap {
 	out := make([]resourceapi.Gap, 0, len(gaps))
 	if t.clusterScoped {
 		for _, gap := range gaps {
@@ -298,7 +315,7 @@ func (t listTarget) placeGaps(gaps []resourceapi.Gap, read []string) []resourcea
 	}
 	for _, gap := range gaps {
 		if !unplaced(gap) {
-			gap.Namespaces = gap.Namespaces.Capped(resourceapi.RESTSetLimit)
+			gap.Namespaces = gap.Namespaces.Capped(limit)
 			out = append(out, gap)
 			continue
 		}
@@ -310,7 +327,7 @@ func (t listTarget) placeGaps(gaps []resourceapi.Gap, read []string) []resourcea
 			if len(rest) == 0 {
 				gap.Namespaces = resourceapi.UnknownNames()
 			} else {
-				gap.Namespaces = resourceapi.Names(rest, resourceapi.RESTSetLimit)
+				gap.Namespaces = resourceapi.Names(rest, limit)
 			}
 		default:
 			gap.Namespaces = resourceapi.UnknownNames()
@@ -375,16 +392,25 @@ func boundCountCoverageDetails(coverage map[string]resourceapi.Coverage) {
 	}
 	limit := min(resourceapi.RESTSetLimit, resourceCountsNamespaceBudget/sets)
 	for kind, value := range coverage {
-		value.Scope.Namespaces = value.Scope.Namespaces.Capped(limit)
-		if value.Read != nil {
-			read := *value.Read
-			read.Namespaces = read.Namespaces.Capped(limit)
-			value.Read = &read
-		}
-		value.Gaps = slices.Clone(value.Gaps)
-		for i := range value.Gaps {
-			value.Gaps[i].Namespaces = value.Gaps[i].Namespaces.Capped(limit)
-		}
-		coverage[kind] = value
+		coverage[kind] = capCoverage(value, limit, false)
 	}
+}
+
+func capCoverage(cov resourceapi.Coverage, limit int, capAllSets bool) resourceapi.Coverage {
+	cov.Scope.Namespaces = cov.Scope.Namespaces.Capped(limit)
+	if cov.Read != nil {
+		read := *cov.Read
+		read.Namespaces = read.Namespaces.Capped(limit)
+		cov.Read = &read
+	}
+	cov.Gaps = slices.Clone(cov.Gaps)
+	for i := range cov.Gaps {
+		gap := &cov.Gaps[i]
+		gap.Namespaces = gap.Namespaces.Capped(limit)
+		if capAllSets {
+			gap.Kinds = gap.Kinds.Capped(limit)
+			gap.Objects = gap.Objects.Capped(limit)
+		}
+	}
+	return cov
 }

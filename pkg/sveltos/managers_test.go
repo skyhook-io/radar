@@ -247,6 +247,18 @@ func TestEvaluateManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.
 			wantMessage:  "",
 		},
 		{
+			name:   "release fields inside longer identifiers leave release managing",
+			charts: twoCharts,
+			releases: []any{
+				map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Managing"},
+				map[string]any{"releaseNamespace": "cache", "releaseName": "redis", "status": "Managing"},
+			},
+			feature:      map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "other-releaseNamespace=cache, releaseName=redis: releaseNamespace=cache, releaseName=redis/other"},
+			ns:           "cache",
+			rel:          "redis",
+			wantEvidence: EvidenceManaging,
+		},
+		{
 			name:         "no configured chart does not blame stale release entry",
 			charts:       nil,
 			releases:     []any{map[string]any{"releaseNamespace": "cache", "releaseName": "redis", "status": "Managing"}},

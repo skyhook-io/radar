@@ -79,7 +79,7 @@ func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
 		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
 		in.Redact,
 	)
-	return buildRegistrationRows(in, evaluated, true)
+	return buildRegistrationRows(in, evaluated, true, nil)
 }
 
 func evaluateProfiles(
@@ -189,11 +189,24 @@ func registrationFromCAPICluster(target ClusterRef, capiObj *unstructured.Unstru
 	return reg
 }
 
-func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, withRollups bool) []RegistrationOverview {
+func RegistrationDestinationTarget(reg *unstructured.Unstructured) DestinationTarget {
+	insecure, _ := nestedBool(reg.Object, "spec", "workloadIdentity", "insecureSkipTLSVerify")
+	pull, _ := nestedBool(reg.Object, "spec", "pullMode")
+	return DestinationTarget{
+		PullMode:                 pull,
+		Endpoint:                 nestedString(reg.Object, "spec", "workloadIdentity", "endpoint"),
+		CASecretName:             nestedString(reg.Object, "spec", "workloadIdentity", "caSecretRef", "name"),
+		WorkloadIdentityInsecure: insecure,
+		SecretName:               cmp.Or(nestedString(reg.Object, "spec", "kubeconfigName"), reg.GetName()+"-sveltos-kubeconfig"),
+		SecretKey:                nestedString(reg.Object, "spec", "kubeconfigKeyName"),
+	}
+}
+
+func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationOverview {
 	byKey := make(map[TargetKey]RegistrationOverview)
-	normDests := make(map[TargetKey]DestinationIdentity, len(in.Destinations))
-	for k, v := range in.Destinations {
-		normDests[normalizeTargetKey(k)] = v
+	var targets map[TargetKey]DestinationTarget
+	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
+		targets = make(map[TargetKey]DestinationTarget)
 	}
 
 	liveRegs := make(map[TargetKey]*unstructured.Unstructured, len(in.SveltosClusters)+len(in.CAPIClusters))
@@ -212,6 +225,9 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 		reg := registrationFromSveltosCluster(sc, in.Redact)
 		byKey[reg.Ref.Key()] = reg
 		liveRegs[reg.Ref.Key()] = sc
+		if targets != nil {
+			targets[reg.Ref.Key()] = RegistrationDestinationTarget(sc)
+		}
 	}
 
 	for _, cc := range in.CAPIClusters {
@@ -315,6 +331,20 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 				}
 			}
 		}
+	}
+
+	destinations := in.Destinations
+	if targets != nil {
+		for key := range byKey {
+			if key.Group == CAPIGroup && key.Kind == "Cluster" {
+				targets[key] = DestinationTarget{SecretName: key.Name + "-kubeconfig", SecretKey: "value"}
+			}
+		}
+		destinations = resolve(targets)
+	}
+	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
+	for key, dest := range destinations {
+		normDests[normalizeTargetKey(key)] = dest
 	}
 
 	var globalUnevaluated int

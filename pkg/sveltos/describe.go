@@ -181,7 +181,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 		target = &ref
 	}
 	specCopy := nestedMap(u.Object, "spec", "clusterProfileSpec")
-	syncMode := nestedString(specCopy, "syncMode")
+	syncMode := SummarySyncMode(u)
 	dryRun := syncMode == "DryRun"
 
 	effective, features := evaluateFeatures(specCopy, u, dryRun, redact)

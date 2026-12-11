@@ -285,7 +285,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
 			TargetNamespaceAllowed:       targetAllowed,
 			Redact:                       in.Redact,
-		}, evaluated, in.IncludeRegistrations)
+		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
 		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
 			allowed := make(map[TargetKey]bool, len(in.FilterTargets))
 			for k := range in.FilterTargets {

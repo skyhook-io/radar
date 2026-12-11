@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Fragment, useMemo, useState } from 'react'
 import { AlertTriangle, ExternalLink, FileCode2, FileText, HelpCircle, Server, SlidersHorizontal } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -83,7 +84,7 @@ export interface SveltosProfileDetailViewProps {
   loading?: boolean
   isPlaceholderData?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
   tooLarge?: boolean
   tooLargeMessage?: string
   limit: number
@@ -1131,9 +1132,9 @@ function SveltosProfileTargetingPanel({
           </button>
         </div>
         {unsupportedNote ? (
-          <p role="status" className="text-xs text-theme-text-secondary">
+          <div role="status" className="text-xs text-theme-text-secondary">
             {unsupportedNote}
-          </p>
+          </div>
         ) : candidatesState.support === 'unknown' ? (
           <PaneLoader label="Checking Radar support…" />
         ) : candidatesState.loading && candidates.length === 0 ? (

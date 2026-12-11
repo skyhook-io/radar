@@ -1182,7 +1182,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(olderHost.textContent).toContain('Sveltos profile details need a newer Radar')
+      expect(olderHost.textContent).toContain('Sveltos views need a newer Radar')
     })
     expect(requests.some(u => u.includes('/sveltos/'))).toBe(false)
   } finally {

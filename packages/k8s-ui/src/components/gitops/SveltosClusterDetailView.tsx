@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useId, useMemo, useState } from 'react'
 import { AlertTriangle, ExternalLink, FileCode2, HelpCircle, Layers, Package, Tag } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -54,7 +55,7 @@ export interface SveltosClusterDetailViewProps {
   detail?: SveltosClusterDetail
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
   tooLarge?: boolean
   tooLargeMessage?: string
   host: SveltosClusterDetailHost
@@ -1178,9 +1179,9 @@ function RecordedProfileTargeting({
 
   if (explain.unsupportedNote) {
     return (
-      <p role="status" className="text-xs text-theme-text-secondary">
+      <div role="status" className="text-xs text-theme-text-secondary">
         {explain.unsupportedNote}
-      </p>
+      </div>
     )
   }
   if (explain.support === 'unknown' || explain.loading) {
@@ -1237,9 +1238,9 @@ function NonTargetingProfilesPanel({
         </div>
 
         {state.unsupportedNote ? (
-          <p role="status" className="text-xs text-theme-text-secondary">
+          <div role="status" className="text-xs text-theme-text-secondary">
             {state.unsupportedNote}
-          </p>
+          </div>
         ) : state.support === 'unknown' ? (
           <PaneLoader label="Checking Radar support…" />
         ) : (

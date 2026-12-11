@@ -52,6 +52,7 @@ import {
   buildSveltosClusterSummaryTiles,
   parseArgoRollbackID,
   radarUpgradeNoteText,
+  RadarUpgradeNote,
   toggleSet,
   type APIResource,
   type ArgoActionHandlers,
@@ -344,6 +345,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   })
   const sveltosSupport = sveltosProfiles.support
   const sveltosUpgrade = sveltosProfiles.upgrade
+  const sveltosOverviewUpgrade = sveltosUpgrade ?? sveltosRegistrations.upgrade
   const sveltosUnsupported = hasSveltosInventory && (
     sveltosProfiles.support === 'unsupported' ||
     sveltosRegistrations.support === 'unsupported'
@@ -595,7 +597,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           <AlertBanner
             variant="info"
             title="Sveltos profiles need a newer Radar"
-            message={(sveltosProfiles.upgrade ?? sveltosRegistrations.upgrade) ? radarUpgradeNoteText((sveltosProfiles.upgrade ?? sveltosRegistrations.upgrade)!) : 'Upgrade Radar on this cluster to view Sveltos delivery profiles.'}
+            message={sveltosOverviewUpgrade ? <RadarUpgradeNote requirement={sveltosOverviewUpgrade} /> : 'Upgrade Radar on this cluster to view Sveltos delivery profiles.'}
           />
         </div>
       )}

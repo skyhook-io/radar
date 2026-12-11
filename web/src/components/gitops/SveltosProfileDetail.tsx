@@ -4,9 +4,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   SveltosProfileDetailView,
   kindToPluralWithGroup,
-  radarUpgradeNoteText,
   sveltosTargetParam,
-  type RadarUpgradeRequirement,
   type SelectedResource,
   type SveltosClusterRef,
   type SveltosProfileDetailHost,
@@ -14,7 +12,6 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isListTooLargeError, useGitOpsActionCapabilities, useResource } from '../../api/client'
-import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import {
   useSveltosPlanOverview,
   useSveltosProfileDetail,
@@ -26,19 +23,9 @@ import { useOptionalTheme } from '../../context/ThemeContext'
 import { withCrossViewParams } from '../../utils/navigation'
 import { SveltosProfilePause, sveltosPauseOutcomeMessage } from './SveltosProfilePause'
 import { useGitOpsDetailNav } from './gitops-navigation'
+import { sveltosUpgradeNote } from './SveltosUpgradeNote'
 
 const DEFAULT_LIMIT = 50
-
-function formatUnsupportedNote(
-  support: string,
-  error: unknown,
-  upgrade: RadarUpgradeRequirement | null | undefined,
-  fallback: string,
-): string | undefined {
-  if (support !== 'unsupported' && !isRadarFeatureUnsupported(error)) return undefined
-  const req = error instanceof RadarFeatureUnsupportedError ? error.radarUpgrade : upgrade
-  return req ? radarUpgradeNoteText(req) : fallback
-}
 
 export function SveltosProfileDetail({
   kind,
@@ -147,7 +134,7 @@ export function SveltosProfileDetail({
     },
     usePlanOverview: enabled => {
       const overviewQuery = useSveltosPlanOverview(kind, namespace, name, { enabled, namespaces })
-      const unsupportedNote = formatUnsupportedNote(
+      const unsupportedNote = sveltosUpgradeNote(
         overviewQuery.support,
         overviewQuery.error,
         overviewQuery.upgrade,
@@ -169,7 +156,7 @@ export function SveltosProfileDetail({
         enabled,
         namespaces,
       })
-      const unsupportedNote = formatUnsupportedNote(
+      const unsupportedNote = sveltosUpgradeNote(
         evidenceQuery.support,
         evidenceQuery.error,
         evidenceQuery.upgrade,
@@ -209,7 +196,7 @@ export function SveltosProfileDetail({
         filtering: candidatesQuery.isFetching && candidatesQuery.isPlaceholderData,
         error: candidatesQuery.isError ? (candidatesQuery.error?.message ?? 'Error') : undefined,
         support: candidatesQuery.support,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           candidatesQuery.support,
           candidatesQuery.error,
           candidatesQuery.upgrade,
@@ -226,7 +213,7 @@ export function SveltosProfileDetail({
         loading: explainQuery.isLoading,
         error: explainQuery.error?.message,
         support: explainQuery.support,
-        unsupportedNote: formatUnsupportedNote(
+        unsupportedNote: sveltosUpgradeNote(
           explainQuery.support,
           explainQuery.error,
           explainQuery.upgrade,
@@ -236,7 +223,7 @@ export function SveltosProfileDetail({
     },
   }
 
-  const unsupportedNote = formatUnsupportedNote(
+  const unsupportedNote = sveltosUpgradeNote(
     detailQuery.support,
     detailQuery.error,
     detailQuery.upgrade,

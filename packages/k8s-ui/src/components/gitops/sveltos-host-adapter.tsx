@@ -53,7 +53,7 @@ export interface SveltosHostTargetingCandidatesState {
   filtering?: boolean
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 export interface SveltosHostTargetingExplainState {
@@ -61,7 +61,7 @@ export interface SveltosHostTargetingExplainState {
   loading?: boolean
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 export interface SveltosHostNonTargetingState {
@@ -76,7 +76,7 @@ export interface SveltosHostNonTargetingState {
   onLoadMore?: () => void
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
   setGaps?: readonly string[]
 }
 
@@ -84,7 +84,7 @@ export interface SveltosHostTargetEvidenceState {
   target?: SveltosTargetDetail
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 export interface SveltosHostPlanOverviewState {
@@ -95,7 +95,7 @@ export interface SveltosHostPlanOverviewState {
   loading?: boolean
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 export interface SveltosHostClusterAppliedState {
@@ -103,7 +103,7 @@ export interface SveltosHostClusterAppliedState {
   loading?: boolean
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 export interface SveltosHostPauseAction {

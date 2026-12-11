@@ -360,6 +360,35 @@ describe("semantic diagnose evidence projection", () => {
       tone: "warning",
     });
   });
+
+  it("reads GPU monitor node conditions by their fault status", () => {
+    const nodeWith = (status: string) =>
+      groupsOf(
+        project([
+          tool("diagnose-node", "diagnose", {
+            resource: {
+              apiVersion: "v1",
+              kind: "Node",
+              metadata: { name: "gpu-1" },
+            },
+            resourceContext: {
+              tier: "basic",
+              statusSummary: {
+                conditions: [
+                  { type: "Ready", status: "True" },
+                  { type: "GpuMemWatch", status },
+                ],
+              },
+            },
+            events: [],
+            recentChanges: [],
+          }),
+        ]).groups,
+        "resource",
+      )[0].latest;
+    expect(nodeWith("False").tone).not.toBe("warning");
+    expect(nodeWith("True").tone).toBe("warning");
+  });
 });
 
 describe("diagnose metrics evidence", () => {

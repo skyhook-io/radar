@@ -74,6 +74,9 @@ func TestEvaluateObjectIssuesClusterNotReadyGrace(t *testing.T) {
 	if got := EvaluateObjectIssuesRedacted(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
 		t.Fatalf("Down takes precedence over NotReady, got %+v", got)
 	}
+	if got := EvaluateObjectIssuesRedacted(mkCluster(10*time.Second, map[string]any{"ready": false, "connectionStatus": "Down"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
+		t.Fatalf("Down bypasses the readiness grace period, got %+v", got)
+	}
 	if got := EvaluateObjectIssuesRedacted(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
 		t.Fatalf("failureMessage fires immediately, got %+v", got)
 	}
@@ -444,5 +447,95 @@ func TestDryRunPlanConflictDeliveryAndPlan(t *testing.T) {
 	dNoRep := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{})
 	if len(dNoRep.Targets) != 1 || dNoRep.Targets[0].Detail.State != StateDryRun {
 		t.Fatalf("no reports delivery = %+v, want StateDryRun", dNoRep.Targets)
+	}
+}
+
+func TestEvaluateObjectIssuesFeatureAndClusterStates(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, kind, syncMode string
+		status                      map[string]any
+		reasons                     []string
+	}{
+		{
+			name: "feature failures and summary failure", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"failureMessage": "summary rejected",
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"},
+					map[string]any{"featureID": "Kustomize", "status": "FailedNonRetriable"},
+				},
+			},
+			reasons: []string{"SveltosFeatureFailed", "SveltosFeatureFailed", "SveltosSummaryFailure"},
+		},
+		{
+			name: "conflict loser is reported once", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "FailedNonRetriable",
+					"failureMessage": "cannot manage chart podinfo/podinfo. ClusterSummary podinfo-sveltos-spoke-a managing it.\n"}},
+				"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Conflict",
+					"conflictMessage": "ClusterSummary podinfo-sveltos-spoke-a managing it"}},
+			},
+			reasons: []string{"SveltosHelmConflict"},
+		},
+		{
+			name: "waiting and provisioning do not fail", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Helm", "status": "Provisioning"},
+					map[string]any{"featureID": "Resources", "status": "Blocked"},
+				},
+				"dependencies": "A dependency is not fully deployed yet",
+			},
+		},
+		{
+			// Live Sveltos v1.18: a failing health check alternates Failed and
+			// Provisioning on every retry, keeping the message and the count.
+			name: "a retry after a failure is still a failure", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227),
+				"failureMessage": "health check 'canary-ready' for feature Resources failed"}}},
+			reasons: []string{"SveltosFeatureFailed"},
+		},
+		{
+			name: "dry run retry is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(3),
+				"failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "dry run no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "dry run non-retriable no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "FailedNonRetriable", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "no readiness is not a failure", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{},
+		},
+		{
+			name: "connection down with failure", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{"connectionStatus": "Down", "failureMessage": "timed out"}, reasons: []string{"SveltosConnectionDown"},
+		},
+		{
+			name: "failure with connection healthy", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{"connectionStatus": "Healthy", "failureMessage": "probe failed"}, reasons: []string{"SveltosClusterFailure"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": tc.group + "/v1beta1", "kind": tc.kind,
+				"metadata": map[string]any{"name": "example", "namespace": "fleet"},
+				"spec":     map[string]any{"clusterProfileSpec": map[string]any{"syncMode": tc.syncMode}},
+				"status":   tc.status,
+			}}
+			var reasons []string
+			for _, issue := range EvaluateObjectIssuesRedacted(u, time.Now(), nil) {
+				reasons = append(reasons, issue.Reason)
+			}
+			slices.Sort(reasons)
+			if !slices.Equal(reasons, tc.reasons) {
+				t.Fatalf("issue reasons = %v, want %v", reasons, tc.reasons)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/ut
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
+import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
 import type { KueueQueueMembership, KueueQueueWorkloadsResponse } from '@skyhook-io/k8s-ui/types/kueue-queues'
 import { kueueQueueRetryable } from '@skyhook-io/k8s-ui/utils/kueue-queue-workloads'
@@ -111,6 +112,9 @@ import type { DeploymentMode } from '../types'
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
+// While Radar is still loading part of the cluster, the answer changes within
+// seconds, so the loading state shouldn't outlive the load by a whole cycle.
+const WARMUP_REFRESH_INTERVAL_MS = 5_000;
 const COST_REFRESH_INTERVAL_MS = 60_000;
 const CAPACITY_REFRESH_INTERVAL_MS = 30_000;
 const COST_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
@@ -783,7 +787,8 @@ export function useDashboard(
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
-    refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      dashboardClusterLoadState(query.state.data).loading ? WARMUP_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS,
   });
 }
 
@@ -944,7 +949,10 @@ export function useIssues(namespaces: string[] = [], enabled = true, kind?: stri
     queryKey: view ? [...key, view] : key,
     queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
-    refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.unchecked_sources?.some((source) => source.reason === 'kind_sync_pending')
+        ? WARMUP_REFRESH_INTERVAL_MS
+        : ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }
