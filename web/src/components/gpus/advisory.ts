@@ -104,11 +104,8 @@ export function formatClassSplit(split: GPUAdvisoryClassSplit): string {
 }
 
 /** The not-judged reasons as one short clause, e.g. "3 under 24h of readings, 1 inference server". */
-export function formatNotJudgedReasons(byReason: Record<string, number>, limit = 3): string {
-  const reasons = notJudgedReasons(byReason)
-  const shown = reasons.slice(0, limit).map((r) => `${r.count.toLocaleString()} ${r.label}`)
-  if (reasons.length > limit) shown.push(`${reasons.length - limit} more reasons`)
-  return shown.join(', ')
+export function formatNotJudgedReasons(byReason: Record<string, number>): string {
+  return notJudgedReasons(byReason).map((r) => `${r.count.toLocaleString()} ${r.label}`).join(', ')
 }
 
 export function formatComputeQuietCount(count: number, lowerBound: boolean): string {

@@ -85,7 +85,7 @@ describe('GPUEfficiencyGroup', () => {
 
   it('says how many workloads the server left out', () => {
     const t = text(render(advisoryFixture({ rowsTotal: 250 })))
-    expect(t).toContain('1 of 250 workloads shown')
+    expect(t).toContain('249 more workloads not listed')
   })
 })
 

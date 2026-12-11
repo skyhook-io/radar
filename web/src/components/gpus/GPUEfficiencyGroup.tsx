@@ -40,6 +40,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
   if (!advisory || lane === 'hidden') return null
 
   const window = advisoryWindowLabel(advisory)
+  const rule = `${advisoryRuleSentence(advisory)}. Only a GPU used by one Pod alone, with readings for the whole window, is judged.`
   const hints = advisorySetupHints(advisory)
   const lb = advisory.lowerBound ? '≥' : ''
   const preview = advisory.rows.slice(0, PREVIEW_ROWS)
@@ -99,8 +100,8 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
             </Badge>
           )}
         </div>
-        <Tooltip content={`${advisoryRuleSentence(advisory)}. Only a GPU used by one Pod alone, with readings for the whole window, is judged.`}>
-          <span tabIndex={0} className="inline-flex cursor-help items-center gap-1 text-[11px] text-theme-text-tertiary hover:text-theme-text-secondary">
+        <Tooltip content={rule}>
+          <span tabIndex={0} role="note" aria-label={rule} className="inline-flex cursor-help items-center gap-1 text-[11px] text-theme-text-tertiary hover:text-theme-text-secondary">
             <span>Compute-quiet {window}</span>
             <Info className="h-3 w-3" />
           </span>
@@ -171,9 +172,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
               <span>· oldest reading {formatUpdatedAgo(Date.now() - advisory.coverage.oldestEvaluatedAt * 1000)}</span>
             )}
             {advisory.rowsTotal > advisory.rows.length && (
-              <span>
-                · {advisory.rows.length} of {advisory.rowsTotal} workloads shown
-              </span>
+              <span>· {(advisory.rowsTotal - advisory.rows.length).toLocaleString()} more workloads not listed</span>
             )}
           </div>
         </>
