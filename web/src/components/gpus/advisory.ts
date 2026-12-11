@@ -1,0 +1,118 @@
+import type { GPUAdvisoriesResponse, GPUAdvisoryClassSplit, GPUAdvisoryRow } from '../../api/gpus'
+import { relatedResourcePath } from '../../utils/navigation'
+
+export function advisoryWindowLabel(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds'>): string {
+  return `${Math.round(advisory.windowSeconds / 3600)}h`
+}
+
+export function advisoryRuleSentence(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds' | 'thresholdPercent'>): string {
+  return `Compute-quiet: graphics-engine activity p95 under ${advisory.thresholdPercent}% for ${advisoryWindowLabel(advisory)} (DCGM)`
+}
+
+const REASON_LABELS: Record<string, string> = {
+  window_incomplete: 'under 24h of readings',
+  no_pod_uid: 'no Pod UID on readings',
+  serving: 'inference server',
+  not_evaluated: 'not read yet',
+  evaluation_expired: 'reading expired',
+  no_reading: 'no reading',
+  stale: 'stale readings',
+  sample_gap: 'gap in readings',
+  sharing_unknown: 'sharing unconfirmed',
+  sharing_changed: 'sharing changed',
+  pod_label_only: 'matched by Pod name only',
+  device_only: 'not attributed to the Pod',
+  device_unknown: 'GPU not identified',
+  pod_recreated: 'Pod recreated',
+  migrated: 'Pod moved',
+  access_denied: 'outside your access',
+  mig: 'shared GPU',
+  time_sliced: 'shared GPU',
+  mps: 'shared GPU',
+  hami: 'shared GPU',
+  dra: 'shared GPU',
+  no_dcgm_series: 'no DCGM Exporter metrics',
+  no_series_for_target: 'no readings',
+  prometheus_unavailable: 'Prometheus not connected',
+  query_failed: 'read failed',
+  scope_unprovable: 'cluster not proven',
+  pod_cache_scoped: 'Radar watches some namespaces only',
+  activity_above_threshold: 'active',
+}
+
+export function advisoryReasonLabel(reason: string | undefined): string {
+  if (!reason) return 'not judged'
+  return REASON_LABELS[reason] ?? reason.replace(/_/g, ' ')
+}
+
+/** Not-judged GPUs per reason label, largest first; labels that share words are merged. */
+export function notJudgedReasons(byReason: Record<string, number>): { label: string; count: number }[] {
+  const merged = new Map<string, number>()
+  for (const [reason, count] of Object.entries(byReason)) {
+    if (count <= 0) continue
+    const label = advisoryReasonLabel(reason)
+    merged.set(label, (merged.get(label) ?? 0) + count)
+  }
+  return [...merged].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+}
+
+/** Every not-judged reason the caller's GPUs carry: from the class split, or from validation rows when there is none. */
+function reasonCounts(advisory: GPUAdvisoriesResponse): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (advisory.classes.length > 0) {
+    for (const c of advisory.classes) {
+      for (const [reason, count] of Object.entries(c.notJudgedByReason)) out[reason] = (out[reason] ?? 0) + count
+    }
+    return out
+  }
+  for (const row of advisory.rows) {
+    for (const gpu of row.gpus) {
+      if (!gpu.fire && gpu.reason) out[gpu.reason] = (out[gpu.reason] ?? 0) + 1
+    }
+  }
+  return out
+}
+
+export function advisorySetupHints(advisory: GPUAdvisoriesResponse): { podUID: boolean; noDCGM: boolean } {
+  const counts = reasonCounts(advisory)
+  return { podUID: (counts.no_pod_uid ?? 0) > 0, noDCGM: (counts.no_dcgm_series ?? 0) > 0 }
+}
+
+/**
+ * What the Efficiency group under Needs attention shows: nothing when the
+ * caller has no GPU the advisory could judge and nothing to fix; otherwise
+ * why it cannot judge (Radar watches some namespaces, no Prometheus) or its
+ * findings.
+ */
+export type EfficiencyLane = 'hidden' | 'scoped' | 'unconnected' | 'shown'
+
+export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): EfficiencyLane {
+  if (!advisory) return 'hidden'
+  const hints = advisorySetupHints(advisory)
+  const hasGPUs = (advisory.coverage.total ?? 0) > 0
+  if (advisory.status === 'pod_cache_scoped') return hasGPUs || advisory.classSplit === 'needs_node_access' ? 'scoped' : 'hidden'
+  if (advisory.status === 'prometheus_unavailable') return hasGPUs ? 'unconnected' : 'hidden'
+  return advisory.rows.length > 0 || hints.podUID || hints.noDCGM || hasGPUs ? 'shown' : 'hidden'
+}
+
+export function formatClassSplit(split: GPUAdvisoryClassSplit): string {
+  const p = split.lowerBound ? '≥' : ''
+  return `${p}${split.requested.toLocaleString()} requested: ${p}${split.active.toLocaleString()} active · ${p}${split.computeQuiet.toLocaleString()} compute-quiet · ${p}${split.notJudged.toLocaleString()} not judged`
+}
+
+export function formatComputeQuietCount(count: number, lowerBound: boolean): string {
+  return `${lowerBound ? '≥' : ''}${count.toLocaleString()} ${count === 1 ? 'GPU' : 'GPUs'}`
+}
+
+/**
+ * Where a row's link goes: the workload's Metrics tab, where its advisory is
+ * shown, or the first firing Pod's when the workload has no full-page view.
+ */
+export function advisoryRowPath(row: GPUAdvisoryRow): string {
+  const { kind, group, namespace, name } = row.workload
+  const workloadPath = relatedResourcePath({ kind, group, namespace: namespace ?? '', name, tab: 'metrics' })
+  if (workloadPath.startsWith('/workload/')) return workloadPath
+  const pod = (row.gpus.find((g) => g.fire) ?? row.gpus[0])?.pod
+  if (!pod) return workloadPath
+  return relatedResourcePath({ kind: 'Pod', namespace: pod.namespace, name: pod.name, tab: 'metrics' })
+}

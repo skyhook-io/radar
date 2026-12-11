@@ -20,7 +20,7 @@ export interface GPUTelemetryInput {
 // The engine's fresh limit (gpuMaxFreshSampleAge).
 const MAX_FRESH_SAMPLE_AGE_SECONDS = 300
 
-const STATE_TITLES: Record<string, string> = {
+export const STATE_TITLES: Record<string, string> = {
   prometheus_unavailable: 'GPU activity not connected',
   query_failed: 'GPU activity unavailable',
   access_denied: 'GPU activity not permitted',
@@ -378,7 +378,7 @@ function advisoryDeviceLabel(device: GPUAdvisoryDevice): string {
   return device.pod ? `${device.pod.name} · ${gpu} on ${device.node}` : `${gpu} on ${device.node}`
 }
 
-function PodUIDSetupHint() {
+export function PodUIDSetupHint() {
   return (
     <Notice title="GPU efficiency advisories need Pod UIDs on GPU readings">
       DCGM Exporter adds each Pod's UID to its readings only when started with <code>--kubernetes-enable-pod-uid</code> (or{' '}

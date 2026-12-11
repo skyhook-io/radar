@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { Certainty } from '@skyhook-io/k8s-ui'
-import type { GPUAdvisoryResponse, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
+import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
 import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
 import { getApiBase } from './config'
 import { ApiError, fetchJSON, useCapabilities, useRadarFeature } from './client'
@@ -505,4 +505,68 @@ export function useWorkloadGPUAdvisory(kind: string, namespace: string, name: st
 
 export function useNodeGPUAdvisory(name: string | undefined, enabled: boolean) {
   return useGPUAdvisory(`/prometheus/gpu/nodes/${encodeURIComponent(name ?? '')}/advisory`, enabled && Boolean(name))
+}
+
+/** Mirrors GPUAdvisoryClassSplit in internal/server/gpus_advisories.go: requested = active + computeQuiet + notJudged. */
+export interface GPUAdvisoryClassSplit {
+  classId: string
+  requested: number
+  active: number
+  computeQuiet: number
+  notJudged: number
+  notJudgedByReason: Record<string, number>
+  lowerBound: boolean
+}
+
+export interface GPUAdvisoryRowGPU extends GPUAdvisoryDevice {
+  evaluatedAt: number
+}
+
+export interface GPUAdvisoryRow {
+  /** Same IDs as /api/gpus/workloads rows. */
+  workloadId: string
+  workload: GPUWorkloadRef
+  computeQuietGpus: number
+  gpus: GPUAdvisoryRowGPU[]
+}
+
+/** GET /api/gpus/advisories: the efficiency advisory over every GPU the caller can see. */
+export interface GPUAdvisoriesResponse {
+  context: string
+  generatedAt: string
+  status: 'available' | 'pod_cache_scoped' | 'prometheus_unavailable' | string
+  mode: 'on' | 'validation' | string
+  windowSeconds: number
+  thresholdPercent: number
+  refreshIntervalSeconds: number
+  computeQuietGpus: number
+  lowerBound: boolean
+  coverage: { judged: number; total: number | null; oldestEvaluatedAt?: number }
+  classSplit: 'available' | 'needs_node_access' | string
+  classes: GPUAdvisoryClassSplit[]
+  rows: GPUAdvisoryRow[]
+  rowsTotal: number
+  selectedNamespaces: string[]
+  forcedNamespace?: string
+}
+
+// The fleet advisory: read only while this Radar's operator turned the
+// advisory on and the Radar serves the fleet route. It is read across every
+// namespace the caller can see, like Needs attention and the class ledger.
+export function useGPUAdvisories(options?: { enabled?: boolean }) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const { data: capabilities } = useCapabilities()
+  const { support, guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
+  const base = getApiBase()
+  const on = !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
+  const query = useQuery<GPUAdvisoriesResponse>({
+    queryKey: ['gpus', 'advisories', base, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<GPUAdvisoriesResponse>('/gpus/advisories', signal, base)),
+    enabled: on && (options?.enabled ?? true),
+    staleTime: 60_000,
+    refetchInterval: 2 * 60_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+  return { ...query, on }
 }
