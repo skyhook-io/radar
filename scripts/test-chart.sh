@@ -455,6 +455,58 @@ render "string 'false' via schema bypass must NOT enable node-ops" $CLOUD   --se
 assert_not_contains 'name: radar-node-ops$'                     "string-false stays off"
 echo
 
+render "string 'false' for an rbac.helm tier toggle must NOT bind it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm.ownerAdmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "string-false ownerAdmin stays off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "other Helm bindings unaffected"
+echo
+
+render "malformed cloud.defaultRbac.helm binds no Helm role" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "malformed block binds nothing"
+echo
+
+render "misspelled Helm toggle binds no Helm role" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.owneradmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "a misspelled opt-out fails closed"
+echo
+
+render "string 'false' tier switch must NOT bind Helm roles to it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.member=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-member-helm$'            "string-false member tier gets no Helm binding"
+echo
+
+render "string 'false' outer gates must NOT bind Helm roles" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "string-false defaultRbac.create binds nothing"
+echo
+
+render "string 'false' rbac.create must NOT render Helm roles" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.create=false --set-string rbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-helm(-admin)?$'                "string-false rbac.create renders no Helm role"
+echo
+
+render "string 'false' rbac.helm must NOT grant the no-auth wildcard write" --set-string rbac.helm=false --skip-schema-validation
+assert_not_contains 'apiGroups: \["\*"\]$'                    "no wildcard write rule"
+assert_not_contains 'name: radar-helm$'                         "no Helm add-on role"
+echo
+
+# helm upgrade --reuse-values renders the new templates with the previous
+# chart's defaults, which have no cloud.defaultRbac.helm keys. Setting one
+# toggle there must not turn the other two off.
+OLD_DEFAULTS_DIR=$(mktemp -d)
+trap 'rm -rf -- "$OLD_DEFAULTS_DIR"' EXIT
+cp -R "$CHART_DIR" "$OLD_DEFAULTS_DIR/radar"
+awk '/^    helm:$/{skip=1; next} skip && /^      (owner|member|ownerAdmin): /{next} {skip=0; print}' \
+  "$CHART_DIR/values.yaml" > "$OLD_DEFAULTS_DIR/radar/values.yaml"
+if grep -q 'ownerAdmin: true' "$OLD_DEFAULTS_DIR/radar/values.yaml"; then
+  fail "could not strip cloud.defaultRbac.helm from the copied defaults"
+fi
+OLD_CHART_DIR="$CHART_DIR"; CHART_DIR="$OLD_DEFAULTS_DIR/radar"
+render "reuse-values from an older chart: one Helm toggle off keeps the others" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.ownerAdmin=false
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "ownerAdmin off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "owner keeps radar-helm"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+render "reuse-values from an older chart: no Helm toggles keeps all three" $CLOUD --set rbac.helm=true
+assert_contains 'name: radar-cloud-owner-helm-admin$'           "owner keeps radar-helm-admin"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+CHART_DIR="$OLD_CHART_DIR"
+echo
+
 render "OSS mode (cloud disabled): no cloud RBAC at all"
 assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read outside cloud mode"
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"

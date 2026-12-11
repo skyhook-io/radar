@@ -15,7 +15,7 @@ Granting these to a tier weaker than owner collapses the owner/member
 distinction. Charts that bundle their own RBAC, webhooks, or APIServices
 require an owner identity to install.
 */}}
-{{- if and .Values.rbac.create .Values.rbac.helm (not .Values.disableHelmWrite) (or (ne .Values.auth.mode "none") .Values.cloud.enabled) -}}
+{{- if and (kindIs "bool" .Values.rbac.create) .Values.rbac.create (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) (or (ne .Values.auth.mode "none") (and (kindIs "bool" .Values.cloud.enabled) .Values.cloud.enabled)) -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
