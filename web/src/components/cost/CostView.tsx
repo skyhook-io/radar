@@ -41,6 +41,7 @@ import { kindToPlural, openExternal } from '../../utils/navigation'
 import { clusterCloudConsoleLink, nodeCloudConsoleLink } from './cloud-console'
 import { RightsizingScanView } from '../rightsizing/RightsizingScanView'
 import { CostViewTabs } from './CostViewTabs'
+import { IdleGPUCostCard } from './IdleGPUCostCard'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { CostConnectionAction } from './CostConnectionAction'
@@ -329,6 +330,8 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
             )}
           </div>
         </div>
+
+        <IdleGPUCostCard />
 
         {/* Cost trend chart */}
         <CostTrendChart namespaceScoped={namespaceScopeCount > 0} />

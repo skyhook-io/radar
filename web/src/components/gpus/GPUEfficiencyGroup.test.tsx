@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import type { GPUAdvisoriesResponse, GPUAdvisoryRow } from '../../api/gpus'
-import { ADVISORY_CLASS as CLASS, advisoryFixture, firingGPU, trainerRow } from './advisory.fixture'
+import { ADVISORY_CLASS as CLASS, advisoryFixture, firingGPU, pricedGPU, trainerRow } from './advisory.fixture'
 import { GPUEfficiencyGroup } from './GPUEfficiencyGroup'
 import { advisoryRowPath, efficiencyLane, formatClassSplit } from './advisory'
 
@@ -148,5 +148,31 @@ describe('advisory helpers', () => {
     expect(advisoryRowPath({ ...trainerRow, workload: { kind: 'RayCluster', group: 'ray.io', namespace: 'ml', name: 'rc' } })).toBe('/workload/pods/ml/trainer-0?tab=metrics')
     // A JobSet has a full page, but its Metrics tab shows no GPU activity.
     expect(advisoryRowPath({ ...trainerRow, workload: { kind: 'JobSet', group: 'jobset.x-k8s.io', namespace: 'ml', name: 'js' } })).toBe('/workload/pods/ml/trainer-0?tab=metrics')
+  })
+})
+
+describe('GPUEfficiencyGroup idle-GPU prices', () => {
+  const withGPUs = (gpus: GPUAdvisoryRow['gpus']) => advisoryFixture({ rows: [{ ...trainerRow, computeQuietGpus: gpus.length, gpus }] })
+
+  it('shows the price per GPU and the row sum when every GPU is priced', () => {
+    const t = text(render(withGPUs([pricedGPU('trainer-0', 'GPU-a', 2.5), pricedGPU('trainer-1', 'GPU-b', 2.5)])))
+    expect(t).toContain('$2.50/hr per GPU · $5.00/hr')
+  })
+
+  it('labels a partly priced row as a subtotal and names the withheld reason', () => {
+    const t = text(render(withGPUs([pricedGPU('trainer-0', 'GPU-a', 2.5), pricedGPU('trainer-1', 'GPU-b', null, 'count_mismatch')])))
+    expect(t).toContain("$2.50/hr for 1 of 2 GPUs · withheld: OpenCost's GPU count differs from the node's")
+  })
+
+  it('names why no price is shown, for example without permission to list Nodes', () => {
+    const t = text(render(withGPUs([pricedGPU('trainer-0', 'GPU-a', null, 'price_access_denied')])))
+    expect(t).toContain('price withheld: prices need permission to list Nodes')
+    expect(t).not.toContain('$')
+  })
+
+  it('shows no price at all from a Radar that does not price idle GPUs', () => {
+    const t = text(render(advisoryFixture()))
+    expect(t).not.toContain('$')
+    expect(t).not.toContain('withheld')
   })
 })

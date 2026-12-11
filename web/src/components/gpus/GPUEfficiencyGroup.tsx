@@ -19,6 +19,7 @@ import {
   advisoryWindowLabel,
   efficiencyLane,
   formatComputeQuietCount,
+  formatRowIdleCost,
 } from './advisory'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
@@ -52,6 +53,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
     const p95s = firing.map((g) => g.p95Percent).filter((v): v is number => v != null)
     const active = row.gpus.filter((g) => g.reason === 'activity_above_threshold').length
     const reasons = [...new Set(row.gpus.filter((g) => !g.fire && g.reason !== 'activity_above_threshold').map((g) => advisoryReasonLabel(g.reason)))]
+    const idleCost = formatRowIdleCost(row)
     return (
       <button
         key={row.workloadId}
@@ -80,6 +82,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
               </Badge>
             )}
             {p95s.length > 0 && <span>p95 up to {formatPercent(Math.max(...p95s))}</span>}
+            {idleCost && <span data-idle-cost>{idleCost}</span>}
             {active > 0 && <span>{active} active</span>}
             {reasons.length > 0 && <span>not judged: {reasons.join(', ')}</span>}
           </span>
