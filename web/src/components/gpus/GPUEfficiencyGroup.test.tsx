@@ -31,6 +31,7 @@ describe('GPUEfficiencyGroup', () => {
     expect(t).toContain('trainer')
     expect(t).toContain('2 GPUs compute-quiet 24h')
     expect(t).toContain('p95 up to 1.2%')
+    expect(text(render(advisoryFixture({ rows: [{ ...trainerRow, gpus: [firingGPU('trainer-0', 'GPU-a', 1.23456)] }] })))).toContain('p95 up to 1.2%')
     expect(t).toContain('Judged 3 of 7 GPUs')
     // Info styling only: never a warning or error badge.
     expect(html).not.toMatch(/badge-(warning|error)|bg-red|bg-amber/)

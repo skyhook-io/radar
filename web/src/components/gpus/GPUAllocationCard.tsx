@@ -753,7 +753,7 @@ function AdvisoryNote({ advisory }: { advisory: GPUAdvisoriesResponse }) {
   if (!noNodes && advisory.classes.length === 0) return null
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
-      {noNodes && (
+      {noNodes && advisory.status === 'available' && (
         <span className="text-theme-text-secondary">
           {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
           {advisoryWindowLabel(advisory)}. Splitting Requested by GPU activity needs permission to list Nodes.

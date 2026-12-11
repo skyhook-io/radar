@@ -24,6 +24,10 @@ import {
 
 const PREVIEW_ROWS = 5
 
+function formatPercent(value: number): string {
+  return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)}%`
+}
+
 /**
  * The Efficiency group under Needs attention: GPUs the advisory found
  * compute-quiet, folded per workload. Info-styled and below the issues, so it
@@ -73,7 +77,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
                 {formatComputeQuietCount(row.computeQuietGpus, advisory.lowerBound)} compute-quiet {window}
               </Badge>
             )}
-            {p95s.length > 0 && <span>p95 up to {Math.max(...p95s)}%</span>}
+            {p95s.length > 0 && <span>p95 up to {formatPercent(Math.max(...p95s))}</span>}
             {reasons.length > 0 && <span>not compute-quiet: {reasons.join(', ')}</span>}
           </span>
         </span>

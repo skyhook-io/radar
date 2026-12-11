@@ -62,6 +62,11 @@ describe('GPUOverview advisory split', () => {
     expect(t).not.toContain('requested:')
   })
 
+  it('never claims a count when nothing could be judged', () => {
+    const t = text(advisoryFixture({ status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], classSplit: 'needs_node_access', classes: [], coverage: { judged: 0, total: null } }))
+    expect(t).not.toContain('0 GPUs compute-quiet')
+  })
+
   it('shows nothing new while the advisory is off or the Radar predates it', () => {
     const t = text(undefined)
     expect(t).not.toContain('compute-quiet')
