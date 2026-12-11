@@ -1,6 +1,7 @@
 package opencost
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -185,5 +186,54 @@ func TestPriceTableForCaller(t *testing.T) {
 	// A table already withheld keeps its reason.
 	if got := WithheldGPUPrices(IdleGPUCostUnavailable, "USD").ForCaller(false); got.Withheld != IdleGPUCostUnavailable {
 		t.Errorf("withheld table ForCaller(false) = %+v", got)
+	}
+}
+
+func perNode(values map[string]float64) string {
+	var samples []nodeSample
+	for node, v := range values {
+		samples = append(samples, nodeSample{labels: map[string]string{"node": node}, value: v})
+	}
+	return nodeVectorBody(samples)
+}
+
+// The read keeps OpenCost's per-GPU gauge as it is: 2.5 on an 8-GPU node
+// reads 2.5, not 2.5 / 8 and not 2.5 x 8.
+func TestComputeGPUPricesReadsThePerGPUGaugeAsIs(t *testing.T) {
+	client := scriptedProm(t, []scriptedCase{
+		{contains: "node_gpu_hourly_cost", body: perNode(map[string]float64{"gpu-a": 2.5, "cpu-a": 0.95})},
+		{contains: "node_gpu_count", body: perNode(map[string]float64{"gpu-a": 8})},
+		{contains: "node_total_hourly_cost", body: perNode(map[string]float64{"gpu-a": 24, "cpu-a": 0.4})},
+	})
+	got := ComputeGPUPrices(context.Background(), client, StoreScope{}, "USD")
+	want := GPUPriceTable{Currency: "USD", Nodes: map[string]GPUNodePrice{
+		"gpu-a": {PerGPUHourly: f64(2.5), GPUCount: f64(8), NodeTotalHourly: f64(24)},
+		// A GPU-less node still carries OpenCost's default GPU price; with no
+		// count it is never priced.
+		"cpu-a": {PerGPUHourly: f64(0.95), NodeTotalHourly: f64(0.4)},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if r := PriceIdleGPU(IdleGPU{Node: "cpu-a", Fired: true, Sharing: accelerators.SharingExclusive, UIDVerified: true, NodePhysicalGPUs: 1}, got); r.Withheld != IdleGPUNoGPUCount {
+		t.Errorf("GPU-less node priced: %+v", r)
+	}
+}
+
+func TestComputeGPUPricesWithholdsOnFailedOrPartialAnswers(t *testing.T) {
+	failing := scriptedProm(t, []scriptedCase{
+		{contains: "node_gpu_count", body: `{"status":"error","errorType":"execution","error":"boom"}`},
+	})
+	if got := ComputeGPUPrices(context.Background(), failing, StoreScope{}, "USD"); got.Withheld != IdleGPUCostUnavailable || got.Nodes != nil {
+		t.Errorf("failed query: %+v", got)
+	}
+	partial := scriptedProm(t, []scriptedCase{
+		{contains: "node_gpu_hourly_cost", body: `{"status":"success","isPartial":true,"data":{"resultType":"vector","result":[]}}`},
+	})
+	if got := ComputeGPUPrices(context.Background(), partial, StoreScope{Strict: true}, "USD"); got.Withheld != IdleGPUCostUnavailable {
+		t.Errorf("partial answer under a strict scope: %+v", got)
+	}
+	if got := ComputeGPUPrices(context.Background(), nil, StoreScope{}, "USD"); got.Withheld != IdleGPUCostUnavailable {
+		t.Errorf("no client: %+v", got)
 	}
 }

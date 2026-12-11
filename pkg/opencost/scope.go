@@ -83,6 +83,11 @@ func NodeMetrics() []string {
 	return []string{MetricNodeTotalHourlyCost, MetricNodeCPUHourlyCost, MetricNodeRAMHourlyCost}
 }
 
+// GPUPriceMetrics names what ComputeGPUPrices reads.
+func GPUPriceMetrics() []string {
+	return []string{MetricNodeGPUHourlyCost, MetricNodeGPUCount, MetricNodeTotalHourlyCost}
+}
+
 // TrendMetrics names what ComputeCostTrendFromProm reads.
 func TrendMetrics() []string {
 	return []string{MetricCPUAllocation, MetricMemoryAllocation, MetricNodeCPUHourlyCost, MetricNodeRAMHourlyCost}

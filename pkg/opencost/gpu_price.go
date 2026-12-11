@@ -1,9 +1,12 @@
 package opencost
 
 import (
+	"context"
+	"log"
 	"math"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 // IdleGPURateReason says why a compute-quiet GPU has no hourly price.
@@ -197,4 +200,43 @@ func PriceIdleGPUs(gpus []IdleGPU, prices GPUPriceTable) ([]IdleGPURate, IdleGPU
 		summary.PricedHourlySubtotal = &subtotal
 	}
 	return rates, summary
+}
+
+// ComputeGPUPrices reads each node's per-GPU price, GPU count and total price
+// from OpenCost's metrics, kept to this cluster by scope. A failed or, under
+// a strict scope, partial answer withholds every price (cost_unavailable).
+func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope, currency string) GPUPriceTable {
+	if client == nil {
+		return WithheldGPUPrices(IdleGPUCostUnavailable, currency)
+	}
+	q := &costQuerier{client: client}
+	nodes := map[string]GPUNodePrice{}
+	for _, read := range []struct {
+		expr  string
+		field func(*GPUNodePrice) **float64
+	}{
+		{nodePerGPUHourlyCostExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.PerGPUHourly }},
+		{nodeGPUCountExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.GPUCount }},
+		{nodeTotalHourlyCostExpr(scope.Filter), func(p *GPUNodePrice) **float64 { return &p.NodeTotalHourly }},
+	} {
+		result, err := q.Query(ctx, read.expr)
+		if err != nil {
+			log.Printf("[opencost] GPU price query failed: %v", err)
+			return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
+		}
+		for _, s := range result.Series {
+			node := s.Labels["node"]
+			if node == "" || len(s.DataPoints) == 0 {
+				continue
+			}
+			p := nodes[node]
+			v := s.DataPoints[len(s.DataPoints)-1].Value
+			*read.field(&p) = &v
+			nodes[node] = p
+		}
+	}
+	if scope.partial(q) {
+		return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
+	}
+	return GPUPriceTable{Currency: currency, Nodes: nodes, ClusterScope: scope.ClusterScope}
 }

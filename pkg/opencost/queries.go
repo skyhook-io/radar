@@ -32,6 +32,15 @@ func nodeGPUHourlyCostExpr(f prom.ClusterFilter) string {
 	return `sum(max by (node) (` + sel(f, MetricNodeGPUCount, "") + `) * on (node) max by (node) (` + sel(f, MetricNodeGPUHourlyCost, "") + `))`
 }
 
+// nodePerGPUHourlyCostExpr is each node's price of one GPU, read as is.
+func nodePerGPUHourlyCostExpr(f prom.ClusterFilter) string {
+	return `max by (node) (` + sel(f, MetricNodeGPUHourlyCost, "") + `)`
+}
+
+func nodeGPUCountExpr(f prom.ClusterFilter) string {
+	return `max by (node) (` + sel(f, MetricNodeGPUCount, "") + `)`
+}
+
 // pv_hourly_cost is a per-GiB rate, so it has to be scaled by the volume size
 // to get the volume's hourly cost.
 func persistentVolumeHourlyCostExpr(f prom.ClusterFilter) string {
