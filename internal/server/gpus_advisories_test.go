@@ -226,6 +226,7 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 	if strings.Contains(string(body), "hidden-0") {
 		t.Fatalf("hidden namespace leaked: %s", body)
 	}
+	writeAdvisoriesGolden(t, "gpu-advisories-no-node-access.json", body)
 }
 
 func TestGPUAdvisoriesNamespaceFilter(t *testing.T) {

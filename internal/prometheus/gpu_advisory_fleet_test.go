@@ -265,6 +265,42 @@ func (c *ctxQuerier) QueryRangePost(ctx context.Context, query string, start, en
 	return c.fakeGPUQuerier.QueryRangePost(ctx, query, start, end, step)
 }
 
+func TestGPUFleet_LoopRetriesSoonAfterACutPass(t *testing.T) {
+	cache := fleetCluster(t, 3)
+	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier()}
+	q.block.Store(true)
+	q.onRange = func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+		if isComputeQuery(query) {
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(fleetNodeOf(query))}}, nil
+		}
+		return &prom.QueryResult{ResultType: "matrix"}, nil
+	}
+	settings := longFleetSettings
+	settings.PassDeadline = 150 * time.Millisecond
+	f := newTestFleet(t, cache, q, settings)
+	f.minWait = 20 * time.Millisecond
+	f.snapshot()
+	waitFor(t, "the first pass", func() bool { _, a := f.node("n2"); _, b := f.node("n3"); return a && b })
+	q.block.Store(false)
+	waitFor(t, "n1, which the first pass's deadline cut", func() bool { _, ok := f.node("n1"); return ok })
+}
+
+func TestGPUFleet_ExpiredReadsAreWithheld(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	f := newTestFleet(t, cache, advisoryQuerier(), GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: time.Hour})
+	quiet := []GPUAdvisoryDevice{{Node: "n1", Fire: true}}
+	f.owner = f.identity()
+	f.nodes["n1"] = GPUFleetNode{EvaluatedAt: advisoryNow.Add(-24 * time.Minute), Status: GPUTelemetryAvailable, Devices: quiet}
+	f.nodes["n2"] = GPUFleetNode{EvaluatedAt: advisoryNow.Add(-22 * time.Minute), Status: GPUTelemetryAvailable, Devices: quiet}
+	s := f.snapshot()
+	if n := s.Nodes["n1"]; n.Status != GPUFleetNodeExpired || n.Devices != nil || !n.EvaluatedAt.Equal(advisoryNow.Add(-24*time.Minute)) {
+		t.Fatalf("a read older than two refreshes and a pass = %+v, want expired", n)
+	}
+	if n := s.Nodes["n2"]; n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 {
+		t.Fatalf("a read within the bound = %+v", n)
+	}
+}
+
 func TestGPUFleet_OnlyNodesWithExclusiveWholeGPUsAreRead(t *testing.T) {
 	shared := gpuNode("shared", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing", "nvidia.com/gpu.replicas": "4"}, nil, corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")})
 	cache := initGPUCache(t,

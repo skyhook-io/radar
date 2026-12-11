@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -67,6 +68,17 @@ const (
 	// so no GPU can be proven unshared and the read does not run.
 	GPUFleetPodCacheScoped GPUFleetStatus = "pod_cache_scoped"
 )
+
+// GPUFleetNodeExpired is the Status of a Node read older than
+// GPUFleetSettings.MaxAge: its decisions are withheld rather than counted as
+// current while refreshes are failing or stopped.
+const GPUFleetNodeExpired GPUTelemetryState = "evaluation_expired"
+
+// MaxAge is how old a Node read may be and still count: two refresh intervals
+// and a pass, so one failed or cut pass never expires a read.
+func (s GPUFleetSettings) MaxAge() time.Duration {
+	return 2*s.RefreshInterval + s.PassDeadline
+}
 
 // GPUFleetNode is the latest advisory read of one Node.
 type GPUFleetNode struct {
@@ -144,7 +156,13 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 		f.running = true
 		go f.loop()
 	}
-	return GPUFleetSnapshot{Status: GPUFleetAvailable, Settings: f.settings, Nodes: maps.Clone(f.nodes)}
+	nodes := maps.Clone(f.nodes)
+	for name, n := range nodes {
+		if f.lastRequest.Sub(n.EvaluatedAt) > f.settings.MaxAge() {
+			nodes[name] = GPUFleetNode{EvaluatedAt: n.EvaluatedAt, Status: GPUFleetNodeExpired}
+		}
+	}
+	return GPUFleetSnapshot{Status: GPUFleetAvailable, Settings: f.settings, Nodes: nodes}
 }
 
 // resetIfChangedLocked drops every result read from another backend.
@@ -201,9 +219,10 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 // runPass reads every due Node, oldest first, until PassDeadline. Scope and
 // DCGM presence are resolved once for the pass, under the same query limiter
 // as the Node reads, so a pass never runs more than
-// gpuAdvisoryQueryConcurrency queries at once. It reports false when the Pod
-// cache could not name the target Nodes yet (still syncing), so the loop
-// retries soon instead of after a whole refresh interval.
+// gpuAdvisoryQueryConcurrency queries at once. It reports false when due work
+// is left (the Pod cache is still syncing, or the pass stopped before every
+// due Node was published), so the loop retries soon instead of after a whole
+// refresh interval.
 func (f *gpuFleet) runPass(ctx context.Context) bool {
 	f.mu.Lock()
 	f.resetIfChangedLocked()
@@ -230,12 +249,12 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
 	setup, status, err := readGPUFleetPassSetup(passCtx, deps, limit, now)
 	if err != nil {
-		return true
+		return false
 	}
 	if setup == nil {
-		f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
-		return true
+		return f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
 	}
+	var published atomic.Int64
 	work := make(chan string)
 	var wg sync.WaitGroup
 	for range gpuFleetNodeConcurrency {
@@ -244,7 +263,9 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 				result, ok := f.readNode(passCtx, deps, setup, limit, name)
 				if !ok || !f.publish(owner, []string{name}, result) {
 					cancel()
+					continue
 				}
+				published.Add(1)
 			}
 		})
 	}
@@ -258,7 +279,7 @@ feed:
 	}
 	close(work)
 	wg.Wait()
-	return true
+	return published.Load() == int64(len(due))
 }
 
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
