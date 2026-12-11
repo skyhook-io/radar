@@ -223,6 +223,14 @@ func (p *PreparedProvision) CurrentValues() helm.CloudUpgradeValuesSummary {
 	return p.upgrade.CurrentValues()
 }
 
+// RetainsServiceAccountExec reports whether adopting a release with these
+// values keeps the chart's pods/exec rule for Radar's ServiceAccount, mirroring
+// the chart's gate on it. Adoption reuses the release's values, so a stored
+// rbac.podExec: true survives it.
+func RetainsServiceAccountExec(v helm.CloudUpgradeValuesSummary) bool {
+	return v.RBAC["podExec"] && v.RBAC["create"] && !v.DisableExec && v.KubernetesCredentials != "user-token"
+}
+
 func (p *PreparedProvision) CurrentManifest() string {
 	if p == nil || p.upgrade == nil {
 		return ""
@@ -521,6 +529,9 @@ func validateProvisionConfig(cfg ProvisionConfig) error {
 
 // cloudInstallValues mirrors the wizard's fresh-install --set flags
 // (installCommand.ts): cloud.* + the rbac.* surface a cloud install needs.
+// rbac.podExec is deliberately absent: under Radar Cloud every terminal, file
+// copy and database session runs as the signed-in person, so Radar's
+// ServiceAccount never needs pods/exec.
 func cloudInstallValues(cloudURL, clusterID string, disableSelfUpgrade bool) map[string]any {
 	return map[string]any{
 		"cloud": map[string]any{
@@ -533,7 +544,6 @@ func cloudInstallValues(cloudURL, clusterID string, disableSelfUpgrade bool) map
 		"rbac": map[string]any{
 			"helm":        true,
 			"secrets":     true,
-			"podExec":     true,
 			"portForward": true,
 			"metrics":     true,
 			"selfUpgrade": !disableSelfUpgrade,
@@ -550,7 +560,6 @@ func cloudAdoptionValues(cloudURL, clusterID string, enableCloudFeatures, disabl
 	if enableCloudFeatures {
 		rbac["helm"] = true
 		rbac["secrets"] = true
-		rbac["podExec"] = true
 		rbac["portForward"] = true
 		rbac["metrics"] = true
 	}
