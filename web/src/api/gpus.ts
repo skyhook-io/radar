@@ -553,20 +553,24 @@ export interface GPUAdvisoriesResponse {
 // The fleet advisory: read only while this Radar's operator turned the
 // advisory on and the Radar serves the fleet route. It is read across every
 // namespace the caller can see, like Needs attention and the class ledger.
+// current is withheld after a failed refresh, and while the query is
+// disabled (React Query keeps its last data): the server expires old
+// decisions, and a kept answer would show them past that.
 export function useGPUAdvisories(options?: { enabled?: boolean }) {
   const gpusDisabled = useIsFeatureDisabled('gpus')
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
   const base = getApiBase()
   const on = !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
+  const enabled = on && (options?.enabled ?? true)
   const query = useQuery<GPUAdvisoriesResponse>({
     queryKey: ['gpus', 'advisories', base, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchJSON<GPUAdvisoriesResponse>('/gpus/advisories', signal, base)),
-    enabled: on && (options?.enabled ?? true),
+    enabled,
     staleTime: 60_000,
     refetchInterval: 2 * 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, on }
+  return { ...query, on, current: enabled && !query.isRefetchError ? query.data : undefined }
 }

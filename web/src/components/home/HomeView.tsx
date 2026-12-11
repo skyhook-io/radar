@@ -15,6 +15,7 @@ import { useVulnerabilitiesRow } from './useVulnerabilitiesRow'
 import { useAPIResources } from '../../api/apiResources'
 import { hasVulnerabilityReports } from '../../api/vulnerabilities'
 import { CapacityCard } from './CapacityCard'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
@@ -45,7 +46,7 @@ import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../
 
 interface HomeViewProps {
   namespaces: string[]
-  onNavigateToView: (view: ExtendedMainView | 'gpus', params?: Record<string, string>) => void
+  onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
   onNavigateToIssue?: (issue: Issue) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToResource: (resource: SelectedResource) => void
@@ -69,6 +70,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
   // returns null otherwise — the outer gate only excludes states with nothing
   // to fetch against.
   const capabilities = useCapabilitiesContext()
+  const navigate = useWorkspaceNavigate()
   const costDisabled = useIsFeatureDisabled('cost')
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const checksDisabled = useIsFeatureDisabled('checks')
@@ -254,7 +256,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                 )}
                 {capacityCardPossible && (
                   <BandItem>
-                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} onNavigateToGPUs={() => onNavigateToView('gpus')} />
+                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} onNavigateToGPUs={() => navigate('/gpus')} />
                   </BandItem>
                 )}
                 {!checksDisabled && data.audit && (

@@ -29,16 +29,17 @@ function gpuOverview(gpu: string) {
   }
 }
 
-async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boolean; advisory?: unknown; gpu?: string; onNavigateToGPUs?: () => void }) {
+async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boolean; advisory?: () => Response; discovered?: boolean; onNavigateToGPUs?: () => void }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const requests: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input, 'http://localhost')
     requests.push(url.pathname)
-    if (url.pathname.endsWith('/capabilities')) return json({ gpuAdvisory: opts.gpuAdvisory, features: opts.features })
+    if (url.pathname.endsWith('/capabilities')) return json({ gpuAdvisory: opts.gpuAdvisory, features: { gpuWorkspace: true, ...opts.features } })
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.20.0' })
-    if (url.pathname.endsWith('/capacity')) return json(gpuOverview(opts.gpu ?? 'nvidia.com/gpu'))
-    if (url.pathname.endsWith('/gpus/advisories')) return json(opts.advisory ?? advisoryFixture())
+    if (url.pathname.endsWith('/capacity')) return json(gpuOverview('nvidia.com/gpu'))
+    if (url.pathname.endsWith('/gpus/workspace')) return json({ context: 'test', discovered: opts.discovered ?? true })
+    if (url.pathname.endsWith('/gpus/advisories')) return opts.advisory ? opts.advisory() : json(advisoryFixture())
     return json({})
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -53,14 +54,14 @@ async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boo
   })
   await vi.waitFor(() => expect(host.textContent).toContain('Capacity'))
   const unmount = () => { act(() => root.unmount()); client.clear() }
-  return { host, requests, unmount }
+  return { host, requests, unmount, client }
 }
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 
 it('names compute-quiet GPUs and opens /gpus when the advisory is on', async () => {
   const onNavigateToGPUs = vi.fn()
-  const m = await mount({ features: { gpuAdvisoryFleet: true, capacity: true }, gpuAdvisory: true, onNavigateToGPUs })
+  const m = await mount({ features: { gpuAdvisoryFleet: true, gpuWorkspace: true }, gpuAdvisory: true, onNavigateToGPUs })
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('2 GPUs compute-quiet for 24h'))
     const line = m.host.querySelector<HTMLButtonElement>('[data-gpu-advisory-line]')
@@ -72,7 +73,7 @@ it('names compute-quiet GPUs and opens /gpus when the advisory is on', async () 
 })
 
 it('hedges the count when Pod coverage is partial', async () => {
-  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, advisory: advisoryFixture({ lowerBound: true }) })
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, advisory: () => json(advisoryFixture({ lowerBound: true })) })
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('≥2 GPUs compute-quiet for 24h'))
   } finally {
@@ -81,7 +82,7 @@ it('hedges the count when Pod coverage is partial', async () => {
 })
 
 it('shows no line when no GPU is compute-quiet', async () => {
-  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, advisory: advisoryFixture({ computeQuietGpus: 0, rows: [] }) })
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, advisory: () => json(advisoryFixture({ computeQuietGpus: 0, rows: [] })) })
   try {
     await vi.waitFor(() => expect(m.requests.some((p) => p.endsWith('/gpus/advisories'))).toBe(true))
     await settle()
@@ -106,9 +107,34 @@ it.each([
   }
 })
 
-it('makes no advisory request on a cluster without GPUs', async () => {
-  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, gpu: 'aws.amazon.com/neuron' })
+it('withholds the count once a refresh fails', async () => {
+  let fail = false
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, advisory: () => (fail ? json({ error: 'upstream proxy error' }, 502) : json(advisoryFixture())) })
   try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('2 GPUs compute-quiet for 24h'))
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpus', 'advisories'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).not.toContain('compute-quiet'), { timeout: 3000 })
+  } finally {
+    m.unmount()
+  }
+})
+
+it('withholds the count when the operator turns the advisory off', async () => {
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('2 GPUs compute-quiet for 24h'))
+    m.client.setQueryData(['capabilities'], { gpuAdvisory: false, features: { gpuWorkspace: true, gpuAdvisoryFleet: true } })
+    await vi.waitFor(() => expect(m.host.textContent).not.toContain('compute-quiet'))
+  } finally {
+    m.unmount()
+  }
+})
+
+it('makes no advisory request on a cluster without GPUs', async () => {
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, discovered: false })
+  try {
+    await vi.waitFor(() => expect(m.requests.some((p) => p.endsWith('/gpus/workspace'))).toBe(true))
     await settle()
     expect(m.requests.filter((p) => p.endsWith('/gpus/advisories'))).toEqual([])
   } finally {

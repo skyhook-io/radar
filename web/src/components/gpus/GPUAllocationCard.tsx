@@ -25,7 +25,7 @@ import {
   advisoryWindowLabel,
   formatClassSplit,
   formatComputeQuietCount,
-  notJudgedReasons,
+  formatNotJudgedReasons,
 } from './advisory'
 
 interface PrimaryGPUSummary {
@@ -729,22 +729,15 @@ export function GPUStackStrip({
 
 // Requested stays the class's total; the advisory only says what its GPUs did.
 function AdvisorySplitLine({ split }: { split: GPUAdvisoryClassSplit }) {
-  const reasons = notJudgedReasons(split.notJudgedByReason)
+  const reasons = formatNotJudgedReasons(split.notJudgedByReason)
   return (
-    <Tooltip
-      content={
-        reasons.length > 0
-          ? `Not judged: ${reasons.map((r) => `${r.count.toLocaleString()} ${r.label}`).join(', ')}.`
-          : 'Active means graphics-engine activity above the threshold.'
-      }
-    >
-      <span data-advisory-split={split.classId} className="inline-flex items-center gap-1 text-[11px] tabular-nums text-theme-text-secondary">
-        <span>{formatClassSplit(split)}</span>
-        {split.lowerBound && (
-          <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so every count is at least its value." />
-        )}
-      </span>
-    </Tooltip>
+    <span data-advisory-split={split.classId} className="inline-flex flex-wrap items-center gap-1 text-[11px] tabular-nums text-theme-text-secondary">
+      <span>{formatClassSplit(split)}</span>
+      {reasons && <span className="text-theme-text-tertiary">({reasons})</span>}
+      {split.lowerBound && (
+        <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so every count is at least its value." />
+      )}
+    </span>
   )
 }
 

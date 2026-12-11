@@ -46,7 +46,7 @@ export function advisoryReasonLabel(reason: string | undefined): string {
 }
 
 /** Not-judged GPUs per reason label, largest first; labels that share words are merged. */
-export function notJudgedReasons(byReason: Record<string, number>): { label: string; count: number }[] {
+function notJudgedReasons(byReason: Record<string, number>): { label: string; count: number }[] {
   const merged = new Map<string, number>()
   for (const [reason, count] of Object.entries(byReason)) {
     if (count <= 0) continue
@@ -89,8 +89,10 @@ export type EfficiencyLane = 'hidden' | 'scoped' | 'unconnected' | 'shown'
 export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): EfficiencyLane {
   if (!advisory) return 'hidden'
   const hints = advisorySetupHints(advisory)
-  const hasGPUs = (advisory.coverage.total ?? 0) > 0
-  if (advisory.status === 'pod_cache_scoped') return hasGPUs || advisory.classSplit === 'needs_node_access' ? 'scoped' : 'hidden'
+  // Without Node access the server cannot count exclusive GPUs, so whether
+  // there are any is unknown rather than none.
+  const hasGPUs = (advisory.coverage.total ?? 0) > 0 || advisory.classSplit === 'needs_node_access'
+  if (advisory.status === 'pod_cache_scoped') return hasGPUs ? 'scoped' : 'hidden'
   if (advisory.status === 'prometheus_unavailable') return hasGPUs ? 'unconnected' : 'hidden'
   return advisory.rows.length > 0 || hints.podUID || hints.noDCGM || hasGPUs ? 'shown' : 'hidden'
 }
@@ -98,6 +100,14 @@ export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): Eff
 export function formatClassSplit(split: GPUAdvisoryClassSplit): string {
   const p = split.lowerBound ? '≥' : ''
   return `${p}${split.requested.toLocaleString()} requested: ${p}${split.active.toLocaleString()} active · ${p}${split.computeQuiet.toLocaleString()} compute-quiet · ${p}${split.notJudged.toLocaleString()} not judged`
+}
+
+/** The not-judged reasons as one short clause, e.g. "3 under 24h of readings, 1 inference server". */
+export function formatNotJudgedReasons(byReason: Record<string, number>, limit = 3): string {
+  const reasons = notJudgedReasons(byReason)
+  const shown = reasons.slice(0, limit).map((r) => `${r.count.toLocaleString()} ${r.label}`)
+  if (reasons.length > limit) shown.push(`${reasons.length - limit} more reasons`)
+  return shown.join(', ')
 }
 
 export function formatComputeQuietCount(count: number, lowerBound: boolean): string {

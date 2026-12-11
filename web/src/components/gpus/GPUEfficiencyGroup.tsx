@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { Info } from 'lucide-react'
 import {
   Badge,
@@ -21,6 +20,7 @@ import {
   efficiencyLane,
   formatComputeQuietCount,
 } from './advisory'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 const PREVIEW_ROWS = 5
 
@@ -35,7 +35,7 @@ function formatPercent(value: number): string {
  */
 export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesResponse | undefined }) {
   const [expanded, setExpanded] = useState(false)
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const lane = efficiencyLane(advisory)
   if (!advisory || lane === 'hidden') return null
 
@@ -48,8 +48,8 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
   const renderRow = (row: GPUAdvisoryRow) => {
     const firing = row.gpus.filter((g) => g.fire)
     const p95s = firing.map((g) => g.p95Percent).filter((v): v is number => v != null)
-    const notFired = row.gpus.filter((g) => !g.fire)
-    const reasons = [...new Set(notFired.map((g) => advisoryReasonLabel(g.reason)))]
+    const active = row.gpus.filter((g) => g.reason === 'activity_above_threshold').length
+    const reasons = [...new Set(row.gpus.filter((g) => !g.fire && g.reason !== 'activity_above_threshold').map((g) => advisoryReasonLabel(g.reason)))]
     return (
       <button
         key={row.workloadId}
@@ -78,7 +78,8 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
               </Badge>
             )}
             {p95s.length > 0 && <span>p95 up to {formatPercent(Math.max(...p95s))}</span>}
-            {reasons.length > 0 && <span>not compute-quiet: {reasons.join(', ')}</span>}
+            {active > 0 && <span>{active} active</span>}
+            {reasons.length > 0 && <span>not judged: {reasons.join(', ')}</span>}
           </span>
         </span>
         <span className="mt-0.5 shrink-0 text-xs font-medium text-theme-text-tertiary group-hover:text-accent">Metrics</span>

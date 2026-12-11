@@ -42,6 +42,8 @@ describe('GPUOverview advisory split', () => {
     const t = text(advisoryFixture())
     expect(t).toContain('7 requested')
     expect(t).toContain('7 requested: 1 active · 2 compute-quiet · 4 not judged')
+    // The reasons are text, not a hover-only tooltip.
+    expect(t).toContain('(3 under 24h of readings, 1 inference server)')
     expect(t).toContain('Compute-quiet: graphics-engine activity p95 under 5% for 24h (DCGM)')
     expect(t).not.toContain('$')
   })

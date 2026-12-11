@@ -159,7 +159,7 @@ function GPUViewContent({
             namespaces={namespaces}
             onInspect={inspect}
             inspected={drawerTarget}
-            advisory={advisories.on ? advisories.data : undefined}
+            advisory={advisories.current}
           />
         ) : null}
       </>

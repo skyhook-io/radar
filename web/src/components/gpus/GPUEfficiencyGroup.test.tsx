@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import type { GPUAdvisoriesResponse, GPUAdvisoryRow } from '../../api/gpus'
 import { ADVISORY_CLASS as CLASS, advisoryFixture, firingGPU, trainerRow } from './advisory.fixture'
 import { GPUEfficiencyGroup } from './GPUEfficiencyGroup'
@@ -77,7 +79,8 @@ describe('GPUEfficiencyGroup', () => {
     }
     const t = text(render(advisoryFixture({ mode: 'validation', rows: [trainerRow, quiet], rowsTotal: 2 })))
     expect(t).toContain('server-0')
-    expect(t).toContain('not compute-quiet: inference server')
+    expect(t).toContain('not judged: inference server')
+    expect(t).not.toContain('not compute-quiet')
   })
 
   it('says how many workloads the server left out', () => {
@@ -86,10 +89,38 @@ describe('GPUEfficiencyGroup', () => {
   })
 })
 
+it('keeps the namespace filter and an open investigation when a row opens Metrics', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let path = ''
+  function Where() {
+    const l = useLocation()
+    path = l.pathname + l.search
+    return null
+  }
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() => root.render(
+    <MemoryRouter initialEntries={['/gpus?namespaces=ml&ai-run=r1']}>
+      <GPUEfficiencyGroup advisory={advisoryFixture()} />
+      <Where />
+    </MemoryRouter>,
+  ))
+  act(() => host.querySelector<HTMLButtonElement>('[data-advisory-row]')?.click())
+  expect(path).toBe('/workload/deployments/ml/trainer?apiGroup=apps&tab=metrics&namespaces=ml&ai-run=r1')
+  act(() => root.unmount())
+  vi.unstubAllGlobals()
+})
+
 describe('efficiencyLane', () => {
   it('hides when the caller has no GPU to judge and nothing to fix', () => {
     expect(efficiencyLane(advisoryFixture({ rows: [], rowsTotal: 0, computeQuietGpus: 0, coverage: { judged: 0, total: 0 }, classes: [] }))).toBe('hidden')
     expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], coverage: { judged: 0, total: 0 }, classes: [] }))).toBe('hidden')
+  })
+
+  it('keeps the unavailable states for a caller without Node access', () => {
+    const noNodes = { classSplit: 'needs_node_access', classes: [], rows: [], computeQuietGpus: 0, coverage: { judged: 0, total: null } }
+    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'prometheus_unavailable' }))).toBe('unconnected')
+    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'pod_cache_scoped' }))).toBe('scoped')
   })
 
   it('names each state', () => {
