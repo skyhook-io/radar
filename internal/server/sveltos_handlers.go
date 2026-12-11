@@ -162,7 +162,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		installed = *inst
 	}
 
-	overview := sveltos.BuildOverviewWithDestinations(sveltos.OverviewInput{
+	overview := sveltos.BuildOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
 		Installed:                    installed,
 		ClusterProfiles:              cpRead.Items,
@@ -176,11 +176,12 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		IncludeProfiles:              includeProfiles,
 		IncludeDestinations:          includeDestinations,
 		DestinationsDisabled:         s.noSveltosDestinations,
+		ResolveDestinations:          resolveDestinations,
 		FilterTargets:                filterTargets,
 		RegistrationNamespaceAllowed: regNamespaceAllowed,
 		Coverage:                     coverage,
 		ByteBudget:                   sveltos.DefaultByteBudget,
-	}, resolveDestinations)
+	})
 
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)

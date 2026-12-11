@@ -19,7 +19,6 @@ import (
 type SveltosReadAuth struct {
 	CanReadDecision      func(ctx context.Context, group, resource, namespace, verb string) (allowed, checked bool)
 	UserNamespacesStatus func(ctx context.Context) (namespaces []string, failed bool)
-	selectNamespaces     func(cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code)
 }
 
 func (s *Server) sveltosReadAuth(r *http.Request) SveltosReadAuth {
@@ -29,9 +28,6 @@ func (s *Server) sveltosReadAuth(r *http.Request) SveltosReadAuth {
 		},
 		UserNamespacesStatus: func(_ context.Context) ([]string, bool) {
 			return s.getUserNamespacesWithStatus(r, nil)
-		},
-		selectNamespaces: func(cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
-			return s.requestNamespaceSelection(r, cache, requested)
 		},
 	}
 }
@@ -57,27 +53,8 @@ func (a SveltosReadAuth) partitionNamespacesByCanRead(ctx context.Context, group
 }
 
 func (a SveltosReadAuth) namespaceSelection(ctx context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
-	if a.selectNamespaces != nil {
-		return a.selectNamespaces(cache, requested)
-	}
 	ceiling, failed := a.userNamespacesStatus(ctx)
-	return selectSveltosNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, sveltosNamespacePin(conn))
-}
-
-func sveltosNamespacePin(conn *k8s.Connection) *string {
-	if !k8s.ForceNamespaceScope {
-		return nil
-	}
-	pin := conn.NamespaceScopeTarget()
-	return &pin
-}
-
-func selectSveltosNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string) (readscope.Selection, readreason.Code) {
-	var missing []string
-	if access.Checked && access.Namespaces == nil && requested != nil {
-		missing = cache.KnownMissingNamespaces(requested)
-	}
-	return readscope.ResolveNamespaces(requested, access, pin, missing)
+	return resolveListNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, namespaceScopePin(conn))
 }
 
 // CapCoverage returns a copy of cov whose NameSet/KindSet/ObjectSet listings

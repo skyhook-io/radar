@@ -109,7 +109,7 @@ func assertValidCoverageMap(t *testing.T, covs map[string]*resourceapi.Coverage)
 	}
 }
 
-func sveltosAPIResources() []k8s.APIResource {
+func SveltosTestAPIResources() []k8s.APIResource {
 	verbs := []string{"get", "list", "watch"}
 	return []k8s.APIResource{
 		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
@@ -119,7 +119,7 @@ func sveltosAPIResources() []k8s.APIResource {
 	}
 }
 
-func loadSveltosEKSFixture(t *testing.T) []runtime.Object {
+func LoadSveltosTestEKSFixture(t *testing.T) []runtime.Object {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "sveltos", "testdata", "sveltos-v1.18-eks.json"))
 	if err != nil {
@@ -214,9 +214,7 @@ users:
 			registration := cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke-a", map[string]any{
 				"kubeconfigKeyName": tc.key, "pullMode": tc.pull, "workloadIdentity": map[string]any{"endpoint": tc.endpoint},
 			}, nil)
-			overview := sveltos.BuildOverviewWithDestinations(sveltos.OverviewInput{
-				SveltosClusters: []*unstructured.Unstructured{registration}, IncludeDestinations: true,
-			}, func(targets map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity {
+			resolve := func(targets map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity {
 				key := sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 				target, ok := targets[key]
 				if len(targets) != 1 || !ok {
@@ -231,6 +229,11 @@ users:
 					return client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 				}, key, target)
 				return map[sveltos.TargetKey]sveltos.DestinationIdentity{key: identity}
+			}
+			overview := sveltos.BuildOverview(sveltos.OverviewInput{
+				SveltosClusters:     []*unstructured.Unstructured{registration},
+				IncludeDestinations: true,
+				ResolveDestinations: resolve,
 			})
 			if len(overview.Registrations) != 1 || overview.Registrations[0].Destination == nil {
 				t.Fatalf("registrations = %+v, want a destination", overview.Registrations)
@@ -275,7 +278,7 @@ func TestSveltosDestinationsNoSecretCollection(t *testing.T) {
 	}
 
 	// Overview with include=destinations still succeeds (200) and reports secret-unreadable.
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke", nil, nil),
 	)
 	srv := New(Config{ListenAddress: "127.0.0.1"})
@@ -339,7 +342,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 	prevCtx := k8s.SetTestContextName("eks-mgmt")
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), loadSveltosEKSFixture(t)...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), LoadSveltosTestEKSFixture(t)...)
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
@@ -643,7 +646,7 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 		return u
 	}
 
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		profile("ClusterProfile", "", "cp-global", "default", "capi-from-cp"),
 		profile("Profile", "default", "prof-default", "default", "capi-default"),
 		profile("Profile", "broken", "prof-broken", "broken", "capi-broken"),
@@ -912,7 +915,7 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 	sveltosDynamicSyncWait = 25 * time.Millisecond
 	t.Cleanup(func() { sveltosDynamicSyncWait = prevWait })
 
-	kinds := sveltosAPIResources()
+	kinds := SveltosTestAPIResources()
 	listKinds := map[schema.GroupVersionResource]string{}
 	for _, k := range kinds {
 		listKinds[schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Name}] = k.Kind + "List"
@@ -1054,7 +1057,7 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 }
 
 func TestSveltosDestinationsOptOut(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "default", "spoke-wi", map[string]any{
 			"workloadIdentity": map[string]any{"endpoint": "https://wi.example"},
 		}, nil),
@@ -1113,7 +1116,7 @@ func TestSveltosNamespacePin(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, map[string]any{
 			"matchingClusters": []any{
 				map[string]any{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "namespace": "apps", "name": "capi-in"},
@@ -1246,7 +1249,7 @@ func TestSveltosNamespacePin(t *testing.T) {
 }
 
 func TestSveltosContextSwitchReturns409(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 	)
 
@@ -1261,7 +1264,7 @@ func TestSveltosContextSwitchReturns409(t *testing.T) {
 		{"managers", "/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=default&name=app&target=sveltos/default/spoke-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 				cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 			)
 			dc := k8s.GetDynamicResourceCache()
@@ -1314,7 +1317,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			}
 			objs = append(objs, u)
 		}
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), objs...)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -1370,7 +1373,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			},
 			"spec": map[string]any{"syncMode": "Continuous"},
 		}}
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cp)
 
 		prevBudget := sveltosProfileDetailByteBudget
 		sveltosProfileDetailByteBudget = sveltos.MinByteBudget
@@ -1388,7 +1391,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 }
 
 func TestSveltosRouteValidation(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources())
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources())
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
@@ -1460,7 +1463,7 @@ func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
 		},
 	})
 	cp.SetUID(types.UID("uid-cp-capi"))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cp)
 
 	var mu sync.Mutex
 	var secretGets []string
@@ -1509,7 +1512,7 @@ func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
 }
 
 func TestSveltosPinValidation(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "other", "spoke-other", nil, nil),
@@ -1579,7 +1582,7 @@ func TestSveltosListAuthFallback(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
 	)
@@ -1689,7 +1692,7 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
 		))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 			makeFormerCP(),
 			makeCleanupSummary("other", "spoke"),
 		)
@@ -1770,7 +1773,7 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		}
 		allNS = append(allNS, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns-70"}})
 		useTestResourceCache(t, fake.NewClientset(allNS...))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 			makeFormerCP(),
 			makeCleanupSummary("ns-70", "former"),
 		)
@@ -1829,7 +1832,7 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 }
 
 func TestSveltosContextSwitchDuringDetailBuildBeatsDetailTooLarge(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 	)
 	dc := k8s.GetDynamicResourceCache()
@@ -1859,7 +1862,7 @@ func TestSveltosRelayedKubernetesTokenUsesReviewedGroups(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-token", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-token", map[string]any{"syncMode": "Continuous"}, nil),
 	)

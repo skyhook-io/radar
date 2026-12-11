@@ -191,16 +191,23 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
-	var pin *string
-	if k8s.ForceNamespaceScope {
-		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
-		pin = &target
+	return resolveListNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, namespaceScopePin(k8s.BoundOrCurrent(r.Context())))
+}
+
+func namespaceScopePin(conn *k8s.Connection) *string {
+	if !k8s.ForceNamespaceScope {
+		return nil
 	}
+	pin := conn.NamespaceScopeTarget()
+	return &pin
+}
+
+func resolveListNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string) (readscope.Selection, readreason.Code) {
 	var missing []string
-	if !failed && ceiling == nil && requested != nil {
+	if access.Checked && access.Namespaces == nil && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
-	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, pin, missing)
+	return readscope.ResolveNamespaces(requested, access, pin, missing)
 }
 
 // outsideNamespacePin refuses a read of one namespace Radar's --namespace-scope

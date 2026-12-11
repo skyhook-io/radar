@@ -279,30 +279,26 @@ func helmFeatureRepeatsReleaseFailure(helmFailure, releaseNamespace, releaseName
 
 func helmFailureNamesRelease(prefix, releaseNamespace, releaseName string) bool {
 	if strings.Contains(prefix, "releaseName=") || strings.Contains(prefix, "releaseNamespace=") {
-		if !containsBoundedToken(prefix, "releaseName="+releaseName, true) {
+		if !containsBoundedToken(prefix, "releaseName="+releaseName) {
 			return false
 		}
 		if releaseNamespace == "" {
-			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=", true)
+			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=")
 		}
-		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace, true)
+		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace)
 	}
 	if releaseNamespace == "" {
 		return false
 	}
-	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName, true)
-}
-
-func isReleaseNameByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-		b == '-' || b == '_' || b == '.'
+	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName)
 }
 
 func isIdentChar(b byte) bool {
-	return isReleaseNameByte(b) || b == '/'
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '-' || b == '_' || b == '.' || b == '/'
 }
 
-func containsBoundedToken(s, token string, wholeIdentifier bool) bool {
+func containsBoundedToken(s, token string) bool {
 	if token == "" {
 		return false
 	}
@@ -313,17 +309,10 @@ func containsBoundedToken(s, token string, wholeIdentifier bool) bool {
 		}
 		start := offset + idx
 		end := start + len(token)
-		if wholeIdentifier {
-			if (start == 0 || !isIdentChar(s[start-1])) && (end == len(s) || !isIdentChar(s[end])) {
-				return true
-			}
-			offset = start + 1
-			continue
-		}
-		if end == len(s) || !isReleaseNameByte(s[end]) {
+		if (start == 0 || !isIdentChar(s[start-1])) && (end == len(s) || !isIdentChar(s[end])) {
 			return true
 		}
-		offset = end
+		offset = start + 1
 	}
 	return false
 }

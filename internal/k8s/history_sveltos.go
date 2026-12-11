@@ -711,20 +711,11 @@ func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstruc
 
 func sveltosRolloutCompleted(oldUpdating sets.Set[sveltosClusterKey], newU *unstructured.Unstructured) bool {
 	newUpdated := sveltosClusterRefSet(newU, "status", "updatedClusters", "clusters")
-	if len(newUpdated) == 0 || !sveltosClusterSetContainsAll(newUpdated, oldUpdating) {
+	if len(newUpdated) == 0 || !newUpdated.IsSuperset(oldUpdating) {
 		return false
 	}
 	newMatching := sveltosClusterRefSet(newU, "status", "matchingClusters")
-	return sveltosClusterSetContainsAll(newUpdated, newMatching)
-}
-
-func sveltosClusterSetContainsAll(superset, subset sets.Set[sveltosClusterKey]) bool {
-	for k := range subset {
-		if _, ok := superset[k]; !ok {
-			return false
-		}
-	}
-	return true
+	return newUpdated.IsSuperset(newMatching)
 }
 
 func diffSveltosClusterSets(oldSet, newSet sets.Set[sveltosClusterKey]) (oldLabels, newLabels, added, removed []string) {
@@ -866,8 +857,7 @@ func diffSveltosSummaryDependencies(d *statusDiff, oldU, newU *unstructured.Unst
 }
 
 func sveltosSummaryDryRun(u *unstructured.Unstructured) bool {
-	syncMode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
-	return syncMode == "DryRun"
+	return sveltos.SummarySyncMode(u) == "DryRun"
 }
 
 // effectiveTimelineFeatureStatus collapses retrying Provisioning states into

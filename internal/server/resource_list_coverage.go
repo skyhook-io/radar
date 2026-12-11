@@ -48,17 +48,21 @@ func (t listTarget) scope() resourceapi.Scope {
 // coverage is a successful list's coverage: read is the namespaces read, or
 // nil when Radar read the whole scope.
 func (t listTarget) coverage(read []string, gaps []resourceapi.Gap) resourceapi.Coverage {
+	return t.coverageWithReadLimit(read, gaps, resourceapi.RESTSetLimit)
+}
+
+func (t listTarget) coverageWithReadLimit(read []string, gaps []resourceapi.Gap, readLimit int) resourceapi.Coverage {
 	gaps = t.placeGaps(append(slices.Clone(t.gaps), gaps...), read)
 	cov := resourceapi.Coverage{Status: resourceapi.CoverageComplete, Scope: t.scope(), NarrowedBy: t.narrowedBy, Gaps: gaps}
 	readScope := cov.Scope
 	switch {
 	case t.clusterScoped:
 	case read != nil:
-		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(read, resourceapi.RESTSetLimit)}
+		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(read, readLimit)}
 	case t.namespaces != nil:
 		// The whole readable target was read, which never includes named
 		// namespaces the caller can't see or the pin excludes.
-		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, resourceapi.RESTSetLimit)}
+		readScope = resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names(t.namespaces, readLimit)}
 	}
 	cov.Read = &readScope
 	if len(gaps) > 0 {

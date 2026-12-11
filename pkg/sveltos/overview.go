@@ -160,14 +160,6 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 	)
 }
 
-// BuildOverview builds compact profile board rows, registration rows, and
-// pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
-// profiles and registrations are packed in worst-first order within the budget
-// and Truncated is set if any items are omitted.
-func BuildOverview(in OverviewInput) Overview {
-	return BuildOverviewWithDestinations(in, nil)
-}
-
 type DestinationTarget struct {
 	PullMode   bool
 	Endpoint   string
@@ -175,9 +167,11 @@ type DestinationTarget struct {
 	SecretKey  string
 }
 
-// BuildOverviewWithDestinations resolves destinations only for visible
-// registrations, before applying the overview's byte budget.
-func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) Overview {
+// BuildOverview builds compact profile board rows, registration rows, and
+// pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
+// profiles and registrations are packed in worst-first order within the budget
+// and Truncated is set if any items are omitted.
+func BuildOverview(in OverviewInput) Overview {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -252,7 +246,7 @@ func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]
 
 	var allRegs []RegistrationOverview
 	if in.IncludeRegistrations || in.IncludeDestinations {
-		allRegs = buildRegistrationOverviews(in, resolve)
+		allRegs = buildRegistrationOverviews(in)
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 	}
@@ -360,10 +354,10 @@ func compareProfileOverview(a, b ProfileOverview) int {
 	)
 }
 
-func buildRegistrationOverviews(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationOverview {
+func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 	byKey := make(map[TargetKey]RegistrationOverview)
 	var targets map[TargetKey]DestinationTarget
-	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
+	if in.ResolveDestinations != nil && in.IncludeDestinations && !in.DestinationsDisabled {
 		targets = make(map[TargetKey]DestinationTarget)
 	}
 
@@ -463,7 +457,7 @@ func buildRegistrationOverviews(in OverviewInput, resolve func(map[TargetKey]Des
 
 	destinations := in.Destinations
 	if targets != nil {
-		destinations = resolve(targets)
+		destinations = in.ResolveDestinations(targets)
 	}
 	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
 	for key, dest := range destinations {

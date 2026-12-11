@@ -92,32 +92,15 @@ type dynamicList struct {
 	read                 []string
 	gaps                 []resourceapi.Gap
 	narrowed             bool
-	unread               bool
 	collected, uncovered []string
 }
 
 type dynamicListOptions struct {
 	clusterScoped bool
 	explicit      bool
-	readOnly      bool
-	gapOnly       bool
+	readOnly      bool // Read shared informer objects in place and never bypass the cache.
 	syncWait      time.Duration
 	limit         int
-}
-
-func (opts dynamicListOptions) failed(resource string, err error) (dynamicList, error) {
-	if !opts.gapOnly {
-		return dynamicList{}, err
-	}
-	var failure *resourceReadFailure
-	if !errors.As(err, &failure) {
-		failure = collectionFailure(resource, err)
-	}
-	gaps := failure.gaps
-	if len(gaps) == 0 {
-		gaps = []resourceapi.Gap{{Code: failure.code}}
-	}
-	return dynamicList{gaps: gaps, unread: true}, nil
 }
 
 func (opts dynamicListOptions) cachedList(ctx context.Context, cache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string, waitForSync bool) ([]*unstructured.Unstructured, bool, error) {
@@ -209,13 +192,13 @@ func collectDynamicResourceList(
 				if failure := namespaceReadFailure(dynamicCache, gvr, "", clusterPlan); failure == nil {
 					return dynamicList{rows: items}, nil
 				} else if !opts.readOnly || opts.clusterScoped || dynamicCache.Observation(gvr).Scope != k8score.DynamicObservationScopeExplicitNamespaces {
-					return opts.failed(gvr.Resource, failure)
+					return dynamicList{}, failure
 				}
 			}
 			observation := dynamicCache.Observation(gvr)
 			if clusterPlan || observation.Scope != k8score.DynamicObservationScopeExplicitNamespaces {
 				if listErr != nil {
-					return opts.failed(gvr.Resource, probeRetryFailure(dynamicCache, gvr, listErr))
+					return dynamicList{}, probeRetryFailure(dynamicCache, gvr, listErr)
 				}
 				failure := namespaceReadFailure(dynamicCache, gvr, "", clusterPlan)
 				if failure == nil {
@@ -224,7 +207,7 @@ func collectDynamicResourceList(
 					failure = dynamicPlanFailure(gvr.Resource, readreason.KindSyncPending)
 				}
 				failure.gaps = []resourceapi.Gap{{Code: failure.code}}
-				return opts.failed(gvr.Resource, failure)
+				return dynamicList{}, failure
 			}
 			targets = observation.Namespaces
 			unanswered = observation.UnansweredNamespaces
@@ -350,7 +333,7 @@ func collectDynamicResourceList(
 		if failure == nil {
 			failure = readFailuref(readreason.RadarNamespaceNotCollected, "Radar has no readable scope for %s", kind)
 		}
-		return opts.failed(gvr.Resource, &resourceReadFailure{code: failure.code, message: failure.message, gaps: gaps})
+		return dynamicList{}, &resourceReadFailure{code: failure.code, message: failure.message, gaps: gaps}
 	}
 	// nil means every namespace, which only an unbounded request read. A
 	// finite request keeps the namespaces it read: exact kind authorization
