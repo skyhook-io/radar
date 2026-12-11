@@ -478,7 +478,7 @@ Some features require additional permissions. Most are disabled by default for s
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
 | Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list |
-| Terminal | `rbac.podExec: true` | `false` | Shell access to pods |
+| Terminal | `rbac.podExec: true` | `false` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
 | Port Forward | `rbac.portForward: true` | `false` | Port forwarding to pods/services. Also the traffic-source fallback (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so this is only needed when a NetworkPolicy or routing blocks that direct path |
 | Logs | `rbac.podLogs: true` | `true` | View pod logs |
 | Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; with `rbac.secretAccess: auto` also turns on Secret read). When auth or cloud is on, the ServiceAccount gets no write grant; instead the chart emits `radar-helm` (cluster-wide writes on CRDs, storage, PriorityClasses, RuntimeClasses, PDBs and Namespaces; Radar Cloud binds it to owner and member) and `radar-helm-admin` (writes on RBAC objects, webhooks and APIServices; owner only, which makes owners effectively cluster administrators) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
@@ -498,7 +498,7 @@ Enable features as needed:
 # values.yaml
 rbac:
   secrets: false      # Keep disabled unless needed
-  podExec: true       # Enable terminal feature
+  podExec: true       # Enable terminal feature (without auth)
   podLogs: true       # Enable log viewer (default)
   portForward: true   # Enable port forwarding
   helm: false         # Enable Helm write operations (broad permissions)
@@ -644,7 +644,7 @@ part of the deployment boundary.
 
 2. **RBAC scope**: The default ClusterRole grants cluster-wide read access. For namespace-restricted access, set `rbac.create: false` and create a custom Role/RoleBinding. Radar will gracefully adapt to the available permissions.
 
-3. **Privileged features**: Terminal (`podExec`) and port forwarding grant significant access. Only enable these in trusted environments or when using [per-user authentication](authentication.md).
+3. **Privileged features**: Terminal (`podExec`) and port forwarding give Radar's ServiceAccount significant access, which everyone who reaches an unauthenticated Radar uses. Only enable them in trusted environments. With [per-user authentication](authentication.md), shells run with each person's own access, so `podExec` isn't needed.
 
 4. **Network access**: Consider using NetworkPolicies to restrict which pods can reach Radar.
 
@@ -706,7 +706,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |
 | `persistence.size` | PVC size | `1Gi` |
 | `rbac.podLogs` | Enable log viewer | `true` |
-| `rbac.podExec` | Enable terminal feature | `false` |
+| `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; Radar doesn't use it with auth or Radar Cloud, but it still grants the exec outside user-token mode) | `false` |
 | `rbac.portForward` | Enable port forwarding | `false` |
 | `rbac.secrets` | Show secrets in resource list | `false` |
 | `rbac.helm` | Enable Helm write operations | `false` |

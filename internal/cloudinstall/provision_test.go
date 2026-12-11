@@ -51,6 +51,40 @@ func TestCloudInstallValuesCanDisableSelfUpgrade(t *testing.T) {
 	}
 }
 
+// Under Radar Cloud people's shells run as themselves, so no install path
+// asks for the ServiceAccount's own pods/exec grant.
+func TestRetainsServiceAccountExecMirrorsTheChartGate(t *testing.T) {
+	kept := helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"podExec": true, "create": true}, KubernetesCredentials: "impersonate"}
+	if !RetainsServiceAccountExec(kept) {
+		t.Fatal("rbac.podExec: true with RBAC on should keep the exec rule")
+	}
+	for name, change := range map[string]func(*helm.CloudUpgradeValuesSummary){
+		"podExec off":     func(v *helm.CloudUpgradeValuesSummary) { v.RBAC = map[string]bool{"podExec": false, "create": true} },
+		"rbac.create off": func(v *helm.CloudUpgradeValuesSummary) { v.RBAC = map[string]bool{"podExec": true, "create": false} },
+		"disableExec":     func(v *helm.CloudUpgradeValuesSummary) { v.DisableExec = true },
+		"user-token":      func(v *helm.CloudUpgradeValuesSummary) { v.KubernetesCredentials = "user-token" },
+	} {
+		v := kept
+		change(&v)
+		if RetainsServiceAccountExec(v) {
+			t.Errorf("%s: reported a retained exec rule the chart doesn't render", name)
+		}
+	}
+}
+
+func TestCloudInstallValuesLeaveRBACPodExecUnset(t *testing.T) {
+	for name, values := range map[string]map[string]any{
+		"fresh":                    cloudInstallValues("wss://api.radarhq.io/agent", "cluster", false),
+		"adoption":                 cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", false, false),
+		"adoption, cloud features": cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", true, false),
+	} {
+		rbac, _ := values["rbac"].(map[string]any)
+		if v, ok := rbac["podExec"]; ok {
+			t.Errorf("%s: rbac.podExec = %v, want unset", name, v)
+		}
+	}
+}
+
 func TestCloudAdoptionValuesPreserveFeatureRBACUnlessEnabled(t *testing.T) {
 	preserved := cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", false, false)
 	if _, ok := preserved["auth"]; ok {
@@ -63,7 +97,7 @@ func TestCloudAdoptionValuesPreserveFeatureRBACUnlessEnabled(t *testing.T) {
 
 	enabled := cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", true, true)
 	rbac, _ = enabled["rbac"].(map[string]any)
-	for _, key := range []string{"helm", "secrets", "podExec", "portForward", "metrics"} {
+	for _, key := range []string{"helm", "secrets", "portForward", "metrics"} {
 		if rbac[key] != true {
 			t.Errorf("rbac.%s = %v, want true", key, rbac[key])
 		}
