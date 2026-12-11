@@ -8,6 +8,7 @@
     "oldestEvaluatedAt": 1700086280,
     "total": null
   },
+  "fleet": {},
   "generatedAt": "\u003cgeneratedAt\u003e",
   "idleGpus": {
     "basis": "opencost_node_gpu_hourly_cost",
@@ -28,6 +29,11 @@
   },
   "lowerBound": true,
   "mode": "on",
+  "notJudgedByReason": {
+    "no_pod_uid": 1,
+    "no_reading": 1,
+    "serving": 1
+  },
   "refreshIntervalSeconds": 600,
   "rows": [
     {

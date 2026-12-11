@@ -23,6 +23,13 @@
     "oldestEvaluatedAt": 1700085860,
     "total": 7
   },
+  "fleet": {
+    "failedPasses": 0,
+    "lastRefreshAt": 1700086280,
+    "lastRefreshSeconds": 95,
+    "nodesFailing": 1,
+    "nodesWaiting": 3
+  },
   "generatedAt": "\u003cgeneratedAt\u003e",
   "idleGpus": {
     "basis": "opencost_node_gpu_hourly_cost",

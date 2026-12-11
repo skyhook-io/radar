@@ -551,6 +551,16 @@ export interface GPUAdvisoryRow {
   gpus: GPUAdvisoryRowGPU[]
 }
 
+/** Mirrors GPUAdvisoryFleetHealth in internal/server/gpus_advisories.go; every figure is withheld from some callers. */
+export interface GPUAdvisoryFleetHealth {
+  /** Unix seconds. */
+  lastRefreshAt?: number
+  lastRefreshSeconds?: number
+  failedPasses?: number
+  nodesWaiting?: number
+  nodesFailing?: number
+}
+
 /** GET /api/gpus/advisories: the efficiency advisory over every GPU the caller can see. */
 export interface GPUAdvisoriesResponse {
   context: string
@@ -560,11 +570,15 @@ export interface GPUAdvisoriesResponse {
   windowSeconds: number
   thresholdPercent: number
   refreshIntervalSeconds: number
+  /** How the shared fleet read is keeping up; absent from older Radars. */
+  fleet?: GPUAdvisoryFleetHealth
   computeQuietGpus: number
   lowerBound: boolean
   coverage: { judged: number; total: number | null; oldestEvaluatedAt?: number }
   classSplit: 'available' | 'needs_node_access' | string
   classes: GPUAdvisoryClassSplit[]
+  /** Only with classSplit needs_node_access: why the caller's GPU requests were not judged. */
+  notJudgedByReason?: Record<string, number>
   rows: GPUAdvisoryRow[]
   rowsTotal: number
   selectedNamespaces: string[]

@@ -81,17 +81,20 @@ func suppressedDecision(node, uuid, ns, pod, uid string, reason gpuadvisory.Reas
 
 func gpuAdvisoryFleetFixture() prometheuspkg.GPUFleetSnapshot {
 	return prometheuspkg.GPUFleetSnapshot{
-		Status:   prometheuspkg.GPUFleetAvailable,
-		Settings: prometheuspkg.GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: 30 * time.Minute},
+		Status:              prometheuspkg.GPUFleetAvailable,
+		Settings:            prometheuspkg.GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: 30 * time.Minute},
+		LastRefreshAt:       advisoryT1,
+		LastRefreshDuration: 95 * time.Second,
 		Nodes: map[string]prometheuspkg.GPUFleetNode{
-			"gpu-1": {EvaluatedAt: advisoryT1, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
+			"gpu-1": {EvaluatedAt: advisoryT1, LastAttemptAt: advisoryT1, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
 				quietDecision("gpu-1", "GPU-a", "ml", "trainer-abc-0", "uid-ml-trainer-abc-0"),
 				suppressedDecision("gpu-1", "GPU-b", "ml", "busy-0", "uid-ml-busy-0", gpuadvisory.ReasonActive),
 				suppressedDecision("gpu-1", "GPU-c", "ml", "serve-0", "uid-ml-serve-0", gpuadvisory.ReasonServing),
 				suppressedDecision("gpu-1", "GPU-d", "ml", "nouid-0", "", gpuadvisory.ReasonNoPodUID),
 				quietDecision("gpu-1", "GPU-e", "ml", "stale-0", "uid-earlier-incarnation"),
 			}},
-			"gpu-2": {EvaluatedAt: advisoryT2, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
+			// gpu-2's latest read failed; its earlier decision still counts.
+			"gpu-2": {EvaluatedAt: advisoryT2, LastAttemptAt: advisoryT1, LastError: prometheuspkg.GPUTelemetryQueryFailed, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
 				quietDecision("gpu-2", "GPU-f", "secret", "hidden-0", "uid-secret-hidden-0"),
 			}},
 		},
@@ -179,7 +182,32 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 	if dep := resp.Rows[1]; dep.Workload.Kind != "Deployment" || dep.Workload.Name != "trainer" || dep.GPUs[0].EvaluatedAt != advisoryT1.Unix() {
 		t.Fatalf("Deployment row = %+v", dep)
 	}
+	if f := resp.Fleet; *f.NodesFailing != 1 || *f.NodesWaiting != 3 || *f.LastRefreshSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
+		t.Fatalf("fleet = %+v", f)
+	}
 	writeAdvisoriesGolden(t, "gpu-advisories-cluster-wide.json", body)
+}
+
+func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fresh := time.Now().Add(-time.Minute)
+	fleet := gpuAdvisoryFleetFixture()
+	fleet.FailedPasses = 2
+	n := fleet.Nodes["gpu-1"]
+	n.LastAttemptAt = fresh
+	fleet.Nodes["gpu-1"] = n
+	s := newTestServer(t)
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=ml", nil))
+	// gpu-1 was attempted a minute ago; gpu-3 was never read.
+	if f := resp.Fleet; *f.NodesWaiting != 1 || *f.NodesFailing != 0 || f.FailedPasses == nil || *f.FailedPasses != 2 {
+		t.Fatalf("fleet = %+v: %s", f, body)
+	}
+	withFleet(s, prometheuspkg.GPUFleetSnapshot{Status: prometheuspkg.GPUFleetPodCacheScoped}, nil)
+	if resp, _ := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)); *resp.Fleet.NodesWaiting != 0 {
+		t.Fatalf("a read that never runs has %d Nodes waiting", *resp.Fleet.NodesWaiting)
+	}
 }
 
 func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *testing.T) {
@@ -209,6 +237,9 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	if resp.RowsTotal != 1 || resp.Rows[0].Workload.Name != "trainer" {
 		t.Fatalf("rows = %+v", resp.Rows)
 	}
+	if f := resp.Fleet; *f.NodesFailing != 0 || *f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshSeconds != nil {
+		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted and no whole-read figures, which hidden Nodes move", f)
+	}
 	writeAdvisoriesGolden(t, "gpu-advisories-namespace-scoped.json", body)
 }
 
@@ -228,7 +259,40 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 	if strings.Contains(string(body), "hidden-0") {
 		t.Fatalf("hidden namespace leaked: %s", body)
 	}
+	if f := resp.Fleet; f.NodesWaiting != nil || f.NodesFailing != nil {
+		t.Fatalf("Node counts without proven exclusive GPUs: %+v", f)
+	}
 	writeAdvisoriesGolden(t, "gpu-advisories-no-node-access.json", body)
+}
+
+func TestGPUAdvisoriesWithoutNodeAccessCountNotJudgedReasonsOverTheirOwnGPUs(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fleet := gpuAdvisoryFleetFixture()
+	// Hidden gpu-2 (secret/hidden-0 only) failed; the caller's gpu-3 has no DCGM.
+	fleet.Nodes["gpu-2"] = prometheuspkg.GPUFleetNode{EvaluatedAt: advisoryT2, Status: prometheuspkg.GPUTelemetryQueryFailed}
+	fleet.Nodes["gpu-3"] = prometheuspkg.GPUFleetNode{EvaluatedAt: advisoryT1, Status: prometheuspkg.GPUTelemetryNoDCGMSeries}
+	hidden := suppressedDecision("gpu-1", "GPU-h", "secret", "hidden-1", "uid-h", gpuadvisory.ReasonNoPodUID)
+	g1 := fleet.Nodes["gpu-1"]
+	g1.Devices = append(append([]prometheuspkg.GPUAdvisoryDevice{}, g1.Devices...), hidden)
+	fleet.Nodes["gpu-1"] = g1
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	s.seedUserPerms("bob", nil, mlScopedPerms(false))
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
+	// serve-0 serving, nouid-0 no pod_uid, stale-0's decision is another
+	// incarnation's (no_reading), train-1 on gpu-3 without DCGM.
+	want := map[string]int64{"serving": 1, "no_pod_uid": 1, "no_reading": 1, "no_dcgm_series": 1}
+	if !equalCounts(resp.NotJudgedByReason, want) {
+		t.Fatalf("notJudgedByReason = %v, want %v (only bob's own GPUs): %s", resp.NotJudgedByReason, want, body)
+	}
+
+	// A caller with Node access reads the reasons from the class split.
+	s.seedUserPerms("carol", nil, mlScopedPerms(true))
+	resp, _ = getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "carol"}))
+	if resp.NotJudgedByReason != nil {
+		t.Fatalf("notJudgedByReason set beside a class split: %v", resp.NotJudgedByReason)
+	}
 }
 
 func TestGPUAdvisoriesNamespaceFilter(t *testing.T) {

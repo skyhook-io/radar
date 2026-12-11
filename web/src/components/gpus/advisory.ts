@@ -8,7 +8,7 @@ export function advisoryWindowLabel(advisory: Pick<GPUAdvisoriesResponse, 'windo
 }
 
 export function advisoryRuleSentence(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds' | 'thresholdPercent'>): string {
-  return `Compute-quiet: graphics-engine activity p95 under ${advisory.thresholdPercent}% for ${advisoryWindowLabel(advisory)} (DCGM)`
+  return `Compute-quiet: GPU activity p95 under ${advisory.thresholdPercent}% for ${advisoryWindowLabel(advisory)} (DCGM)`
 }
 
 const REASON_LABELS: Record<string, string> = {
@@ -58,7 +58,11 @@ function notJudgedReasons(byReason: Record<string, number>): { label: string; co
   return [...merged].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
-/** Every not-judged reason the caller's GPUs carry: from the class split, or from validation rows when there is none. */
+/**
+ * Every not-judged reason the caller's GPUs carry: from the class split, from
+ * the response's own counts when the caller cannot list Nodes, or from
+ * validation rows otherwise.
+ */
 function reasonCounts(advisory: GPUAdvisoriesResponse): Record<string, number> {
   const out: Record<string, number> = {}
   if (advisory.classes.length > 0) {
@@ -67,6 +71,7 @@ function reasonCounts(advisory: GPUAdvisoriesResponse): Record<string, number> {
     }
     return out
   }
+  if (advisory.notJudgedByReason) return advisory.notJudgedByReason
   for (const row of advisory.rows) {
     for (const gpu of row.gpus) {
       if (!gpu.fire && gpu.reason) out[gpu.reason] = (out[gpu.reason] ?? 0) + 1

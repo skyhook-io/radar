@@ -7,12 +7,27 @@ set:
   cloud: {enabled: true, existingSecret: radar-cloud-config, url: "wss://cloud.example", clusterName: test-cluster}
   auth.mode: proxy
   rbac.helm: true
-  rbac.secrets: true
-  rbac.podExec: true
   rbac.portForward: true
   rbac.metrics: true
   rbac.selfUpgrade: true
 tests:
+  - it: grants the ServiceAccount no pod exec with the install values alone
+    templates:
+      - clusterrole.yaml
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods/exec"]
+            verbs: ["create"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["create", "update", "patch", "delete"]
+
   - it: renders the documented read-only recipe, granting no Secrets and no writes
     templates:
       - clusterrole.yaml
@@ -56,10 +71,44 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: refuses the install command's rbac.secrets with no Secret access, as the recipe says
+  - it: takes no Secret access on top of the install command with traffic and self-upgrade off
     templates:
       - clusterrole.yaml
     set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+      rbac.selfUpgrade: false
+    asserts:
+      - notFailedTemplate: {}
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+
+  - it: takes manual Secret access on top of the install command with traffic off
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secretAccess: manual
+      rbac.traffic: false
+    asserts:
+      - notFailedTemplate: {}
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+
+  # Clusters connected by an earlier install command keep rbac.secrets=true in
+  # their release values, which is why the recipe still sets it to false.
+  - it: refuses an earlier install command's rbac.secrets with no Secret access, as the recipe says
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secrets: true
       rbac.secretAccess: none
       rbac.traffic: false
     asserts:
