@@ -90,6 +90,19 @@ var (
 		Group:    sveltos.ConfigGroup,
 		Resource: "clusterreports",
 	}
+	sveltosKindSets = sveltosKindSpec{
+		Key:                   "sets",
+		Group:                 sveltos.ClusterGroup,
+		Resource:              "sets",
+		RequirePerKindListSAR: true,
+	}
+	sveltosKindClusterSets = sveltosKindSpec{
+		Key:                   "clustersets",
+		Group:                 sveltos.ClusterGroup,
+		Resource:              "clustersets",
+		ClusterScoped:         true,
+		RequirePerKindListSAR: true,
+	}
 )
 
 type sveltosKindRead struct {
@@ -167,6 +180,22 @@ func (s *Server) readSveltosKind(
 	return readSveltosKindWithAuth(r.Context(), s.sveltosReadAuth(r), conn, started, startedDynamic, spec, requested)
 }
 
+// sveltosKindConfirmedAbsent reports true only when CRD discovery has completed
+// cleanly without partial errors for spec.Group and the kind is not installed.
+func sveltosKindConfirmedAbsent(conn *k8s.Connection, startedDynamic *k8s.DynamicResourceCache, spec sveltosKindSpec) bool {
+	if conn == nil || startedDynamic == nil {
+		return false
+	}
+	disc := conn.Discovery()
+	if disc == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+		return false
+	}
+	if _, found := disc.GetGVRWithGroup(spec.Resource, spec.Group); found {
+		return false
+	}
+	return !disc.GroupHadPartialDiscovery(spec.Group)
+}
+
 func readSveltosKindWithAuth(
 	ctx context.Context,
 	readAuth SveltosReadAuth,
@@ -178,6 +207,20 @@ func readSveltosKindWithAuth(
 ) sveltosKindRead {
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltosKindRead{Changed: true}
+	}
+	// Skip CAPI permission checks completely when discovery confirms Cluster API
+	// is not installed on this cluster.
+	if spec.Group == sveltos.CAPIGroup && checkExplicitOutsidePin(conn, requested, true) == nil &&
+		sveltosKindConfirmedAbsent(conn, startedDynamic, spec) {
+		selection, _ := resolveListNamespaces(started, requested, readscope.NamespaceAccess{Checked: true}, namespaceScopePin(conn), false)
+		target := listTargetFromSelection(selection)
+		result := sveltosCompleteResult(target, false, nil, target.namespaces, nil)
+		// Discovery establishes absence without reading any Cluster objects.
+		if result.Coverage.Status == resourceapi.CoverageComplete {
+			result.Coverage.Read = nil
+			result.Coverage.Gaps = nil
+		}
+		return result
 	}
 
 	target, namespaces, scopeAll, earlyCov, changed := authorizeSveltosKindList(ctx, readAuth, conn, started, startedDynamic, spec, requested)
@@ -939,4 +982,61 @@ func sveltosRolloutRegistrationNamespaces(profiles []*unstructured.Unstructured,
 	slices.Sort(sveltosNS)
 	slices.Sort(capiNS)
 	return sveltosNS, capiNS
+}
+
+func profileHasSetRefs(profile *unstructured.Unstructured) bool {
+	if profile == nil {
+		return false
+	}
+	refs, _, _ := unstructured.NestedSlice(profile.Object, "spec", "setRefs")
+	return len(refs) > 0
+}
+
+func profilesHaveSetRefs(profiles []*unstructured.Unstructured) bool {
+	return slices.ContainsFunc(profiles, profileHasSetRefs)
+}
+
+func sveltosExplainRegistrationNamespaces(profile *unstructured.Unstructured, targets []sveltos.TargetKey) (sveltosNS, capiNS []string, needSameScope bool) {
+	if profile == nil || len(targets) == 0 {
+		return nil, nil, false
+	}
+	namespaced := profile.GetKind() == "Profile"
+	profileNS := profile.GetNamespace()
+	seenSveltos := make(map[string]bool)
+	seenCAPI := make(map[string]bool)
+	for _, tk := range targets {
+		if namespaced && tk.Namespace != profileNS {
+			continue
+		}
+		needSameScope = true
+		if tk.Namespace == "" {
+			continue
+		}
+		if tk.Kind == "Cluster" {
+			if !seenCAPI[tk.Namespace] {
+				seenCAPI[tk.Namespace] = true
+				capiNS = append(capiNS, tk.Namespace)
+			}
+		} else if !seenSveltos[tk.Namespace] {
+			seenSveltos[tk.Namespace] = true
+			sveltosNS = append(sveltosNS, tk.Namespace)
+		}
+	}
+	slices.Sort(sveltosNS)
+	slices.Sort(capiNS)
+	return sveltosNS, capiNS, needSameScope
+}
+
+func mergeSortedStrings(a, b []string) []string {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	merged := make([]string, 0, len(a)+len(b))
+	merged = append(merged, a...)
+	merged = append(merged, b...)
+	slices.Sort(merged)
+	return slices.Compact(merged)
 }

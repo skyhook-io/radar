@@ -17,9 +17,9 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre>{code}</pre>,
 }))
 
-function createTestClient(sveltosDelivery = true, sveltosEvidence = false) {
+function createTestClient(sveltosDelivery = true, sveltosEvidence = false, sveltosTargeting = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosEvidence } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosEvidence, sveltosTargeting } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   return client
 }
@@ -673,6 +673,242 @@ it('does not send include=plan-overview or include=evidence while capabilities a
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
     expect(host.textContent).not.toContain('Reading dry-run plans')
     expect(host.textContent).not.toContain('Reading the dry-run plan')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('fetches candidate registrations and ?explain= lazily on Why-not disclosure and shows older-Radar note when unsupported', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const requests: string[] = []
+  const detail = makeDetail({
+    name: 'tier1-observability',
+    targets: [
+      {
+        ref: targetRef,
+        state: 'delivered',
+        features: [{ featureID: 'Resources', status: 'Provisioned' }],
+      },
+    ],
+  })
+  const candidatesDetail: SveltosProfileDetail = {
+    ...detail,
+    explainCandidates: [{ ...targetRef, name: 'spoke-b' }],
+    explainCandidatesTotal: 1,
+    coverage: {
+      ...detail.coverage,
+      sveltosclusters: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+    },
+  }
+  const explainedDetail: SveltosProfileDetail = {
+    ...detail,
+    targeting: [
+      {
+        ref: { ...targetRef, name: 'spoke-b' },
+        verdict: 'no-match',
+        reason: 'ClusterSet tier-1 did not select this cluster',
+        recorded: 'no-match',
+        checks: [
+          { result: 'no-match', kind: 'setRef', set: 'ClusterSet tier-1', text: 'ClusterSet tier-1 did not select this cluster' },
+        ],
+      },
+    ],
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    if (url.searchParams.get('include') === 'explain-candidates') return Response.json(candidatesDetail)
+    if (url.searchParams.has('explain')) return Response.json(explainedDetail)
+    return Response.json(detail)
+  }))
+
+  // 1. Supported Radar: lazy fetch only after opening disclosure and choosing a cluster.
+  const client = createTestClient(true, true, true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/tier1-observability?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    const toggle = await vi.waitFor(async () => {
+      await act(async () => {})
+      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      expect(btn).toBeDefined()
+      return btn!
+    })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(requests.some(u => u.includes('include=explain-candidates') || u.includes('include=destinations') || u.includes('explain='))).toBe(false)
+
+    await act(async () => toggle.click())
+    const picker = await vi.waitFor(async () => {
+      await act(async () => {})
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Cluster to explain"]')
+      expect([...select?.options ?? []].map(option => option.text)).toEqual(['Choose a cluster', 'fleet/spoke-b'])
+      return select!
+    })
+    expect(requests.some(u => u.includes('include=explain-candidates'))).toBe(true)
+    expect(requests.some(u => u.includes('include=destinations'))).toBe(false)
+    expect(requests.some(u => u.includes('explain='))).toBe(false)
+
+    await act(async () => {
+      picker.value = 'sveltos/fleet/spoke-b'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('ClusterSet tier-1 did not select this cluster')
+    })
+    expect(requests.some(u => u.includes('explain=sveltos%2Ffleet%2Fspoke-b'))).toBe(true)
+    expect(host.textContent).toContain('Sveltos’ status No target recorded')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+  }
+
+  // 2. Older Radar without sveltosTargeting: shows upgrade note and sends zero targeting requests.
+  requests.length = 0
+  const olderClient = createTestClient(true, true, false)
+  const olderHost = document.createElement('div')
+  document.body.append(olderHost)
+  const olderRoot = createRoot(olderHost)
+  try {
+    await act(async () => olderRoot.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/tier1-observability?apiGroup=${group}`]}>
+        <QueryClientProvider client={olderClient}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    const toggle = await vi.waitFor(async () => {
+      await act(async () => {})
+      const btn = [...olderHost.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      expect(btn).toBeDefined()
+      return btn!
+    })
+    await act(async () => toggle.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(olderHost.textContent).toContain('Sveltos targeting explanations need a newer Radar')
+    })
+    expect(requests.some(u => u.includes('/sveltos/overview') || u.includes('explain='))).toBe(false)
+  } finally {
+    await act(async () => olderRoot.unmount())
+    olderHost.remove()
+    olderClient.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('candidate filter input stays mounted and keeps focus across consecutive uncached keystrokes', async () => {
+  const detail = makeDetail()
+  const initialCandidates: SveltosProfileDetail = {
+    ...detail,
+    explainCandidates: Array.from({ length: 50 }, (_, i) => ({
+      ...targetRef,
+      name: `spoke-${String(i).padStart(2, '0')}`,
+    })),
+    explainCandidatesTotal: 60,
+    explainCandidatesTruncated: true,
+    coverage: {
+      ...detail.coverage,
+      sveltosclusters: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+    },
+  }
+
+  const pendingResolvers = new Map<string, (resp: Response) => void>()
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.searchParams.get('include') === 'explain-candidates') {
+      const q = url.searchParams.get('q') ?? ''
+      if (!q) return Response.json(initialCandidates)
+      return new Promise<Response>(resolve => {
+        pendingResolvers.set(q, resolve)
+      })
+    }
+    return Response.json(detail)
+  }))
+
+  const client = createTestClient(true, true, true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/tier1-observability?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    const toggle = await vi.waitFor(async () => {
+      await act(async () => {})
+      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      expect(btn).toBeDefined()
+      return btn!
+    })
+    await act(async () => toggle.click())
+
+    const input = await vi.waitFor(async () => {
+      await act(async () => {})
+      const el = host.querySelector<HTMLInputElement>('input[aria-label="Filter cluster registrations"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+
+    await act(async () => {
+      input.focus()
+    })
+    expect(document.activeElement).toBe(input)
+
+    const setInputValue = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    // Type first character while request is in flight: same DOM element stays focused.
+    await act(async () => setInputValue('w'))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(pendingResolvers.has('w')).toBe(true)
+    })
+    expect(host.querySelector('input[aria-label="Filter cluster registrations"]')).toBe(input)
+    expect(document.activeElement).toBe(input)
+
+    // Type second character before/during fetch: still the same focused input element.
+    await act(async () => setInputValue('we'))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(pendingResolvers.has('we')).toBe(true)
+    })
+    expect(host.querySelector('input[aria-label="Filter cluster registrations"]')).toBe(input)
+    expect(document.activeElement).toBe(input)
+
+    // Resolve the second search and verify options update while focus stays on the same input.
+    await act(async () => {
+      pendingResolvers.get('we')?.(Response.json({
+        ...initialCandidates,
+        explainCandidates: [{ ...targetRef, name: 'west-99' }],
+        explainCandidatesTotal: 1,
+        explainCandidatesTruncated: false,
+      }))
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Cluster to explain"]')
+      expect([...select?.options ?? []].map(o => o.text)).toContain('fleet/west-99')
+    })
+    expect(host.querySelector('input[aria-label="Filter cluster registrations"]')).toBe(input)
+    expect(document.activeElement).toBe(input)
   } finally {
     await act(async () => root.unmount())
     host.remove()

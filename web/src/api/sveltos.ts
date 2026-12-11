@@ -1,4 +1,5 @@
-import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { keepPreviousData, useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
 import {
   parseSveltosTargetParam,
   sveltosClusterApiPath,
@@ -239,4 +240,197 @@ export function useSveltosClusterApplied(
   })
 
   return { ...query, support, upgrade }
+}
+
+export function useSveltosProfileExplain(
+  kind: string,
+  namespace: string,
+  name: string,
+  explainApiKeys: readonly string[],
+  options?: { enabled?: boolean },
+) {
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const base = getApiBase()
+  const keys = explainApiKeys.filter(Boolean)
+  const explainParam = keys.join(',')
+
+  const query = useQuery<SveltosProfileDetail>({
+    queryKey: ['sveltos', 'profile-explain', base, kind, namespace, name, explainParam, ...gatedKey],
+    queryFn: ({ signal }) => {
+      const search = new URLSearchParams()
+      search.set('explain', explainParam)
+      search.set('limit', '1')
+      const path = sveltosProfileApiPath(kind, namespace, name)
+      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
+    },
+    enabled: (options?.enabled ?? true) && Boolean(kind && name && explainParam) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: 120_000,
+    retry: retrySveltosQuery,
+  })
+
+  return { ...query, support, upgrade }
+}
+
+export function useSveltosProfileExplainCandidates(
+  kind: string,
+  namespace: string,
+  name: string,
+  params: { q?: string; limit?: number; namespaces?: string[] } = {},
+  options?: { enabled?: boolean },
+) {
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const base = getApiBase()
+  const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
+  const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
+  const trimmedQ = params.q?.trim() ?? ''
+  const limit = params.limit ?? 50
+
+  const query = useQuery<SveltosProfileDetail>({
+    queryKey: ['sveltos', 'profile-explain-candidates', base, kind, namespace, name, ns, trimmedQ, limit, ...gatedKey],
+    queryFn: ({ signal }) => {
+      const search = new URLSearchParams()
+      search.set('include', 'explain-candidates')
+      if (ns) search.set('namespaces', ns)
+      if (trimmedQ) search.set('q', trimmedQ)
+      if (limit !== 50) search.set('limit', String(limit))
+      const path = sveltosProfileApiPath(kind, namespace, name)
+      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
+    },
+    placeholderData: keepPreviousData,
+    enabled: (options?.enabled ?? true) && Boolean(kind && name) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: false,
+    retry: retrySveltosQuery,
+  })
+
+  return { ...query, support, upgrade }
+}
+
+export function useSveltosClusterNonTargeting(
+  type: 'sveltos' | 'capi',
+  namespace: string,
+  name: string,
+  params: { q?: string; limit?: number } = {},
+  options?: { enabled?: boolean },
+) {
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const base = getApiBase()
+  const trimmedQ = params.q?.trim() ?? ''
+  const limit = params.limit ?? 50
+  const isEnabled = (options?.enabled ?? true) && Boolean(namespace && name) && support === 'supported'
+
+  const [firstPageSeq, setFirstPageSeq] = useState(0)
+
+  // Page 0 uses useQuery so background polling and event invalidation refetch
+  // only the first page (and nothing at all while the section is closed).
+  const firstPageQuery = useQuery<SveltosClusterDetail>({
+    queryKey: ['sveltos', 'cluster-non-targeting', base, type, namespace, name, trimmedQ, limit, ...gatedKey],
+    queryFn: async ({ signal }) => {
+      const search = new URLSearchParams()
+      search.set('include', 'non-targeting')
+      if (limit !== 50) search.set('limit', String(limit))
+      if (trimmedQ) search.set('q', trimmedQ)
+      const path = sveltosClusterApiPath(type, namespace, name)
+      const data = await guard(() => fetchJSON<SveltosClusterDetail>(`${path}?${search.toString()}`, signal))
+      setFirstPageSeq(seq => seq + 1)
+      return data
+    },
+    enabled: isEnabled,
+    staleTime: 15_000,
+    refetchInterval: isEnabled ? 120_000 : false,
+    retry: retrySveltosQuery,
+  })
+
+  const scopeKey = `${base}|${type}|${namespace}|${name}|${trimmedQ}|${limit}|${isEnabled}|${firstPageQuery.dataUpdatedAt}|${firstPageSeq}`
+  const [extraState, setExtraState] = useState<{
+    scopeKey: string
+    pages: SveltosClusterDetail[]
+    fetching: boolean
+    error: Error | null
+  }>({
+    scopeKey,
+    pages: [],
+    fetching: false,
+    error: null,
+  })
+  const abortRef = useRef<AbortController | null>(null)
+  const activeScopeRef = useRef(scopeKey)
+  activeScopeRef.current = scopeKey
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [scopeKey])
+
+  const extraPages = extraState.scopeKey === scopeKey ? extraState.pages : []
+  const isFetchingNextPage = extraState.scopeKey === scopeKey && extraState.fetching
+  const nextPageError = extraState.scopeKey === scopeKey ? extraState.error : null
+  const pages = firstPageQuery.data ? [firstPageQuery.data, ...extraPages] : undefined
+  const lastPage = pages?.[pages.length - 1]
+  const hasNextPage = Boolean(lastPage?.hasMore && lastPage?.nextOffset !== undefined)
+
+  const fetchNextPage = useCallback(async () => {
+    if (!isEnabled || isFetchingNextPage || !lastPage?.hasMore || lastPage.nextOffset === undefined) {
+      return
+    }
+    const requestScope = activeScopeRef.current
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setExtraState(prev => ({
+      scopeKey: requestScope,
+      pages: prev.scopeKey === requestScope ? prev.pages : [],
+      fetching: true,
+      error: null,
+    }))
+    try {
+      const search = new URLSearchParams()
+      search.set('include', 'non-targeting')
+      search.set('offset', String(lastPage.nextOffset))
+      if (limit !== 50) search.set('limit', String(limit))
+      if (trimmedQ) search.set('q', trimmedQ)
+      const path = sveltosClusterApiPath(type, namespace, name)
+      const nextPage = await guard(() => fetchJSON<SveltosClusterDetail>(`${path}?${search.toString()}`, controller.signal))
+      if (activeScopeRef.current !== requestScope || controller.signal.aborted) return
+      setExtraState(prev => ({
+        scopeKey: requestScope,
+        pages: prev.scopeKey === requestScope ? [...prev.pages, nextPage] : [nextPage],
+        fetching: false,
+        error: null,
+      }))
+    } catch (err) {
+      if (activeScopeRef.current !== requestScope || controller.signal.aborted) return
+      const nextErr = err instanceof Error ? err : new Error(String(err))
+      setExtraState(prev => ({
+        scopeKey: requestScope,
+        pages: prev.scopeKey === requestScope ? prev.pages : [],
+        fetching: false,
+        error: nextErr,
+      }))
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+      }
+      setExtraState(prev =>
+        prev.scopeKey === requestScope && prev.fetching ? { ...prev, fetching: false } : prev,
+      )
+    }
+  }, [guard, isEnabled, isFetchingNextPage, lastPage, limit, name, namespace, trimmedQ, type])
+
+  const error = firstPageQuery.error ?? nextPageError
+
+  return {
+    ...firstPageQuery,
+    error,
+    isError: firstPageQuery.isError || Boolean(nextPageError),
+    data: pages ? { pages } : undefined,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    support,
+    upgrade,
+  }
 }

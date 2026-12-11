@@ -43,6 +43,8 @@ const (
 	// MaxAutoEvidenceTargets is the largest target count for which include=evidence
 	// without an explicit target auto-attaches per-target applied/plan evidence.
 	MaxAutoEvidenceTargets = 10
+	// MaxExplainTargets is the maximum number of clusters accepted by ?explain=.
+	MaxExplainTargets = 10
 	// MaxAppliedResourcesPerTarget caps applied resources per target on ProfileDetail.
 	MaxAppliedResourcesPerTarget = 500
 	// MaxAppliedChartsPerTarget caps applied Helm charts per target on ProfileDetail.
@@ -124,6 +126,83 @@ const (
 	PauseResumeRequested PauseState = "resume-requested"
 	PauseSuspended       PauseState = "suspended"
 )
+
+// TargetingVerdict is the evaluated targeting outcome for one profile and cluster.
+type TargetingVerdict string
+
+const (
+	VerdictMatch   TargetingVerdict = "match"
+	VerdictNoMatch TargetingVerdict = "no-match"
+	VerdictUnknown TargetingVerdict = "unknown"
+)
+
+// RecordedTargeting describes whether Sveltos recorded a cluster in a profile's
+// status.matchingClusters.
+type RecordedTargeting string
+
+const (
+	RecordedMatch        RecordedTargeting = "match"
+	RecordedNoMatch      RecordedTargeting = "no-match"
+	RecordedNotEvaluated RecordedTargeting = "not-evaluated"
+)
+
+// TargetingCheck is one evaluated clause in a TargetExplanation, carrying the
+// UI-facing evidence text plus optional structured identifiers (label key, set,
+// or cluster/profile reference).
+type TargetingCheck struct {
+	Result TargetingVerdict `json:"result"`
+	Text   string           `json:"text"`
+	Kind   string           `json:"kind,omitempty"`
+	Key    string           `json:"key,omitempty"`
+	Set    string           `json:"set,omitempty"`
+	Ref    string           `json:"ref,omitempty"`
+}
+
+// TargetingInput feeds ExplainTargeting.
+type TargetingInput struct {
+	Profile                *unstructured.Unstructured
+	Cluster                ClusterRef
+	Registration           *unstructured.Unstructured
+	Sets                   []*unstructured.Unstructured
+	SetRead                ScopeRead
+	RelatedProfiles        []*unstructured.Unstructured
+	SiblingProfilesRead    ScopeRead
+	Summary                *unstructured.Unstructured
+	Delivery               *TargetSummary
+	AutoDeployDependencies *bool
+	CAPIOnboardAnnotation  *string
+	Redact                 func(string) string
+}
+
+// TargetExplanation explains why a ClusterProfile or Profile does or does not
+// target one cluster, alongside Sveltos' recorded matching status.
+type TargetExplanation struct {
+	Ref             ClusterRef        `json:"ref"`
+	Verdict         TargetingVerdict  `json:"verdict"`
+	Reason          string            `json:"reason"`
+	Checks          []TargetingCheck  `json:"checks"`
+	ChecksTotal     int               `json:"checksTotal,omitempty"`
+	ChecksTruncated bool              `json:"checksTruncated,omitempty"`
+	Recorded        RecordedTargeting `json:"recorded"`
+	Disagreement    bool              `json:"disagreement,omitempty"`
+	Delivery        *TargetSummary    `json:"delivery,omitempty"`
+	ProfilePaused   bool              `json:"profilePaused,omitempty"`
+	SummaryPaused   bool              `json:"summaryPaused,omitempty"`
+	ClusterPaused   bool              `json:"clusterPaused,omitempty"`
+	Disconnected    bool              `json:"disconnected,omitempty"`
+}
+
+// NonTargetingProfile pairs a readable profile that does not record a cluster
+// as a target with its evaluated TargetExplanation.
+type NonTargetingProfile struct {
+	Kind        string            `json:"kind"`
+	Namespace   string            `json:"namespace"`
+	Name        string            `json:"name"`
+	UID         string            `json:"uid,omitempty"`
+	SyncMode    string            `json:"syncMode,omitempty"`
+	Paused      bool              `json:"paused,omitempty"`
+	Explanation TargetExplanation `json:"explanation"`
+}
 
 // RolloutPosition describes where a target sits in a staged rollout.
 type RolloutPosition string
@@ -512,20 +591,31 @@ type ClusterRowsInput struct {
 
 // ClusterDetailInput feeds BuildClusterDetail for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
 type ClusterDetailInput struct {
-	Context             string
-	Target              ClusterRef
-	Registration        *unstructured.Unstructured
-	RegistrationState   RegistrationState
-	ClusterProfiles     []*unstructured.Unstructured
-	Profiles            []*unstructured.Unstructured
-	Summaries           []*unstructured.Unstructured
-	ClusterProfilesRead ScopeRead
-	ProfilesRead        ScopeRead
-	SummariesRead       ScopeRead
-	IncludeApplied      bool
-	Configuration       *unstructured.Unstructured
-	ConfigurationRead   ScopeRead
-	Coverage            map[string]*resourceapi.Coverage
+	Context                       string
+	Target                        ClusterRef
+	Registration                  *unstructured.Unstructured
+	RegistrationState             RegistrationState
+	ClusterProfiles               []*unstructured.Unstructured
+	Profiles                      []*unstructured.Unstructured
+	Summaries                     []*unstructured.Unstructured
+	ClusterProfilesRead           ScopeRead
+	ProfilesRead                  ScopeRead
+	SummariesRead                 ScopeRead
+	IncludeApplied                bool
+	Configuration                 *unstructured.Unstructured
+	ConfigurationRead             ScopeRead
+	IncludeNonTargeting           bool
+	IncludeTargetingExplanations  bool
+	ExplainRegistrationUnreadable bool
+	TargetingDisagreementsLimit   int
+	NonTargetingOffset            int
+	NonTargetingLimit             int
+	NonTargetingQuery             string
+	Sets                          []*unstructured.Unstructured
+	SetsRead                      ScopeRead
+	ClusterSets                   []*unstructured.Unstructured
+	ClusterSetsRead               ScopeRead
+	Coverage                      map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ClusterDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
 	ByteBudget int
@@ -536,20 +626,21 @@ type ClusterDetailInput struct {
 // ClusterProfileTargeting describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
 type ClusterProfileTargeting struct {
-	Kind            string          `json:"kind"`
-	Namespace       string          `json:"namespace"`
-	Name            string          `json:"name"`
-	UID             string          `json:"uid,omitempty"`
-	SyncMode        string          `json:"syncMode,omitempty"`
-	Paused          bool            `json:"paused,omitempty"`
-	State           TargetState     `json:"state"`
-	Cleaning        bool            `json:"cleaning,omitempty"`
-	RolloutPosition RolloutPosition `json:"rolloutPosition,omitempty"`
-	HasDrift        bool            `json:"hasDrift,omitempty"`
-	DriftReconciled bool            `json:"driftReconciled,omitempty"`
-	Reason          string          `json:"reason,omitempty"`
-	LastApplied     string          `json:"lastApplied,omitempty"`
-	SummaryRef      *ObjectRef      `json:"summaryRef,omitempty"`
+	Kind            string             `json:"kind"`
+	Namespace       string             `json:"namespace"`
+	Name            string             `json:"name"`
+	UID             string             `json:"uid,omitempty"`
+	SyncMode        string             `json:"syncMode,omitempty"`
+	Paused          bool               `json:"paused,omitempty"`
+	State           TargetState        `json:"state"`
+	Cleaning        bool               `json:"cleaning,omitempty"`
+	RolloutPosition RolloutPosition    `json:"rolloutPosition,omitempty"`
+	HasDrift        bool               `json:"hasDrift,omitempty"`
+	DriftReconciled bool               `json:"driftReconciled,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	LastApplied     string             `json:"lastApplied,omitempty"`
+	SummaryRef      *ObjectRef         `json:"summaryRef,omitempty"`
+	Explanation     *TargetExplanation `json:"explanation,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
@@ -559,6 +650,14 @@ type ClusterDetail struct {
 	Profiles               []ClusterProfileTargeting        `json:"profiles"`
 	ProfilesTotal          int                              `json:"profilesTotal"`
 	ProfilesTruncated      bool                             `json:"profilesTruncated,omitempty"`
+	NonTargeting           []NonTargetingProfile            `json:"nonTargeting,omitzero"`
+	NonTargetingTotal      int                              `json:"nonTargetingTotal,omitempty"`
+	NonTargetingOmitted    int                              `json:"nonTargetingOmitted,omitempty"`
+	NonTargetingTruncated  bool                             `json:"nonTargetingTruncated,omitempty"`
+	Offset                 int                              `json:"offset,omitempty"`
+	Limit                  int                              `json:"limit,omitempty"`
+	NextOffset             *int                             `json:"nextOffset,omitempty"`
+	HasMore                bool                             `json:"hasMore,omitempty"`
 	Applied                []AppliedGroup                   `json:"applied,omitzero"`
 	AppliedOmittedGroups   int                              `json:"appliedOmittedGroups,omitempty"`
 	AppliedState           AppliedState                     `json:"appliedState,omitempty"`
@@ -567,6 +666,12 @@ type ClusterDetail struct {
 	EnvelopeTruncated      []string                         `json:"envelopeTruncated,omitempty"`
 	Partial                bool                             `json:"partial,omitempty"`
 	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
+	// Pre-packing targeting disagreement summary computed for callers that set
+	// IncludeTargetingExplanations (e.g. MCP), independent of response packing.
+	TargetingDisagreements                  []NonTargetingProfile `json:"-"`
+	TargetingDisagreementsTotal             int                   `json:"-"`
+	TargetingDisagreementsTruncated         bool                  `json:"-"`
+	TargetingDisagreementsTotalIsLowerBound bool                  `json:"-"`
 }
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
@@ -653,8 +758,15 @@ type ProfileDetailInput struct {
 	// ReportsFullRead names the namespaces where the caller has exact
 	// clusterreports access and may receive non-Secret diffs and secret-redacted
 	// report messages. Namespaces covered only by ReportsRead receive structure-only plans.
-	ReportsFullRead ScopeRead
-	Coverage        map[string]*resourceapi.Coverage
+	ReportsFullRead          ScopeRead
+	ExplainTargets           []TargetKey
+	IncludeExplainCandidates bool
+	ExplainCandidatesOnly    bool
+	Sets                     []*unstructured.Unstructured
+	SetsRead                 ScopeRead
+	SiblingProfiles          []*unstructured.Unstructured
+	SiblingProfilesRead      ScopeRead
+	Coverage                 map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
 	ByteBudget int
@@ -785,31 +897,37 @@ type CleanupRecord struct {
 type ProfileDetail struct {
 	Context string `json:"context"`
 	ProfileOverview
-	HasClusterPausedTarget    bool                             `json:"hasClusterPausedTarget,omitempty"`
-	HasNonRetriableFailure    bool                             `json:"hasNonRetriableFailure,omitempty"`
-	Annotations               map[string]string                `json:"annotations,omitempty"`
-	OwnerReferences           []OwnerRef                       `json:"ownerReferences,omitempty"`
-	Relationships             *topology.Relationships          `json:"relationships,omitempty"`
-	SpecSummary               SpecSummary                      `json:"specSummary"`
-	EnvelopeTruncated         []string                         `json:"envelopeTruncated,omitempty"`
-	Targets                   []TargetDetail                   `json:"targets"`
-	TargetsTotal              int                              `json:"targetsTotal"`
-	Offset                    int                              `json:"offset"`
-	Limit                     int                              `json:"limit"`
-	NextOffset                *int                             `json:"nextOffset,omitempty"`
-	HasMore                   bool                             `json:"hasMore"`
-	PinnedTarget              *TargetDetail                    `json:"pinnedTarget,omitempty"`
-	PinnedTargetMissing       bool                             `json:"pinnedTargetMissing,omitempty"`
-	Cleanup                   []CleanupRecord                  `json:"cleanup"`
-	CleanupTotal              int                              `json:"cleanupTotal,omitempty"`
-	CleanupTruncated          bool                             `json:"cleanupTruncated,omitempty"`
-	PinnedCleanup             *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
-	PlanOverview              []PlanGroup                      `json:"planOverview,omitzero"`
-	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
-	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
-	PlanUnavailableCount      int                              `json:"planUnavailableCount,omitempty"`
-	EvidenceTruncated         bool                             `json:"evidenceTruncated,omitempty"`
-	Coverage                  map[string]*resourceapi.Coverage `json:"coverage"`
+	HasClusterPausedTarget     bool                             `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure     bool                             `json:"hasNonRetriableFailure,omitempty"`
+	Annotations                map[string]string                `json:"annotations,omitempty"`
+	OwnerReferences            []OwnerRef                       `json:"ownerReferences,omitempty"`
+	Relationships              *topology.Relationships          `json:"relationships,omitempty"`
+	SpecSummary                SpecSummary                      `json:"specSummary"`
+	EnvelopeTruncated          []string                         `json:"envelopeTruncated,omitempty"`
+	Targets                    []TargetDetail                   `json:"targets"`
+	TargetsTotal               int                              `json:"targetsTotal"`
+	Offset                     int                              `json:"offset"`
+	Limit                      int                              `json:"limit"`
+	NextOffset                 *int                             `json:"nextOffset,omitempty"`
+	HasMore                    bool                             `json:"hasMore"`
+	PinnedTarget               *TargetDetail                    `json:"pinnedTarget,omitempty"`
+	PinnedTargetMissing        bool                             `json:"pinnedTargetMissing,omitempty"`
+	Cleanup                    []CleanupRecord                  `json:"cleanup"`
+	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
+	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
+	PinnedCleanup              *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
+	PlanOverview               []PlanGroup                      `json:"planOverview,omitzero"`
+	PlanOverviewTotal          int                              `json:"planOverviewTotal,omitempty"`
+	PlanOverviewOmittedGroups  int                              `json:"planOverviewOmittedGroups,omitempty"`
+	PlanUnavailableCount       int                              `json:"planUnavailableCount,omitempty"`
+	Targeting                  []TargetExplanation              `json:"targeting,omitzero"`
+	TargetingTotal             int                              `json:"targetingTotal,omitempty"`
+	TargetingTruncated         bool                             `json:"targetingTruncated,omitempty"`
+	ExplainCandidates          []ClusterRef                     `json:"explainCandidates,omitzero"`
+	ExplainCandidatesTotal     int                              `json:"explainCandidatesTotal,omitempty"`
+	ExplainCandidatesTruncated bool                             `json:"explainCandidatesTruncated,omitempty"`
+	EvidenceTruncated          bool                             `json:"evidenceTruncated,omitempty"`
+	Coverage                   map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // AppliedState distinguishes why an applied-objects view is populated, empty,

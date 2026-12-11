@@ -481,6 +481,11 @@ func compareRegistrationOverview(a, b RegistrationOverview) int {
 // ReadDelivery, per-kind coverage, bounded metadata, and an encoded-byte budget
 // check.
 func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
+	detail, _, err := buildClusterDetail(in)
+	return detail, err
+}
+
+func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -531,12 +536,14 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	}
 	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, singleReg, in.Redact)
 	var entries []clusterProfileEntry
+	var nonTargetingEvaluated []evaluatedProfile
 	var unevaluatedCount int
 	for _, ep := range evaluated {
 		if ep.delivery.TargetsNotEvaluated &&
 			(ep.profile.GetKind() == "ClusterProfile" || ep.profile.GetNamespace() == reg.Ref.Namespace) {
 			unevaluatedCount++
 		}
+		matched := false
 		for _, td := range ep.delivery.Targets {
 			if td.Detail.Ref.Key() == targetKey {
 				entries = append(entries, clusterProfileEntry{
@@ -545,12 +552,25 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 					target:    td,
 					targetRef: td.Detail.Ref,
 				})
+				matched = true
 				break
 			}
+		}
+		if !matched {
+			nonTargetingEvaluated = append(nonTargetingEvaluated, ep)
 		}
 	}
 
 	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount)
+
+	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
+		return cmp.Or(
+			cmp.Compare(StateRank(a.target.Detail.State), StateRank(b.target.Detail.State)),
+			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
+			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
+			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
+		)
+	})
 
 	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
 	for _, e := range entries {
@@ -573,14 +593,172 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 		})
 	}
 
-	slices.SortFunc(allTargeting, func(a, b ClusterProfileTargeting) int {
-		return cmp.Or(
-			cmp.Compare(StateRank(a.State), StateRank(b.State)),
-			cmp.Compare(a.Name, b.Name),
-			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(a.Namespace, b.Namespace),
+	var targetIdx *clusterTargetingIndex
+	var siblingVisits int
+	if in.IncludeNonTargeting || in.IncludeTargetingExplanations {
+		explainReg := in.Registration
+		if in.ExplainRegistrationUnreadable {
+			explainReg = nil
+		}
+		targetIdx = newClusterTargetingIndex(
+			reg.Ref,
+			explainReg,
+			in.ClusterProfiles,
+			in.Profiles,
+			in.ClusterSets,
+			in.Sets,
+			nil,
+			nil,
 		)
-	})
+		siblingVisits = targetIdx.siblingVisits
+	}
+
+	scopesForProfile := func(p *unstructured.Unstructured) (setScopeRead, siblingScopeRead bool) {
+		if p.GetKind() == "Profile" {
+			ns := p.GetNamespace()
+			return in.SetsRead.coversNamespace(ns), in.ProfilesRead.coversNamespace(ns)
+		}
+		return in.ClusterSetsRead.ClusterComplete, in.ClusterProfilesRead.ClusterComplete
+	}
+
+	recordedForNonTargeting := func(ep evaluatedProfile) RecordedTargeting {
+		if ep.delivery.Paused && !hasNonNilField(ep.profile.Object, "status", "matchingClusters") {
+			return RecordedNotEvaluated
+		}
+		return RecordedNoMatch
+	}
+
+	type compactNonTargetingCandidate struct {
+		ep      evaluatedProfile
+		kind    string
+		ns      string
+		name    string
+		compact compactTargetingOutcome
+	}
+
+	var nonTargetingPage []NonTargetingProfile
+	var nonTargetingTotal, ntOffset, ntLimit, ntStart int
+	if in.IncludeNonTargeting {
+		ntOffset = max(in.NonTargetingOffset, 0)
+		ntLimit = in.NonTargetingLimit
+		if ntLimit <= 0 {
+			ntLimit = DefaultTargetsLimit
+		} else if ntLimit > MaxTargetsLimit {
+			ntLimit = MaxTargetsLimit
+		}
+		needle := strings.ToLower(strings.TrimSpace(in.NonTargetingQuery))
+		candidates := make([]compactNonTargetingCandidate, 0, len(nonTargetingEvaluated))
+		for _, ep := range nonTargetingEvaluated {
+			name := ep.profile.GetName()
+			ns := ep.profile.GetNamespace()
+			kind := ep.profile.GetKind()
+			if needle != "" && !profileMatchesQuery(kind, ns, name, needle) {
+				continue
+			}
+			setScopeRead, siblingScopeRead := scopesForProfile(ep.profile)
+			rec := recordedForNonTargeting(ep)
+			candidates = append(candidates, compactNonTargetingCandidate{
+				ep:      ep,
+				kind:    kind,
+				ns:      ns,
+				name:    name,
+				compact: targetIdx.explainCompact(ep.profile, &rec, setScopeRead, siblingScopeRead),
+			})
+		}
+		slices.SortFunc(candidates, func(a, b compactNonTargetingCandidate) int {
+			return cmp.Or(
+				cmp.Compare(nonTargetingRankCompact(a.compact), nonTargetingRankCompact(b.compact)),
+				cmp.Compare(a.name, b.name),
+				cmp.Compare(a.kind, b.kind),
+				cmp.Compare(a.ns, b.ns),
+			)
+		})
+		nonTargetingTotal = len(candidates)
+		ntStart = min(ntOffset, nonTargetingTotal)
+		pageCandidates := candidates[ntStart:min(ntStart+ntLimit, nonTargetingTotal)]
+		nonTargetingPage = make([]NonTargetingProfile, 0, len(pageCandidates))
+		for _, cand := range pageCandidates {
+			setScopeRead, siblingScopeRead := scopesForProfile(cand.ep.profile)
+			nonTargetingPage = append(nonTargetingPage, NonTargetingProfile{
+				Kind:        cand.kind,
+				Namespace:   cand.ns,
+				Name:        cand.name,
+				UID:         string(cand.ep.profile.GetUID()),
+				SyncMode:    cand.ep.delivery.SyncMode,
+				Paused:      cand.ep.delivery.Paused,
+				Explanation: targetIdx.explainFull(cand.ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact),
+			})
+		}
+	}
+
+	var disagreementsSample []NonTargetingProfile
+	var disagreementsTotal int
+	var disagreementsTruncated bool
+	var disagreementsLowerBound bool
+	if in.IncludeTargetingExplanations {
+		sampleLimit := in.TargetingDisagreementsLimit
+		if sampleLimit <= 0 {
+			sampleLimit = MaxExplainTargets
+		}
+		recMatch := RecordedMatch
+		var recordedDisagreements []clusterProfileEntry
+		for _, e := range entries {
+			setScopeRead, siblingScopeRead := scopesForProfile(e.profile)
+			if targetIdx.explainCompact(e.profile, &recMatch, setScopeRead, siblingScopeRead).disagreement {
+				recordedDisagreements = append(recordedDisagreements, e)
+			}
+		}
+		var unrecordedDisagreements []evaluatedProfile
+		for _, ep := range nonTargetingEvaluated {
+			setScopeRead, siblingScopeRead := scopesForProfile(ep.profile)
+			rec := recordedForNonTargeting(ep)
+			if targetIdx.explainCompact(ep.profile, &rec, setScopeRead, siblingScopeRead).disagreement {
+				unrecordedDisagreements = append(unrecordedDisagreements, ep)
+			}
+		}
+		slices.SortFunc(unrecordedDisagreements, func(a, b evaluatedProfile) int {
+			return cmp.Or(
+				cmp.Compare(a.profile.GetName(), b.profile.GetName()),
+				cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
+				cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
+			)
+		})
+		disagreementsTotal = len(recordedDisagreements) + len(unrecordedDisagreements)
+		disagreementsTruncated = disagreementsTotal > sampleLimit
+		disagreementsSample = make([]NonTargetingProfile, 0, min(disagreementsTotal, sampleLimit))
+		for _, e := range recordedDisagreements {
+			if len(disagreementsSample) >= sampleLimit {
+				break
+			}
+			setScopeRead, siblingScopeRead := scopesForProfile(e.profile)
+			ts := e.target.Detail.TargetSummary
+			disagreementsSample = append(disagreementsSample, NonTargetingProfile{
+				Kind:        e.profile.GetKind(),
+				Namespace:   e.profile.GetNamespace(),
+				Name:        e.profile.GetName(),
+				UID:         string(e.profile.GetUID()),
+				SyncMode:    e.delivery.SyncMode,
+				Paused:      e.delivery.Paused,
+				Explanation: targetIdx.explainFull(e.profile, e.target.Summary, &ts, setScopeRead, siblingScopeRead, in.Redact),
+			})
+		}
+		for _, ep := range unrecordedDisagreements {
+			if len(disagreementsSample) >= sampleLimit {
+				break
+			}
+			setScopeRead, siblingScopeRead := scopesForProfile(ep.profile)
+			disagreementsSample = append(disagreementsSample, NonTargetingProfile{
+				Kind:        ep.profile.GetKind(),
+				Namespace:   ep.profile.GetNamespace(),
+				Name:        ep.profile.GetName(),
+				UID:         string(ep.profile.GetUID()),
+				SyncMode:    ep.delivery.SyncMode,
+				Paused:      ep.delivery.Paused,
+				Explanation: targetIdx.explainFull(ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact),
+			})
+		}
+		disagreementsLowerBound = targetingDisagreementsInputIncomplete(in, reg.Ref.Namespace, coverage)
+	}
 
 	partial := reg.Partial
 	if in.IncludeApplied && in.Configuration == nil && !in.ConfigurationRead.coversNamespace(reg.Ref.Namespace) {
@@ -618,26 +796,91 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	}
 
 	detail := ClusterDetail{
-		Context:                ctx,
-		Registration:           reg,
-		Profiles:               []ClusterProfileTargeting{},
-		ProfilesTotal:          len(allTargeting),
-		AppliedState:           appliedState,
-		AppliedUnavailableCode: appliedUnavailableCode,
-		AppliedTruncated:       appliedTruncated,
-		EnvelopeTruncated:      envelopeTruncated,
-		Partial:                partial,
-		Coverage:               coverage,
+		Context:                                 ctx,
+		Registration:                            reg,
+		Profiles:                                []ClusterProfileTargeting{},
+		ProfilesTotal:                           len(allTargeting),
+		NonTargetingTotal:                       nonTargetingTotal,
+		Offset:                                  ntOffset,
+		Limit:                                   ntLimit,
+		AppliedState:                            appliedState,
+		AppliedUnavailableCode:                  appliedUnavailableCode,
+		AppliedTruncated:                        appliedTruncated,
+		EnvelopeTruncated:                       envelopeTruncated,
+		Partial:                                 partial,
+		Coverage:                                coverage,
+		TargetingDisagreements:                  disagreementsSample,
+		TargetingDisagreementsTotal:             disagreementsTotal,
+		TargetingDisagreementsTruncated:         disagreementsTruncated,
+		TargetingDisagreementsTotalIsLowerBound: disagreementsLowerBound,
 	}
 
-	packClusterDetail(&detail, allTargeting, allApplied, in.IncludeApplied, budget)
-	return finalizeClusterDetail(detail, budget)
+	packClusterDetail(&detail, allTargeting, nonTargetingPage, ntStart, nonTargetingTotal, in.IncludeNonTargeting, allApplied, in.IncludeApplied, budget)
+	finalized, err := finalizeClusterDetail(detail, budget)
+	return finalized, siblingVisits, err
 }
 
-func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTargeting, allApplied []AppliedGroup, includeApplied bool, budget int) {
+func targetingDisagreementsInputIncomplete(in ClusterDetailInput, clusterNS string, coverage map[string]*resourceapi.Coverage) bool {
+	if !in.ClusterProfilesRead.ClusterComplete || !in.ProfilesRead.coversNamespace(clusterNS) {
+		return true
+	}
+	if in.ExplainRegistrationUnreadable {
+		return true
+	}
+	if in.Registration == nil && (in.RegistrationState == RegistrationUnreadable || in.RegistrationState == RegistrationUnknown) {
+		return true
+	}
+	for _, p := range in.ClusterProfiles {
+		if p != nil && len(nestedStringSlice(p.Object, "spec", "setRefs")) > 0 && !in.ClusterSetsRead.ClusterComplete {
+			return true
+		}
+	}
+	for _, p := range in.Profiles {
+		if p != nil && len(nestedStringSlice(p.Object, "spec", "setRefs")) > 0 && !in.SetsRead.coversNamespace(p.GetNamespace()) {
+			return true
+		}
+	}
+	for _, key := range []string{"clusterprofiles", "profiles", "sveltosclusters", "clusters", "clustersets", "sets"} {
+		if cov := coverage[key]; cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func profileMatchesQuery(kind, namespace, name, lowerQuery string) bool {
+	if strings.Contains(strings.ToLower(name), lowerQuery) {
+		return true
+	}
+	if namespace != "" && strings.Contains(strings.ToLower(namespace+"/"+name), lowerQuery) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(kind), lowerQuery)
+}
+
+func packClusterDetail(
+	detail *ClusterDetail,
+	allTargeting []ClusterProfileTargeting,
+	nonTargetingPage []NonTargetingProfile,
+	ntStart, ntTotal int,
+	includeNonTargeting bool,
+	allApplied []AppliedGroup,
+	includeApplied bool,
+	budget int,
+) {
 	probe := *detail
 	probe.Profiles = []ClusterProfileTargeting{}
 	probe.ProfilesTruncated = true
+	if includeNonTargeting {
+		probe.NonTargeting = []NonTargetingProfile{}
+		probe.NonTargetingTruncated = true
+		probe.NonTargetingOmitted = ntTotal
+		if ntStart+1 < ntTotal {
+			probe.HasMore = true
+			next := ntTotal
+			probe.NextOffset = &next
+		}
+	}
 	if includeApplied {
 		probe.Applied = []AppliedGroup{}
 		probe.AppliedOmittedGroups = len(allApplied)
@@ -669,6 +912,47 @@ func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTarge
 		used += delta
 	}
 	detail.Profiles = packed
+
+	if includeNonTargeting {
+		packedNT := make([]NonTargetingProfile, 0, len(nonTargetingPage))
+		omitted := 0
+		for _, row := range nonTargetingPage {
+			comma := 0
+			if len(packedNT) > 0 {
+				comma = 1
+			}
+			delta := comma + jsonLen(row)
+			if used+delta <= budget {
+				packedNT = append(packedNT, row)
+				used += delta
+				continue
+			}
+			// Try bounding checks/reason; if even the minimum bounded row does
+			// not fit, drop it rather than appending oversized and failing the response.
+			if avail := budget - used - comma; avail > 0 {
+				bounded := boundNonTargetingProfile(row, avail)
+				if bDelta := comma + jsonLen(bounded); used+bDelta <= budget {
+					packedNT = append(packedNT, bounded)
+					used += bDelta
+					detail.NonTargetingTruncated = true
+					detail.Partial = true
+					continue
+				}
+			}
+			detail.NonTargetingTruncated = true
+			detail.Partial = true
+			if len(packedNT) == 0 {
+				omitted = 1
+			}
+			break
+		}
+		detail.NonTargeting = packedNT
+		detail.NonTargetingOmitted = omitted
+		if next := ntStart + len(packedNT) + omitted; next < ntTotal {
+			detail.HasMore = true
+			detail.NextOffset = &next
+		}
+	}
 
 	if includeApplied {
 		packedApplied := make([]AppliedGroup, 0, len(allApplied))
@@ -772,6 +1056,10 @@ func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) Clu
 	if jsonLen(row) <= maxBytes {
 		return row
 	}
+	row.Explanation = nil
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
 	row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)
 	if jsonLen(row) <= maxBytes {
 		return row
@@ -779,6 +1067,32 @@ func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) Clu
 	row.Reason = ""
 	row.SummaryRef = nil
 	row.LastApplied = ""
+	return row
+}
+
+func boundNonTargetingProfile(row NonTargetingProfile, maxBytes int) NonTargetingProfile {
+	if row.Explanation.Checks == nil {
+		row.Explanation.Checks = []TargetingCheck{}
+	}
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
+	if len(row.Explanation.Checks) > 0 {
+		if row.Explanation.ChecksTotal == 0 {
+			row.Explanation.ChecksTotal = len(row.Explanation.Checks)
+		}
+		row.Explanation.Checks = []TargetingCheck{}
+		row.Explanation.ChecksTruncated = true
+	}
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
+	row.Explanation.Reason = truncateDiagnostic(firstReasonLine(row.Explanation.Reason), 256)
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
+	row.Explanation.Reason = ""
+	row.Explanation.Delivery = nil
 	return row
 }
 

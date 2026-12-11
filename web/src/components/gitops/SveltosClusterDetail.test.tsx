@@ -163,10 +163,13 @@ async function renderCluster({
   sveltosDelivery = true,
   sveltosClusters = true,
   sveltosEvidence = true,
+  sveltosTargeting = true,
   capabilitiesPending = false,
   tooLarge = false,
   detailOverride,
   appliedOverride,
+  nonTargetingHandler,
+  explainOverride,
 }: {
   name?: string
   capi?: boolean
@@ -175,10 +178,13 @@ async function renderCluster({
   sveltosDelivery?: boolean
   sveltosClusters?: boolean
   sveltosEvidence?: boolean
+  sveltosTargeting?: boolean
   capabilitiesPending?: boolean
   tooLarge?: boolean
   detailOverride?: Partial<SveltosClusterDetail>
   appliedOverride?: Partial<SveltosClusterDetail>
+  nonTargetingHandler?: (url: URL, init?: RequestInit) => Partial<SveltosClusterDetail> | Response | Promise<Partial<SveltosClusterDetail> | Response>
+  explainOverride?: Record<string, unknown>
 } = {}) {
   const baseDetail = makeClusterDetail({ name, capi, denyProfiles })
   const detail: SveltosClusterDetail = {
@@ -192,7 +198,7 @@ async function renderCluster({
     kind: capi ? 'Cluster' : 'SveltosCluster',
     metadata: { name, namespace: 'fleet' },
   }
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === `/api/sveltos/clusters/${clusterType}/fleet/${name}`) {
       if (url.searchParams.get('include') === 'applied') {
@@ -200,6 +206,15 @@ async function renderCluster({
           ...detail,
           ...appliedOverride,
           coverage: { ...detail.coverage, ...appliedOverride?.coverage },
+        })
+      }
+      if (url.searchParams.get('include') === 'non-targeting') {
+        const extra = nonTargetingHandler ? await nonTargetingHandler(url, init) : { nonTargeting: [], nonTargetingTotal: 0 }
+        if (extra instanceof Response) return extra
+        return Response.json({
+          ...detail,
+          ...extra,
+          coverage: { ...detail.coverage, ...extra.coverage },
         })
       }
       if (pendingReads > 0) {
@@ -210,6 +225,9 @@ async function renderCluster({
         return Response.json({ error: 'Cluster detail exceeds response size budget', error_code: 'list_too_large' }, { status: 400 })
       }
       return Response.json(detail)
+    }
+    if (url.pathname.startsWith('/api/sveltos/profiles/') && url.searchParams.has('explain') && explainOverride) {
+      return Response.json(explainOverride)
     }
     if (!capi && url.pathname === `/api/resources/sveltosclusters/fleet/${name}` && url.searchParams.get('group') === registrationGroup) {
       return Response.json({ resource: rawYAML })
@@ -223,7 +241,7 @@ async function renderCluster({
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (!capabilitiesPending) {
-    client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosClusters, sveltosEvidence } })
+    client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosClusters, sveltosEvidence, sveltosTargeting } })
     client.setQueryData(['version-check', '/api'], { currentVersion: sveltosClusters ? 'dev' : 'v1.22.0' })
   }
   const onOpenResource = vi.fn()
@@ -242,6 +260,7 @@ async function renderCluster({
   ))
   return {
     host,
+    client,
     onOpenResource,
     fetch: fetchMock,
     async click(label: string) {
@@ -532,5 +551,287 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
     expect(pending.host.textContent).not.toContain('No ClusterConfiguration found')
   } finally {
     await pending.cleanup()
+  }
+})
+
+it('loads non-targeting profiles lazily with search and paging, and shows older-Radar note when sveltosTargeting is unsupported', async () => {
+  const clusterRef = { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
+  const page1Item = {
+    kind: 'ClusterProfile' as const,
+    namespace: '',
+    name: 'z-disagree',
+    explanation: {
+      ref: clusterRef,
+      verdict: 'match' as const,
+      reason: 'Cluster matches the selector',
+      recorded: 'no-match' as const,
+      disagreement: true,
+      checks: [{ result: 'match' as const, kind: 'selector', text: 'Selector env In [demo] · cluster has env=demo' }],
+    },
+  }
+  const page2Item = {
+    kind: 'ClusterProfile' as const,
+    namespace: '',
+    name: 'prod-only',
+    explanation: {
+      ref: clusterRef,
+      verdict: 'no-match' as const,
+      reason: 'Selector env In [prod] · cluster has env=demo',
+      recorded: 'no-match' as const,
+      checks: [{ result: 'no-match' as const, kind: 'selector', text: 'Selector env In [prod] · cluster has env=demo' }],
+    },
+  }
+
+  const page = await renderCluster({
+    nonTargetingHandler: url => {
+      const q = url.searchParams.get('q') ?? ''
+      const offset = Number(url.searchParams.get('offset') ?? '0')
+      if (q === 'prod') {
+        return { nonTargeting: [page2Item], nonTargetingTotal: 1, offset: 0, limit: 1, hasMore: false }
+      }
+      if (offset === 0) {
+        return { nonTargeting: [page1Item], nonTargetingTotal: 2, offset: 0, limit: 1, nextOffset: 1, hasMore: true }
+      }
+      return { nonTargeting: [page2Item], nonTargetingTotal: 2, offset: 1, limit: 1, hasMore: false }
+    },
+    explainOverride: {
+      targeting: [
+        {
+          ref: clusterRef,
+          verdict: 'match',
+          reason: 'Cluster matches the selector',
+          recorded: 'match',
+          delivery: { ref: clusterRef, state: 'failed', reason: "health check 'canary-ready' failed" },
+          checks: [{ result: 'match', kind: 'selector', text: 'Cluster is ready' }],
+        },
+      ],
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    // Zero targeting requests before any disclosure opens.
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('include=non-targeting') || String(url).includes('explain='))).toBe(false)
+
+    // Expand a recorded targeting profile -> lazy ?explain= fetch.
+    await page.click('Show targeting details for canary-config')
+    await page.contains('Target recorded')
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('/api/sveltos/profiles/clusterprofiles/_/canary-config?explain=sveltos%2Ffleet%2Fspoke-a'))).toBe(true)
+
+    // Open "Not targeting this cluster" -> lazy include=non-targeting fetch.
+    await page.click('Not targeting this cluster')
+    await page.contains('z-disagree')
+    expect(page.host.textContent).toContain('Radar finds a match · Cluster matches the selector')
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('include=non-targeting'))).toBe(true)
+
+    // Expand the non-targeting row to view SveltosTargetingEvidence.
+    await page.click('Show targeting details for z-disagree')
+    expect(page.host.textContent).toContain('Selector env In [demo] · cluster has env=demo')
+
+    // Load page 2 via "Show 1 more": fetches only offset=1 (not re-fetching page 0).
+    const ntRequestsBeforeMore = page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting')).length
+    await page.click('Show 1 more')
+    await page.contains('prod-only')
+    const ntRequestsAfterMore = page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting'))
+    expect(ntRequestsAfterMore).toHaveLength(ntRequestsBeforeMore + 1)
+    expect(String(ntRequestsAfterMore[ntRequestsAfterMore.length - 1][0])).toContain('offset=1')
+
+    // Event invalidation / refresh refetches only the first page (never offset=1).
+    const beforeRefreshCount = page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting')).length
+    await act(async () => {
+      await page.client.invalidateQueries({ queryKey: ['sveltos', 'cluster-non-targeting'] })
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      const after = page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting'))
+      expect(after.length).toBe(beforeRefreshCount + 1)
+    })
+    const refreshReq = String(page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting')).at(-1)?.[0])
+    expect(refreshReq).not.toContain('offset=1')
+
+    // Filter with ?q=prod.
+    const search = page.host.querySelector<HTMLInputElement>('input[aria-label="Filter profiles by name or namespace"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'prod')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(page.fetch.mock.calls.some(([url]) => String(url).includes('q=prod'))).toBe(true)
+    })
+
+    // Closing the section stops refreshes from issuing non-targeting fetches.
+    const toggleBtn = [...page.host.querySelectorAll('button')].find(el => el.textContent?.startsWith('Not targeting this cluster'))!
+    await act(async () => toggleBtn.click())
+    const countWhenClosed = page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting')).length
+    await act(async () => {
+      await page.client.invalidateQueries({ queryKey: ['sveltos', 'cluster-non-targeting'] })
+    })
+    expect(page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting'))).toHaveLength(countWhenClosed)
+  } finally {
+    await page.cleanup()
+  }
+
+  // Older Radar without sveltosTargeting shows upgrade note and sends zero requests.
+  const older = await renderCluster({ sveltosTargeting: false })
+  try {
+    await older.contains('In conflict')
+    await older.click('Not targeting this cluster')
+    await older.contains('Sveltos targeting explanations need a newer Radar')
+    expect(older.fetch.mock.calls.some(([url]) => String(url).includes('include=non-targeting'))).toBe(false)
+  } finally {
+    await older.cleanup()
+  }
+})
+
+it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HTTP errors', async () => {
+  const row0 = {
+    kind: 'ClusterProfile' as const,
+    namespace: '',
+    name: 'nt-first',
+    explanation: {
+      ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      verdict: 'no-match' as const,
+      reason: 'Does not match env=prod',
+      checks: [],
+      recorded: 'no-match' as const,
+    },
+  }
+  const row1 = {
+    kind: 'ClusterProfile' as const,
+    namespace: '',
+    name: 'nt-second',
+    explanation: {
+      ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      verdict: 'no-match' as const,
+      reason: 'Does not match tier=gold',
+      checks: [],
+      recorded: 'no-match' as const,
+    },
+  }
+
+  let resolvePage1: ((res: Partial<SveltosClusterDetail>) => void) | null = null
+  let rejectPage1OnAbort = false
+  let page1Calls = 0
+
+  const page = await renderCluster({
+    nonTargetingHandler: (url, init) => {
+      const offset = Number(url.searchParams.get('offset') ?? '0')
+      if (offset === 0) {
+        return {
+          nonTargeting: [row0],
+          nonTargetingTotal: 2,
+          offset: 0,
+          limit: 1,
+          nextOffset: 1,
+          hasMore: true,
+        }
+      }
+      page1Calls++
+      if (page1Calls === 1) {
+        return new Promise<Partial<SveltosClusterDetail>>((resolve, reject) => {
+          resolvePage1 = resolve
+          init?.signal?.addEventListener('abort', () => {
+            rejectPage1OnAbort = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      }
+      if (page1Calls === 2) {
+        return Response.json({ error: 'Upstream cluster read failed' }, { status: 500 })
+      }
+      return {
+        nonTargeting: [row1],
+        nonTargetingTotal: 2,
+        offset: 1,
+        limit: 1,
+        hasMore: false,
+      }
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    await page.click('Not targeting this cluster')
+    await page.contains('nt-first')
+
+    // Start next-page fetch, then let a page-0 refresh finish while page 1 is in flight.
+    await page.click('Show 1 more')
+    await page.contains('Loading more…')
+
+    await act(async () => {
+      await page.client.invalidateQueries({ queryKey: ['sveltos', 'cluster-non-targeting'] })
+    })
+
+    // The refresh aborts the stale page-1 fetch and restores the Show more button to usable state.
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      const btn = [...page.host.querySelectorAll('button')].find(el => el.textContent === 'Show 1 more')
+      expect(btn).toBeTruthy()
+      expect(btn?.disabled).toBe(false)
+    })
+    expect(rejectPage1OnAbort).toBe(true)
+    expect(resolvePage1).not.toBeNull()
+
+    // Next-page HTTP 500 surfaces the error and leaves the button usable to retry.
+    await page.click('Show 1 more')
+    await page.contains('Upstream cluster read failed')
+    const retryBtn = [...page.host.querySelectorAll('button')].find(el => el.textContent === 'Show 1 more')
+    expect(retryBtn?.disabled).toBe(false)
+
+    // Retrying succeeds and clears the error.
+    await page.click('Show 1 more')
+    await page.contains('nt-second')
+    expect(page.host.textContent).not.toContain('Upstream cluster read failed')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('shows budget-omitted wording with working Show more instead of zero profiles when nonTargeting is empty but total is positive', async () => {
+  const row1 = {
+    kind: 'ClusterProfile' as const,
+    namespace: '',
+    name: 'nt-page-two',
+    explanation: {
+      ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      verdict: 'no-match' as const,
+      reason: 'Cluster missing label tier=gold',
+      checks: [],
+      recorded: 'no-match' as const,
+    },
+  }
+  const page = await renderCluster({
+    nonTargetingHandler: url => {
+      const offset = Number(url.searchParams.get('offset') ?? '0')
+      if (offset === 0) {
+        return {
+          nonTargeting: [],
+          nonTargetingTotal: 3,
+          nonTargetingOmitted: 1,
+          nonTargetingTruncated: true,
+          offset: 0,
+          limit: 50,
+          nextOffset: 1,
+          hasMore: true,
+        }
+      }
+      return {
+        nonTargeting: [row1],
+        nonTargetingTotal: 3,
+        offset: 1,
+        limit: 50,
+        hasMore: false,
+      }
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    await page.click('Not targeting this cluster')
+    await page.contains('3 profiles don’t target this cluster')
+    expect(page.host.textContent).not.toContain('No readable profiles to explain.')
+
+    await page.click('Show 2 more')
+    await page.contains('nt-page-two')
+  } finally {
+    await page.cleanup()
   }
 })

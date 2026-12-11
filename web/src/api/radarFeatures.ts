@@ -89,6 +89,7 @@ export const RADAR_FEATURES = {
   sveltosDelivery: { label: 'Sveltos delivery views', flag: 'sveltosDelivery', flagShippedWithEndpoint: true },
   sveltosClusters: { label: 'Sveltos managed clusters', flag: 'sveltosClusters', flagShippedWithEndpoint: true },
   sveltosEvidence: { label: 'Sveltos dry-run plans and applied objects', flag: 'sveltosEvidence', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  sveltosTargeting: { label: 'Sveltos targeting explanations', flag: 'sveltosTargeting', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },

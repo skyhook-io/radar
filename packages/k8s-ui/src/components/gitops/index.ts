@@ -110,6 +110,11 @@ export type {
   SveltosRegistrationState,
   SveltosRegistrationOverview,
   SveltosClusterProfileTargeting,
+  SveltosTargetingVerdict,
+  SveltosRecordedTargeting,
+  SveltosTargetingCheck,
+  SveltosTargetExplanation,
+  SveltosNonTargetingProfile,
   SveltosAppliedState,
   SveltosAppliedResource,
   SveltosAppliedChart,
@@ -155,3 +160,4 @@ export {
 } from './SveltosTargetEvidence'
 export { SveltosClusterTable, SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
 export { SveltosStateFilter } from './SveltosStateFilter'
+export { SveltosTargetingEvidence, type SveltosTargetingEvidenceProps } from './SveltosTargetingEvidence'

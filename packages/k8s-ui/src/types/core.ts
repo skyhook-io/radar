@@ -259,6 +259,7 @@ export interface FeatureCapabilities {
   sveltosDelivery?: boolean
   sveltosClusters?: boolean
   sveltosEvidence?: boolean
+  sveltosTargeting?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean

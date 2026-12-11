@@ -607,3 +607,62 @@ func TestFeatureDrift(t *testing.T) {
 		}
 	})
 }
+
+func TestCAPIV1Beta1WaitingTargetStaysEligibleForRollout(t *testing.T) {
+	waveRef := map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "fleet", "name": "capi-wave"}
+	waitRef := map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "fleet", "name": "capi-wait"}
+	mkCAPIV1Beta1 := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": CAPIGroup + "/v1beta1",
+			"kind":       "Cluster",
+			"metadata":   map[string]any{"name": name, "namespace": "fleet", "labels": map[string]any{"env": "demo"}},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "ControlPlaneInitialized", "status": "True"},
+				},
+			},
+		}}
+	}
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "capi-rollout", "uid": "uid-capi-rollout"},
+		"spec": map[string]any{
+			"syncMode":        "Continuous",
+			"maxUpdate":       int64(1),
+			"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{waveRef, waitRef},
+			"updatingClusters": map[string]any{"clusters": []any{waveRef}},
+		},
+	}}
+	regWave := mkCAPIV1Beta1("capi-wave")
+	regWait := mkCAPIV1Beta1("capi-wait")
+	fleetRead := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns == "fleet" }}
+
+	d := ReadDeliveryWithOptions(profile, nil, fleetRead, DeliveryOptions{
+		Registrations: []*unstructured.Unstructured{regWave, regWait},
+	})
+	var waitState TargetState
+	var waitPos RolloutPosition
+	for _, td := range d.Targets {
+		if td.Detail.Ref.Name == "capi-wait" {
+			waitState = td.Detail.State
+			waitPos = td.Detail.RolloutPosition
+		}
+	}
+	if waitState != StateWaiting || waitPos != RolloutWaiting {
+		t.Fatalf("v1beta1 CAPI waiting target = state:%q pos:%q, want waiting/waiting", waitState, waitPos)
+	}
+	// Selector explanation still stays conservative for pre-v1beta2 CAPI clusters.
+	exp := ExplainTargeting(TargetingInput{
+		Profile:             profile,
+		Cluster:             ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
+		Registration:        regWait,
+		SiblingProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
+	})
+	if exp.Verdict != VerdictUnknown {
+		t.Fatalf("selector explanation for v1beta1 CAPI = %+v, want unknown", exp)
+	}
+}

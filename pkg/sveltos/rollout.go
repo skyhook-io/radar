@@ -122,6 +122,72 @@ func (w rolloutWave) specMatches(specCopy map[string]any) bool {
 	return reflect.DeepEqual(na, w.normSpec)
 }
 
+// capiControlPlaneInitialized reports whether a Cluster API Cluster carries
+// either the ControlPlaneInitialized=True condition or
+// status.initialization.controlPlaneInitialized=true.
+func capiControlPlaneInitialized(reg *unstructured.Unstructured) bool {
+	if reg == nil {
+		return false
+	}
+	for _, raw := range nestedSlice(reg.Object, "status", "conditions") {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if nestedString(cm, "type") == "ControlPlaneInitialized" && nestedString(cm, "status") == "True" {
+			return true
+		}
+	}
+	initialized, _ := nestedBool(reg.Object, "status", "initialization", "controlPlaneInitialized")
+	return initialized
+}
+
+// isClusterPaused reports whether a registration object is paused via
+// spec.paused or, for a Cluster API Cluster, the cluster.x-k8s.io/paused annotation.
+func isClusterPaused(reg *unstructured.Unstructured) bool {
+	if reg == nil {
+		return false
+	}
+	if paused, ok := nestedBool(reg.Object, "spec", "paused"); ok && paused {
+		return true
+	}
+	if isCAPIClusterObject(reg) {
+		_, hasAnn := reg.GetAnnotations()[CAPIPauseAnnotation]
+		return hasAnn
+	}
+	return false
+}
+
+// registrationSelectorEligibility evaluates Sveltos' cluster readiness and
+// deletion rules for selector matching. CAPI selector readiness requires
+// v1beta2 status semantics, so older served versions stay unknown here while
+// rollout eligibility below retains its separate check.
+func registrationSelectorEligibility(reg *unstructured.Unstructured) (TargetingVerdict, string) {
+	if reg == nil {
+		return VerdictUnknown, "Cluster registration is unreadable"
+	}
+	if reg.GetDeletionTimestamp() != nil {
+		return VerdictNoMatch, "Cluster is being deleted"
+	}
+	switch {
+	case isSveltosClusterObject(reg):
+		if ready, _ := nestedBool(reg.Object, "status", "ready"); ready {
+			return VerdictMatch, "Cluster is ready"
+		}
+		return VerdictNoMatch, "Cluster is not ready"
+	case isCAPIClusterObject(reg):
+		if reg.GetAPIVersion() != CAPIGroup+"/v1beta2" {
+			return VerdictUnknown, "Cluster API v1beta2 control plane status is unreadable"
+		}
+		if capiControlPlaneInitialized(reg) {
+			return VerdictMatch, "Cluster API control plane is initialized"
+		}
+		return VerdictNoMatch, "Cluster API control plane is not initialized"
+	default:
+		return VerdictUnknown, "Cluster registration is unreadable"
+	}
+}
+
 // targetRegistrationEligible reports whether Sveltos considers the target
 // cluster eligible for a rollout slot: its registration object must be present,
 // not deleting, not paused, and ready/connected. When registration is nil (not
@@ -133,19 +199,18 @@ func targetRegistrationEligible(reg, summary *unstructured.Unstructured) bool {
 	if summary != nil && IsPaused(summary) {
 		return false
 	}
+	if isClusterPaused(reg) {
+		return false
+	}
 	switch {
 	case isSveltosClusterObject(reg):
-		if paused, ok := nestedBool(reg.Object, "spec", "paused"); ok && paused {
+		if ready, _ := nestedBool(reg.Object, "status", "ready"); !ready {
 			return false
 		}
 		if PauseAnnotationPresent(reg) {
 			return false
 		}
 		if _, hasAnn := reg.GetAnnotations()[CAPIPauseAnnotation]; hasAnn {
-			return false
-		}
-		ready, _ := nestedBool(reg.Object, "status", "ready")
-		if !ready {
 			return false
 		}
 		// Pull-mode clusters are polled by an in-cluster agent rather than
@@ -156,25 +221,7 @@ func targetRegistrationEligible(reg, summary *unstructured.Unstructured) bool {
 		}
 		return nestedString(reg.Object, "status", "connectionStatus") != "Down"
 	case isCAPIClusterObject(reg):
-		if paused, ok := nestedBool(reg.Object, "spec", "paused"); ok && paused {
-			return false
-		}
-		if _, hasAnn := reg.GetAnnotations()[CAPIPauseAnnotation]; hasAnn {
-			return false
-		}
-		for _, raw := range nestedSlice(reg.Object, "status", "conditions") {
-			cm, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if nestedString(cm, "type") == "ControlPlaneInitialized" && nestedString(cm, "status") == "True" {
-				return true
-			}
-		}
-		if initialized, ok := nestedBool(reg.Object, "status", "initialization", "controlPlaneInitialized"); ok {
-			return initialized
-		}
-		return false
+		return capiControlPlaneInitialized(reg)
 	default:
 		return false
 	}

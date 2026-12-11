@@ -10,12 +10,14 @@ import {
   SveltosPlanOverview,
   SveltosTargetEvidence,
   SveltosTargetList,
+  SveltosTargetingEvidence,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
   isSveltosClusterTarget,
   kindToPluralWithGroup,
   RadarUpgradeNote,
   sveltosClusterKey,
+  sveltosTargetApiKey,
   sveltosTargetParam,
   type RadarUpgradeRequirement,
   type SelectedResource,
@@ -24,12 +26,20 @@ import {
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
-import { isListTooLargeError, useResource } from '../../api/client'
+import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+import { isListTooLargeError, useRadarFeature, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { useSveltosPlanOverview, useSveltosProfileDetail, useSveltosTargetEvidence } from '../../api/sveltos'
+import {
+  useSveltosPlanOverview,
+  useSveltosProfileDetail,
+  useSveltosProfileExplain,
+  useSveltosProfileExplainCandidates,
+  useSveltosTargetEvidence,
+} from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClusterLocation } from './gitops-navigation'
 
@@ -470,11 +480,180 @@ export function SveltosProfileDetail({
                     if (route) navigate(`${route}&target=${encodeURIComponent(sveltosTargetParam(target))}`)
                   }}
                 />
+                <SveltosProfileWhyCluster
+                  kind={kind}
+                  namespace={namespace}
+                  name={name}
+                  namespaces={namespaces}
+                />
               </>
             )}
           </div>
         </>
       )}
     </div>
+  )
+}
+
+function SveltosProfileWhyCluster({
+  kind,
+  namespace,
+  name,
+  namespaces,
+}: {
+  kind: string
+  namespace: string
+  name: string
+  namespaces: string[]
+}) {
+  const [open, setOpen] = useState(false)
+  const { buttonProps, panelId } = useDisclosure(open)
+  const [selectedCandidate, setSelectedCandidate] = useState<{ apiKey: string; label: string } | null>(null)
+  const [filter, setFilter] = useState('')
+
+  const targetingFeature = useRadarFeature('sveltosTargeting')
+  const candidatesQuery = useSveltosProfileExplainCandidates(
+    kind,
+    namespace,
+    name,
+    { q: filter, limit: 50, namespaces },
+    { enabled: open },
+  )
+
+  const candidates = useMemo(() => {
+    if (candidatesQuery.isError) return []
+    return (candidatesQuery.data?.explainCandidates ?? [])
+      .filter(ref => isSveltosClusterTarget(ref))
+      .map(ref => ({
+        apiKey: sveltosTargetApiKey(ref),
+        label: sveltosTargetParam(ref),
+        ref,
+      }))
+  }, [candidatesQuery.data, candidatesQuery.isError])
+
+  const selectedApiKey = selectedCandidate?.apiKey ?? ''
+  const explainQuery = useSveltosProfileExplain(kind, namespace, name, selectedApiKey ? [selectedApiKey] : [], {
+    enabled: open && Boolean(selectedApiKey) && targetingFeature.support === 'supported',
+  })
+
+  const unsupportedNote = evidenceUpgradeNote(
+    targetingFeature.support,
+    candidatesQuery.error ?? explainQuery.error,
+    targetingFeature.upgrade,
+    'Targeting explanations need a newer Radar.',
+  )
+  const options = useMemo(() => {
+    if (!selectedCandidate) return candidates
+    if (candidates.some(item => item.apiKey === selectedCandidate.apiKey)) return candidates
+    return [selectedCandidate, ...candidates]
+  }, [candidates, selectedCandidate])
+  const candidatesTotal = candidatesQuery.data?.explainCandidatesTotal ?? candidates.length
+  const candidatesTruncated = Boolean(candidatesQuery.data?.explainCandidatesTruncated) || candidatesTotal > candidates.length
+  const showFilter = candidatesTruncated || candidatesTotal > 50 || filter !== ''
+  const isFiltering = candidatesQuery.isFetching && candidatesQuery.isPlaceholderData
+  const regCoverage = candidatesQuery.data?.coverage?.sveltosclusters
+  const capiCoverage = candidatesQuery.data?.coverage?.clusters
+  const coverageNotice =
+    resourceCoverageNotice(regCoverage, 'cluster registrations') ??
+    resourceNarrowedNotice(regCoverage) ??
+    resourceCoverageNotice(capiCoverage, 'Cluster API clusters') ??
+    resourceNarrowedNotice(capiCoverage)
+  const explanation = explainQuery.data?.targeting?.[0]
+
+  return (
+    <section className="space-y-2">
+      <button
+        {...buttonProps}
+        type="button"
+        onClick={() => setOpen(value => !value)}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
+      >
+        <CollapseChevron open={open} className="h-4 w-4" />
+        Why isn’t a cluster targeted?
+      </button>
+      <Collapse open={open} id={panelId} unmountOnExit>
+        <div className="space-y-2">
+          {unsupportedNote ? (
+            <div role="status" className="text-xs text-theme-text-secondary">
+              {unsupportedNote}
+            </div>
+          ) : targetingFeature.support === 'unknown' ? (
+            <PaneLoader label="Checking Radar support…" />
+          ) : candidatesQuery.isLoading && !candidatesQuery.data ? (
+            <PaneLoader label="Loading cluster registrations…" />
+          ) : candidatesQuery.isError ? (
+            <p role="status" className="text-xs text-theme-text-secondary">
+              Radar couldn’t read cluster registrations.
+            </p>
+          ) : (
+            <>
+              {coverageNotice && (
+                <p role="status" className="text-xs text-theme-text-secondary">
+                  {coverageNotice}
+                </p>
+              )}
+              {candidates.length === 0 && !filter.trim() && !selectedCandidate && !candidatesQuery.isPlaceholderData ? (
+                <p className="text-xs text-theme-text-secondary">
+                  No readable cluster registrations outside Sveltos’ recorded targets.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  {showFilter && (
+                    <input
+                      type="search"
+                      aria-label="Filter cluster registrations"
+                      placeholder="Filter clusters…"
+                      value={filter}
+                      onChange={event => setFilter(event.target.value)}
+                      className="w-48 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+                    />
+                  )}
+                  <select
+                    aria-label="Cluster to explain"
+                    value={selectedApiKey}
+                    onChange={event => {
+                      const nextKey = event.target.value
+                      if (!nextKey) {
+                        setSelectedCandidate(null)
+                        return
+                      }
+                      const picked = options.find(item => item.apiKey === nextKey)
+                      setSelectedCandidate(picked ? { apiKey: picked.apiKey, label: picked.label } : { apiKey: nextKey, label: nextKey })
+                    }}
+                    className="max-w-full rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary"
+                  >
+                    <option value="">Choose a cluster</option>
+                    {options.map(({ apiKey, label }) => (
+                      <option key={apiKey} value={apiKey}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  {isFiltering && (
+                    <span className="text-xs text-theme-text-secondary">Filtering…</span>
+                  )}
+                  {!isFiltering && candidatesTruncated && (
+                    <span className="text-xs text-theme-text-secondary">Filter to find more clusters.</span>
+                  )}
+                  {!isFiltering && candidates.length === 0 && filter.trim() && (
+                    <span className="text-xs text-theme-text-secondary">No clusters match the filter.</span>
+                  )}
+                </div>
+              )}
+              {selectedApiKey &&
+                (explainQuery.isLoading ? (
+                  <PaneLoader label="Checking targeting evidence…" />
+                ) : explainQuery.error ? (
+                  <p role="status" className="text-xs text-theme-text-secondary">
+                    {explainQuery.error.message || 'Radar couldn’t explain targeting for this cluster.'}
+                  </p>
+                ) : (
+                  explanation && <SveltosTargetingEvidence explanation={explanation} />
+                ))}
+            </>
+          )}
+        </div>
+      </Collapse>
+    </section>
   )
 }

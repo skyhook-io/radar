@@ -551,7 +551,7 @@ rules:
     resources: ["clusterprofiles", "profiles", "clustersummaries", "clusterconfigurations", "clusterreports"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["lib.projectsveltos.io"]
-    resources: ["sveltosclusters"]
+    resources: ["sveltosclusters", "sets", "clustersets"]
     verbs: ["get", "list", "watch"]
   {{- end }}
 

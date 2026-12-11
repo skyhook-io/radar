@@ -1702,6 +1702,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		SveltosDelivery:              true,
 		SveltosClusters:              true,
 		SveltosEvidence:              true,
+		SveltosTargeting:             true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,

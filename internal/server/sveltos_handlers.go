@@ -22,11 +22,13 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
+	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 const (
 	maxOverviewTargetsParam   = 64
 	maxManagersTargetsParam   = 32
+	maxExplainTargetsParam    = sveltos.MaxExplainTargets
 	sveltosInvalidRequestCode = "invalid_request"
 )
 
@@ -284,13 +286,14 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
-	includeEvidence, includePlanOverview, err := parseSveltosProfileInclude(q.Get("include"))
+	includeEvidence, includePlanOverview, includeExplainCandidates, err := parseSveltosProfileInclude(q.Get("include"))
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	if strings.TrimSpace(q.Get("explain")) != "" {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "unsupported explain parameter")
+	explainTargets, err := parseSveltosExplainParam(q)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 	requestedNS, err := parseSveltosNamespaces(q)
@@ -417,7 +420,10 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	obj = k8s.WithTypeMeta(obj)
-	rels := s.relationshipsFor(r, obj)
+	var rels *topology.Relationships
+	if !(includeExplainCandidates && !includeEvidence && !includePlanOverview && len(explainTargets) == 0 && pinnedTarget == nil && stateFilter == "" && offset == 0) {
+		rels = s.relationshipsFor(r, obj)
+	}
 
 	detail, changed, err := ReadSveltosProfileDetailWithOptions(
 		r.Context(),
@@ -432,12 +438,14 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		resourceapi.RESTSetLimit,
 		nil,
 		SveltosProfileDetailOptions{
-			RequestedNamespaces: requestedNS,
-			IncludeEvidence:     includeEvidence,
-			IncludePlanOverview: includePlanOverview,
-			Offset:              offset,
-			Query:               q.Get("q"),
-			StateFilter:         stateFilter,
+			RequestedNamespaces:      requestedNS,
+			IncludeEvidence:          includeEvidence,
+			IncludePlanOverview:      includePlanOverview,
+			IncludeExplainCandidates: includeExplainCandidates,
+			ExplainTargets:           explainTargets,
+			Offset:                   offset,
+			Query:                    q.Get("q"),
+			StateFilter:              stateFilter,
 		},
 	)
 	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -485,10 +493,28 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
-	includeApplied, err := parseSveltosClusterInclude(q.Get("include"))
+	includeApplied, includeNonTargeting, err := parseSveltosClusterInclude(q.Get("include"))
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "offset must be a non-negative integer")
+			return
+		}
+		offset = v
+	}
+	limit := sveltos.DefaultTargetsLimit
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 || v > sveltos.MaxTargetsLimit {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxTargetsLimit))
+			return
+		}
+		limit = v
 	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
@@ -540,7 +566,13 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		regRead,
 		resourceapi.RESTSetLimit,
 		nil,
-		SveltosClusterDetailOptions{IncludeApplied: includeApplied},
+		SveltosClusterDetailOptions{
+			IncludeApplied:      includeApplied,
+			IncludeNonTargeting: includeNonTargeting,
+			NonTargetingOffset:  offset,
+			NonTargetingLimit:   limit,
+			NonTargetingQuery:   q.Get("q"),
+		},
 	)
 	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)
@@ -803,10 +835,10 @@ func parseSveltosOverviewInclude(raw string) (profiles, registrations, destinati
 	return profiles, registrations, destinations, nil
 }
 
-func parseSveltosProfileInclude(raw string) (evidence, planOverview bool, err error) {
+func parseSveltosProfileInclude(raw string) (evidence, planOverview, explainCandidates bool, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	for _, part := range strings.Split(trimmed, ",") {
 		tok := strings.TrimSpace(part)
@@ -815,28 +847,61 @@ func parseSveltosProfileInclude(raw string) (evidence, planOverview bool, err er
 			evidence = true
 		case "plan-overview":
 			planOverview = true
+		case "explain-candidates":
+			explainCandidates = true
 		default:
-			return false, false, fmt.Errorf("unknown include token %q", tok)
+			return false, false, false, fmt.Errorf("unknown include token %q", tok)
 		}
 	}
-	return evidence, planOverview, nil
+	return evidence, planOverview, explainCandidates, nil
 }
 
-func parseSveltosClusterInclude(raw string) (applied bool, err error) {
+func parseSveltosClusterInclude(raw string) (applied, nonTargeting bool, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return false, nil
+		return false, false, nil
 	}
 	for _, part := range strings.Split(trimmed, ",") {
 		tok := strings.TrimSpace(part)
 		switch tok {
 		case "applied":
 			applied = true
+		case "non-targeting":
+			nonTargeting = true
 		default:
-			return false, fmt.Errorf("unknown include token %q", tok)
+			return false, false, fmt.Errorf("unknown include token %q", tok)
 		}
 	}
-	return applied, nil
+	return applied, nonTargeting, nil
+}
+
+func parseSveltosExplainParam(q url.Values) ([]sveltos.TargetKey, error) {
+	rawVals, present := q["explain"]
+	if !present {
+		return nil, nil
+	}
+	var out []sveltos.TargetKey
+	count := 0
+	for _, raw := range rawVals {
+		if strings.TrimSpace(raw) == "" {
+			return nil, errors.New("explain must not be empty")
+		}
+		for _, p := range strings.Split(raw, ",") {
+			count++
+			if count > maxExplainTargetsParam {
+				return nil, fmt.Errorf("explain exceeds maximum of %d entries", maxExplainTargetsParam)
+			}
+			tk, err := parseSveltosTargetKey(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid explain entry %q: %v", p, err)
+			}
+			out = append(out, tk)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("explain must not be empty")
+	}
+	return out, nil
 }
 
 func parseSveltosTargetsFilter(q url.Values) (map[sveltos.TargetKey]bool, error) {

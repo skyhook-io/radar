@@ -1192,7 +1192,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 	// 2. REST cluster detail vs MCP get_resource & diagnose for SveltosCluster.
 	for _, name := range []string{"spoke-a", "spoke-b"} {
 		var restDetail sveltos.ClusterDetail
-		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/"+name+"?include=applied", nil, &restDetail)
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/"+name+"?include=applied,non-targeting", nil, &restDetail)
 
 		var mcpGet struct {
 			ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
@@ -1227,7 +1227,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 
 	// 3. REST cluster detail vs MCP list_resources, get_resource & diagnose for CAPI Cluster.
 	var restCapi sveltos.ClusterDetail
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied", nil, &restCapi)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied,non-targeting", nil, &restCapi)
 
 	var mcpCapiList struct {
 		Coverage        resourceapi.Coverage             `json:"coverage"`
@@ -1450,13 +1450,19 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 	}
 
 	var restDetailSC, restDetailCAPI sveltos.ClusterDetail
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied", headers, &restDetailSC)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied,non-targeting", headers, &restDetailSC)
 	if !restDetailSC.Registration.Registered || restDetailSC.Registration.Ready == nil || !*restDetailSC.Registration.Ready || restDetailSC.Registration.ConnectionStatus != "Healthy" {
 		t.Fatalf("REST cluster detail (SveltosCluster) missing facts in visible ns: %+v", restDetailSC.Registration)
 	}
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied", headers, &restDetailCAPI)
+	if cov := restDetailSC.Coverage["sveltosclusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("REST cluster detail non-targeting missing sveltosclusters user_forbidden gap: %+v", cov)
+	}
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied,non-targeting", headers, &restDetailCAPI)
 	if restDetailCAPI.Registration.Labels["env"] != "prod" || len(restDetailCAPI.Profiles) == 0 {
 		t.Fatalf("REST cluster detail (CAPI Cluster) missing facts in visible ns: %+v", restDetailCAPI)
+	}
+	if cov := restDetailCAPI.Coverage["clusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("REST cluster detail non-targeting missing CAPI clusters user_forbidden gap: %+v", cov)
 	}
 	var genericDrawer struct {
 		Sveltos *sveltos.ResourceFacts `json:"sveltos"`
@@ -1607,6 +1613,23 @@ func assertClusterContextMatchesREST(t *testing.T, label string, got *resourceco
 	}
 	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
 		t.Fatalf("%s coverage mismatch:\n got=%+v\nwant=%+v", label, got.Coverage, want.Coverage)
+	}
+	if !want.HasMore && !want.NonTargetingTruncated && !got.TargetingDisagreementsTruncated {
+		var wantUnrecDisagreements []sveltos.NonTargetingProfile
+		for _, nt := range want.NonTargeting {
+			if nt.Explanation.Disagreement {
+				wantUnrecDisagreements = append(wantUnrecDisagreements, nt)
+			}
+		}
+		var gotUnrecDisagreements []sveltos.NonTargetingProfile
+		for _, d := range got.TargetingDisagreements {
+			if d.Explanation.Recorded != sveltos.RecordedMatch {
+				gotUnrecDisagreements = append(gotUnrecDisagreements, d)
+			}
+		}
+		if !(len(gotUnrecDisagreements) == 0 && len(wantUnrecDisagreements) == 0 || reflect.DeepEqual(gotUnrecDisagreements, wantUnrecDisagreements)) {
+			t.Fatalf("%s unrecorded targeting disagreements mismatch:\n got=%+v\nwant=%+v", label, gotUnrecDisagreements, wantUnrecDisagreements)
+		}
 	}
 }
 
@@ -1862,5 +1885,123 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 	assertClusterContextMatchesREST(t, "get_resource(spoke-a)", mcpCluster.ResourceContext.Sveltos.Cluster, restCluster)
 	if len(mcpCluster.ResourceContext.Sveltos.Cluster.Applied) != 1 || mcpCluster.ResourceContext.Sveltos.Cluster.Applied[0].Charts[0].ReleaseNamespace != "apps" {
 		t.Fatalf("MCP cluster applied chart = %+v, want releaseNamespace=apps", mcpCluster.ResourceContext.Sveltos.Cluster.Applied)
+	}
+}
+
+func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
+	spokeA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "uid-sc-a", "labels": map[string]any{"env": "demo"}},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	spokeB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-b", "namespace": "fleet", "uid": "uid-sc-b", "labels": map[string]any{"env": "staging"}},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	zeroTargetCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "prod-only", "uid": "uid-prod-only"},
+		"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}},
+	}}
+	staleRecordedCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "stale-recorded", "uid": "uid-stale-rec"},
+		"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-sc-a"},
+			},
+		},
+	}}
+	staleUnrecordedCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "stale-unrecorded", "uid": "uid-stale-unrec"},
+		"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}}},
+	}}
+
+	setupSveltosParityCluster(t, nil, []string{"default", "fleet"}, []runtime.Object{
+		spokeA, spokeB, zeroTargetCP, staleRecordedCP, staleUnrecordedCP,
+	})
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+
+	// 1. Profile targeting parity: REST ?explain= vs MCP get_resource & diagnose on zero-target profile.
+	var restProfile sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/prod-only?explain=sveltos/fleet/spoke-a,sveltos/fleet/spoke-b", nil, &restProfile)
+	if len(restProfile.Targeting) != 2 || restProfile.TargetingTotal != 2 {
+		t.Fatalf("REST profile targeting = %+v (total=%d), want 2", restProfile.Targeting, restProfile.TargetingTotal)
+	}
+
+	var mcpProfileGet struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "prod-only",
+	}, &mcpProfileGet)
+	gotProf := mcpProfileGet.ResourceContext.Sveltos.Profile
+	if gotProf == nil {
+		t.Fatal("MCP get_resource(prod-only) missing profile context")
+	}
+	if !reflect.DeepEqual(gotProf.Targeting, restProfile.Targeting) || gotProf.TargetingTotal != restProfile.TargetingTotal || gotProf.TargetingTruncated != restProfile.TargetingTruncated {
+		t.Fatalf("MCP get_resource targeting mismatch:\nMCP:  %+v (total=%d trunc=%v)\nREST: %+v (total=%d trunc=%v)",
+			gotProf.Targeting, gotProf.TargetingTotal, gotProf.TargetingTruncated,
+			restProfile.Targeting, restProfile.TargetingTotal, restProfile.TargetingTruncated)
+	}
+
+	var mcpProfileDiag struct {
+		Sveltos *struct {
+			Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "", "name": "prod-only",
+	}, &mcpProfileDiag)
+	if mcpProfileDiag.Sveltos == nil || mcpProfileDiag.Sveltos.Profile == nil ||
+		!reflect.DeepEqual(mcpProfileDiag.Sveltos.Profile.Targeting, restProfile.Targeting) {
+		t.Fatalf("MCP diagnose targeting mismatch:\nMCP:  %+v\nREST: %+v", mcpProfileDiag.Sveltos, restProfile.Targeting)
+	}
+
+	// 2. Cluster targeting disagreements parity: REST (?explain= on recorded + ?include=applied,non-targeting) vs MCP.
+	var restCluster sveltos.ClusterDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied,non-targeting", nil, &restCluster)
+	var restRecordedExplain sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/stale-recorded?explain=sveltos/fleet/spoke-a", nil, &restRecordedExplain)
+	if len(restRecordedExplain.Targeting) != 1 || !restRecordedExplain.Targeting[0].Disagreement {
+		t.Fatalf("REST recorded explain = %+v, want 1 disagreement", restRecordedExplain.Targeting)
+	}
+
+	var mcpClusterDiag struct {
+		Sveltos *struct {
+			Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "fleet", "name": "spoke-a",
+	}, &mcpClusterDiag)
+	gotCluster := mcpClusterDiag.Sveltos.Cluster
+	if gotCluster == nil {
+		t.Fatal("MCP diagnose(spoke-a) missing cluster context")
+	}
+	assertClusterContextMatchesREST(t, "targeting parity diagnose(spoke-a)", gotCluster, restCluster)
+	if gotCluster.TargetingDisagreementsTotal != 2 || len(gotCluster.TargetingDisagreements) != 2 || gotCluster.TargetingDisagreementsTotalIsLowerBound {
+		t.Fatalf("MCP disagreements = %+v (total=%d lowerBound=%v), want 2 exact",
+			gotCluster.TargetingDisagreements, gotCluster.TargetingDisagreementsTotal, gotCluster.TargetingDisagreementsTotalIsLowerBound)
+	}
+	if !reflect.DeepEqual(gotCluster.TargetingDisagreements[0].Explanation, restRecordedExplain.Targeting[0]) {
+		t.Fatalf("recorded disagreement explanation mismatch:\nMCP:  %+v\nREST: %+v",
+			gotCluster.TargetingDisagreements[0].Explanation, restRecordedExplain.Targeting[0])
 	}
 }

@@ -1376,6 +1376,54 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 		}
 	})
 
+	t.Run("clusterprofiles and profiles are served from the synced cache", func(t *testing.T) {
+		kinds := SveltosTestAPIResources()
+		listKinds := make(map[schema.GroupVersionResource]string, len(kinds))
+		for _, kind := range kinds {
+			listKinds[schema.GroupVersionResource{Group: kind.Group, Version: kind.Version, Resource: kind.Name}] = kind.Kind + "List"
+		}
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
+			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-1", nil, nil),
+			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-2", nil, nil),
+			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-3", nil, nil),
+			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "default", "prof-1", nil, nil),
+		)
+		if err := k8s.InitTestDynamicResourceCache(dyn, kinds); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(k8s.ResetTestDynamicState)
+		dc := k8s.GetDynamicResourceCache()
+		for gvr := range listKinds {
+			if err := dc.EnsureWatching(gvr); err != nil {
+				t.Fatal(err)
+			}
+			if !dc.WaitForSync(gvr, 5*time.Second) {
+				t.Fatalf("%s did not sync", gvr)
+			}
+		}
+		dyn.ClearActions()
+
+		srv := New(Config{ListenAddress: "127.0.0.1"})
+		t.Cleanup(srv.Stop)
+		w := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles", "", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("overview = %d %s", w.Code, w.Body.String())
+		}
+		var ov sveltos.Overview
+		if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
+			t.Fatal(err)
+		}
+		assertValidCoverageMap(t, ov.Coverage)
+		if ov.Partial || ov.Counts.ClusterProfiles != 3 || ov.Counts.Profiles != 1 || len(ov.Profiles) != 4 {
+			t.Fatalf("want a complete overview of all four cached profiles, got %+v", ov)
+		}
+		for _, action := range dyn.Actions() {
+			if action.Matches("list", "clusterprofiles") || action.Matches("list", "profiles") {
+				t.Fatalf("overview issued a live list for %s", action.GetResource().Resource)
+			}
+		}
+	})
+
 	t.Run("ErrDetailTooLarge maps to list_too_large read error (400), never 500", func(t *testing.T) {
 		// Create a ClusterProfile with large required ownerReferences so the
 		// minimum envelope exceeds MinByteBudget (4 KiB).
@@ -1425,6 +1473,10 @@ func TestSveltosRouteValidation(t *testing.T) {
 	for i := range over64 {
 		over64[i] = fmt.Sprintf("sveltos/fleet/spoke-%d", i)
 	}
+	over10 := make([]string, 11)
+	for i := range over10 {
+		over10[i] = fmt.Sprintf("sveltos/fleet/c%d", i)
+	}
 	over32 := make([]string, 33)
 	for i := range over32 {
 		over32[i] = fmt.Sprintf("sveltos/fleet/spoke-%d", i)
@@ -1452,13 +1504,19 @@ func TestSveltosRouteValidation(t *testing.T) {
 		"/api/sveltos/profiles/clusterprofiles/_/foo?state=not-a-state",
 		"/api/sveltos/profiles/clusterprofiles/_/foo?target=bad",
 		"/api/sveltos/profiles/clusterprofiles/_/foo?include=bogus",
-		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=sveltos/fleet/spoke-a",
+		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=",
+		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=%20",
+		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=bad",
+		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=sveltos/fleet/spoke-a,",
+		"/api/sveltos/profiles/clusterprofiles/_/foo?explain=" + strings.Join(over10, ","),
 		// Cluster detail
 		"/api/sveltos/clusters/unknown/fleet/spoke-a",
 		"/api/sveltos/clusters/sveltos/_/spoke-a",
 		"/api/sveltos/clusters/sveltos/INVALID_NS/spoke-a",
-		"/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting",
 		"/api/sveltos/clusters/sveltos/fleet/spoke-a?include=bogus",
+		"/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&offset=-1",
+		"/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&limit=0",
+		"/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&limit=201",
 		// Managers
 		"/api/sveltos/managers",
 		"/api/sveltos/managers?kind=HelmRelease&group=helm.sh&name=podinfo&target=sveltos/fleet/spoke-a",
@@ -2979,6 +3037,462 @@ func TestSveltosRolloutRegistrationAccessAndCoverageGaps(t *testing.T) {
 		}
 		if got := listedSC.Load(); got != 0 {
 			t.Fatalf("non-full rollout wave listed sveltosclusters %d times, want 0", got)
+		}
+	})
+}
+
+func sveltosTargetingAPIResources() []k8s.APIResource {
+	return append(SveltosTestAPIResources(),
+		k8s.APIResource{
+			Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "ClusterSet", Name: "clustersets",
+			Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+		},
+		k8s.APIResource{
+			Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "Set", Name: "sets",
+			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+		},
+	)
+}
+
+func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
+	scA := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "fleet", "spoke-a", nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
+	scA.SetLabels(map[string]string{"env": "demo"})
+	scB := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "fleet", "spoke-b", nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
+	scB.SetLabels(map[string]string{"env": "prod"})
+
+	csTier1 := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "ClusterSet", "", "tier-1", nil, map[string]any{
+		"selectedClusterRefs": []any{
+			map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+		},
+	})
+	setFleet := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "Set", "fleet", "team-set", nil, map[string]any{
+		"selectedClusterRefs": []any{
+			map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+		},
+	})
+
+	// 1. Disagreement on spoke-a (selector matches env=demo, status has no matchingClusters)
+	cpDisagree := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "z-disagree",
+		map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}}}, nil)
+	cpDisagree.SetUID("uid-disagree")
+
+	// 2. ClusterSet profile (selects spoke-a via tier-1, does not select spoke-b)
+	cpSet := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "m-set-profile",
+		map[string]any{"syncMode": "Continuous", "setRefs": []any{"tier-1"}},
+		map[string]any{"matchingClusters": []any{
+			map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+		}})
+	cpSet.SetUID("uid-set")
+
+	// 3. No-match profile on spoke-a (selector env=prod)
+	cpNoMatch := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "a-prod-only",
+		map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}}, nil)
+	cpNoMatch.SetUID("uid-prod")
+
+	// 4. Invalid selector profile -> unknown
+	cpInvalid := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "b-invalid-sel",
+		map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{
+			"matchExpressions": []any{map[string]any{"key": "env", "operator": "Gt", "values": []any{"1"}}},
+		}}, nil)
+	cpInvalid.SetUID("uid-invalid")
+
+	// 5. Namespaced Profile referencing Set fleet/team-set
+	profSet := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "fleet", "ns-set-profile",
+		map[string]any{"syncMode": "Continuous", "setRefs": []any{"team-set"}}, nil)
+	profSet.SetUID("uid-ns-set")
+
+	t.Run("local mode serves ?explain=, include=non-targeting ordering/paging/search, and advertises sveltosTargeting", func(t *testing.T) {
+		addPackageNamespaces(t, "fleet")
+		seedSyncedCNPGWorkspace(t, sveltosTargetingAPIResources(), scA, scB, csTier1, setFleet, cpDisagree, cpSet, cpNoMatch, cpInvalid, profSet)
+
+		srv := New(Config{ListenAddress: "127.0.0.1"})
+		t.Cleanup(srv.Stop)
+
+		// Capability flag
+		wCaps := serveSveltosGet(srv.Handler(), "/api/capabilities", "", "", "same-origin")
+		if wCaps.Code != http.StatusOK {
+			t.Fatalf("capabilities = %d %s", wCaps.Code, wCaps.Body.String())
+		}
+		var caps struct {
+			Features struct {
+				SveltosTargeting bool `json:"sveltosTargeting"`
+			} `json:"features"`
+		}
+		if err := json.Unmarshal(wCaps.Body.Bytes(), &caps); err != nil {
+			t.Fatal(err)
+		}
+		if !caps.Features.SveltosTargeting {
+			t.Fatalf("expected features.sveltosTargeting=true, got %s", wCaps.Body.String())
+		}
+
+		// ?explain= on ClusterProfile with ClusterSet
+		wExp := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/m-set-profile?explain=sveltos/fleet/spoke-a,sveltos/fleet/spoke-b", "", "", "same-origin")
+		if wExp.Code != http.StatusOK {
+			t.Fatalf("profile ?explain= = %d %s", wExp.Code, wExp.Body.String())
+		}
+		var pDet sveltos.ProfileDetail
+		if err := json.Unmarshal(wExp.Body.Bytes(), &pDet); err != nil {
+			t.Fatal(err)
+		}
+		if len(pDet.Targeting) != 2 {
+			t.Fatalf("targeting len = %d, want 2 (%+v)", len(pDet.Targeting), pDet.Targeting)
+		}
+		if pDet.Targeting[0].Ref.Name != "spoke-a" || pDet.Targeting[0].Verdict != sveltos.VerdictMatch || pDet.Targeting[0].Recorded != sveltos.RecordedMatch {
+			t.Fatalf("targeting[0] = %+v, want match/match on spoke-a", pDet.Targeting[0])
+		}
+		if pDet.Targeting[1].Ref.Name != "spoke-b" || pDet.Targeting[1].Verdict != sveltos.VerdictNoMatch || !strings.Contains(pDet.Targeting[1].Reason, "ClusterSet tier-1 did not select") {
+			t.Fatalf("targeting[1] = %+v, want no-match on spoke-b", pDet.Targeting[1])
+		}
+		if pDet.Coverage["sveltosclusters"] == nil || pDet.Coverage["clustersets"] == nil {
+			t.Fatalf("expected sveltosclusters & clustersets coverage, got %+v", pDet.Coverage)
+		}
+
+		// include=non-targeting ordering: disagreement (z-disagree), then unknown (b-invalid-sel), then no-match (a-prod-only, ns-set-profile)
+		wNT := serveSveltosGet(srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&limit=2", "", "", "same-origin")
+		if wNT.Code != http.StatusOK {
+			t.Fatalf("cluster non-targeting = %d %s", wNT.Code, wNT.Body.String())
+		}
+		var cDet sveltos.ClusterDetail
+		if err := json.Unmarshal(wNT.Body.Bytes(), &cDet); err != nil {
+			t.Fatal(err)
+		}
+		if cDet.NonTargetingTotal != 4 || len(cDet.NonTargeting) != 2 || !cDet.HasMore || cDet.NextOffset == nil || *cDet.NextOffset != 2 {
+			t.Fatalf("non-targeting page1 = total:%d len:%d hasMore:%v next:%v", cDet.NonTargetingTotal, len(cDet.NonTargeting), cDet.HasMore, cDet.NextOffset)
+		}
+		if cDet.NonTargeting[0].Name != "z-disagree" || !cDet.NonTargeting[0].Explanation.Disagreement {
+			t.Fatalf("expected disagreement first, got %+v", cDet.NonTargeting[0])
+		}
+		if cDet.NonTargeting[1].Name != "b-invalid-sel" || cDet.NonTargeting[1].Explanation.Verdict != sveltos.VerdictUnknown {
+			t.Fatalf("expected unknown second, got %+v", cDet.NonTargeting[1])
+		}
+
+		// Page 2
+		wNT2 := serveSveltosGet(srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&offset=2&limit=2", "", "", "same-origin")
+		var cDet2 sveltos.ClusterDetail
+		if err := json.Unmarshal(wNT2.Body.Bytes(), &cDet2); err != nil {
+			t.Fatal(err)
+		}
+		if len(cDet2.NonTargeting) != 2 || cDet2.HasMore {
+			t.Fatalf("non-targeting page2 = len:%d hasMore:%v", len(cDet2.NonTargeting), cDet2.HasMore)
+		}
+		if cDet2.NonTargeting[0].Name != "a-prod-only" || cDet2.NonTargeting[1].Name != "ns-set-profile" {
+			t.Fatalf("page2 names = [%s, %s], want [a-prod-only, ns-set-profile]", cDet2.NonTargeting[0].Name, cDet2.NonTargeting[1].Name)
+		}
+
+		// Search filter ?q=
+		wQ := serveSveltosGet(srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting&q=ns-set", "", "", "same-origin")
+		var cDetQ sveltos.ClusterDetail
+		if err := json.Unmarshal(wQ.Body.Bytes(), &cDetQ); err != nil {
+			t.Fatal(err)
+		}
+		if cDetQ.NonTargetingTotal != 1 || len(cDetQ.NonTargeting) != 1 || cDetQ.NonTargeting[0].Name != "ns-set-profile" {
+			t.Fatalf("filtered non-targeting = %+v", cDetQ.NonTargeting)
+		}
+	})
+
+	t.Run("auth matrix: registration denied and sets denied yield unknown with coverage gaps, never no-match", func(t *testing.T) {
+		addPackageNamespaces(t, "fleet")
+		seedSyncedCNPGWorkspace(t, sveltosTargetingAPIResources(), scA, scB, csTier1, setFleet, cpDisagree, cpSet, cpNoMatch, profSet)
+
+		srv := newProxyAuthServer(t)
+
+		// Caller can read ClusterProfile & Profile, has namespace visibility in fleet,
+		// but is DENIED sveltosclusters, clustersets, and sets.
+		deniedPerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+		deniedPerms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		deniedPerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		deniedPerms.SetCanI("get", sveltos.ConfigGroup, "profiles", "fleet", true)
+		deniedPerms.SetCanI("list", sveltos.ConfigGroup, "profiles", "", false)
+		deniedPerms.SetCanI("list", sveltos.ConfigGroup, "profiles", "fleet", true)
+		deniedPerms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "", false)
+		deniedPerms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "fleet", false)
+		deniedPerms.SetCanI("list", sveltos.ClusterGroup, "clustersets", "", false)
+		deniedPerms.SetCanI("list", sveltos.ClusterGroup, "sets", "", false)
+		deniedPerms.SetCanI("list", sveltos.ClusterGroup, "sets", "fleet", false)
+		srv.seedUserPerms("limited-targeting", nil, deniedPerms)
+
+		// 1. Registration denied on selector-based ClusterProfile -> unknown + sveltosclusters user_forbidden gap.
+		wRegDenied := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/a-prod-only?explain=sveltos/fleet/spoke-a", "limited-targeting", "", "same-origin")
+		if wRegDenied.Code != http.StatusOK {
+			t.Fatalf("reg denied = %d %s", wRegDenied.Code, wRegDenied.Body.String())
+		}
+		var dReg sveltos.ProfileDetail
+		if err := json.Unmarshal(wRegDenied.Body.Bytes(), &dReg); err != nil {
+			t.Fatal(err)
+		}
+		if len(dReg.Targeting) != 1 || dReg.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dReg.Targeting[0].Reason, "unreadable") {
+			t.Fatalf("reg denied targeting = %+v, want unknown", dReg.Targeting)
+		}
+		if cov := dReg.Coverage["sveltosclusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("reg denied coverage[sveltosclusters] = %+v, want user_forbidden", cov)
+		}
+
+		// 2. ClusterSets denied on ClusterProfile -> unknown + clustersets user_forbidden gap (never no-match).
+		wCSDenied := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/m-set-profile?explain=sveltos/fleet/spoke-b", "limited-targeting", "", "same-origin")
+		if wCSDenied.Code != http.StatusOK {
+			t.Fatalf("clustersets denied = %d %s", wCSDenied.Code, wCSDenied.Body.String())
+		}
+		var dCS sveltos.ProfileDetail
+		if err := json.Unmarshal(wCSDenied.Body.Bytes(), &dCS); err != nil {
+			t.Fatal(err)
+		}
+		if len(dCS.Targeting) != 1 || dCS.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dCS.Targeting[0].Reason, "Radar couldn't read ClusterSet tier-1") {
+			t.Fatalf("clustersets denied targeting = %+v, want unknown", dCS.Targeting)
+		}
+		if cov := dCS.Coverage["clustersets"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("clustersets denied coverage = %+v, want user_forbidden", cov)
+		}
+
+		// 3. Sets denied on namespaced Profile & on cluster include=non-targeting -> unknown + sets user_forbidden gap.
+		wSetDenied := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profiles/fleet/ns-set-profile?explain=sveltos/fleet/spoke-a", "limited-targeting", "", "same-origin")
+		if wSetDenied.Code != http.StatusOK {
+			t.Fatalf("sets denied = %d %s", wSetDenied.Code, wSetDenied.Body.String())
+		}
+		var dSet sveltos.ProfileDetail
+		if err := json.Unmarshal(wSetDenied.Body.Bytes(), &dSet); err != nil {
+			t.Fatal(err)
+		}
+		if len(dSet.Targeting) != 1 || dSet.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dSet.Targeting[0].Reason, "Radar couldn't read Set fleet/team-set") {
+			t.Fatalf("sets denied targeting = %+v, want unknown", dSet.Targeting)
+		}
+		if cov := dSet.Coverage["sets"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("sets denied coverage = %+v, want user_forbidden", cov)
+		}
+
+		wClusterNT := serveSveltosGet(srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=non-targeting", "limited-targeting", "", "same-origin")
+		if wClusterNT.Code != http.StatusOK {
+			t.Fatalf("cluster non-targeting denied sets = %d %s", wClusterNT.Code, wClusterNT.Body.String())
+		}
+		var dCluster sveltos.ClusterDetail
+		if err := json.Unmarshal(wClusterNT.Body.Bytes(), &dCluster); err != nil {
+			t.Fatal(err)
+		}
+		if cov := dCluster.Coverage["sets"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("cluster non-targeting coverage[sets] = %+v, want user_forbidden", cov)
+		}
+		if cov := dCluster.Coverage["sveltosclusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("cluster non-targeting coverage[sveltosclusters] = %+v, want user_forbidden", cov)
+		}
+		// Page's own registration facts stay under namespace visibility, while
+		// targeting explanations must withhold registration labels/readiness when
+		// per-kind sveltosclusters access is denied.
+		if !dCluster.Registration.Registered || dCluster.Registration.ConnectionStatus != "Healthy" {
+			t.Fatalf("cluster detail registration facts = %+v, want registered/Healthy", dCluster.Registration)
+		}
+		ntWire, _ := json.Marshal(dCluster.NonTargeting)
+		if strings.Contains(string(ntWire), "env=demo") || strings.Contains(string(ntWire), "Cluster is ready") {
+			t.Fatalf("non-targeting explanations leaked registration labels/readiness under denied sveltosclusters: %s", string(ntWire))
+		}
+		var foundNSProfile, foundDisagree *sveltos.NonTargetingProfile
+		for i := range dCluster.NonTargeting {
+			switch dCluster.NonTargeting[i].Name {
+			case "ns-set-profile":
+				foundNSProfile = &dCluster.NonTargeting[i]
+			case "z-disagree":
+				foundDisagree = &dCluster.NonTargeting[i]
+			}
+		}
+		if foundNSProfile == nil || foundNSProfile.Explanation.Verdict != sveltos.VerdictUnknown {
+			t.Fatalf("expected ns-set-profile verdict=unknown when sets denied, got %+v", foundNSProfile)
+		}
+		if foundDisagree == nil || foundDisagree.Explanation.Verdict != sveltos.VerdictUnknown || foundDisagree.Explanation.Disagreement {
+			t.Fatalf("expected z-disagree verdict=unknown without disagreement when sveltosclusters denied, got %+v", foundDisagree)
+		}
+
+		// 4. Caller with get on ClusterProfile "base" and list clusterprofiles DENIED:
+		// incomplete sibling read keeps dependsOn and verdict unknown (never a silent no-match or disagreement).
+		cpBase := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "base", "uid": "uid-base"},
+			"spec":       map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				},
+			},
+		}}
+		seedSyncedCNPGWorkspace(t, sveltosTargetingAPIResources(), scA, cpBase)
+		getOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+		getOnlyPerms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		getOnlyPerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", false)
+		getOnlyPerms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "", true)
+		srv.seedUserPerms("get-only-base", nil, getOnlyPerms)
+
+		wBase := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/base?explain=sveltos/fleet/spoke-a", "get-only-base", "", "same-origin")
+		if wBase.Code != http.StatusOK {
+			t.Fatalf("base ?explain= with list clusterprofiles denied = %d %s", wBase.Code, wBase.Body.String())
+		}
+		var dBase sveltos.ProfileDetail
+		if err := json.Unmarshal(wBase.Body.Bytes(), &dBase); err != nil {
+			t.Fatal(err)
+		}
+		if len(dBase.Targeting) != 1 || dBase.Targeting[0].Verdict != sveltos.VerdictUnknown || dBase.Targeting[0].Disagreement {
+			t.Fatalf("base targeting with denied sibling list = %+v, want unknown without disagreement", dBase.Targeting)
+		}
+		hasUnknownDep := false
+		for _, c := range dBase.Targeting[0].Checks {
+			if c.Kind == "dependsOn" && c.Result == sveltos.VerdictUnknown {
+				hasUnknownDep = true
+				break
+			}
+		}
+		if !hasUnknownDep {
+			t.Fatalf("expected unknown dependsOn check when sibling list denied, got %+v", dBase.Targeting[0].Checks)
+		}
+		if cov := dBase.Coverage["clusterprofiles"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
+			t.Fatalf("base coverage[clusterprofiles] = %+v, want user_forbidden", cov)
+		}
+	})
+
+	t.Run("explain budget with 10 targets x thousands of selector clauses returns 200", func(t *testing.T) {
+		addPackageNamespaces(t, "fleet")
+		exprs := make([]any, 0, 3000)
+		for i := range 3000 {
+			exprs = append(exprs, map[string]any{
+				"key":      fmt.Sprintf("label.example.io/clause-%04d", i),
+				"operator": "In",
+				"values":   []any{fmt.Sprintf("val-%04d", i)},
+			})
+		}
+		hugeCP := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "huge-selector", "uid": "uid-huge-sel"},
+			"spec":       map[string]any{"clusterSelector": map[string]any{"matchExpressions": exprs}},
+		}}
+		objs := []runtime.Object{hugeCP}
+		explainParts := make([]string, 0, sveltos.MaxExplainTargets)
+		for i := range sveltos.MaxExplainTargets {
+			name := fmt.Sprintf("spoke-%02d", i)
+			objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"metadata":   map[string]any{"name": name, "namespace": "fleet", "labels": map[string]any{"env": "demo"}},
+				"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+			}})
+			explainParts = append(explainParts, "sveltos/fleet/"+name)
+		}
+		seedSyncedCNPGWorkspace(t, sveltosTargetingAPIResources(), objs...)
+		srv := New(Config{DevMode: true})
+		t.Cleanup(srv.Stop)
+
+		w := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/huge-selector?explain="+strings.Join(explainParts, ","), "", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("huge selector ?explain= = %d %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), `"checks":null`) {
+			t.Fatalf("response serialized checks:null")
+		}
+		var det sveltos.ProfileDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &det); err != nil {
+			t.Fatal(err)
+		}
+		if det.TargetingTotal != sveltos.MaxExplainTargets || !det.TargetingTruncated {
+			t.Fatalf("got targetingTotal=%d truncated=%v, want %d/true", det.TargetingTotal, det.TargetingTruncated, sveltos.MaxExplainTargets)
+		}
+	})
+
+	t.Run("include=explain-candidates excludes page-two recorded targets without ClusterSummary, Secret, or absent-CAPI reads", func(t *testing.T) {
+		addPackageNamespaces(t, "fleet")
+		matching := make([]any, 0, 100)
+		objs := make([]runtime.Object, 0, 103)
+		for i := range 100 {
+			name := fmt.Sprintf("spoke-%03d", i)
+			matching = append(matching, map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"namespace":  "fleet",
+				"name":       name,
+			})
+			objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"metadata":   map[string]any{"name": name, "namespace": "fleet"},
+				"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+			}})
+		}
+		for _, extra := range []string{"cand-alpha", "cand-beta"} {
+			objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"metadata":   map[string]any{"name": extra, "namespace": "fleet"},
+				"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+			}})
+		}
+		wideCP := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "wide-cp", "uid": "uid-wide-cp"},
+			"spec":       map[string]any{"syncMode": "Continuous"},
+			"status":     map[string]any{"matchingClusters": matching},
+		}}
+		objs = append(objs, wideCP)
+		seedSyncedCNPGWorkspace(t, sveltosTargetingAPIResources(), objs...)
+
+		secretReads := 0
+		clusterSummarySARs := 0
+		capiSARs := 0
+		client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "/secrets") {
+				secretReads++
+			}
+			if strings.Contains(req.URL.Path, "/selfsubjectaccessreviews") {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				body := string(bodyBytes)
+				if strings.Contains(body, `"clustersummaries"`) {
+					clusterSummarySARs++
+				}
+				if strings.Contains(body, sveltos.CAPIGroup) {
+					capiSARs++
+				}
+				return jsonHTTPResponse(http.StatusCreated, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":false}}`), nil
+			}
+			return jsonHTTPResponse(http.StatusOK, `{"items":[]}`), nil
+		})
+		prevClient := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+
+		srv := newProxyAuthServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "", false)
+		perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "fleet", true)
+		srv.seedUserPerms("cand-reader", nil, perms)
+
+		w := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/wide-cp?include=explain-candidates&limit=1", "cand-reader", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("explain-candidates = %d %s", w.Code, w.Body.String())
+		}
+		if secretReads != 0 {
+			t.Fatalf("explain-candidates performed %d Secret reads, want 0", secretReads)
+		}
+		if clusterSummarySARs != 0 {
+			t.Fatalf("explain-candidates performed %d ClusterSummary SARs, want 0", clusterSummarySARs)
+		}
+		if capiSARs != 0 {
+			t.Fatalf("explain-candidates performed %d CAPI SARs when CAPI is not installed, want 0", capiSARs)
+		}
+		var det sveltos.ProfileDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &det); err != nil {
+			t.Fatal(err)
+		}
+		if len(det.Targets) != 0 || det.TargetsTotal != 0 || det.Coverage["clustersummaries"] != nil {
+			t.Fatalf("explain-candidates should skip ClusterSummary/delivery detail, got targets=%d/%d cov=%+v",
+				len(det.Targets), det.TargetsTotal, det.Coverage)
+		}
+		if det.ExplainCandidatesTotal != 2 || !det.ExplainCandidatesTruncated || len(det.ExplainCandidates) != 1 || det.ExplainCandidates[0].Name != "cand-alpha" {
+			t.Fatalf("explainCandidates(limit=1) = %+v (total=%d trunc=%v), want [cand-alpha] total=2 trunc=true",
+				det.ExplainCandidates, det.ExplainCandidatesTotal, det.ExplainCandidatesTruncated)
+		}
+		// Search filter ?q= filters candidates server-side.
+		wQ := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/wide-cp?include=explain-candidates&q=beta&limit=50", "cand-reader", "", "same-origin")
+		var detQ sveltos.ProfileDetail
+		if err := json.Unmarshal(wQ.Body.Bytes(), &detQ); err != nil {
+			t.Fatal(err)
+		}
+		if detQ.ExplainCandidatesTotal != 1 || len(detQ.ExplainCandidates) != 1 || detQ.ExplainCandidates[0].Name != "cand-beta" {
+			t.Fatalf("filtered explainCandidates = %+v", detQ.ExplainCandidates)
 		}
 	})
 }
