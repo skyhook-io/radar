@@ -1,0 +1,386 @@
+package prometheus
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+)
+
+// GPUFleetSettings bound the background fleet advisory read: the node advisory
+// read run for every Node that holds an exclusive whole GPU.
+type GPUFleetSettings struct {
+	// RefreshInterval is how often each Node is read again at most.
+	RefreshInterval time.Duration
+	// PassDeadline caps one pass. Nodes it did not reach come first next pass.
+	PassDeadline time.Duration
+	// IdleStop stops refreshing after this long without a request. Retained
+	// results keep being served, each with its own evaluation time.
+	IdleStop time.Duration
+}
+
+const (
+	defaultGPUFleetRefresh      = 10 * time.Minute
+	defaultGPUFleetPassDeadline = 3 * time.Minute
+	defaultGPUFleetIdleStop     = 30 * time.Minute
+	gpuFleetMinSetting          = time.Minute
+	// gpuFleetNodeConcurrency bounds how many Nodes a pass reads at once, which
+	// bounds memory: each Node read holds up to the 10 MiB response cap per
+	// metric. Queries are bounded separately by the pass's shared limiter.
+	gpuFleetNodeConcurrency = 2
+	gpuFleetMinWait         = 10 * time.Second
+)
+
+// GPUFleetSettingsFromEnv reads RADAR_GPU_ADVISORY_FLEET_REFRESH,
+// RADAR_GPU_ADVISORY_FLEET_PASS_DEADLINE and RADAR_GPU_ADVISORY_FLEET_IDLE_STOP
+// as Go durations. A missing, invalid or sub-minute value keeps the default.
+func GPUFleetSettingsFromEnv() GPUFleetSettings {
+	return GPUFleetSettings{
+		RefreshInterval: gpuFleetEnvDuration("RADAR_GPU_ADVISORY_FLEET_REFRESH", defaultGPUFleetRefresh),
+		PassDeadline:    gpuFleetEnvDuration("RADAR_GPU_ADVISORY_FLEET_PASS_DEADLINE", defaultGPUFleetPassDeadline),
+		IdleStop:        gpuFleetEnvDuration("RADAR_GPU_ADVISORY_FLEET_IDLE_STOP", defaultGPUFleetIdleStop),
+	}
+}
+
+func gpuFleetEnvDuration(name string, def time.Duration) time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name)))
+	if err != nil || d < gpuFleetMinSetting {
+		return def
+	}
+	return d
+}
+
+// GPUFleetStatus is whether the fleet read can judge any GPU.
+type GPUFleetStatus string
+
+const (
+	GPUFleetAvailable GPUFleetStatus = "available"
+	// GPUFleetPodCacheScoped means Radar watches Pods in some namespaces only,
+	// so no GPU can be proven unshared and the read does not run.
+	GPUFleetPodCacheScoped GPUFleetStatus = "pod_cache_scoped"
+)
+
+// GPUFleetNode is the latest advisory read of one Node.
+type GPUFleetNode struct {
+	EvaluatedAt time.Time
+	// Status is the node read's telemetry state; Devices is empty unless it
+	// is available. Devices name Pods but never workloads.
+	Status  GPUTelemetryState
+	Devices []GPUAdvisoryDevice
+}
+
+// GPUFleetSnapshot is every retained Node read, read under Radar's identity
+// and shared by all callers: project it per caller, never return it as is.
+// Nodes and their Devices are shared and must not be modified.
+type GPUFleetSnapshot struct {
+	Status   GPUFleetStatus
+	Settings GPUFleetSettings
+	Nodes    map[string]GPUFleetNode
+}
+
+type gpuFleetIdentity struct{ generation, epoch uint64 }
+
+// gpuFleet is one metrics connection's fleet advisory read: a single
+// background refresher, started by the first request and stopped after
+// IdleStop without one, that reads the oldest Nodes first under one query
+// limiter for the whole pass.
+type gpuFleet struct {
+	settings GPUFleetSettings
+	lifetime context.Context
+	cache    *k8s.ResourceCache
+	identity func() gpuFleetIdentity
+	deps     func(context.Context) gpuDeps
+	now      func() time.Time
+
+	mu          sync.Mutex
+	owner       gpuFleetIdentity
+	nodes       map[string]GPUFleetNode
+	running     bool
+	lastRequest time.Time
+}
+
+func (c *Client) newGPUFleet() *gpuFleet {
+	return &gpuFleet{
+		settings: GPUFleetSettingsFromEnv(),
+		lifetime: c.lifetime,
+		cache:    c.cache,
+		identity: func() gpuFleetIdentity { return gpuFleetIdentity{c.DiscoveryGeneration(), c.BackendEpoch()} },
+		deps:     func(ctx context.Context) gpuDeps { return productionGPUDeps(ctx, c) },
+		now:      time.Now,
+		nodes:    map[string]GPUFleetNode{},
+	}
+}
+
+// GPUFleetAdvisories returns the retained fleet advisory reads and keeps the
+// background refresher running. Callers own the RADAR_GPU_ADVISORY toggle.
+func (c *Client) GPUFleetAdvisories() (GPUFleetSnapshot, error) {
+	if c.Closed() {
+		return GPUFleetSnapshot{}, errors.New(ConnectionClosedMessage)
+	}
+	return c.gpuFleet.snapshot(), nil
+}
+
+func (f *gpuFleet) snapshot() GPUFleetSnapshot {
+	if f.cache == nil || f.cache.Pods() == nil || !f.cache.KindCoversNamespace("pods", "") {
+		return GPUFleetSnapshot{Status: GPUFleetPodCacheScoped, Settings: f.settings}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastRequest = f.now()
+	f.resetIfChangedLocked()
+	if !f.running && f.lifetime.Err() == nil {
+		f.running = true
+		go f.loop()
+	}
+	return GPUFleetSnapshot{Status: GPUFleetAvailable, Settings: f.settings, Nodes: maps.Clone(f.nodes)}
+}
+
+// resetIfChangedLocked drops every result read from another backend.
+func (f *gpuFleet) resetIfChangedLocked() {
+	if id := f.identity(); id != f.owner {
+		f.owner = id
+		clear(f.nodes)
+	}
+}
+
+func (f *gpuFleet) loop() {
+	ctx := f.lifetime
+	stop := func() {
+		f.mu.Lock()
+		f.running = false
+		f.mu.Unlock()
+	}
+	for {
+		f.runPass(ctx)
+		f.mu.Lock()
+		if ctx.Err() != nil || f.now().Sub(f.lastRequest) >= f.settings.IdleStop {
+			f.running = false
+			f.mu.Unlock()
+			return
+		}
+		wait := f.untilNextDueLocked()
+		f.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// untilNextDueLocked is how long until the oldest retained Node is due,
+// never longer than RefreshInterval so new GPU Nodes are picked up.
+func (f *gpuFleet) untilNextDueLocked() time.Duration {
+	refresh := f.settings.RefreshInterval
+	wait := refresh
+	now := f.now()
+	for _, n := range f.nodes {
+		wait = min(wait, n.EvaluatedAt.Add(refresh).Sub(now))
+	}
+	return max(wait, min(gpuFleetMinWait, refresh))
+}
+
+// runPass reads every due Node, oldest first, until PassDeadline. Scope and
+// DCGM presence are resolved once for the pass, under the same query limiter
+// as the Node reads, so a pass never runs more than
+// gpuAdvisoryQueryConcurrency queries at once.
+func (f *gpuFleet) runPass(ctx context.Context) {
+	f.mu.Lock()
+	f.resetIfChangedLocked()
+	owner, now := f.owner, f.now()
+	targets, err := gpuFleetTargets(f.cache)
+	if err != nil {
+		f.mu.Unlock()
+		return
+	}
+	for name := range f.nodes {
+		if !targets[name] {
+			delete(f.nodes, name)
+		}
+	}
+	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
+	f.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+
+	passCtx, cancel := context.WithTimeout(ctx, f.settings.PassDeadline)
+	defer cancel()
+	deps := f.deps(passCtx)
+	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	setup, status, err := readGPUFleetPassSetup(passCtx, deps, limit, now)
+	if err != nil {
+		return
+	}
+	if setup == nil {
+		f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
+		return
+	}
+	work := make(chan string)
+	var wg sync.WaitGroup
+	for range gpuFleetNodeConcurrency {
+		wg.Go(func() {
+			for name := range work {
+				result, ok := f.readNode(passCtx, deps, setup, limit, name)
+				if !ok || !f.publish(owner, []string{name}, result) {
+					cancel()
+				}
+			}
+		})
+	}
+feed:
+	for _, name := range due {
+		select {
+		case work <- name:
+		case <-passCtx.Done():
+			break feed
+		}
+	}
+	close(work)
+	wg.Wait()
+}
+
+// readNode reads one Node; ok is false when the pass must stop (its deadline,
+// a closed connection or superseded discovery), leaving the old result.
+func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, setup *gpuPassSetup, limit chan struct{}, name string) (GPUFleetNode, bool) {
+	now := f.now()
+	nodeCtx, cancel := context.WithTimeout(ctx, gpuQueryTimeout)
+	defer cancel()
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: name}
+	resp, err := collectNodeGPUAdvisoryWith(nodeCtx, deps, target, GPUAdvisoryNodeAccess{}, now, gpuTelemetryOptions{pass: setup, queryLimit: limit})
+	if err != nil {
+		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
+			return GPUFleetNode{}, false
+		}
+		sanitizeGPUQueryError("fleet advisory", err)
+		return GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed}, true
+	}
+	return GPUFleetNode{EvaluatedAt: now, Status: resp.Status, Devices: resp.Devices}, true
+}
+
+// publish stores results only while the backend they were read from is still
+// the connection's; it reports false otherwise.
+func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFleetNode) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lifetime.Err() != nil || f.owner != owner || f.identity() != owner {
+		return false
+	}
+	for _, name := range names {
+		f.nodes[name] = result
+	}
+	return true
+}
+
+// readGPUFleetPassSetup resolves cluster scope and DCGM presence over the
+// advisory window once for a pass. A nil setup with a status means no Node
+// can be read this pass; an error means the pass must stop.
+func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{}, now time.Time) (*gpuPassSetup, GPUTelemetryState, error) {
+	stop := func(err error) bool {
+		return ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded)
+	}
+	if deps.connectErr != nil {
+		if stop(deps.connectErr) {
+			return nil, "", deps.connectErr
+		}
+		sanitizeGPUConnectError(deps.connectErr)
+		return nil, GPUTelemetryPrometheusUnavailable, nil
+	}
+	if deps.q == nil || deps.resolve == nil {
+		return nil, GPUTelemetryPrometheusUnavailable, nil
+	}
+	select {
+	case limit <- struct{}{}:
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	defer func() { <-limit }()
+
+	step := gpuadvisory.ExpectedSampleInterval
+	end := now.Truncate(step)
+	opts := gpuTelemetryOptions{useRange: true, start: end.Add(-gpuadvisory.Window), end: end, step: step, now: now}
+	req := gpuViewScopeRequest(GPUTarget{Scope: GPUTargetScopeCluster}, gpuadvisory.Window+chartImplicitLookback, end, deps.cache)
+	view, err := ResolveChartScope(ctx, deps.resolve, req)
+	if err != nil {
+		if stop(err) {
+			return nil, "", err
+		}
+		sanitizeGPUQueryError("fleet scope", err)
+		return nil, GPUTelemetryQueryFailed, nil
+	}
+	if view.Withheld {
+		return nil, GPUTelemetryScopeUnprovable, nil
+	}
+	present, anyDCGM, err := detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	switch {
+	case err != nil:
+		if stop(err) {
+			return nil, "", err
+		}
+		sanitizeGPUQueryError("fleet presence probe", err)
+		return nil, GPUTelemetryQueryFailed, nil
+	case !anyDCGM:
+		return nil, GPUTelemetryNoDCGMSeries, nil
+	case len(present) == 0:
+		return nil, GPUTelemetryNoSeriesForTarget, nil
+	}
+	return &gpuPassSetup{view: view, present: present}, "", nil
+}
+
+// gpuFleetTargets names the Nodes holding at least one bound, non-terminal Pod
+// that requests a whole GPU the Node advertises unshared: the only GPUs the
+// advisory can fire for. It needs the Pod cache synced across all namespaces.
+func gpuFleetTargets(cache *k8s.ResourceCache) (map[string]bool, error) {
+	byNode, err := indexGPUPodsByNode(cache)
+	if err != nil {
+		return nil, err
+	}
+	targets := map[string]bool{}
+	for name, pods := range byNode {
+		if cache.Nodes() == nil {
+			break
+		}
+		node, err := cache.Nodes().Get(name)
+		if err != nil {
+			continue
+		}
+		for _, pod := range pods {
+			for key, qty := range accelerators.EffectivePodAcceleratorRequests(pod) {
+				if e := accelerators.ClassifyNodeKey(node, key); qty > 0 && e.Unit == accelerators.UnitGPU && e.Sharing == accelerators.SharingExclusive {
+					targets[name] = true
+				}
+			}
+		}
+	}
+	return targets, nil
+}
+
+// gpuFleetDue lists the target Nodes due for a read: never read first, then
+// oldest first, so a pass cut by its deadline never starves the same Nodes.
+func gpuFleetDue(nodes map[string]GPUFleetNode, targets map[string]bool, now time.Time, refresh time.Duration) []string {
+	var due []string
+	for name := range targets {
+		if n, ok := nodes[name]; !ok || now.Sub(n.EvaluatedAt) >= refresh {
+			due = append(due, name)
+		}
+	}
+	slices.SortFunc(due, func(a, b string) int {
+		if c := nodes[a].EvaluatedAt.Compare(nodes[b].EvaluatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	return due
+}

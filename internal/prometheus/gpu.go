@@ -377,6 +377,15 @@ type gpuTelemetryOptions struct {
 	// queryLimit, when set, runs the read's Prometheus queries concurrently,
 	// at most cap(queryLimit) at a time; nil runs them one after another.
 	queryLimit chan struct{}
+	// pass, when set, is cluster scope and DCGM presence already resolved
+	// once for every node of a fleet advisory pass, so the read skips both.
+	pass *gpuPassSetup
+}
+
+// gpuPassSetup is what one fleet advisory pass resolves once for all nodes.
+type gpuPassSetup struct {
+	view    ViewScope
+	present []dcgmMetricSpec
 }
 
 // errNoScrapeTimes means Prometheus answered the readings but not their scrape
@@ -540,8 +549,11 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		span = opts.end.Sub(opts.start) + chartImplicitLookback
 		probeAt = opts.end
 	}
-	view, err := ResolveChartScope(ctx, deps.resolve, gpuViewScopeRequest(target, span, probeAt, deps.cache))
-	if err != nil {
+	var view ViewScope
+	var err error
+	if opts.pass != nil {
+		view = opts.pass.view
+	} else if view, err = ResolveChartScope(ctx, deps.resolve, gpuViewScopeRequest(target, span, probeAt, deps.cache)); err != nil {
 		return resp, err
 	}
 	resp.ClusterScope = ClusterScopeOf(view)
@@ -569,7 +581,12 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		}
 	}
 
-	presentMetrics, anyDCGM, err := detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	presentMetrics, anyDCGM := []dcgmMetricSpec(nil), false
+	if opts.pass != nil {
+		presentMetrics, anyDCGM = opts.pass.present, true
+	} else {
+		presentMetrics, anyDCGM, err = detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	}
 	if err != nil {
 		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
 			return resp, err

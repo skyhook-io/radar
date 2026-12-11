@@ -1,0 +1,399 @@
+package prometheus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/prom"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+// fleetCluster is n GPU nodes, each with one exclusive GPU held by one Pod
+// ml/train-<i> (uid-<i>) on node n<i>.
+func fleetCluster(t *testing.T, n int) *k8s.ResourceCache {
+	t.Helper()
+	var objs []runtime.Object
+	for i := 1; i <= n; i++ {
+		node := fmt.Sprintf("n%d", i)
+		objs = append(objs, exclusiveGPUNode(node), gpuPod("ml", fmt.Sprintf("train-%d", i), fmt.Sprintf("uid-%d", i), node, nil, nil))
+	}
+	return initGPUCache(t, objs...)
+}
+
+// fleetSeries is the quiet 24h compute series of ml/train-<i> on node n<i>.
+func fleetSeries(node string) prom.Series {
+	i := strings.TrimPrefix(node, "n")
+	return advisorySeries(node, "0", map[string]string{"pod": "train-" + i, "pod_uid": "uid-" + i}, advisoryPoints(gpuadvisory.Window, 0, 0.01, nil))
+}
+
+func fleetNodeOf(query string) string {
+	for i := 1; i <= 9; i++ {
+		if n := fmt.Sprintf("n%d", i); strings.Contains(query, `"`+n+`"`) {
+			return n
+		}
+	}
+	return ""
+}
+
+type testFleet struct {
+	*gpuFleet
+	id        atomic.Pointer[gpuFleetIdentity]
+	resolves  atomic.Int32
+	cancelAll context.CancelFunc
+}
+
+func newTestFleet(t *testing.T, cache *k8s.ResourceCache, q gpuQuerier, settings GPUFleetSettings) *testFleet {
+	t.Helper()
+	lifetime, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	tf := &testFleet{cancelAll: cancel}
+	tf.id.Store(&gpuFleetIdentity{generation: 1, epoch: 1})
+	resolve := singleClusterScopeResolver()
+	tf.gpuFleet = &gpuFleet{
+		settings: settings,
+		lifetime: lifetime,
+		cache:    cache,
+		identity: func() gpuFleetIdentity { return *tf.id.Load() },
+		deps: func(context.Context) gpuDeps {
+			return gpuDeps{q: q, cache: cache, resolve: func(ctx context.Context, req ViewScopeRequest) (ViewScope, error) {
+				tf.resolves.Add(1)
+				return resolve(ctx, req)
+			}}
+		},
+		now:   func() time.Time { return advisoryNow },
+		nodes: map[string]GPUFleetNode{},
+	}
+	return tf
+}
+
+var longFleetSettings = GPUFleetSettings{RefreshInterval: time.Hour, PassDeadline: time.Minute, IdleStop: time.Hour}
+
+func (tf *testFleet) node(name string) (GPUFleetNode, bool) {
+	tf.mu.Lock()
+	defer tf.mu.Unlock()
+	n, ok := tf.nodes[name]
+	return n, ok
+}
+
+func TestGPUFleet_PassResolvesSetupOnceAndSharesOneLimiter(t *testing.T) {
+	cache := fleetCluster(t, 6)
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	var presence atomic.Int32
+	q := &fakeGPUQuerier{
+		onInstant: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, dcgmPresenceTagLabel) {
+				presence.Add(1)
+			}
+			return allDCGMPresent(query)
+		},
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			mu.Lock()
+			inFlight++
+			maxInFlight = max(maxInFlight, inFlight)
+			mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			if isComputeQuery(query) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(fleetNodeOf(query))}}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix"}, nil
+		},
+	}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.runPass(context.Background())
+
+	if got := presence.Load(); got != 1 {
+		t.Fatalf("%d presence probes in one pass over 6 nodes, want 1", got)
+	}
+	if got := f.resolves.Load(); got != 1 {
+		t.Fatalf("%d scope resolutions in one pass over 6 nodes, want 1", got)
+	}
+	if maxInFlight > gpuAdvisoryQueryConcurrency || maxInFlight < 2 {
+		t.Fatalf("at most %d queries in flight across the fleet, want 2 to %d", maxInFlight, gpuAdvisoryQueryConcurrency)
+	}
+	for i := 1; i <= 6; i++ {
+		n, ok := f.node(fmt.Sprintf("n%d", i))
+		if !ok || n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 || !n.Devices[0].Fire || !n.EvaluatedAt.Equal(advisoryNow) {
+			t.Fatalf("n%d = %+v (ok %v)", i, n, ok)
+		}
+		if n.Devices[0].Workload != nil {
+			t.Fatalf("fleet reads name no workload, got %+v", n.Devices[0].Workload)
+		}
+	}
+}
+
+func TestGPUFleet_SetupWaitsForTheFleetLimiter(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	q := advisoryQuerier()
+	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	for range cap(limit) {
+		limit <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	setup, _, err := readGPUFleetPassSetup(ctx, gpuDeps{q: q, resolve: singleClusterScopeResolver(), cache: cache}, limit, advisoryNow)
+	if setup != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("setup = %+v, err = %v; want it to wait for a limiter slot", setup, err)
+	}
+	if len(q.instantCalls)+len(q.rangeCalls) != 0 {
+		t.Fatalf("setup queried without a limiter slot: %v %v", q.instantCalls, q.rangeCalls)
+	}
+}
+
+func TestGPUFleet_SetupFailureMarksEveryDueNode(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	q := &fakeGPUQuerier{onInstant: func(query string) (*prom.QueryResult, error) {
+		if strings.HasPrefix(query, "absent_over_time(") {
+			return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{DataPoints: []prom.DataPoint{{Value: 1}}}}}, nil
+		}
+		return &prom.QueryResult{ResultType: "vector"}, nil
+	}}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.runPass(context.Background())
+	for _, name := range []string{"n1", "n2"} {
+		if n, ok := f.node(name); !ok || n.Status != GPUTelemetryNoDCGMSeries {
+			t.Fatalf("%s = %+v (ok %v), want no_dcgm_series", name, n, ok)
+		}
+	}
+	if len(q.rangeCalls) != 0 {
+		t.Fatalf("no node is read without DCGM: %v", q.rangeCalls)
+	}
+}
+
+func TestGPUFleet_OversizedNodeFailsAlone(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	q := advisoryQuerier()
+	q.onRange = func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+		node := fleetNodeOf(query)
+		if node == "n2" {
+			return nil, fmt.Errorf("prom.HTTPTransport: %w", prom.ErrResponseTooLarge)
+		}
+		if isComputeQuery(query) {
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(node)}}, nil
+		}
+		return &prom.QueryResult{ResultType: "matrix"}, nil
+	}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.runPass(context.Background())
+	if n, _ := f.node("n2"); n.Status != GPUTelemetryQueryFailed || len(n.Devices) != 0 {
+		t.Fatalf("n2 = %+v, want query_failed", n)
+	}
+	if n, _ := f.node("n1"); n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 || !n.Devices[0].Fire {
+		t.Fatalf("n1 = %+v, want its quiet GPU judged", n)
+	}
+}
+
+func TestGPUFleet_DueOrderIsNeverReadThenOldest(t *testing.T) {
+	now := advisoryNow
+	nodes := map[string]GPUFleetNode{
+		"a-fresh": {EvaluatedAt: now.Add(-time.Minute)},
+		"b-old":   {EvaluatedAt: now.Add(-20 * time.Minute)},
+		"c-older": {EvaluatedAt: now.Add(-40 * time.Minute)},
+	}
+	targets := map[string]bool{"a-fresh": true, "b-old": true, "c-older": true, "d-new": true, "e-new": true}
+	got := gpuFleetDue(nodes, targets, now, 10*time.Minute)
+	want := []string{"d-new", "e-new", "c-older", "b-old"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("due = %v, want %v", got, want)
+	}
+}
+
+func TestGPUFleet_PassDeadlineDoesNotStarveNodes(t *testing.T) {
+	cache := fleetCluster(t, 3)
+	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier()}
+	q.block.Store(true)
+	q.onRange = func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+		node := fleetNodeOf(query)
+		if isComputeQuery(query) {
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(node)}}, nil
+		}
+		return &prom.QueryResult{ResultType: "matrix"}, nil
+	}
+	settings := longFleetSettings
+	settings.PassDeadline = 150 * time.Millisecond
+	f := newTestFleet(t, cache, q, settings)
+	f.runPass(context.Background())
+	if _, ok := f.node("n1"); ok {
+		t.Fatal("n1 was published although the pass deadline cut its read")
+	}
+	for _, name := range []string{"n2", "n3"} {
+		if _, ok := f.node(name); !ok {
+			t.Fatalf("%s was not read in the first pass", name)
+		}
+	}
+	q.block.Store(false)
+	q.rangeCalls = nil
+	f.runPass(context.Background())
+	if _, ok := f.node("n1"); !ok {
+		t.Fatal("n1 was not read in the next pass")
+	}
+	for _, call := range q.rangeCalls {
+		if n := fleetNodeOf(call); n != "n1" {
+			t.Fatalf("the next pass re-read %s before it was due", n)
+		}
+	}
+}
+
+// ctxQuerier holds n1's range queries until their context ends while block
+// is set, as a slow Prometheus would.
+type ctxQuerier struct {
+	*fakeGPUQuerier
+	block atomic.Bool
+}
+
+func (c *ctxQuerier) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+	if fleetNodeOf(query) == "n1" && c.block.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return c.fakeGPUQuerier.QueryRangePost(ctx, query, start, end, step)
+}
+
+func TestGPUFleet_OnlyNodesWithExclusiveWholeGPUsAreRead(t *testing.T) {
+	shared := gpuNode("shared", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing", "nvidia.com/gpu.replicas": "4"}, nil, corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")})
+	cache := initGPUCache(t,
+		exclusiveGPUNode("n1"), gpuPod("ml", "train-1", "uid-1", "n1", nil, nil),
+		exclusiveGPUNode("idle"),
+		shared, gpuPod("ml", "slice", "uid-s", "shared", nil, nil),
+	)
+	targets, err := gpuFleetTargets(cache)
+	if err != nil || fmt.Sprint(targets) != "map[n1:true]" {
+		t.Fatalf("targets = %v, err %v; want only n1", targets, err)
+	}
+}
+
+func TestGPUFleet_ConcurrentRequestsStartOneRefresher(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if s := f.snapshot(); s.Status != GPUFleetAvailable {
+				t.Errorf("status = %q", s.Status)
+			}
+		})
+	}
+	wg.Wait()
+	waitFor(t, "the first pass", func() bool { _, ok := f.node("n1"); return ok })
+	time.Sleep(50 * time.Millisecond)
+	if got := f.resolves.Load(); got != 1 {
+		t.Fatalf("%d passes for 20 concurrent requests, want 1", got)
+	}
+	if s := f.snapshot(); len(s.Nodes) != 1 {
+		t.Fatalf("snapshot = %+v", s)
+	}
+}
+
+func TestGPUFleet_ConnectionChangeRefusesPublicationAndDropsResults(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	release := make(chan struct{})
+	q := advisoryQuerier()
+	q.onRange = func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+		if fleetNodeOf(query) == "n2" {
+			<-release
+		}
+		return &prom.QueryResult{ResultType: "matrix"}, nil
+	}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	done := make(chan struct{})
+	go func() { f.runPass(context.Background()); close(done) }()
+	waitFor(t, "n1's read", func() bool { _, ok := f.node("n1"); return ok })
+	f.id.Store(&gpuFleetIdentity{generation: 2, epoch: 1})
+	close(release)
+	<-done
+	if _, ok := f.node("n2"); ok {
+		t.Fatal("a read from the previous backend was published")
+	}
+	if s := f.snapshot(); len(s.Nodes) != 0 {
+		t.Fatalf("results from the previous backend are still served: %+v", s.Nodes)
+	}
+}
+
+func TestGPUFleet_IdleStopAndRestart(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), GPUFleetSettings{RefreshInterval: 20 * time.Millisecond, PassDeadline: time.Minute, IdleStop: time.Millisecond})
+	clock := advisoryNow
+	var clockMu sync.Mutex
+	f.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	f.snapshot()
+	waitFor(t, "the first pass", func() bool { _, ok := f.node("n1"); return ok })
+	clockMu.Lock()
+	clock = clock.Add(time.Second)
+	clockMu.Unlock()
+	waitFor(t, "the idle stop", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.running })
+	if s := f.snapshot(); len(s.Nodes) != 1 {
+		t.Fatalf("an idle stop dropped retained results: %+v", s.Nodes)
+	}
+	f.mu.Lock()
+	running := f.running
+	f.mu.Unlock()
+	if !running {
+		t.Fatal("a request after an idle stop did not restart the refresher")
+	}
+}
+
+func TestGPUFleet_ClosedConnectionStopsTheRefresher(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	f.snapshot()
+	waitFor(t, "the first pass", func() bool { _, ok := f.node("n1"); return ok })
+	f.cancelAll()
+	waitFor(t, "the refresher to stop", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.running })
+	f.snapshot()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.running {
+		t.Fatal("a closed connection restarted the refresher")
+	}
+}
+
+func TestGPUFleet_NamespaceScopedPodCacheDoesNotRun(t *testing.T) {
+	k8s.ResetResourceCache()
+	t.Cleanup(k8s.ResetTestState)
+	if err := k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{
+		Client: fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-1", "uid-1", "n1", nil, nil)),
+		ResourceScopes: map[string]k8score.ResourceScope{
+			k8score.Nodes: {Enabled: true},
+			k8score.Pods:  {Enabled: true, Namespace: "ml"},
+		},
+		DeferredTypes: map[string]bool{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := advisoryQuerier()
+	f := newTestFleet(t, k8s.GetResourceCache(), q, longFleetSettings)
+	if s := f.snapshot(); s.Status != GPUFleetPodCacheScoped || s.Nodes != nil {
+		t.Fatalf("snapshot = %+v, want pod_cache_scoped", s)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.running || len(q.instantCalls)+len(q.rangeCalls) != 0 {
+		t.Fatal("a namespace-scoped Pod cache started the fleet read")
+	}
+}
+
+func TestGPUFleetSettingsFromEnv(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY_FLEET_REFRESH", "15m")
+	t.Setenv("RADAR_GPU_ADVISORY_FLEET_PASS_DEADLINE", "10s")
+	t.Setenv("RADAR_GPU_ADVISORY_FLEET_IDLE_STOP", "nonsense")
+	got := GPUFleetSettingsFromEnv()
+	want := GPUFleetSettings{RefreshInterval: 15 * time.Minute, PassDeadline: defaultGPUFleetPassDeadline, IdleStop: defaultGPUFleetIdleStop}
+	if got != want {
+		t.Fatalf("settings = %+v, want %+v", got, want)
+	}
+}
