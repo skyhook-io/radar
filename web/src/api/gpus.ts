@@ -465,6 +465,7 @@ export interface GPUFleetNodeTelemetry extends GPUReadingSummary {
 export interface GPUWorkloadReading extends GPUReadingSummary {
   unit: GPUMeasurementUnit
   provenance: 'uid_verified' | 'pod_label_only'
+  otherUnitDevices?: number
 }
 
 export interface GPUWorkloadTelemetry {

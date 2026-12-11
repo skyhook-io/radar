@@ -151,6 +151,17 @@ func TestGPUFleetNodesKeepsMIGProfilesApart(t *testing.T) {
 	}
 }
 
+func TestSummarizeGPUWorkloadReadingsCountsOtherUnits(t *testing.T) {
+	pct := func(v float64) *float64 { return &v }
+	r := SummarizeGPUWorkloadReadings([]GPUDeviceTelemetry{
+		{Node: "a", UUID: "GPU-A", Fresh: true, ComputePercent: pct(0), Provenance: GPUProvenanceUIDVerified},
+		{Node: "b", UUID: "GPU-B", MIGInstanceID: "1", MIGProfile: "1g.5gb", Fresh: true, ComputePercent: pct(90), Provenance: GPUProvenanceUIDVerified},
+	})
+	if r.Unit != GPUMeasurementUnitPhysicalGPU || r.Devices != 1 || r.OtherUnitDevices != 1 {
+		t.Errorf("want the physical GPU summarized and the MIG slice counted as left out, got %+v", r)
+	}
+}
+
 func TestSummarizeGPUReadingsSkipsStaleAndMissing(t *testing.T) {
 	pct := func(v float64) *float64 { return &v }
 	b := func(v int64) *int64 { return &v }

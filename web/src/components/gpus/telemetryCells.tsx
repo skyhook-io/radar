@@ -23,6 +23,7 @@ export type TelemetryCell =
       nameMatched?: boolean
       sharedPods?: number
       silentPods?: number
+      otherUnitDevices?: number
     }
   | { state: 'shared'; device?: GPUReadingSummary }
 
@@ -62,7 +63,8 @@ function fleetState(input: FleetTelemetryInput): TelemetryCell | null {
 const PHYSICAL_UNITS = new Set<GPUDeviceRow['unit']>(['gpu', 'share', 'vgpu', 'dra_device'])
 
 export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInput): TelemetryCell {
-  const isMIG = row.unit === 'mig_slice'
+  // Single-mode MIG can be scheduled as shares, so the profile marks MIG rows.
+  const isMIG = row.unit === 'mig_slice' || Boolean(row.migProfile)
   if (row.family !== 'gpu' || !(isMIG || PHYSICAL_UNITS.has(row.unit))) {
     return missing('Not measured', 'Radar reads NVIDIA DCGM Exporter telemetry, which covers GPUs only.')
   }
@@ -113,6 +115,7 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
       unit: entry.reading.unit,
       nameMatched: entry.reading.provenance === 'pod_label_only',
       sharedPods: entry.sharedPods,
+      otherUnitDevices: entry.reading.otherUnitDevices,
       silentPods: Math.max(0, entry.scheduledPods - entry.readingPods - (entry.sharedPods ?? 0)),
     }
   }
@@ -170,6 +173,9 @@ function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporti
   const parts = [count]
   if (cell.nameMatched) parts.push('name-matched')
   if (cell.sharedPods) parts.push(`+${cell.sharedPods} on a shared GPU`)
+  if (cell.otherUnitDevices) {
+    parts.push(`+${cell.otherUnitDevices} ${cell.unit === 'physical_gpu' ? 'MIG' : 'other'} ${cell.otherUnitDevices === 1 ? 'device' : 'devices'} not included`)
+  }
   if (cell.silentPods) parts.push(`${cell.silentPods} ${cell.silentPods === 1 ? 'Pod' : 'Pods'} without a reading`)
   return parts.join(' · ')
 }

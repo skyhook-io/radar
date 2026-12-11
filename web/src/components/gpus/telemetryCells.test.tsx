@@ -99,6 +99,7 @@ describe('deviceTelemetryCell', () => {
     const cell = deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', sharing: 'mig', migProfile: '1g.5gb' }), ready(fleet()))
     expect(text(cell)).toBe('35%1 MIG slice reporting|No reading')
     expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '2g.10gb' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
+    expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'share', sharing: 'time_sliced', migProfile: '3g.20gb' }), ready(fleet())))).toBe('90%1 MIG slice reporting|No reading')
     // Two profiles and no profile on the row: never a mixed reading.
     expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
   })
@@ -133,6 +134,11 @@ describe('workloadTelemetryCell', () => {
 
   it('marks readings matched by Pod name', () => {
     expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1.00 GiB / 2.00 GiB')
+  })
+
+  it('says when devices of another unit are left out', () => {
+    const data = fleet({ workloads: [{ id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', otherUnitDevices: 2, devices: 1, computeDevices: 1, computeMeanPercent: 5, memoryDevices: 0 }, scheduledPods: 2, readingPods: 2 }] })
+    expect(text(workloadTelemetryCell(workload(), ready(data)))).toBe('5.0%1 GPU · +2 MIG devices not included|No reading')
   })
 
   it('says when only some GPUs report compute', () => {

@@ -250,6 +250,9 @@ type GPUWorkloadReading struct {
 	// Provenance is pod_label_only when any reading was matched by Pod name
 	// without its UID, uid_verified otherwise.
 	Provenance GPUAttributionProvenance `json:"provenance"`
+	// OtherUnitDevices counts devices of other units left out of the summary,
+	// so a UI can say the reading does not cover them.
+	OtherUnitDevices int `json:"otherUnitDevices,omitempty"`
 	GPUReadingSummary
 }
 
@@ -270,7 +273,7 @@ func SummarizeGPUWorkloadReadings(devices []GPUDeviceTelemetry) *GPUWorkloadRead
 			}
 		}
 		if len(picked) > 0 {
-			return &GPUWorkloadReading{Unit: unit, Provenance: provenance, GPUReadingSummary: summarizeGPUReadings(picked)}
+			return &GPUWorkloadReading{Unit: unit, Provenance: provenance, OtherUnitDevices: len(devices) - len(picked), GPUReadingSummary: summarizeGPUReadings(picked)}
 		}
 	}
 	return nil
