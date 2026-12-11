@@ -35,15 +35,15 @@ resolve_options() {
     PRICES=0
     if kctl -n monitoring get configmap dcgm-fixture -o 'jsonpath={.data.opencost\.prom}' 2>/dev/null | grep -q '^node_gpu_hourly_cost'; then PRICES=1; fi
   fi
-  if [ -z "$HISTORY" ]; then
-    HISTORY=0
-    if kctl -n "$NS" get pod quiet-uid >/dev/null 2>&1; then HISTORY=1; fi
-  fi
-  if [ "$HISTORY" != 1 ] && kctl -n "$NS" get pod quiet-uid >/dev/null 2>&1; then
-    echo "This cluster runs the 24h history scenario, which cannot be turned off in place: run down, then up." >&2
+  # kind creates the two extra workers only for history, so they mark it.
+  local workers=0
+  if kctl get node "${CLUSTER_NAME}-worker7" >/dev/null 2>&1; then workers=1; fi
+  [ -n "$HISTORY" ] || HISTORY="$workers"
+  if [ "$HISTORY" != 1 ] && [ "$workers" = 1 ]; then
+    echo "This cluster was created for the 24h history scenario, which cannot be turned off in place: run down, then up." >&2
     exit 1
   fi
-  if [ "$HISTORY" = 1 ] && ! kctl get node "${CLUSTER_NAME}-worker7" >/dev/null 2>&1; then
+  if [ "$HISTORY" = 1 ] && [ "$workers" = 0 ]; then
     echo "The 24h history scenario needs two more workers, which kind adds only when it creates the cluster: run down, then GPU_DEMO_HISTORY=1 up." >&2
     exit 1
   fi
@@ -175,10 +175,10 @@ up() {
   fi
   resolve_options
   fake_gpu_nodes "$FIXTURES/nodes.json"
-  [ "$HISTORY" = 1 ] && fake_gpu_nodes "$DEMO_DIR/advisory/nodes.json"
+  if [ "$HISTORY" = 1 ]; then fake_gpu_nodes "$DEMO_DIR/advisory/nodes.json"; fi
   kctl apply -f "$DEMO_DIR/infra.yaml" >/dev/null
   kctl apply -f "$FIXTURES/pods.yaml" >/dev/null
-  [ "$HISTORY" = 1 ] && kctl apply -f "$DEMO_DIR/advisory/pods.yaml" >/dev/null
+  if [ "$HISTORY" = 1 ]; then kctl apply -f "$DEMO_DIR/advisory/pods.yaml" >/dev/null; fi
   kctl -n "$NS" wait pod --all --for=condition=Ready --timeout=180s >/dev/null
   kctl -n monitoring rollout status deployment/prometheus --timeout=180s >/dev/null
   regen
@@ -288,10 +288,11 @@ check_radar() {
 check_radar_advisory() {
   local w=radar-gpu-metrics-demo-worker status
   status="$(curl -sS -o /dev/null -w '%{http_code}' "$RADAR_URL/api/prometheus/gpu/nodes/${w}6/advisory")"
-  if [ "$status" != 200 ]; then
-    echo "The advisory route answered $status; skipped the advisory checks (start Radar with RADAR_GPU_ADVISORY=on)."
+  if [ "$status" = 404 ]; then
+    echo "The advisory routes are off; skipped the advisory checks (start Radar with RADAR_GPU_ADVISORY=on)."
     return
   fi
+  expect "advisory route answers" "$status" 200
   echo "Radar GPU efficiency advisory:"
   gpu_decision() { # node, gpu
     radar_get "nodes/$1/advisory" | jq -r --arg g "$2" '.devices[] | select(.gpu == $g) | if .fire then "fire p95<5: \(.p95Percent < 5)" else .reason end'
