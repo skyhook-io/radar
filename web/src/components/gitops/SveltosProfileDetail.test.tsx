@@ -74,7 +74,6 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
       badgeSeverity: 'success',
       breakdown: '1/1 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
     },
     stateCounts: { total: 1, delivered: 1 },
@@ -89,6 +88,7 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
       pageReset: false,
     },
     cleanup: [],
+    removalPreviews: { items: [], total: 0 },
     coverage: {
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
     },
@@ -249,7 +249,6 @@ it.each([
         badgeSeverity: 'info',
         breakdown: 'Targets not evaluated',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 0 },
       },
       stateCounts: { total: 0 },
@@ -284,7 +283,7 @@ it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTar
   }
   const spokeB: SveltosProfileDetail['targets']['items'][number] = {
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-    state: 'not-started',
+    state: 'notStarted',
     reason: 'No ClusterSummary yet',
     features: [],
   }
@@ -297,7 +296,6 @@ it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTar
     badgeSeverity: 'error',
     breakdown: '0/2 delivered · 1 failed · 1 not started',
     certainty: 'exact',
-    coverageStatus: 'complete',
     counts: { total: 2, failed: 1, progressing: 1 },
   }
   const requestedUrls: string[] = []
@@ -500,7 +498,6 @@ it('disables paging while a target filter shows placeholder data', async () => {
         badgeSeverity: 'error',
         breakdown: '11/12 delivered · 1 failed',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 12, failed: 1, delivered: 11 },
       },
       stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
@@ -554,7 +551,6 @@ it('disables paging while a target filter shows placeholder data', async () => {
         badgeSeverity: 'error',
         breakdown: '11/12 delivered · 1 failed',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 12, failed: 1, delivered: 11 },
       },
       stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
@@ -583,13 +579,12 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     delivery: {
       scope: 'all',
       bucket: 'dryRun',
-      state: 'dry-run',
+      state: 'dryRun',
       urgency: 'info',
       badgeLabel: 'Dry run',
       badgeSeverity: 'neutral',
       breakdown: '2 dry run',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, dryRun: 2 },
     },
     stateCounts: { total: 2, dryRun: 2 },
@@ -597,13 +592,13 @@ it('fetches target evidence on expand, links only Local applied resources, and l
       items: [
         {
           ref: targetRef,
-          state: 'dry-run',
+          state: 'dryRun',
           summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
           features: [{ featureID: 'Resources', status: 'Dry run' }],
         },
         {
           ref: { ...targetRef, name: 'spoke-b' },
-          state: 'dry-run',
+          state: 'dryRun',
           summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
           features: [{ featureID: 'Resources', status: 'Dry run' }],
         },
@@ -747,7 +742,6 @@ it.each([
       badgeSeverity: isPausedAnn || targetsNotEvaluated ? 'info' : targetCount > 0 ? 'success' : 'neutral',
       breakdown: `${targetCount}/${targetCount} delivered`,
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: targetCount, delivered: targetCount },
     },
     stateCounts: { total: targetCount, delivered: targetCount },
@@ -757,7 +751,7 @@ it.each([
     relationships: {},
   })
 
-  const expectedPath = `/api/sveltos/clusterprofiles/_/platform/${isPausedAnn ? 'resume' : 'pause'}`
+  const expectedPath = `/api/sveltos/profiles/clusterprofiles/_/platform/${isPausedAnn ? 'resume' : 'pause'}`
   const pausePath = `metadata.annotations["${SVELTOS_PAUSE_ANNOTATION}"]`
   const manager = { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'platform-addons' }
   let fluxSuspended = true
@@ -780,8 +774,8 @@ it.each([
           paused: !isPausedAnn || Boolean(targetsNotEvaluated) || Boolean(suspension && isPausedAnn),
           pauseAnnotationPresent: !isPausedAnn,
           pauseState: !isPausedAnn
-            ? (targetsNotEvaluated ? 'suspended' : 'pause-requested')
-            : (suspension ? 'resume-requested' : 'active'),
+            ? (targetsNotEvaluated ? 'suspended' : 'pauseRequested')
+            : (suspension ? 'resumeRequested' : 'active'),
           reconciliationLabel: !isPausedAnn
             ? (targetsNotEvaluated ? 'Suspended' : 'Pause requested')
             : (suspension ? 'Resume requested' : undefined),
@@ -813,8 +807,8 @@ it.each([
         paused: nextAnn || Boolean(targetsNotEvaluated) || Boolean(suspension && !nextAnn),
         pauseAnnotationPresent: nextAnn,
         pauseState: nextAnn
-          ? (targetsNotEvaluated ? 'suspended' : 'pause-requested')
-          : (suspension ? 'resume-requested' : 'active'),
+          ? (targetsNotEvaluated ? 'suspended' : 'pauseRequested')
+          : (suspension ? 'resumeRequested' : 'active'),
         reconciliationLabel: nextAnn
           ? (targetsNotEvaluated ? 'Suspended' : 'Pause requested')
           : (suspension ? 'Resume requested' : undefined),
@@ -990,13 +984,12 @@ it('does not send include=plan-overview or include=evidence while capabilities a
     delivery: {
       scope: 'all',
       bucket: 'dryRun',
-      state: 'dry-run',
+      state: 'dryRun',
       urgency: 'info',
       badgeLabel: 'Dry run',
       badgeSeverity: 'neutral',
       breakdown: 'Dry run · nothing applied',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, dryRun: 2 },
     },
     stateCounts: { total: 2, dryRun: 2 },
@@ -1004,13 +997,13 @@ it('does not send include=plan-overview or include=evidence while capabilities a
       items: [
         {
           ref: targetRef,
-          state: 'dry-run',
+          state: 'dryRun',
           summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
           features: [{ featureID: 'Resources', status: 'Dry run' }],
         },
         {
           ref: { ...targetRef, name: 'spoke-b' },
-          state: 'dry-run',
+          state: 'dryRun',
           summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
           features: [{ featureID: 'Resources', status: 'Dry run' }],
         },
@@ -1099,11 +1092,11 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
     targeting: [
       {
         ref: { ...targetRef, name: 'spoke-b' },
-        verdict: 'no-match',
+        verdict: 'noMatch',
         reason: 'ClusterSet tier-1 did not select this cluster',
-        recorded: 'no-match',
+        recorded: 'noMatch',
         checks: [
-          { result: 'no-match', kind: 'setRef', set: 'ClusterSet tier-1', text: 'ClusterSet tier-1 did not select this cluster' },
+          { result: 'noMatch', kind: 'setRef', set: 'ClusterSet tier-1', text: 'ClusterSet tier-1 did not select this cluster' },
         ],
       },
     ],
@@ -1241,10 +1234,10 @@ it('refetches with refresh=1 without expected* or workload-health after a no-op 
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
       })
     }
-    if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
       // Another actor already paused the profile and changed syncMode to OneTime at version 8.
       return Response.json({
-        outcome: 'already_in_desired_state',
+        outcome: 'alreadyInDesiredState',
         uid: 'noop-uid',
         resourceVersion: '8',
         paused: true,
@@ -1527,7 +1520,7 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
         resourceVersion: serverRV,
         pauseAnnotationPresent: serverRV === '8',
         paused: serverRV === '8',
-        pauseState: serverRV === '8' ? 'pause-requested' : 'active',
+        pauseState: serverRV === '8' ? 'pauseRequested' : 'active',
         reconciliationLabel: serverRV === '8' ? 'Pause requested' : undefined,
         delivery: {
           scope: 'all',
@@ -1538,7 +1531,6 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
           badgeSeverity: 'error',
           breakdown: '11/12 delivered · 1 failed',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 12, failed: 1, delivered: 11 },
         },
         stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
@@ -1564,7 +1556,7 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'paging-lag' } } },
       })
     }
-    if (url.pathname === '/api/sveltos/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
+    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
       serverRV = '8'
       return Response.json({
         outcome: 'applied',
@@ -1572,7 +1564,7 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
         resourceVersion: '8',
         paused: true,
         pauseAnnotationPresent: true,
-        pauseState: 'pause-requested',
+        pauseState: 'pauseRequested',
         reconciliationLabel: 'Pause requested',
       })
     }
@@ -1665,7 +1657,7 @@ it('sends the reviewed UID and open-time connection ID when context switches beh
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
       })
     }
-    if (pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+    if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
       pausePostHeaders = new Headers(init.headers)
       pausePostBody = JSON.parse(String(init.body))
       return Response.json({ error: 'context_changed' }, { status: 409 })
@@ -1884,7 +1876,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
         manager: { state: 'none', direct: { object: { group, kind: 'Profile', namespace: 'fleet', name: 'team-a' } } },
       })
     }
-    if (url === `${hubBase}/sveltos/profiles/fleet/team-a/pause` && method === 'POST') {
+    if (url === `${hubBase}/sveltos/profiles/profiles/fleet/team-a/pause` && method === 'POST') {
       if (holdSecondPause) {
         await new Promise<void>(resolve => { releaseSecondPause = resolve })
       }
@@ -1937,7 +1929,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
       `GET ${hubBase}/resources/deployments/fleet/parent-dep?group=apps`,
       `GET ${hubBase}/resources/kustomizations/flux-system/platform-addons?group=kustomize.toolkit.fluxcd.io`,
       `POST ${hubBase}/gitops/write-evidence`,
-      `POST ${hubBase}/sveltos/profiles/fleet/team-a/pause`,
+      `POST ${hubBase}/sveltos/profiles/profiles/fleet/team-a/pause`,
     ]))
     // Zero global capability/version probes and zero inherited global connection headers.
     expect(recorded.every(r => r.url.startsWith(hubBase))).toBe(true)
@@ -2063,10 +2055,8 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
       badgeSeverity: 'error',
       breakdown: '0/2 delivered · 1 failed · 1 waiting for rollout',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, failed: 1, waiting: 1 },
       driftTargets: 1,
-      rolloutHalted: true,
       rolloutHaltedBy: [targetRef],
       warnings: ['rollout_halted', 'drift_active'],
     },
@@ -2175,7 +2165,6 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
         badgeSeverity: 'neutral',
         breakdown: 'No matching clusters',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 0 },
       },
       stateCounts: { total: 0 },
@@ -2218,9 +2207,7 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
       badgeSeverity: 'error',
       breakdown: '0/2 delivered · 1 failed · 1 waiting for rollout',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, failed: 1, waiting: 1 },
-      rolloutHalted: true,
       rolloutHaltedBy: [targetRef],
       warnings: ['rollout_halted'],
       lastApplied: '2026-12-06T11:00:00Z',
@@ -2324,7 +2311,6 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       badgeSeverity: 'neutral',
       breakdown: 'Delivery unknown · 2 unread',
       certainty: 'unknown',
-      coverageStatus: 'partial',
       counts: { total: 2, unread: 2 },
     },
     stateCounts: { total: 2, unknown: 2 },
@@ -2352,7 +2338,6 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       badgeSeverity: 'error',
       breakdown: 'Delivery unknown · ≥1 failed · 1 unread',
       certainty: 'lowerBound',
-      coverageStatus: 'partial',
       counts: { total: 2, failed: 1, unread: 1 },
     },
     stateCounts: { total: 2, failed: 1, unknown: 1, attention: 1 },
@@ -2449,7 +2434,6 @@ it('shows exact profile tile counts when every matched target was read despite e
       badgeSeverity: 'error',
       breakdown: '0/2 delivered · 1 failed · 1 in progress',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, failed: 1, progressing: 1 },
     },
     stateCounts: { total: 2, failed: 1, provisioning: 1, attention: 1 },
@@ -2516,7 +2500,6 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
         badgeSeverity: 'success',
         breakdown: '2/2 delivered',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 2, delivered: 2 },
       },
       stateCounts: { total: 2, delivered: 2 },
@@ -2547,13 +2530,12 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
       delivery: {
         scope: 'all',
         bucket: 'dryRun',
-        state: 'dry-run',
+        state: 'dryRun',
         urgency: 'info',
         badgeLabel: 'Dry run',
         badgeSeverity: 'neutral',
         breakdown: 'Dry run · 1 target',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, dryRun: 1 },
         lastApplied: '2026-12-06T11:00:00Z',
       },
@@ -2562,7 +2544,7 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         items: [
           {
             ref: targetRef,
-            state: 'dry-run',
+            state: 'dryRun',
             features: [],
           },
         ],
@@ -2605,7 +2587,6 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         badgeSeverity: 'warning',
         breakdown: 'Dry run · 1 would conflict',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, wouldConflict: 1 },
         warnings: ['would_conflict'],
       },
@@ -2646,7 +2627,6 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
       badgeSeverity: 'warning',
       breakdown: 'Dry run · nothing applied · 2 would conflict',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, wouldConflict: 2 },
       warnings: ['would_conflict'],
     },
@@ -2657,7 +2637,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-          modeNote: 'Dry run · nothing applied',
+          modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
           summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
@@ -2665,7 +2645,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-          modeNote: 'Dry run · nothing applied',
+          modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
           summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
@@ -2757,7 +2737,6 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
             badgeSeverity: 'success',
             breakdown: '2/2 delivered',
             certainty: 'exact',
-            coverageStatus: 'complete',
             counts: { total: 2, delivered: 2 },
           },
           stateCounts: { total: 2, delivered: 2 },
@@ -2845,7 +2824,7 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeDryTarget = (name: string) => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
-    state: 'dry-run' as const,
+    state: 'dryRun' as const,
     summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: `dry-removal-${name}` },
     features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
   })
@@ -2868,13 +2847,12 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     delivery: {
       scope: 'all',
       bucket: 'dryRun',
-      state: 'dry-run',
+      state: 'dryRun',
       urgency: 'info',
       badgeLabel: 'Dry run',
       badgeSeverity: 'neutral',
       breakdown: 'Dry run · 1 cluster',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, dryRun: 1, removalPreview: 2 },
     },
     targets: {
@@ -2884,10 +2862,7 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
       hasMore: false,
       pageReset: false,
     },
-    removalPreviews: [rm1],
-    removalPreviewsTotal: 2,
-    removalPreviewsTruncated: true,
-    removalPreviewsCursor: 'rm-cur-2',
+    removalPreviews: { items: [rm1], total: 2, nextCursor: 'rm-cur-2' },
     relationships: {},
   })
 
@@ -2901,16 +2876,13 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     if (url.searchParams.get('include') === 'evidence') {
       return Response.json({
         ...baseDetail,
-        selectedTarget: { ref: rm2.ref, membership: 'removal_preview', removalPreview: rm2WithPlan },
+        selectedTarget: { ref: rm2.ref, membership: 'removalPreview', removalPreview: rm2WithPlan },
       })
     }
     if (url.searchParams.get('removalPreviewsCursor') === 'rm-cur-2') {
       return Response.json({
         ...baseDetail,
-        removalPreviews: [rm2],
-        removalPreviewsTotal: 2,
-        removalPreviewsTruncated: false,
-        removalPreviewsCursor: undefined,
+        removalPreviews: { items: [rm2], total: 2 },
       })
     }
     return Response.json(baseDetail)

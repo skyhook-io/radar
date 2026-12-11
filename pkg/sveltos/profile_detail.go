@@ -375,6 +375,14 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
 				UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
 			}
+			td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+				ProfileDryRun: dryRun,
+				Summary:       td.Summary,
+				Cleaning:      td.Detail.Cleaning,
+				Historical:    td.Detail.Historical || td.Detail.StaleRegistration,
+				DryRunRemoval: td.Detail.Unmatched,
+				AppliedState:  AppliedStateUnavailable,
+			})
 		}
 	}
 
@@ -637,7 +645,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		Cleanup:                    nonNilSlice(cleanupWindow),
 		CleanupTotal:               len(d.Cleanup),
 		CleanupTruncated:           len(cleanupWindow) < len(d.Cleanup),
-		RemovalPreviewsTotal:       len(removalPreviews),
+		RemovalPreviews:            RemovalPreviewPage{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
 		PlanOverview:               planOverview,
 		PlanOverviewTotal:          len(planOverview),
 		PlanUnavailableCount:       planUnavailableCount,
@@ -648,9 +656,6 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		ExplainCandidatesTruncated: explainCandidatesTruncated,
 		EvidenceTruncated:          evidenceTruncated,
 		Coverage:                   coverage,
-	}
-	if len(removalWindow) > 0 {
-		detail.RemovalPreviews = removalWindow
 	}
 
 	nextCursorFn := func(lastKey string) string {
@@ -910,17 +915,11 @@ func boundProfileDetail(
 			detail.Targets.HasMore = false
 			detail.Targets.NextCursor = ""
 		}
-		if len(detail.RemovalPreviews) > 0 {
-			if next := removalStart + len(detail.RemovalPreviews); next < removalTotal {
-				detail.RemovalPreviewsTruncated = true
-				detail.RemovalPreviewsCursor = removalCursorFn(targetDetailSeekKey(detail.RemovalPreviews[len(detail.RemovalPreviews)-1]))
-			} else {
-				detail.RemovalPreviewsTruncated = false
-				detail.RemovalPreviewsCursor = ""
-			}
-		} else if removalTotal > 0 {
-			detail.RemovalPreviewsTruncated = true
-			detail.RemovalPreviewsCursor = ""
+		if next := removalStart + len(detail.RemovalPreviews.Items); next < removalTotal && len(detail.RemovalPreviews.Items) > 0 {
+			last := detail.RemovalPreviews.Items[len(detail.RemovalPreviews.Items)-1]
+			detail.RemovalPreviews.NextCursor = removalCursorFn(targetDetailSeekKey(last))
+		} else {
+			detail.RemovalPreviews.NextCursor = ""
 		}
 	}
 	updatePages()
@@ -994,8 +993,8 @@ func boundProfileDetail(
 			return err
 		}
 	}
-	for len(detail.RemovalPreviews) > 1 {
-		detail.RemovalPreviews = detail.RemovalPreviews[:len(detail.RemovalPreviews)/2]
+	for len(detail.RemovalPreviews.Items) > 1 {
+		detail.RemovalPreviews.Items = detail.RemovalPreviews.Items[:len(detail.RemovalPreviews.Items)/2]
 		updatePages()
 		if ok, err := fits(); err != nil || ok {
 			return err
@@ -1008,9 +1007,9 @@ func boundProfileDetail(
 		detail.Targets.Items[i] = compacted
 		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
 	}
-	for i := range detail.RemovalPreviews {
-		compacted, evTrim := compactTargetDetail(detail.RemovalPreviews[i])
-		detail.RemovalPreviews[i] = compacted
+	for i := range detail.RemovalPreviews.Items {
+		compacted, evTrim := compactTargetDetail(detail.RemovalPreviews.Items[i])
+		detail.RemovalPreviews.Items[i] = compacted
 		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
 	}
 	if ok, err := fits(); err != nil || ok {
@@ -1033,7 +1032,6 @@ func boundProfileDetail(
 		if st.Cleanup != nil {
 			c := *st.Cleanup
 			c.Reason = truncateDiagnostic(firstReasonLine(c.Reason), 256)
-			c.HubMatch = nil
 			st.Cleanup = &c
 		}
 		if st.Targeting != nil {
@@ -1086,7 +1084,7 @@ func compactTargetDetail(t TargetDetail) (TargetDetail, bool) {
 	out.ProfileFailure, out.SummaryFailure, out.Dependencies = "", "", ""
 	out.DependencyBlockers, out.HelmTargets = nil, nil
 	out.SummarySuspension, out.ClusterPausedReason = "", ""
-	out.Reason, out.ModeNote, out.LastApplied, out.HubMatch = "", "", "", nil
+	out.Reason, out.ModeNote, out.LastApplied = "", nil, ""
 	return out, evTrim
 }
 

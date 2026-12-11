@@ -70,7 +70,7 @@ func (s *Server) decodeSveltosPostBody(w http.ResponseWriter, r *http.Request, m
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		s.writeSveltosTargetsLimitExceeded(w, fmt.Sprintf("request body exceeds maximum of %d bytes", maxBytes))
+		s.writeErrorCode(w, http.StatusRequestEntityTooLarge, "request_too_large", fmt.Sprintf("request body exceeds %d bytes", maxBytes))
 		return false
 	}
 	s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid JSON body: %v", err))
@@ -163,10 +163,10 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var profLimit, regLimit int
-	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+	if rawLimit := strings.TrimSpace(q.Get("profilesLimit")); rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
 		if err != nil || v < 1 || v > sveltos.MaxOverviewPageLimit {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxOverviewPageLimit))
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("profilesLimit must be between 1 and %d", sveltos.MaxOverviewPageLimit))
 			return
 		}
 		profLimit = v
@@ -179,7 +179,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		regLimit = v
 	}
-	profCursor := strings.TrimSpace(q.Get("cursor"))
+	profCursor := strings.TrimSpace(q.Get("profilesCursor"))
 	regCursor := strings.TrimSpace(q.Get("registrationsCursor"))
 
 	s.serveSveltosOverview(w, r, sveltosOverviewRequestParams{
@@ -384,10 +384,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		coverage[sveltosKindSveltosClusterRegistrations.Key] = scRead.Coverage
 	}
 
-	installed := false
-	if inst := sveltosInstalled(conn.Discovery()); inst != nil {
-		installed = *inst
-	}
+	installed := sveltosInstalled(conn.Discovery())
 
 	var sumRead, capiRead, repRead sveltosKindRead
 	var rolloutSCScope sveltos.ScopeRead
@@ -1008,6 +1005,8 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 // GET /api/sveltos/clusters/{type}/{namespace}/{name} returns single-cluster
 // registration connection status, worst-first targeting profiles evaluated via
 // pkg/sveltos.ReadDeliveryWithOptions, and per-kind secondary read coverage.
+// include=applied adds applied objects, and include=non-targeting adds an
+// offset-paged nonTargeting result with optional limit and q parameters.
 //
 // Authorization: applies the same target-namespace visibility and pin rule as
 // the board before reading anything — targets outside the pin or in a hidden
@@ -1017,7 +1016,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 // visibility like generic resource reads; if the registration read fails, is
 // unverified due to partial discovery, or is absent while readable profiles
 // target the cluster, the route returns 200 with registrationState set to
-// "unreadable", "unknown", or "not-registered".
+// "unreadable", "unknown", or "notRegistered".
 func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return

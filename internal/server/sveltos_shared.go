@@ -307,10 +307,7 @@ func ReadSveltosProfilesDelivery(
 	if ev.ReadReports && ev.Reports.Coverage != nil && ev.Reports.Coverage.Status != resourceapi.CoverageComplete {
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(ev.Reports.Coverage, setLimit)
 	}
-	installed := false
-	if inst := sveltosInstalled(conn.Discovery()); inst != nil {
-		installed = *inst
-	}
+	installed := sveltosInstalled(conn.Discovery())
 
 	var displayAllowed func(string) bool
 	if requested != nil {

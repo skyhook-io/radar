@@ -31,9 +31,26 @@ const (
 	OwnerBindingMismatch   OwnerBinding = "mismatch"
 )
 
+type AppliedPairClipping string
+
+const (
+	AppliedPairTruncated AppliedPairClipping = "pair_truncated"
+	AppliedItemTooLarge  AppliedPairClipping = "item_too_large"
+)
+
+type AppliedPairEvidenceLimitation string
+
+const (
+	AppliedRegistrationAbsent      AppliedPairEvidenceLimitation = "registration_absent"
+	AppliedPredatesRegistration    AppliedPairEvidenceLimitation = "applied_predates_registration"
+	AppliedStorageNamespaceMissing AppliedPairEvidenceLimitation = "storage_namespace_missing"
+)
+
 type AppliedPairCoverage struct {
-	Status            string   `json:"status"`
-	IncompleteReasons []string `json:"incompleteReasons,omitempty"`
+	Status              resourceapi.CoverageStatus      `json:"status"`
+	ReadGaps            map[string]readreason.Code      `json:"readGaps,omitempty"`
+	EvidenceLimitations []AppliedPairEvidenceLimitation `json:"evidenceLimitations,omitempty"`
+	Clipping            AppliedPairClipping             `json:"clipping,omitempty"`
 }
 
 type AppliedProfileRef struct {
@@ -55,7 +72,6 @@ type AppliedBatchChart struct {
 	StorageNamespaceMissing bool   `json:"storageNamespaceMissing,omitempty"`
 	ReleaseName             string `json:"releaseName"`
 	ChartVersion            string `json:"chartVersion,omitempty"`
-	RepoURL                 string `json:"repoURL,omitempty"`
 	LastAppliedTime         string `json:"lastAppliedTime,omitempty"`
 }
 
@@ -66,7 +82,7 @@ type AppliedBatchItem struct {
 	OwnerBinding      OwnerBinding           `json:"ownerBinding"`
 	HealthEligibility HealthEligibility      `json:"healthEligibility"`
 	Historical        bool                   `json:"historical,omitempty"`
-	CollectionState   AppliedState           `json:"collectionState"`
+	AppliedState      AppliedState           `json:"appliedState"`
 	UnavailableCode   readreason.Code        `json:"unavailableCode,omitempty"`
 	Coverage          AppliedPairCoverage    `json:"coverage"`
 	LastApplied       string                 `json:"lastApplied,omitempty"`
@@ -94,9 +110,8 @@ func AppliedPairKey(req AppliedBatchPairRequest) string {
 }
 
 type AppliedBatchInput struct {
-	Pairs                  []AppliedBatchPairRequest
-	IncludeDisplayMeta     bool
-	Redact                 func(string) string
+	Pairs []AppliedBatchPairRequest
+
 	ClusterProfiles        []*unstructured.Unstructured
 	ClusterProfilesRead    ScopeRead
 	Profiles               []*unstructured.Unstructured
@@ -212,7 +227,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 			}
 			ov := rp.item
 			ov.Resources, ov.Charts = nil, nil
-			ov.Coverage = addPairIncompleteReason(ov.Coverage, "item_too_large")
+			ov.Coverage = clipAppliedPairCoverage(ov.Coverage, AppliedItemTooLarge)
 			if raw, _ := json.Marshal(ov); len(raw) <= remaining {
 				out.Items = append(out.Items, ov)
 				out.ItemKeys = append(out.ItemKeys, rp.key)
@@ -232,13 +247,10 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 	return out
 }
 
-func addPairIncompleteReason(cov AppliedPairCoverage, reason string) AppliedPairCoverage {
-	reasons := slices.Clone(cov.IncompleteReasons)
-	if !slices.Contains(reasons, reason) {
-		reasons = append(reasons, reason)
-		slices.Sort(reasons)
-	}
-	return AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
+func clipAppliedPairCoverage(cov AppliedPairCoverage, clipping AppliedPairClipping) AppliedPairCoverage {
+	cov.Status = resourceapi.CoveragePartial
+	cov.Clipping = clipping
+	return cov
 }
 
 func packAppliedPair(
@@ -251,7 +263,7 @@ func packAppliedPair(
 	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool) {
 		truncated := len(r) < resCount || len(c) < chartCount
 		cand := rp.item
-		if cand.CollectionState == AppliedStateRecorded {
+		if cand.AppliedState == AppliedStateRecorded {
 			if r == nil {
 				r = []AppliedBatchResource{}
 			}
@@ -261,7 +273,7 @@ func packAppliedPair(
 			cand.Resources, cand.Charts, cand.ResourcesTotal, cand.ChartsTotal = r, c, resCount, chartCount
 		}
 		if truncated {
-			cand.Coverage = addPairIncompleteReason(cand.Coverage, "pair_truncated")
+			cand.Coverage = clipAppliedPairCoverage(cand.Coverage, AppliedPairTruncated)
 		}
 		raw, _ := json.Marshal(cand)
 		if len(raw) <= remainingBytes {
@@ -522,59 +534,66 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		profileRef.UID = string(ev.profile.GetUID())
 	}
 
-	var reasons []string
-	addReason := func(r string) {
-		if r != "" && !slices.Contains(reasons, r) {
-			reasons = append(reasons, r)
-		}
-	}
-
 	item := AppliedBatchItem{Target: targetRef, Profile: profileRef}
+	addReadGap := func(kind string, code readreason.Code) {
+		if item.Coverage.ReadGaps == nil {
+			item.Coverage.ReadGaps = make(map[string]readreason.Code)
+		}
+		item.Coverage.ReadGaps[kind] = code
+	}
 	var resources []AppliedBatchResource
 	var charts []AppliedBatchChart
 
 	switch {
 	case !ev.cfgCovered:
 		code := in.ConfigurationsRead.gapCodeFor(tk.Namespace, in.ConfigurationsCoverage)
-		item.CollectionState, item.UnavailableCode, item.OwnerBinding = AppliedStateUnavailable, code, OwnerBindingUnverified
-		addReason(string(code))
+		item.AppliedState, item.UnavailableCode, item.OwnerBinding = AppliedStateUnavailable, code, OwnerBindingUnverified
+		addReadGap("clusterconfigurations", code)
 	case ev.regMismatch || ev.profUIDMismatch:
-		item.CollectionState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
+		item.AppliedState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
 	case !ev.groupFound:
-		item.CollectionState, item.OwnerBinding = AppliedStateNoProfileGroup, OwnerBindingUnverified
+		item.AppliedState, item.OwnerBinding = AppliedStateNoProfileGroup, OwnerBindingUnverified
 		if ev.regVerified && ev.profUIDVerified {
 			item.OwnerBinding = OwnerBindingBound
 		}
 	default:
 		if grpBinding := matchConfigGroupOwner(ev.pg, req.Profile.UID); grpBinding == OwnerBindingMismatch {
-			item.CollectionState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
+			item.AppliedState, item.OwnerBinding = AppliedStateOwnerMismatch, OwnerBindingMismatch
 		} else {
-			item.CollectionState, item.OwnerBinding = AppliedStateRecorded, OwnerBindingUnverified
+			item.AppliedState, item.OwnerBinding = AppliedStateRecorded, OwnerBindingUnverified
 			if grpBinding == OwnerBindingBound && ev.regVerified && !ev.appliedPredatesReg {
 				item.OwnerBinding = OwnerBindingBound
 			}
 			if ev.appliedPredatesReg {
-				addReason("applied_predates_registration")
+				item.Coverage.EvidenceLimitations = append(item.Coverage.EvidenceLimitations, AppliedPredatesRegistration)
 			}
 			var missingStorageNS bool
-			resources, charts, missingStorageNS = projectAppliedBatchGroup(ev.pg.group, in.IncludeDisplayMeta, in.Redact)
+			resources, charts, missingStorageNS = projectAppliedBatchGroup(ev.pg.group)
 			if missingStorageNS {
-				addReason("storage_namespace_missing")
+				item.Coverage.EvidenceLimitations = append(item.Coverage.EvidenceLimitations, AppliedStorageNamespaceMissing)
 			}
 		}
 	}
 
-	if item.CollectionState != AppliedStateOwnerMismatch {
+	if item.AppliedState != AppliedStateOwnerMismatch {
 		if !ev.regCovered {
-			addReason("registration_unreadable")
+			if tk.Kind == "SveltosCluster" {
+				addReadGap("sveltosclusters", in.SveltosClustersRead.gapCodeFor(tk.Namespace, nil))
+			} else {
+				addReadGap("clusters", in.CAPIClustersRead.gapCodeFor(tk.Namespace, nil))
+			}
 		} else if ev.liveReg == nil {
-			addReason("registration_absent")
+			item.Coverage.EvidenceLimitations = append(item.Coverage.EvidenceLimitations, AppliedRegistrationAbsent)
 		}
 		if !ev.sumCovered {
-			addReason("summaries_unavailable")
+			addReadGap("clustersummaries", in.SummariesRead.gapCodeFor(tk.Namespace, nil))
 		}
 		if !ev.profCovered {
-			addReason("profile_unreadable")
+			if req.Profile.Kind == "ClusterProfile" {
+				addReadGap("clusterprofiles", in.ClusterProfilesRead.gapCodeFor("", nil))
+			} else {
+				addReadGap("profiles", in.ProfilesRead.gapCodeFor(req.Profile.Namespace, nil))
+			}
 		}
 	}
 
@@ -588,23 +607,21 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		Unmatched:          ev.unmatchedCleanup,
 		Historical:         historical,
 		DryRunRemoval:      ev.removalPreview,
-		AppliedState:       item.CollectionState,
+		AppliedState:       item.AppliedState,
 		HasRecordedMembers: len(resources) > 0 || len(charts) > 0,
 	})
 	if !historical {
 		item.LastApplied = derivePairLastApplied(resources, charts)
 	}
-	if len(reasons) > 0 {
-		slices.Sort(reasons)
-		item.Coverage = AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
-	} else {
-		item.Coverage = AppliedPairCoverage{Status: "complete"}
+	item.Coverage.Status = resourceapi.CoverageComplete
+	if len(item.Coverage.ReadGaps) > 0 || len(item.Coverage.EvidenceLimitations) > 0 {
+		item.Coverage.Status = resourceapi.CoveragePartial
 	}
-	item.EvidenceRevision = computeGroupEvidenceRevision(profileRef.UID, targetRef.UID, ev.summary, item.HealthEligibility, item.CollectionState, item.OwnerBinding, ev.cfgUID, resources, charts)
+	item.EvidenceRevision = computeGroupEvidenceRevision(profileRef.UID, targetRef.UID, ev.summary, item.HealthEligibility, item.AppliedState, item.OwnerBinding, ev.cfgUID, resources, charts)
 	return resolvedAppliedPair{key: AppliedPairKey(req), item: item, resources: resources, charts: charts}
 }
 
-func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact func(string) string) ([]AppliedBatchResource, []AppliedBatchChart, bool) {
+func projectAppliedBatchGroup(grp AppliedGroup) ([]AppliedBatchResource, []AppliedBatchChart, bool) {
 	resources := make([]AppliedBatchResource, 0, len(grp.Resources))
 	for _, r := range grp.Resources {
 		depType := r.DeploymentType
@@ -626,9 +643,6 @@ func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact 
 		}
 		if c.ReleaseNamespace == "" {
 			ch.StorageNamespaceMissing, missingStorageNS = true, true
-		}
-		if includeDisplayMeta && c.RepoURL != "" {
-			ch.RepoURL = redactRepoURL(c.RepoURL, redact)
 		}
 		charts = append(charts, ch)
 	}
@@ -661,17 +675,17 @@ func derivePairLastApplied(resources []AppliedBatchResource, charts []AppliedBat
 
 func computeGroupEvidenceRevision(
 	profileUID, registrationUID string, summary *unstructured.Unstructured,
-	eligibility HealthEligibility, collectionState AppliedState, binding OwnerBinding,
+	eligibility HealthEligibility, appliedState AppliedState, binding OwnerBinding,
 	configUID string, resources []AppliedBatchResource, charts []AppliedBatchChart,
 ) string {
 	cs := struct {
-		UID             string            `json:"uid,omitempty"`
-		Eligibility     HealthEligibility `json:"eligibility"`
-		CollectionState AppliedState      `json:"collectionState"`
-		OwnerBinding    OwnerBinding      `json:"ownerBinding"`
-		Features        []any             `json:"features,omitempty"`
-		HelmReleases    []any             `json:"helmReleases,omitempty"`
-	}{Eligibility: eligibility, CollectionState: collectionState, OwnerBinding: binding}
+		UID          string            `json:"uid,omitempty"`
+		Eligibility  HealthEligibility `json:"eligibility"`
+		AppliedState AppliedState      `json:"appliedState"`
+		OwnerBinding OwnerBinding      `json:"ownerBinding"`
+		Features     []any             `json:"features,omitempty"`
+		HelmReleases []any             `json:"helmReleases,omitempty"`
+	}{Eligibility: eligibility, AppliedState: appliedState, OwnerBinding: binding}
 	if summary != nil {
 		cs.UID = string(summary.GetUID())
 		cs.Features = nestedSlice(summary.Object, "status", "featureSummaries")
@@ -680,15 +694,10 @@ func computeGroupEvidenceRevision(
 	sumBytes, _ := json.Marshal(cs)
 	sumDigest := sha256.Sum256(sumBytes)
 
-	canonCharts := make([]AppliedBatchChart, len(charts))
-	for i, c := range charts {
-		c.RepoURL = ""
-		canonCharts[i] = c
-	}
 	grpBytes, _ := json.Marshal(struct {
 		Resources []AppliedBatchResource `json:"resources,omitempty"`
 		Charts    []AppliedBatchChart    `json:"charts,omitempty"`
-	}{Resources: resources, Charts: canonCharts})
+	}{Resources: resources, Charts: charts})
 	grpDigest := sha256.Sum256(grpBytes)
 
 	h := sha256.New()

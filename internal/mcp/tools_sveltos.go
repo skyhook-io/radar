@@ -345,7 +345,7 @@ func enrichSveltosProfileList(
 func sveltosProfileListIssue(p sveltos.ProfileOverview) string {
 	d := p.Delivery
 	switch {
-	case d.RolloutHalted:
+	case slices.Contains(d.Warnings, sveltos.WarningRolloutHalted):
 		return "rollout halted"
 	case d.Counts.Failed > 0:
 		return fmt.Sprintf("%d target(s) failed delivery", d.Counts.Failed)
@@ -481,7 +481,7 @@ func projectSveltosClusterContextSample(d sveltos.ClusterDetail) *resourcecontex
 		partial = true
 	}
 
-	profiles := make([]sveltos.ClusterProfileTargeting, 0, min(len(d.Profiles), mcpSveltosProfilesLimit))
+	profiles := make([]sveltos.ProfileOnCluster, 0, min(len(d.Profiles), mcpSveltosProfilesLimit))
 	for i, p := range d.Profiles {
 		if i >= mcpSveltosProfilesLimit {
 			partial = true
@@ -535,7 +535,7 @@ func projectSveltosProfileContext(d sveltos.ProfileDetail) *resourcecontext.Svel
 }
 
 func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *resourcecontext.SveltosProfileContext {
-	partial := d.Partial || d.Targets.HasMore || d.CleanupTruncated || d.RemovalPreviewsTruncated || d.TargetingTruncated || d.EvidenceTruncated || d.PlanOverviewOmittedGroups > 0
+	partial := d.Partial || d.Targets.HasMore || d.CleanupTruncated || (d.RemovalPreviews.NextCursor != "") || d.TargetingTruncated || d.EvidenceTruncated || d.PlanOverviewOmittedGroups > 0
 
 	delivery := d.Delivery
 	if len(delivery.RolloutHaltedBy) > mcpSveltosHaltedByCap {
@@ -604,8 +604,8 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *resourcecontex
 		cleanup = append(cleanup, c)
 	}
 
-	removalPreviews := make([]sveltos.TargetDetail, 0, min(len(d.RemovalPreviews), mcpSveltosTargetsLimit))
-	for i, rp := range d.RemovalPreviews {
+	removalPreviews := make([]sveltos.TargetDetail, 0, min(len(d.RemovalPreviews.Items), mcpSveltosTargetsLimit))
+	for i, rp := range d.RemovalPreviews.Items {
 		if i >= mcpSveltosTargetsLimit {
 			partial = true
 			break
@@ -654,7 +654,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *resourcecontex
 		Cleanup:                cleanup,
 		CleanupTotal:           max(d.CleanupTotal, len(d.Cleanup)),
 		RemovalPreviews:        removalPreviews,
-		RemovalPreviewsTotal:   max(d.RemovalPreviewsTotal, len(d.RemovalPreviews)),
+		RemovalPreviewsTotal:   max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items)),
 		PlanOverview:           planOverview,
 		PlanOverviewTotal:      planTotal,
 		PlanUnavailableCount:   d.PlanUnavailableCount,

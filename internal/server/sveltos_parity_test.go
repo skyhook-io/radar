@@ -519,7 +519,7 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
 		}})
 		// Leave ns-17 (a readable namespace past MCPSetLimit=16) without a
-		// ClusterSummary so uncapped ScopeRead must classify it as not-started
+		// ClusterSummary so uncapped ScopeRead must classify it as notStarted
 		// rather than unknown.
 		if ns == "ns-17" {
 			continue
@@ -698,7 +698,7 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 		restOverview.Profiles[0].Delivery.Counts.AwaitingStatus != 1 ||
 		restOverview.Profiles[0].Delivery.Counts.Unread != 0 ||
 		restOverview.Profiles[0].Partial {
-		t.Fatalf("REST overview profile = %+v, want 17 delivered + 1 awaitingStatus(not-started) + 0 unread + non-partial", restOverview.Profiles)
+		t.Fatalf("REST overview profile = %+v, want 17 delivered + 1 awaitingStatus(notStarted) + 0 unread + non-partial", restOverview.Profiles)
 	}
 
 	var restDetail sveltos.ProfileDetail
@@ -1615,9 +1615,9 @@ func assertClusterContextMatchesREST(t *testing.T, label string, got *resourceco
 	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
 		t.Fatalf("%s coverage mismatch:\n got=%+v\nwant=%+v", label, got.Coverage, want.Coverage)
 	}
-	if !want.HasMore && !want.Partial && !got.Partial {
+	if want.NonTargeting != nil && !want.NonTargeting.HasMore && !want.Partial && !got.Partial {
 		var wantUnrecDisagreements []sveltos.NonTargetingProfile
-		for _, nt := range want.NonTargeting {
+		for _, nt := range want.NonTargeting.Items {
 			if nt.Explanation.Disagreement {
 				wantUnrecDisagreements = append(wantUnrecDisagreements, nt)
 			}

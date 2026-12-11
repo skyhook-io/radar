@@ -135,7 +135,7 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 	// 3. Overview / Clusters board: neither profile nor cluster row reports Delivered or HealthEligible.
 	ov, err := BuildOverview(OverviewInput{
 		Context:                    "mgmt",
-		Installed:                  true,
+		Installed:                  new(true),
 		ClusterProfiles:            []*unstructured.Unstructured{profB},
 		Summaries:                  []*unstructured.Unstructured{sumA},
 		SveltosClusters:            []*unstructured.Unstructured{regB},
@@ -281,7 +281,7 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pdPaused.Delivery.RolloutHalted || len(pdPaused.Delivery.RolloutHaltedBy) != 0 {
+	if slices.Contains(pdPaused.Delivery.Warnings, WarningRolloutHalted) || len(pdPaused.Delivery.RolloutHaltedBy) != 0 {
 		t.Fatalf("paused canary must not halt wave in profile detail: %+v", pdPaused.Delivery)
 	}
 	for _, tgt := range pdPaused.Targets.Items {
@@ -360,7 +360,7 @@ func TestFailedAttemptDoesNotAdvanceLastAppliedClock(t *testing.T) {
 		t.Fatalf("first failed apply: delivery.LastApplied=%q target=%+v", d.LastApplied, d.Targets[0].Detail)
 	}
 	ov, err := BuildOverview(OverviewInput{
-		Context: "mgmt", Installed: true,
+		Context: "mgmt", Installed: new(true),
 		ClusterProfiles: []*unstructured.Unstructured{cp}, Summaries: []*unstructured.Unstructured{failedSum},
 		ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead, IncludeProfiles: true,
 	})
@@ -587,7 +587,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if len(cdDeleted.Profiles) != 1 || cdDeleted.Profiles[0].State == StateDelivered || !cdDeleted.Profiles[0].Historical {
 		t.Fatalf("deleted cluster detail profiles = %+v, want 1 historical non-delivered profile", cdDeleted.Profiles)
 	}
-	if !cdDeleted.Registration.Partial || cdDeleted.Registration.Delivery == nil || cdDeleted.Registration.Delivery.CoverageStatus != RollupCoveragePartial {
+	if !cdDeleted.Registration.Partial || cdDeleted.Registration.Delivery == nil || cdDeleted.Registration.Delivery.Certainty == DeliveryCertaintyExact {
 		t.Fatalf("deleted cluster detail registration = %+v, want partial rollup", cdDeleted.Registration)
 	}
 	if len(cdDeleted.Applied) != 1 || !cdDeleted.Applied[0].Historical || len(cdDeleted.Applied[0].Resources) != 1 {
@@ -599,7 +599,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	onlyTeamAReg := ScopeRead{Covers: func(ns string) bool { return ns == "team-a" }}
 	ovScopedB, err := BuildOverview(OverviewInput{
 		Context:                    "mgmt",
-		Installed:                  true,
+		Installed:                  new(true),
 		IncludeProfiles:            true,
 		FilterTargets:              map[TargetKey]bool{keyB: true},
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
@@ -613,14 +613,14 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ovScopedB.Profiles) != 1 || ovScopedB.Profiles[0].Delivery.CoverageStatus != RollupCoveragePartial ||
+	if len(ovScopedB.Profiles) != 1 || ovScopedB.Profiles[0].Delivery.Certainty == DeliveryCertaintyExact ||
 		ovScopedB.Profiles[0].Delivery.Certainty != DeliveryCertaintyLowerBound || !ovScopedB.Profiles[0].Partial {
 		t.Fatalf("scoped overview for unread registration team-b = %+v, want partial + lowerBound", ovScopedB.Profiles)
 	}
 
 	ovScopedA, err := BuildOverview(OverviewInput{
 		Context:                    "mgmt",
-		Installed:                  true,
+		Installed:                  new(true),
 		IncludeProfiles:            true,
 		FilterTargets:              map[TargetKey]bool{keyA: true},
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
@@ -634,7 +634,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ovScopedA.Profiles) != 1 || ovScopedA.Profiles[0].Delivery.CoverageStatus != RollupCoverageComplete ||
+	if len(ovScopedA.Profiles) != 1 ||
 		ovScopedA.Profiles[0].Delivery.Certainty != DeliveryCertaintyExact || ovScopedA.Profiles[0].Partial {
 		t.Fatalf("scoped overview for verified registration team-a = %+v, want complete + exact + partial=false", ovScopedA.Profiles)
 	}
@@ -655,7 +655,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !cdUnreadable.Registration.Partial || cdUnreadable.Registration.Delivery == nil ||
-		cdUnreadable.Registration.Delivery.CoverageStatus != RollupCoveragePartial ||
+		cdUnreadable.Registration.Delivery.Certainty == DeliveryCertaintyExact ||
 		cdUnreadable.Registration.Delivery.Certainty != DeliveryCertaintyLowerBound {
 		t.Fatalf("unreadable registration rollup = %+v, want partial + lowerBound", cdUnreadable.Registration)
 	}

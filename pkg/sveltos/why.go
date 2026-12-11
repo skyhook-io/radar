@@ -925,7 +925,7 @@ func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Un
 }
 
 // nonTargetingRankCompact orders non-targeting explanations worst-surprise first:
-// disagreements first, then unknown, then un-evaluated matches, then no-match.
+// disagreements first, then unknown, then un-evaluated matches, then noMatch.
 func nonTargetingRankCompact(c compactTargetingOutcome) int {
 	if c.disagreement {
 		return 0

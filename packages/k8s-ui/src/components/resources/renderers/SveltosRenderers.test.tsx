@@ -125,10 +125,10 @@ describe('SveltosRenderers', () => {
     const profileFacts: SveltosProfileDrawerFacts = {
       matchingCount: 2,
       syncMode: 'DryRun',
-      modeNote: 'Dry run · nothing applied',
+      modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
       paused: true,
       pauseAnnotationPresent: true,
-      pauseState: 'pause-requested',
+      pauseState: 'pauseRequested',
       reconciliationLabel: 'Pause requested',
       maxUpdate: '1',
       tier: 100,
@@ -371,7 +371,7 @@ describe('SveltosRenderers', () => {
     const requestedHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile' }}
-        facts={{ ...baseProfile, pauseState: 'pause-requested', reconciliationLabel: 'Pause requested' }}
+        facts={{ ...baseProfile, pauseState: 'pauseRequested', reconciliationLabel: 'Pause requested' }}
       />,
     )
     expect(requestedHtml).toContain('Pause requested')
@@ -381,7 +381,7 @@ describe('SveltosRenderers', () => {
         data={{ kind: 'ClusterProfile' }}
         facts={{
           ...baseProfile,
-          pauseState: 'resume-requested',
+          pauseState: 'resumeRequested',
           reconciliationLabel: 'Resume requested',
           specSummary: { suspensionReason: 'ClusterProfile is paused' },
         }}
@@ -1239,7 +1239,7 @@ describe('SveltosRenderers', () => {
         facts={{
           matchingCount: 2,
           syncMode: 'DryRun',
-          modeNote: 'Dry run · nothing applied',
+          modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
           paused: false,
           pauseAnnotationPresent: false,
           pauseState: 'active',

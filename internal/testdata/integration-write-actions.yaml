@@ -221,8 +221,8 @@ entries:
     reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
     source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
     actions:
-      - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/pause"
-      - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/resume"
+      - "POST /api/sveltos/profiles/clusterprofiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/profiles/clusterprofiles/{namespace}/{name}/resume"
       - "MCP manage_gitops tool=sveltos action=pause"
       - "MCP manage_gitops tool=sveltos action=resume"
   - group: "config.projectsveltos.io"
@@ -232,8 +232,8 @@ entries:
     reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
     source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
     actions:
-      - "POST /api/sveltos/profiles/{namespace}/{name}/pause"
-      - "POST /api/sveltos/profiles/{namespace}/{name}/resume"
+      - "POST /api/sveltos/profiles/profiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/profiles/profiles/{namespace}/{name}/resume"
       - "MCP manage_gitops tool=sveltos action=pause"
       - "MCP manage_gitops tool=sveltos action=resume"
   - group: "velero.io"

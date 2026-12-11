@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -272,7 +273,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 
 	unscoped, err := BuildOverview(OverviewInput{
 		Context:              "cl_mgmt_us",
-		Installed:            true,
+		Installed:            new(true),
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ClusterProfiles:      cps,
@@ -298,7 +299,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	for _, p := range unscoped.Profiles {
 		byName[p.Name] = p
 	}
-	if byName["podinfo"].Delivery.Bucket != DeliveryBucketFailed || !byName["podinfo"].Delivery.RolloutHalted {
+	if byName["podinfo"].Delivery.Bucket != DeliveryBucketFailed || !slices.Contains(byName["podinfo"].Delivery.Warnings, WarningRolloutHalted) {
 		t.Fatalf("unscoped podinfo delivery = %+v", byName["podinfo"].Delivery)
 	}
 	if byName["guardrails-next"].Delivery.Bucket != DeliveryBucketWarning || byName["guardrails-next"].Delivery.State != StateWouldConflict {
@@ -316,7 +317,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}.Key()
 	scoped, err := BuildOverview(OverviewInput{
 		Context:         "cl_mgmt_us",
-		Installed:       true,
+		Installed:       new(true),
 		IncludeProfiles: true,
 		FilterTargets:   map[TargetKey]bool{prodKey: true},
 		ClusterProfiles: cps,
@@ -398,7 +399,7 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	// Case 1: caller can only see visible-ns (secret-ns is hidden).
 	scoped, err := BuildOverview(OverviewInput{
 		Context:                "mgmt",
-		Installed:              true,
+		Installed:              new(true),
 		IncludeProfiles:        true,
 		FilterTargets:          map[TargetKey]bool{prodKey: true, edgeKey: true},
 		ClusterProfiles:        []*unstructured.Unstructured{cp},
@@ -427,7 +428,7 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	// visibility only in visible-ns (denied registrations in secret-ns).
 	splitRegs, err := BuildOverview(OverviewInput{
 		Context:                    "mgmt",
-		Installed:                  true,
+		Installed:                  new(true),
 		IncludeProfiles:            true,
 		FilterTargets:              map[TargetKey]bool{prodKey: true, edgeKey: true},
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
@@ -510,7 +511,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	}
 	var seenActive, seenCleanup, seenRemoval int
 	for _, r := range allRels {
-		if r.Coverage.Status != JoinCoverageVerified {
+		if r.Verification.Status != JoinVerificationVerified {
 			t.Fatalf("expected verified coverage for readable fleet namespace, got %+v", r)
 		}
 		switch r.Membership {
@@ -523,7 +524,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		}
 	}
 	if seenActive != 8 || seenCleanup != 1 || seenRemoval != 1 {
-		t.Fatalf("memberships = active:%d cleanup:%d removal_preview:%d, want 8/1/1", seenActive, seenCleanup, seenRemoval)
+		t.Fatalf("memberships = active:%d cleanup:%d removalPreview:%d, want 8/1/1", seenActive, seenCleanup, seenRemoval)
 	}
 
 	// Unverified coverage when summary namespace is not readable.
@@ -535,7 +536,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("BuildJoinInventory(unverified): %v", err)
 	}
 	for _, r := range unverifiedPage.Relations {
-		if r.Coverage.Status != JoinCoverageUnverified {
+		if r.Verification.Status != JoinVerificationUnverified {
 			t.Fatalf("expected unverified relation when summariesRead misses namespace, got %+v", r)
 		}
 	}
@@ -631,8 +632,8 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 		if rel.RegistrationUID != "uid-A" {
 			t.Fatalf("relation %s stamped live UID %q instead of recorded uid-A", rel.Membership, rel.RegistrationUID)
 		}
-		if rel.Coverage.Status != JoinCoverageUnverified || rel.Coverage.Reason != "registration_uid_mismatch" {
-			t.Fatalf("relation %s coverage = %+v, want unverified/registration_uid_mismatch", rel.Membership, rel.Coverage)
+		if rel.Verification.Status != JoinVerificationUnverified || rel.Verification.Reason != "registration_uid_mismatch" {
+			t.Fatalf("relation %s coverage = %+v, want unverified/registration_uid_mismatch", rel.Membership, rel.Verification)
 		}
 	}
 
@@ -680,7 +681,7 @@ func TestOverviewContiguousRegistrationPrefixAndOversizedRow(t *testing.T) {
 	// forcing B and C onto page 2, and drain both pages without skipping/repeating.
 	in := OverviewInput{
 		Context:              "mgmt",
-		Installed:            true,
+		Installed:            new(true),
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ClusterProfiles:      []*unstructured.Unstructured{cp},
@@ -818,13 +819,13 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 			wantMembership: MembershipCleanup,
 		},
 		{
-			name:           "removal_preview",
+			name:           "removalPreview",
 			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-removed"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipRemovalPreview,
 		},
 		{
-			name:           "not_targeted",
+			name:           "notTargeted",
 			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-matched"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipNotTargeted,
@@ -876,7 +877,7 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 				t.Fatal("cleanup selectedTarget missing Cleanup payload")
 			}
 			if tc.wantMembership == MembershipRemovalPreview && det.SelectedTarget.RemovalPreview == nil {
-				t.Fatal("removal_preview selectedTarget missing RemovalPreview payload")
+				t.Fatal("removalPreview selectedTarget missing RemovalPreview payload")
 			}
 		})
 	}
@@ -912,8 +913,8 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 {
 		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated)
 	}
-	if len(capPage1.RemovalPreviews) != 50 || !capPage1.RemovalPreviewsTruncated || capPage1.RemovalPreviewsTotal != 60 || capPage1.RemovalPreviewsCursor == "" {
-		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews), capPage1.RemovalPreviewsTotal, capPage1.RemovalPreviewsTruncated, capPage1.RemovalPreviewsCursor)
+	if len(capPage1.RemovalPreviews.Items) != 50 || capPage1.RemovalPreviews.Total != 60 || capPage1.RemovalPreviews.NextCursor == "" {
+		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews.Items), capPage1.RemovalPreviews.Total, (capPage1.RemovalPreviews.NextCursor != ""), capPage1.RemovalPreviews.NextCursor)
 	}
 
 	capPage2, err := BuildProfileDetail(ProfileDetailInput{
@@ -921,7 +922,7 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		Profile:               cpMany,
 		Summaries:             manySums,
 		SummariesRead:         testCompleteScope(),
-		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
+		RemovalPreviewsCursor: capPage1.RemovalPreviews.NextCursor,
 		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
@@ -930,8 +931,8 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if len(capPage2.Cleanup) != MaxInlineCleanupRecords || !capPage2.CleanupTruncated {
 		t.Fatalf("cleanup stays inline-capped at %d, got len=%d trunc=%v", MaxInlineCleanupRecords, len(capPage2.Cleanup), capPage2.CleanupTruncated)
 	}
-	if len(capPage2.RemovalPreviews) != 10 || capPage2.RemovalPreviewsTruncated || capPage2.RemovalPreviewsCursor != "" {
-		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews), capPage2.RemovalPreviewsTruncated, capPage2.RemovalPreviewsCursor)
+	if len(capPage2.RemovalPreviews.Items) != 10 || capPage2.RemovalPreviews.NextCursor != "" {
+		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews.Items), (capPage2.RemovalPreviews.NextCursor != ""), capPage2.RemovalPreviews.NextCursor)
 	}
 
 	// Continuation seeks forward past LastKey even when earlier items are removed.
@@ -940,14 +941,14 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		Profile:               cpMany,
 		Summaries:             manySums[1 : len(manySums)-1],
 		SummariesRead:         testCompleteScope(),
-		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
+		RemovalPreviewsCursor: capPage1.RemovalPreviews.NextCursor,
 		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(churnPage): %v", err)
 	}
-	if len(churnPage.RemovalPreviews) != 9 {
-		t.Fatalf("expected stable seek continuation after churn: removal=%d", len(churnPage.RemovalPreviews))
+	if len(churnPage.RemovalPreviews.Items) != 9 {
+		t.Fatalf("expected stable seek continuation after churn: removal=%d", len(churnPage.RemovalPreviews.Items))
 	}
 }
 

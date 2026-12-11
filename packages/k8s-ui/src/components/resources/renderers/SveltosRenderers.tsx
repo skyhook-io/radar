@@ -67,12 +67,12 @@ export function SveltosProfileRenderer({
   const isDryRun = facts.syncMode === 'DryRun'
   const pauseLabel = sveltosPauseLabel(facts.pauseState, facts.reconciliationLabel)
   const syncModeLabel = sveltosSyncModeLabel(facts.syncMode) || 'Not reported'
-  const strippedDryRunNote = facts.modeNote?.replace(/^dry run\s*·\s*/i, '').trim()
+  const strippedDryRunNote = facts.modeNote?.text.replace(/^dry run\s*·\s*/i, '').trim()
   const syncModeSubtitle = isDryRun
     ? (strippedDryRunNote
         ? strippedDryRunNote.charAt(0).toUpperCase() + strippedDryRunNote.slice(1)
         : 'Nothing applied')
-    : (facts.modeNote && facts.modeNote !== syncModeLabel ? facts.modeNote : undefined)
+    : (facts.modeNote && facts.modeNote.text !== syncModeLabel ? facts.modeNote.text : undefined)
 
   const sourceSummaryLabel = facts.sourceSummary?.label
     || (facts.sourceSummary && facts.sourceSummary.count > 0
@@ -143,7 +143,7 @@ export function SveltosClusterSummaryRenderer({
   }
 
   const owner = facts.ownerProfile
-  const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined
+  const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote?.text
   const profileSubtitle = [owner?.kind, stateNote].filter(Boolean).join(' · ') || undefined
 
   const glance = (

@@ -7,13 +7,14 @@ import { AlertBanner, Property } from '../ui/drawer-components'
 import {
   type SveltosFeatureDetail,
   type SveltosHelmReleaseDetail,
+  type SveltosModeNote,
 } from './sveltos-display'
 
 export interface SveltosTargetDiagnosticsData {
   paused?: boolean
   suspensionReason?: string
   clusterPausedReason?: string
-  modeNote?: string
+  modeNote?: SveltosModeNote
   profileFailure?: string
   profileFailureIsOptimisticLockConflict?: boolean
   failureMessage?: string
@@ -244,8 +245,8 @@ export function SveltosTargetDiagnostics({
       {facts.clusterPausedReason && (
         <p className="text-xs text-theme-text-secondary">{facts.clusterPausedReason}</p>
       )}
-      {facts.modeNote && !(/^dry run\b/i.test(facts.modeNote) && otherFeatures.some(f => f.status === 'Dry run')) && (
-        <p className="text-xs text-theme-text-secondary">{facts.modeNote}</p>
+      {facts.modeNote && !(facts.modeNote.code === 'dry_run' && otherFeatures.some(f => f.status === 'Dry run')) && (
+        <p className="text-xs text-theme-text-secondary">{facts.modeNote.text}</p>
       )}
 
       {facts.dependencies && (

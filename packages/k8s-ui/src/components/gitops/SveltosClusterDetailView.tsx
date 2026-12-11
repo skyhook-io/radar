@@ -34,7 +34,9 @@ import {
   sveltosTargetApiKey,
   sveltosTargetParam,
   type SveltosClusterDetail,
-  type SveltosClusterProfileTargeting,
+  sveltosProfileOnClusterWorkloadHealth,
+  sveltosRegistrationWorkloadHealth,
+  type SveltosProfileOnCluster,
   type SveltosClusterRef,
   type SveltosNonTargetingProfile,
   type SveltosTargetState,
@@ -117,11 +119,11 @@ function ClusterGlanceStrip({
     ? (delivery.breakdown || delivery.badgeLabel)
     : (deliveryIncomplete ? 'Unknown' : '—')
   const deliverySubtitle = delivery
-    ? (delivery.coverageStatus === 'partial' || delivery.certainty === 'lowerBound' || delivery.certainty === 'unknown'
+    ? (delivery.certainty !== 'exact'
         ? 'Partial coverage'
         : undefined)
     : (deliveryIncomplete ? 'Partial coverage' : undefined)
-  const workloadHealth = reg.workloadHealth
+  const workloadHealth = sveltosRegistrationWorkloadHealth(reg)
 
   return (
     <div className={clsx('grid grid-cols-2 gap-3', workloadHealth ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
@@ -297,7 +299,7 @@ export function SveltosClusterDetailView({
       {reg.registrationState === 'unreadable' && (
         <GitOpsDetailFact label="Registration" value="Not readable" />
       )}
-      {reg.registrationState === 'not-registered' && (
+      {reg.registrationState === 'notRegistered' && (
         <GitOpsDetailFact label="Registration" value="Not registered" />
       )}
       {reg.registrationState === 'unknown' && (
@@ -463,7 +465,7 @@ export function SveltosClusterDetailView({
               className="shrink-0 rounded-none border-x-0 border-t-0"
             />
           )}
-          {reg?.registrationState === 'not-registered' && (
+          {reg?.registrationState === 'notRegistered' && (
             <AlertBanner
               variant="info"
               title="Cluster not registered"
@@ -613,7 +615,7 @@ export function SveltosClusterDetailView({
                     </p>
                   ) : (
                     (() => {
-                      const showProfileWorkloadHealth = detail.profiles.some(profile => profile.workloadHealth != null)
+                      const showProfileWorkloadHealth = detail.profiles.some(profile => sveltosProfileOnClusterWorkloadHealth(profile) != null)
                       return (
                         <div className="@container">
                           <ul
@@ -693,7 +695,7 @@ function ClusterProfileRow({
   showWorkloadHealth,
   host,
 }: {
-  profile: SveltosClusterProfileTargeting
+  profile: SveltosProfileOnCluster
   target: SveltosClusterRef
   targetApiKey: string
   open: boolean
@@ -706,6 +708,7 @@ function ClusterProfileRow({
   const [whyOpen, setWhyOpen] = useState(false)
   const whyDisclosure = useDisclosure(whyOpen)
 
+  const workloadHealth = sveltosProfileOnClusterWorkloadHealth(profile)
   return (
     <li className="@xl:col-span-full @xl:grid @xl:grid-cols-subgrid">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm @xl:col-span-full @xl:grid @xl:grid-cols-subgrid @xl:items-center @xl:gap-y-0">
@@ -739,12 +742,12 @@ function ClusterProfileRow({
         </span>
         {showWorkloadHealth && (
           <div className="min-w-0 max-w-56">
-            {profile.workloadHealth && (
+            {workloadHealth && (
               <WorkloadHealthCell
-                health={profile.workloadHealth}
+                health={workloadHealth}
                 onLinkClick={
-                  host.onOpenWorkloadHealth && profile.workloadHealth.href
-                    ? event => host.onOpenWorkloadHealth!(profile.workloadHealth!.href!, event)
+                  host.onOpenWorkloadHealth && workloadHealth.href
+                    ? event => host.onOpenWorkloadHealth!(workloadHealth.href!, event)
                     : undefined
                 }
               />
@@ -805,7 +808,7 @@ function ClusterProfileDeliveryDiagnostics({
   isOpen,
   host,
 }: {
-  profile: SveltosClusterProfileTargeting
+  profile: SveltosProfileOnCluster
   target: SveltosClusterRef
   isOpen: boolean
   host: SveltosClusterDetailHost
@@ -1166,7 +1169,7 @@ function RecordedProfileTargeting({
   targetApiKey,
   host,
 }: {
-  profile: SveltosClusterProfileTargeting
+  profile: SveltosProfileOnCluster
   targetApiKey: string
   host: SveltosClusterDetailHost
 }) {
@@ -1315,7 +1318,7 @@ function NonTargetingProfileRow({ item }: { item: SveltosNonTargetingProfile }) 
   const [open, setOpen] = useState(false)
   const { buttonProps, panelId } = useDisclosure(open)
   const { name, namespace, explanation } = item
-  const summary = explanation.recorded === 'not-evaluated'
+  const summary = explanation.recorded === 'notEvaluated'
     ? 'Paused · targets not evaluated'
     : explanation.verdict === 'unknown'
       ? `Can’t tell · ${explanation.reason}`

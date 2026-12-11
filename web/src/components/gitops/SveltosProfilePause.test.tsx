@@ -47,7 +47,6 @@ function makeProfile(overrides: Partial<SveltosProfilePauseData> = {}): SveltosP
       badgeSeverity: 'success',
       breakdown: '1/1 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
     },
     relationships: {},
@@ -75,9 +74,9 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
     vi.unstubAllGlobals()
   })
 
-  it('sends reviewed {uid, resourceVersion} and reflects applied vs already_in_desired_state outcomes in toasts', async () => {
+  it('sends reviewed {uid, resourceVersion} and reflects applied vs alreadyInDesiredState outcomes in toasts', async () => {
     const postedBodies: Array<{ path: string; body: unknown }> = []
-    let nextOutcome: 'applied' | 'already_in_desired_state' = 'already_in_desired_state'
+    let nextOutcome: 'applied' | 'alreadyInDesiredState' = 'alreadyInDesiredState'
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://radar.example')
@@ -92,7 +91,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           manager: { state: 'none', direct: { object: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
         })
       }
-      if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+      if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
         postedBodies.push({ path: url.pathname, body: JSON.parse(String(init.body)) })
         return Response.json({
           outcome: nextOutcome,
@@ -102,10 +101,10 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           pauseAnnotationPresent: true,
           pauseState: 'paused',
           reconciliationLabel: 'Paused',
-          noChange: nextOutcome === 'already_in_desired_state',
+
         })
       }
-      if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/resume' && init?.method === 'POST') {
+      if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/resume' && init?.method === 'POST') {
         postedBodies.push({ path: url.pathname, body: JSON.parse(String(init.body)) })
         return Response.json({
           outcome: nextOutcome,
@@ -114,7 +113,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           paused: false,
           pauseAnnotationPresent: false,
           pauseState: 'active',
-          noChange: nextOutcome === 'already_in_desired_state',
+
         })
       }
       return Response.json({ error: `Unexpected ${url.pathname}` }, { status: 404 })
@@ -128,7 +127,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
       [...container.querySelectorAll('button')].find(el => el.textContent === text)
 
     try {
-      // 1. Pause returning already_in_desired_state: info notice, never "Paused" / success toast.
+      // 1. Pause returning alreadyInDesiredState: info notice, never "Paused" / success toast.
       await act(async () => root.render(
         <MemoryRouter>
           <QueryClientProvider client={client}>
@@ -148,13 +147,13 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
         expect(document.querySelector('[role="dialog"]')).toBeNull()
       })
       expect(postedBodies[0]).toEqual({
-        path: '/api/sveltos/clusterprofiles/_/platform/pause',
+        path: '/api/sveltos/profiles/clusterprofiles/_/platform/pause',
         body: { uid: 'uid-reviewed-1', resourceVersion: '17' },
       })
       expect(showApiNotice).toHaveBeenCalledWith('Profile was already paused', undefined, 'info')
       expect(showApiSuccess).not.toHaveBeenCalled()
 
-      // 2. Resume returning already_in_desired_state: info notice, never success toast.
+      // 2. Resume returning alreadyInDesiredState: info notice, never success toast.
       vi.mocked(showApiNotice).mockClear()
       await act(async () => root.render(
         <MemoryRouter>
@@ -175,7 +174,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
         expect(document.querySelector('[role="dialog"]')).toBeNull()
       })
       expect(postedBodies[1]).toEqual({
-        path: '/api/sveltos/clusterprofiles/_/platform/resume',
+        path: '/api/sveltos/profiles/clusterprofiles/_/platform/resume',
         body: { uid: 'uid-reviewed-1', resourceVersion: '18' },
       })
       expect(showApiNotice).toHaveBeenCalledWith('Profile was already resumed', undefined, 'info')
@@ -226,7 +225,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           manager: { state: 'none', direct: { object: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
         })
       }
-      if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+      if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
         return Response.json({ error: conflictMsg }, { status: 409 })
       }
       return Response.json({ error: `Unexpected ${url.pathname}` }, { status: 404 })
@@ -278,7 +277,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
     }
   })
 
-  it('board row Pause action sends reviewed {uid, resourceVersion} and handles already_in_desired_state', async () => {
+  it('board row Pause action sends reviewed {uid, resourceVersion} and handles alreadyInDesiredState', async () => {
     const posted: unknown[] = []
     const overview: SveltosOverview = {
       context: 'mgmt',
@@ -305,7 +304,6 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
             badgeSeverity: 'success',
             breakdown: '1/1 delivered',
             certainty: 'exact',
-            coverageStatus: 'complete',
             counts: { total: 1, delivered: 1 },
           },
         },
@@ -337,17 +335,17 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           manager: { state: 'none', direct: { object: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
         })
       }
-      if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+      if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
         posted.push(JSON.parse(String(init.body)))
         return Response.json({
-          outcome: 'already_in_desired_state',
+          outcome: 'alreadyInDesiredState',
           uid: 'board-uid-9',
           resourceVersion: '42',
           paused: true,
           pauseAnnotationPresent: true,
           pauseState: 'paused',
           reconciliationLabel: 'Paused',
-          noChange: true,
+
         })
       }
       return Response.json({ error: `Unexpected ${url.pathname}` }, { status: 404 })

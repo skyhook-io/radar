@@ -343,6 +343,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     enabled: !apiResourcesLoading && hasSveltosInventory && mode === 'clusters',
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
+  const sveltosOverview = (mode === 'clusters' ? sveltosRegistrations : sveltosProfiles).data
+  const sveltosInstallationUnknown = sveltosOverview != null && sveltosOverview.installed === undefined
   const sveltosSupport = sveltosProfiles.support
   const sveltosUpgrade = sveltosProfiles.upgrade
   const sveltosOverviewUpgrade = sveltosUpgrade ?? sveltosRegistrations.upgrade
@@ -380,7 +382,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       sveltosRegistrations.data.registrationsTruncated ||
       sveltosRegistrations.hasNextPage
         ? 'partial'
-        : combinedListStatus(inventoryList, false, false)
+        : sveltosRegistrations.data.installed === undefined
+          ? 'unknown'
+          : combinedListStatus(inventoryList, false, false)
     const sumCov = cov.clustersummaries
     const deliveryIncomplete = Boolean(
       sumCov && (
@@ -408,7 +412,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     if (!sveltosProfilesActive) return baseStatus
     if (sveltosCoveragePartial || sveltosProfilesTruncated) return 'partial'
     if (baseStatus === 'partial') return 'partial'
-    if (baseStatus === 'complete' && sveltosProfiles.data) return 'complete'
+    if (baseStatus === 'complete' && sveltosProfiles.data?.installed !== undefined) return 'complete'
     return 'unknown'
   }, [rowsQuery.data?.coverageStatus, sveltosUnsupported, sveltosProfilesActive, sveltosCoveragePartial, sveltosProfilesTruncated, sveltosProfiles.data])
   const partialCoverageMessage = useMemo(() => {
@@ -570,7 +574,12 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
-  const headerSlot = (fluxReportsServed || sveltosUnsupported || sveltosProfiles.writeRefreshFailure) ? (
+  const sveltosDiscoveryNotice = sveltosInstallationUnknown && (
+    <div className="px-4 py-2">
+      <AlertBanner variant="info" title="Sveltos installation status unknown" message="Kubernetes API discovery is incomplete." />
+    </div>
+  )
+  const headerSlot = (fluxReportsServed || sveltosUnsupported || sveltosInstallationUnknown || sveltosProfiles.writeRefreshFailure) ? (
     <>
       {sveltosProfiles.writeRefreshFailure && (
         <div className="px-4 pt-3">
@@ -592,6 +601,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           />
         </div>
       )}
+      {sveltosDiscoveryNotice}
       {sveltosUnsupported && (
         <div className="px-4 pt-3">
           <AlertBanner
@@ -695,36 +705,41 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           ),
           activeFilterCount: clusterState ? 1 : 0,
           onClearFilters: () => updateClusterFilter('', undefined),
-          render: (clusterRows, searchInputRef) => <SveltosClusterTable
-            rows={clusterRows}
-            coverageStatus={clusterCoverage?.inventory ?? (sveltosRegistrations.isError ? 'unknown' : 'complete')}
-            deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
-            truncated={sveltosRegistrations.data?.registrationsTruncated}
-            totalRegistrations={sveltosRegistrations.data?.registrationsPage?.total}
-            hasMore={sveltosRegistrations.hasNextPage}
-            loadingMore={sveltosRegistrations.isFetchingNextPage}
-            onLoadMore={() => { void sveltosRegistrations.fetchNextPage() }}
-            loadMoreError={sveltosRegistrations.loadMoreError?.message}
-            loading={clustersLoading}
-            filter={{
-              query: clusterQuery,
-              state: clusterState,
-              onChange: updateClusterFilter,
-            }}
-            searchInputRef={searchInputRef}
-            onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
-            renderCluster={({ ref }) => (
-              <SveltosHostLinkElement
-                link={detailLink({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })}
-                className="text-accent-text hover:underline"
-              >
-                {ref.namespace}/{ref.name}
-              </SveltosHostLinkElement>
-            )}
-            onOpenCluster={({ ref }) =>
-              navigateToDetail({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })
-            }
-          />,
+          render: (clusterRows, searchInputRef) => (
+            <>
+              {sveltosDiscoveryNotice}
+              <SveltosClusterTable
+                rows={clusterRows}
+                coverageStatus={clusterCoverage?.inventory ?? (sveltosRegistrations.isError ? 'unknown' : 'complete')}
+                deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+                truncated={sveltosRegistrations.data?.registrationsTruncated}
+                totalRegistrations={sveltosRegistrations.data?.registrationsPage?.total}
+                hasMore={sveltosRegistrations.hasNextPage}
+                loadingMore={sveltosRegistrations.isFetchingNextPage}
+                onLoadMore={() => { void sveltosRegistrations.fetchNextPage() }}
+                loadMoreError={sveltosRegistrations.loadMoreError?.message}
+                loading={clustersLoading}
+                filter={{
+                  query: clusterQuery,
+                  state: clusterState,
+                  onChange: updateClusterFilter,
+                }}
+                searchInputRef={searchInputRef}
+                onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
+                renderCluster={({ ref }) => (
+                  <SveltosHostLinkElement
+                    link={detailLink({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })}
+                    className="text-accent-text hover:underline"
+                  >
+                    {ref.namespace}/{ref.name}
+                  </SveltosHostLinkElement>
+                )}
+                onOpenCluster={({ ref }) =>
+                  navigateToDetail({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })
+                }
+              />
+            </>
+          ),
         } : undefined}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={combinedCountsUnavailable}

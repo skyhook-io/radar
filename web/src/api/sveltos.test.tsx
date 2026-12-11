@@ -64,7 +64,6 @@ function makeOverviewProfile(
       badgeSeverity: 'success',
       breakdown: '1/1 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
     },
     ...overrides,
@@ -95,6 +94,7 @@ function makeProfileDetailPage(overrides: Partial<SveltosProfileDetail> = {}): S
     context: 'mgmt',
     specSummary: { stopMatchingBehavior: 'WithdrawPolicies' },
     cleanup: [],
+    removalPreviews: { items: [], total: 0 },
     targets: {
       items: [],
       total: 0,
@@ -114,7 +114,7 @@ it('paginates overview profiles explicitly without auto-draining and trims to pa
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input), 'http://radar.example')
     requests.push(url.pathname + url.search)
-    const cursor = url.searchParams.get('cursor')
+    const cursor = url.searchParams.get('profilesCursor')
 
     if (!cursor) {
       refetchCount++
@@ -441,10 +441,7 @@ it('paginates removal previews on demand via removalPreviewsCursor with retryabl
     if (!rmCursor) {
       return Response.json(makeProfileDetailPage({
         syncMode: 'DryRun',
-        removalPreviews: [{ ...makeTarget('rm-1'), state: 'dry-run', unmatched: true }],
-        removalPreviewsTotal: 3,
-        removalPreviewsTruncated: true,
-        removalPreviewsCursor: 'rm-cur-2',
+        removalPreviews: { items: [{ ...makeTarget('rm-1'), state: 'dryRun', unmatched: true }], total: 3, nextCursor: 'rm-cur-2' },
       }))
     }
     if (rmCursor === 'rm-cur-2' && failRmCur2Once) {
@@ -454,18 +451,13 @@ it('paginates removal previews on demand via removalPreviewsCursor with retryabl
     if (rmCursor === 'rm-cur-2') {
       return Response.json(makeProfileDetailPage({
         syncMode: 'DryRun',
-        removalPreviews: [{ ...makeTarget('rm-2'), state: 'dry-run', unmatched: true }],
-        removalPreviewsTotal: 3,
-        removalPreviewsTruncated: true,
-        removalPreviewsCursor: 'rm-cur-3',
+        removalPreviews: { items: [{ ...makeTarget('rm-2'), state: 'dryRun', unmatched: true }], total: 3, nextCursor: 'rm-cur-3' },
       }))
     }
     if (rmCursor === 'rm-cur-3') {
       return Response.json(makeProfileDetailPage({
         syncMode: 'DryRun',
-        removalPreviews: [{ ...makeTarget('rm-3'), state: 'dry-run', unmatched: true }],
-        removalPreviewsTotal: 3,
-        removalPreviewsTruncated: false,
+        removalPreviews: { items: [{ ...makeTarget('rm-3'), state: 'dryRun', unmatched: true }], total: 3 },
       }))
     }
     return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
@@ -531,7 +523,7 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
           resourceVersion: '11',
           paused: true,
           pauseAnnotationPresent: true,
-          pauseState: 'pause-requested',
+          pauseState: 'pauseRequested',
         }))
       }
       normalReadCount++
@@ -659,7 +651,7 @@ it('settles only the current profile overview after pause while the first Cluste
 
   await act(async () => {
     finishReadback(Response.json(makeProfileDetailPage({
-      resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pause-requested',
+      resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pauseRequested',
       source: { label: 'A different detail source' },
       delivery: { ...row.delivery, breakdown: 'Different detail delivery' },
     })))
@@ -668,7 +660,7 @@ it('settles only the current profile overview after pause while the first Cluste
   expect(client.getQueryData(['sveltos', 'overview', '/api', 'team-a', 'profiles'])).toEqual({
     ...overview,
     pages: [makeOverview({ profiles: [
-      { ...row, resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pause-requested' },
+      { ...row, resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pauseRequested' },
       replaced,
     ] })],
   })

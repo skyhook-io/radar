@@ -16,9 +16,9 @@ function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides:
   const bucket =
     boardState === 'failed' || boardState === 'conflict' ? 'failed'
       : boardState === 'blocked' || boardState === 'wouldConflict' ? 'warning'
-      : boardState === 'waiting' || boardState === 'provisioning' || boardState === 'previous' || boardState === 'not-started' ? 'progressing'
+      : boardState === 'waiting' || boardState === 'provisioning' || boardState === 'previous' || boardState === 'notStarted' ? 'progressing'
       : boardState === 'paused' ? 'paused'
-      : boardState === 'dry-run' ? 'dryRun'
+      : boardState === 'dryRun' ? 'dryRun'
       : boardState === 'delivered' ? 'delivered'
       : 'unknown'
   const urgency =
@@ -38,7 +38,7 @@ function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides:
     namespace: '',
     name,
     uid: `uid-${name}`,
-    syncMode: boardState === 'dry-run' || boardState === 'wouldConflict' ? 'DryRun' : 'Continuous',
+    syncMode: boardState === 'dryRun' || boardState === 'wouldConflict' ? 'DryRun' : 'Continuous',
     paused: boardState === 'paused',
     pauseAnnotationPresent: boardState === 'paused',
     pauseState: boardState === 'paused' ? 'paused' : 'active',
@@ -52,7 +52,6 @@ function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides:
       badgeSeverity,
       breakdown: boardState === 'delivered' ? '2/2 delivered' : `0/2 delivered · 1 ${boardState}`,
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: {
         total: 2,
         ...(bucket === 'failed' ? { failed: 1 } : {}),

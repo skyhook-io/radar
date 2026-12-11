@@ -457,7 +457,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		dReplaced := ReadDeliveryWithOptions(replaced, summaries, fleetRead, DeliveryOptions{})
 		for _, row := range dReplaced.Targets {
 			if row.Absence != StateNotStarted {
-				t.Fatalf("recreated profile expected not-started, got %+v", row)
+				t.Fatalf("recreated profile expected notStarted, got %+v", row)
 			}
 		}
 	})
@@ -500,8 +500,8 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		if preview.Targets[0].Detail.Features[0].Status != "Dry run" {
 			t.Fatalf("dry run feature status = %q", preview.Targets[0].Detail.Features[0].Status)
 		}
-		if got := ModeNote("OneTime"); got != "OneTime: later spec changes are not applied" {
-			t.Fatalf("OneTime ModeNote = %q", got)
+		if got := ModeNote("OneTime"); got == nil || got.Code != "one_time" || got.Text != "OneTime: later spec changes are not applied" {
+			t.Fatalf("OneTime ModeNote = %+v", got)
 		}
 
 		// DryRun with real failures uses "needs attention" (singular) / "need attention" (plural) and outranks dry-run board state.
@@ -783,7 +783,7 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 			t.Fatalf("canary targets = %+v haltedBy=%+v", d.Targets, d.RolloutHaltedBy)
 		}
 
-		// Without registrations, Radar cannot verify holder eligibility, so it omits inferred waiting/halted attribution and shows spoke-b's recorded state (not-started).
+		// Without registrations, Radar cannot verify holder eligibility, so it omits inferred waiting/halted attribution and shows spoke-b's recorded state (notStarted).
 		dNoReg := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{})
 		if dNoReg.Targets[1].Detail.State != StateNotStarted || len(dNoReg.RolloutHaltedBy) != 0 {
 			t.Fatalf("without registrations: spoke-b=%+v haltedBy=%+v, want notStarted and not halted", dNoReg.Targets[1].Detail, dNoReg.RolloutHaltedBy)
@@ -962,7 +962,7 @@ func TestReadDeliveryCappedVsUncappedCoverage(t *testing.T) {
 
 	dUncapped := ReadDeliveryWithOptions(profile, nil, uncappedRead, DeliveryOptions{})
 	if len(dUncapped.Targets) != 1 || dUncapped.Targets[0].Detail.State != StateNotStarted || dUncapped.Partial {
-		t.Fatalf("uncapped delivery = state=%q partial=%v, want not-started partial=false",
+		t.Fatalf("uncapped delivery = state=%q partial=%v, want notStarted partial=false",
 			dUncapped.Targets[0].Detail.State, dUncapped.Partial)
 	}
 
@@ -1493,7 +1493,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		cps, _, summaries, clusters, _, reports := loadFullEKSFixture(t)
 		gn := findByName(t, cps, "guardrails-next")
 		ov, err := BuildOverview(OverviewInput{
-			Installed:            true,
+			Installed:            new(true),
 			ClusterProfiles:      []*unstructured.Unstructured{gn},
 			Summaries:            summaries,
 			Reports:              reports,

@@ -177,7 +177,7 @@ it('re-checks capabilities inside SveltosProfilePauseDialog before posting and b
         manager: { state: 'none', direct: { object: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
       }))
     }
-    if (url.includes('/sveltos/clusterprofiles/_/platform/pause') && init?.method === 'POST') {
+    if (url.includes('/sveltos/profiles/clusterprofiles/_/platform/pause') && init?.method === 'POST') {
       pausePosts.push(url)
       return Promise.resolve(Response.json({ resourceVersion: '8', paused: true }))
     }
@@ -205,7 +205,6 @@ it('re-checks capabilities inside SveltosProfilePauseDialog before posting and b
         badgeSeverity: 'success',
         breakdown: '1/1 delivered',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, delivered: 1 },
       },
       relationships: {},

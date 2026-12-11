@@ -113,8 +113,8 @@ type workloadHealthResponse struct {
 	Members      []health.RollupMember       `json:"members"`
 	DeniedClaims []workloadHealthDeniedClaim `json:"deniedClaims"`
 	HelmReleases []workloadHealthHelmResult  `json:"helmReleases"`
-	HasMore      bool                        `json:"hasMore"`
-	Coverage     *resourceapi.Coverage       `json:"coverage"`
+
+	Coverage *resourceapi.Coverage `json:"coverage"`
 }
 
 // handleWorkloadsHealth serves POST /api/workloads/health.
@@ -183,7 +183,7 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 	resp := workloadHealthResponse{
 		ObservedAt: now.Format(time.RFC3339), SessionGen: sessionGen,
 		Members: eval.sortedMembers(), DeniedClaims: eval.sortedDeniedClaims(),
-		HelmReleases: eval.sortedHelmResults(), HasMore: false, Coverage: eval.buildCoverage(),
+		HelmReleases: eval.sortedHelmResults(), Coverage: eval.buildCoverage(),
 	}
 	raw, err := packBoundedWorkloadHealthResponse(&resp, eval, maxWorkloadHealthResponseBytes)
 	if err != nil {
@@ -350,7 +350,7 @@ type liveObjectLookup struct {
 	obj             apiruntime.Object
 	uid             string
 	exists          *bool
-	collectionState string
+	collectionState health.CollectionState
 }
 
 // lookupLiveObject proves absence (exists=false) only from a synced serving
@@ -361,7 +361,7 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 	if !isClusterScoped && k8s.ForceNamespaceScope {
 		if pin := e.conn.NamespaceScopeTarget(); pin == "" || ref.Namespace != pin {
 			e.coverageGaps[readreason.OutsideNamespacePin] = true
-			return liveObjectLookup{collectionState: "unpinned_namespace"}
+			return liveObjectLookup{collectionState: health.CollectionUnpinnedNamespace}
 		}
 	}
 	lookupNS := ref.Namespace
@@ -377,9 +377,9 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 		if obj, found, ok := e.cache.ReadableObject(plural, lookupNS, ref.Name); ok {
 			e.recordCompletedRead(ref.Namespace, isClusterScoped)
 			if !found {
-				return liveObjectLookup{collectionState: "synced", exists: health.BoolPtr(false)}
+				return liveObjectLookup{collectionState: health.CollectionSynced, exists: health.BoolPtr(false)}
 			}
-			return liveObjectLookup{obj: obj, uid: objectUID(obj), exists: health.BoolPtr(true), collectionState: "synced"}
+			return liveObjectLookup{obj: obj, uid: objectUID(obj), exists: health.BoolPtr(true), collectionState: health.CollectionSynced}
 		}
 		state := planCollectionState(readplan.Typed(e.cache, e.cache.PermissionResult(), plural, targetNS, isClusterScoped))
 		e.recordCollectionGap(state)
@@ -389,17 +389,17 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 	disc := e.conn.Discovery()
 	if disc == nil || e.dynamic == nil {
 		e.coverageGaps[readreason.KindSyncPending] = true
-		return liveObjectLookup{collectionState: "unsynced"}
+		return liveObjectLookup{collectionState: health.CollectionUnsynced}
 	}
 	gvr, foundGVR := disc.GetGVRWithGroup(ref.Kind, ref.Group)
 	if !foundGVR {
 		if e.dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete || !disc.Complete() ||
 			disc.GroupHadPartialDiscovery(ref.Group) || disc.LastRefreshFailed() {
 			e.coverageGaps[readreason.KindSyncPending] = true
-			return liveObjectLookup{collectionState: "discovery_incomplete"}
+			return liveObjectLookup{collectionState: health.CollectionDiscoveryIncomplete}
 		}
 		e.coverageGaps[readreason.RadarKindNotCollected] = true
-		return liveObjectLookup{collectionState: "absent_crd"}
+		return liveObjectLookup{collectionState: health.CollectionAbsentCRD}
 	}
 
 	u, found, ok := e.dynamic.ReadableObject(gvr, lookupNS, ref.Name)
@@ -414,9 +414,9 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 	if ok {
 		e.recordCompletedRead(ref.Namespace, isClusterScoped)
 		if !found {
-			return liveObjectLookup{collectionState: "synced", exists: health.BoolPtr(false)}
+			return liveObjectLookup{collectionState: health.CollectionSynced, exists: health.BoolPtr(false)}
 		}
-		return liveObjectLookup{obj: u, uid: string(u.GetUID()), exists: health.BoolPtr(true), collectionState: "synced"}
+		return liveObjectLookup{obj: u, uid: string(u.GetUID()), exists: health.BoolPtr(true), collectionState: health.CollectionSynced}
 	}
 	state := planCollectionState(readplan.Dynamic(e.dynamic, gvr, targetNS, isClusterScoped))
 	e.recordCollectionGap(state)
@@ -431,8 +431,8 @@ func (e *workloadHealthEvaluator) recordCompletedRead(namespace string, isCluste
 	}
 }
 
-func (e *workloadHealthEvaluator) recordCollectionGap(state string) {
-	if state == "disabled" {
+func (e *workloadHealthEvaluator) recordCollectionGap(state health.CollectionState) {
+	if state == health.CollectionDisabled {
 		e.coverageGaps[readreason.RadarKindNotCollected] = true
 	} else {
 		e.coverageGaps[readreason.KindSyncPending] = true
@@ -601,7 +601,7 @@ func (e *workloadHealthEvaluator) observeLiveObject(ref resourceid.Ref, isCluste
 		if *lookup.exists && lookup.obj != nil {
 			obs.grade = e.gradeLiveWorkload(lookup.obj)
 			obs.graded = true
-		} else if !*lookup.exists && lookup.collectionState == "synced" {
+		} else if !*lookup.exists && lookup.collectionState == health.CollectionSynced {
 			obs.grade = health.WorkloadGrade{Level: health.FleetUnhealthy, Reason: "Missing"}
 			obs.graded = true
 		}
@@ -1131,14 +1131,14 @@ func objectUID(obj apiruntime.Object) string {
 	return ""
 }
 
-func planCollectionState(plan readplan.Plan) string {
+func planCollectionState(plan readplan.Plan) health.CollectionState {
 	for _, p := range plan.Partitions {
 		if p.Verdict.State == readplan.OutsideCollection ||
 			p.Verdict.Code == readreason.RadarKindNotCollected ||
 			p.Verdict.Code == readreason.RadarForbidden ||
 			p.Verdict.Code == readreason.RadarNamespaceNotCollected {
-			return "disabled"
+			return health.CollectionDisabled
 		}
 	}
-	return "unsynced"
+	return health.CollectionUnsynced
 }

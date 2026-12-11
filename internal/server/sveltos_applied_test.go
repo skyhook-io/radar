@@ -214,7 +214,6 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alicePerms)
 
 	reqBody := sveltosAppliedRequest{
-		IncludeDisplayMeta: true,
 		Targets: []sveltosAppliedTargetReq{
 			{
 				Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1",
@@ -239,8 +238,8 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	if len(w.Body.Bytes()) > sveltos.MaxAppliedBatchResponseBytes {
 		t.Fatalf("response exceeded 1 MiB: %d", len(w.Body.Bytes()))
 	}
-	if strings.Contains(w.Body.String(), "never-leak") || strings.Contains(w.Body.String(), "topsecret") {
-		t.Fatalf("response leaked denied ClusterConfiguration resource or repoURL password: %s", w.Body.String())
+	if strings.Contains(w.Body.String(), "never-leak") || strings.Contains(w.Body.String(), "topsecret") || strings.Contains(w.Body.String(), "repoURL") {
+		t.Fatalf("response leaked denied ClusterConfiguration resource or repository metadata: %s", w.Body.String())
 	}
 
 	var got sveltosAppliedResponse
@@ -253,13 +252,13 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	for _, it := range got.Items {
 		byKey[it.Target.Namespace+"/"+it.Profile.Name] = it
 	}
-	if vis := byKey["fleet/podinfo"]; vis.OwnerBinding != sveltos.OwnerBindingBound || vis.HealthEligibility != sveltos.HealthEligibilityEligible || len(vis.Charts) != 1 || !strings.Contains(vis.Charts[0].RepoURL, "[REDACTED]") {
+	if vis := byKey["fleet/podinfo"]; vis.OwnerBinding != sveltos.OwnerBindingBound || vis.HealthEligibility != sveltos.HealthEligibilityEligible || len(vis.Charts) != 1 {
 		t.Fatalf("fleet/podinfo = %+v", vis)
 	}
 	if dry := byKey["fleet/guardrails-next"]; dry.OwnerBinding != sveltos.OwnerBindingBound || dry.HealthEligibility != sveltos.HealthEligibilityDryRun {
 		t.Fatalf("fleet/guardrails-next = %+v", dry)
 	}
-	if denied := byKey["team-no-cfg/podinfo"]; denied.CollectionState != sveltos.AppliedStateUnavailable || denied.UnavailableCode != readreason.UserForbidden || len(denied.Resources) != 0 {
+	if denied := byKey["team-no-cfg/podinfo"]; denied.AppliedState != sveltos.AppliedStateUnavailable || denied.UnavailableCode != readreason.UserForbidden || len(denied.Resources) != 0 {
 		t.Fatalf("denied ClusterConfiguration in visible ns = %+v, want unavailable/user_forbidden", denied)
 	}
 

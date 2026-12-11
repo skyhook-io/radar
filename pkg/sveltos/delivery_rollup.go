@@ -63,14 +63,6 @@ const (
 	DeliveryCertaintyUnknown    DeliveryCertainty = "unknown"
 )
 
-// RollupCoverageStatus reports whether all targets in scope were verified read.
-type RollupCoverageStatus string
-
-const (
-	RollupCoverageComplete RollupCoverageStatus = "complete"
-	RollupCoveragePartial  RollupCoverageStatus = "partial"
-)
-
 // DeliveryWarning names structured secondary conditions on a DeliveryRollup.
 type DeliveryWarning string
 
@@ -90,24 +82,26 @@ const (
 	HealthEligibilityDryRun      HealthEligibility = "dryRun"
 	HealthEligibilityCleaning    HealthEligibility = "cleaning"
 	HealthEligibilityNotDeployed HealthEligibility = "notDeployed"
+	HealthEligibilityUnknown     HealthEligibility = "unknown"
 )
 
 // DeliveryRollupCounts holds canonical target/profile counts for one DeliveryRollup.
 type DeliveryRollupCounts struct {
-	Total          int `json:"total"`
-	Delivered      int `json:"delivered,omitempty"`
-	Failed         int `json:"failed,omitempty"`
-	Waiting        int `json:"waiting,omitempty"`
-	Progressing    int `json:"progressing,omitempty"`
-	Blocked        int `json:"blocked,omitempty"`
-	WouldConflict  int `json:"wouldConflict,omitempty"`
-	DryRun         int `json:"dryRun,omitempty"`
-	Paused         int `json:"paused,omitempty"`
-	Cleanup        int `json:"cleanup,omitempty"`
-	RemovalPreview int `json:"removalPreview,omitempty"`
-	Unread         int `json:"unread,omitempty"`
-	AwaitingStatus int `json:"awaitingStatus,omitempty"`
-	HealthEligible int `json:"healthEligible,omitempty"`
+	Total                    int `json:"total"`
+	Delivered                int `json:"delivered,omitempty"`
+	Failed                   int `json:"failed,omitempty"`
+	Waiting                  int `json:"waiting,omitempty"`
+	Progressing              int `json:"progressing,omitempty"`
+	Blocked                  int `json:"blocked,omitempty"`
+	WouldConflict            int `json:"wouldConflict,omitempty"`
+	DryRun                   int `json:"dryRun,omitempty"`
+	Paused                   int `json:"paused,omitempty"`
+	Cleanup                  int `json:"cleanup,omitempty"`
+	RemovalPreview           int `json:"removalPreview,omitempty"`
+	Unread                   int `json:"unread,omitempty"`
+	AwaitingStatus           int `json:"awaitingStatus,omitempty"`
+	HealthEligible           int `json:"healthEligible,omitempty"`
+	HealthEligibilityUnknown int `json:"healthEligibilityUnknown,omitempty"`
 }
 
 // DeliveryRollup is the single Go-derived delivery summary passed verbatim
@@ -122,18 +116,16 @@ type DeliveryRollup struct {
 	Breakdown       string               `json:"breakdown,omitempty"`
 	Reason          string               `json:"reason,omitempty"`
 	Certainty       DeliveryCertainty    `json:"certainty"`
-	CoverageStatus  RollupCoverageStatus `json:"coverageStatus"`
 	Counts          DeliveryRollupCounts `json:"counts"`
 	DriftTargets    int                  `json:"driftTargets,omitempty"`
-	RolloutHalted   bool                 `json:"rolloutHalted,omitempty"`
 	RolloutHaltedBy []ClusterRef         `json:"rolloutHaltedBy,omitempty"`
 	Warnings        []DeliveryWarning    `json:"warnings,omitempty"`
 	LastApplied     string               `json:"lastApplied,omitempty"`
 }
 
-// ProfileContext explains out-of-scope rollout state when a profile row is
+// ScopedRolloutContext explains out-of-scope rollout state when a profile row is
 // scoped to selectedTargets. Every name and count is strictly caller-authorized.
-type ProfileContext struct {
+type ScopedRolloutContext struct {
 	RolloutHalted   bool         `json:"rolloutHalted,omitempty"`
 	RolloutHaltedBy []ClusterRef `json:"rolloutHaltedBy,omitempty"`
 	WaitingTargets  int          `json:"waitingTargets,omitempty"`
@@ -147,13 +139,13 @@ type ModeNoteInfo struct {
 	Text string `json:"text"`
 }
 
-// ModeNoteDetail returns structured mode note metadata for DryRun and OneTime profiles.
-func ModeNoteDetail(syncMode string) *ModeNoteInfo {
+// ModeNote returns the sync-mode note for DryRun and OneTime profiles.
+func ModeNote(syncMode string) *ModeNoteInfo {
 	switch syncMode {
 	case "DryRun":
-		return &ModeNoteInfo{Code: "dry_run", Text: ModeNote(syncMode)}
+		return &ModeNoteInfo{Code: "dry_run", Text: dryRunLabel}
 	case "OneTime":
-		return &ModeNoteInfo{Code: "one_time", Text: ModeNote(syncMode)}
+		return &ModeNoteInfo{Code: "one_time", Text: "OneTime: later spec changes are not applied"}
 	default:
 		return nil
 	}
@@ -242,7 +234,7 @@ func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
 		return HealthEligibilityNotDeployed
 	}
 	if in.AppliedState == AppliedStateUnavailable || in.AppliedState == AppliedStateOwnerMismatch || !in.SummariesCovered {
-		return HealthEligibilityNotDeployed
+		return HealthEligibilityUnknown
 	}
 	if in.AppliedState == AppliedStateRecorded && in.HasRecordedMembers {
 		return HealthEligibilityEligible
@@ -278,7 +270,7 @@ func BuildProfileDeliveryRollup(
 	targetAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
-) (DeliveryRollup, *ProfileContext, bool) {
+) (DeliveryRollup, *ScopedRolloutContext, bool) {
 	dryRun := d.SyncMode == "DryRun"
 	scoped := len(filterTargets) > 0
 	scope := DeliveryScopeAll
@@ -359,7 +351,7 @@ func BuildProfileDeliveryRollup(
 		summariesRead:       summariesRead,
 	})
 
-	var profileCtx *ProfileContext
+	var profileCtx *ScopedRolloutContext
 	if scoped {
 		profileCtx = buildScopedProfileContext(d, activeTargets, normAllowed, summariesRead, targetAllowed, rolloutSCRead, rolloutCAPIRead)
 	}
@@ -375,7 +367,7 @@ func buildScopedProfileContext(
 	targetAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
-) *ProfileContext {
+) *ScopedRolloutContext {
 	scopedHasWaiting := false
 	for _, td := range scopedTargets {
 		if td.Detail.State == StateWaiting {
@@ -435,7 +427,7 @@ func buildScopedProfileContext(
 		return nil
 	}
 
-	return &ProfileContext{
+	return &ScopedRolloutContext{
 		RolloutHalted:   fullRolloutHalted && len(haltedVisible) > 0,
 		RolloutHaltedBy: haltedVisible,
 		WaitingTargets:  waitingVisible,
@@ -583,8 +575,11 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 				DryRunRemoval:    td.Detail.Unmatched,
 			})
 		}
-		if elig == HealthEligibilityEligible {
+		switch elig {
+		case HealthEligibilityEligible:
 			counts.HealthEligible++
+		case HealthEligibilityUnknown:
+			counts.HealthEligibilityUnknown++
 		}
 		lastApplied = latestTimestamp(lastApplied, td.Detail.LastApplied)
 	}
@@ -606,17 +601,14 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		warnings = append(warnings, WarningPausedWithPending)
 	}
 
-	coverageStatus := RollupCoverageComplete
-	if p.partial || counts.Unread > 0 {
-		coverageStatus = RollupCoveragePartial
-	}
+	complete := !p.partial && counts.Unread == 0
 
 	observedAny := counts.Delivered > 0 || counts.Failed > 0 || counts.WouldConflict > 0 ||
 		counts.Waiting > 0 || counts.Progressing > 0 || counts.Blocked > 0 || counts.DryRun > 0 || counts.Paused > 0
 
 	var certainty DeliveryCertainty
 	switch {
-	case coverageStatus == RollupCoverageComplete:
+	case complete:
 		certainty = DeliveryCertaintyExact
 	case !observedAny || (counts.Total > 0 && counts.Unread == counts.Total):
 		certainty = DeliveryCertaintyUnknown
@@ -708,7 +700,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		state = StateCleanup
 		badgeLabel = targetStateLabel(StateCleanup)
 
-	case counts.Total == 0 && coverageStatus == RollupCoverageComplete:
+	case counts.Total == 0 && complete:
 		bucket = DeliveryBucketNoTargets
 		urgency = DeliveryUrgencyOK
 		badgeSeverity = BadgeSeverityNeutral
@@ -748,10 +740,8 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		Breakdown:       breakdown,
 		Reason:          reason,
 		Certainty:       certainty,
-		CoverageStatus:  coverageStatus,
 		Counts:          counts,
 		DriftTargets:    driftTargets,
-		RolloutHalted:   p.rolloutHalted,
 		RolloutHaltedBy: p.rolloutHaltedBy,
 		Warnings:        warnings,
 		LastApplied:     lastApplied,

@@ -8,6 +8,7 @@ import {
   isResourceActionDispatchUncertain,
   parseResourceActionId,
   readResourceActionError,
+  sveltosProfileApiPath,
   requiresReapproval,
   supportsReviewedAction,
   type ResourceActionAccessRequest,
@@ -35,7 +36,7 @@ import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } f
 import { trimInfinitePages } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
 
-export type SveltosPauseOutcomeKind = 'applied' | 'already_in_desired_state'
+export type SveltosPauseOutcomeKind = 'applied' | 'alreadyInDesiredState'
 
 export interface SveltosProfilePauseResult {
   outcome: SveltosPauseOutcomeKind
@@ -45,7 +46,6 @@ export interface SveltosProfilePauseResult {
   pauseAnnotationPresent: boolean
   pauseState: SveltosPauseState
   reconciliationLabel?: string
-  noChange?: boolean
 }
 
 export interface SveltosProfilePauseOptions {
@@ -88,7 +88,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       const hasExplicitTarget = hasExplicitHookBase
       const resolvedApiBase = resolveSveltosPauseApiBase(callApiBase ?? hookOptions?.apiBase)
       const connectionId = 'connectionId' in vars ? vars.connectionId : connectionHeaderValue(resolvedApiBase)
-      const path = `/sveltos/${kind}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}/${pause ? 'pause' : 'resume'}`
+      const path = `${sveltosProfileApiPath(kind, namespace || '_', name)}/${pause ? 'pause' : 'resume'}`
       const post = async () => {
         const response = await apiFetch(
           apiUrl(path, resolvedApiBase),
@@ -156,7 +156,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       return updated
     },
     onSuccess: (result) => {
-      if (result.outcome === 'already_in_desired_state') {
+      if (result.outcome === 'alreadyInDesiredState') {
         showApiNotice(pause ? 'Profile was already paused' : 'Profile was already resumed', undefined, 'info')
       } else {
         showApiSuccess(pause ? 'Profile pause request accepted' : 'Profile resume request accepted')

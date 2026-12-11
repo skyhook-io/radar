@@ -142,6 +142,9 @@ function SveltosProfileTargetEvidenceRow({
   return (
     <div className="space-y-2">
       {targetMeta?.renderWorkloadHealth?.(resolved)}
+      {resolved.healthEligibility === 'unknown' && !targetMeta?.renderWorkloadHealth && (
+        <p className="text-xs text-theme-text-secondary">Workload health is unknown. Deployment evidence is incomplete.</p>
+      )}
       <div className={dryRun ? host.sensitiveClassName : undefined}>
         <SveltosTargetEvidence
           target={target.ref}
@@ -174,9 +177,9 @@ function ProfileGlanceStrip({
   const stateCounts = detail.stateCounts ?? { total: delivery.counts.total }
   const total = delivery.counts.total
   const unreadCount = delivery.counts.unread ?? 0
-  const isPartial = delivery.coverageStatus === 'partial'
+  const isPartial = delivery.certainty !== 'exact'
   const isUnknownCertainty = delivery.certainty === 'unknown'
-  const isLowerBound = delivery.certainty === 'lowerBound' || (isPartial && !isUnknownCertainty)
+  const isLowerBound = delivery.certainty === 'lowerBound'
   const boundCount = (n: number) => (isLowerBound ? `≥${n}` : String(n))
 
   const attentionCounts = ATTENTION_STATES.map(state => {
@@ -477,11 +480,7 @@ export function SveltosProfileDetailView({
   const title = namespace ? `${namespace}/${name}` : name
 
   const deliveryIncomplete = Boolean(
-    detail && (
-      detail.delivery.certainty === 'lowerBound' ||
-      detail.delivery.certainty === 'unknown' ||
-      detail.delivery.coverageStatus === 'partial'
-    ),
+    detail && detail.delivery.certainty !== 'exact',
   )
   const rollupBadgeLabel = detail?.delivery.badgeLabel
   const showingRollupBadge = Boolean(rollupBadgeLabel && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
@@ -497,7 +496,7 @@ export function SveltosProfileDetailView({
       {showingStateBadge && worstState && (
         <SveltosTargetBadge state={worstState} />
       )}
-      {isDryRun && !(showingRollupBadge && rollupBadgeLabel === 'Dry run') && !(showingStateBadge && worstState === 'dry-run') && (
+      {isDryRun && !(showingRollupBadge && rollupBadgeLabel === 'Dry run') && !(showingStateBadge && worstState === 'dryRun') && (
         <Badge severity="neutral" size="sm">Dry run</Badge>
       )}
       {rolloutHaltedBy && rolloutHaltedBy.length > 0 && !(showingRollupBadge && rollupBadgeLabel === 'Rollout halted') && (
@@ -682,9 +681,9 @@ export function SveltosProfileDetailView({
       cleanup={detail.cleanup}
       cleanupTotal={detail.cleanupTotal}
       cleanupTruncated={detail.cleanupTruncated}
-      removalPreviews={removalPreviewsProp ?? detail.removalPreviews}
-      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviewsTotal}
-      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? detail.removalPreviewsTruncated}
+      removalPreviews={removalPreviewsProp ?? detail.removalPreviews.items}
+      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviews.total}
+      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? Boolean(detail.removalPreviews.nextCursor)}
       removalPreviewsHasMore={!isPlaceholderData && removalPreviewsHasMore}
       onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
       loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
@@ -968,7 +967,7 @@ export function SveltosProfileDetailView({
               className="shrink-0 rounded-none border-x-0 border-t-0"
             />
           )}
-          {(detail.paused || detail.pauseState === 'pause-requested' || detail.pauseState === 'resume-requested') && (
+          {(detail.paused || detail.pauseState === 'pauseRequested' || detail.pauseState === 'resumeRequested') && (
             <AlertBanner
               variant="info"
               title={pauseLabel ? `Reconciliation: ${pauseLabel}` : 'Profile paused'}

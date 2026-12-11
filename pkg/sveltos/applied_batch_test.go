@@ -69,7 +69,7 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 			{Target: tk, TargetUID: string(spokeA.GetUID()), Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: guardrails.GetName(), UID: string(guardrails.GetUID())}},
 			{Target: tk, TargetUID: string(spokeA.GetUID()), Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: dryRun.GetName(), UID: string(dryRun.GetUID())}},
 		},
-		IncludeDisplayMeta:  false,
+
 		ClusterProfiles:     cps,
 		ClusterProfilesRead: allRead,
 		Profiles:            ps,
@@ -88,15 +88,15 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 		byProf[it.Profile.Name] = it
 	}
 	pi := byProf["podinfo"]
-	if pi.OwnerBinding != OwnerBindingBound || pi.HealthEligibility != HealthEligibilityEligible || len(pi.Charts) != 1 || pi.Charts[0].RepoURL != "" {
-		t.Fatalf("podinfo (displayMeta=false) = %+v", pi)
+	if pi.OwnerBinding != OwnerBindingBound || pi.HealthEligibility != HealthEligibilityEligible || len(pi.Charts) != 1 {
+		t.Fatalf("podinfo = %+v", pi)
 	}
 	if byProf["podinfo-upgrade-preview"].HealthEligibility != HealthEligibilityDryRun {
 		t.Fatalf("dry-run eligibility = %+v", byProf["podinfo-upgrade-preview"])
 	}
 
-	// Mutating sibling group + bumping RV + enabling includeDisplayMeta:
-	// podinfo evidenceRevision MUST stay identical and repoURL MUST be redacted.
+	// Mutating sibling group + bumping RV:
+	// podinfo evidenceRevision MUST stay identical.
 	mutConfigs := make([]*unstructured.Unstructured, len(credConfigs))
 	for i, c := range credConfigs {
 		cp := c.DeepCopy()
@@ -119,7 +119,6 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 	}
 	mutIn := baseIn
 	mutIn.Configurations = mutConfigs
-	mutIn.IncludeDisplayMeta = true
 	mutRes := ResolveAppliedBatch(mutIn)
 	mutByProf := map[string]AppliedBatchItem{}
 	for _, it := range mutRes.Items {
@@ -128,9 +127,9 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 	if mutByProf["podinfo"].EvidenceRevision != pi.EvidenceRevision {
 		t.Fatalf("sibling edit + RV bump changed podinfo evidenceRevision: %q -> %q", pi.EvidenceRevision, mutByProf["podinfo"].EvidenceRevision)
 	}
-	gotURL := mutByProf["podinfo"].Charts[0].RepoURL
-	if strings.Contains(gotURL, "s3cr3t-pass") || !strings.Contains(gotURL, "[REDACTED]") {
-		t.Fatalf("applied batch leaked repoURL credential: %q", gotURL)
+	wire, err := json.Marshal(mutRes.Items)
+	if err != nil || strings.Contains(string(wire), "repoURL") || strings.Contains(string(wire), "s3cr3t-pass") {
+		t.Fatalf("applied batch serialized repository metadata: %s, err=%v", wire, err)
 	}
 }
 
@@ -246,10 +245,10 @@ func TestResolveAppliedBatch_EligibilityAmbiguityAndBindingRules(t *testing.T) {
 	if byName["recorded"].OwnerBinding != OwnerBindingUnverified {
 		t.Fatalf("omitted registration UID must never bind, got %+v", byName["recorded"])
 	}
-	if byName["ambig"].OwnerBinding != OwnerBindingUnverified || byName["ambig"].CollectionState != AppliedStateRecorded {
+	if byName["ambig"].OwnerBinding != OwnerBindingUnverified || byName["ambig"].AppliedState != AppliedStateRecorded {
 		t.Fatalf("multiple same-name ownerRefs must be unverified (not mismatch), got %+v", byName["ambig"])
 	}
-	if byName["recreated"].OwnerBinding != OwnerBindingMismatch || byName["recreated"].CollectionState != AppliedStateOwnerMismatch || len(byName["recreated"].Resources) != 0 {
+	if byName["recreated"].OwnerBinding != OwnerBindingMismatch || byName["recreated"].AppliedState != AppliedStateOwnerMismatch || byName["recreated"].HealthEligibility != HealthEligibilityUnknown || len(byName["recreated"].Resources) != 0 {
 		t.Fatalf("recreated profile UID mismatch got %+v", byName["recreated"])
 	}
 
@@ -264,7 +263,7 @@ func TestResolveAppliedBatch_EligibilityAmbiguityAndBindingRules(t *testing.T) {
 		Configurations:      []*unstructured.Unstructured{cfg},
 		ConfigurationsRead:  allRead,
 	})
-	if len(noSum.Items) != 1 || noSum.Items[0].HealthEligibility != HealthEligibilityNotDeployed || !slices.Contains(noSum.Items[0].Coverage.IncompleteReasons, "summaries_unavailable") {
+	if len(noSum.Items) != 1 || noSum.Items[0].HealthEligibility != HealthEligibilityUnknown || noSum.Items[0].Coverage.ReadGaps["clustersummaries"] != readreason.ReadError {
 		t.Fatalf("unreadable summaries must block eligible and mark summaries_unavailable, got %+v", noSum.Items)
 	}
 }
@@ -293,8 +292,8 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 					"Features": []any{map[string]any{
 						"featureID": "Helm",
 						"charts": []any{
-							map[string]any{"namespace": "ns", "releaseName": "chart-a", "chartVersion": "1.0.0", "repoURL": "https://charts.example.com/" + strings.Repeat("a", 200)},
-							map[string]any{"namespace": "ns", "releaseName": "chart-b", "chartVersion": "1.0.0", "repoURL": "https://charts.example.com/" + strings.Repeat("b", 200)},
+							map[string]any{"namespace": "ns", "releaseName": "chart-a-" + strings.Repeat("a", 230), "chartVersion": "1.0.0"},
+							map[string]any{"namespace": "ns", "releaseName": "chart-b-" + strings.Repeat("b", 230), "chartVersion": "1.0.0"},
 						},
 					}},
 				},
@@ -314,7 +313,7 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p1-charts", UID: "u1"}},
 			{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p2-next", UID: "u2"}},
 		},
-		IncludeDisplayMeta:  true,
+
 		ClusterProfilesRead: allRead,
 		SummariesRead:       allRead,
 		SveltosClusters:     []*unstructured.Unstructured{reg},
@@ -333,7 +332,7 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 	if !p1.HasMore || len(p1.Items) != 1 || p1.Items[0].Profile.Name != "p1-charts" || len(p1.Items[0].Charts) != 1 || p1.Items[0].ChartsTotal != 2 {
 		t.Fatalf("chart-only page 1 = %+v", p1)
 	}
-	if p1.Items[0].Coverage.Status != "partial" || !slices.Contains(p1.Items[0].Coverage.IncompleteReasons, "pair_truncated") {
+	if p1.Items[0].Coverage.Status != "partial" || p1.Items[0].Coverage.Clipping != AppliedPairTruncated {
 		t.Fatalf("truncated pair must be partial with pair_truncated: %+v", p1.Items[0].Coverage)
 	}
 
@@ -348,7 +347,7 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 	in.AfterPairKey = ""
 	in.ByteBudget = 600
 	over := ResolveAppliedBatch(in)
-	if len(over.Items) != 1 || !slices.Contains(over.Items[0].Coverage.IncompleteReasons, "item_too_large") || !over.HasMore || over.LastPairKey == "" {
+	if len(over.Items) != 1 || over.Items[0].Coverage.Clipping != AppliedItemTooLarge || !over.HasMore || over.LastPairKey == "" {
 		t.Fatalf("oversized single unit must emit item_too_large and advance, got %+v", over)
 	}
 	in.AfterPairKey = over.LastPairKey
@@ -358,7 +357,7 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 		t.Fatalf("page after oversized unit = %+v, want p2-next", afterOver)
 	}
 
-	// Unavailable namespace produces collectionState=unavailable + partial coverage.
+	// Unavailable namespace produces appliedState=unavailable + partial coverage.
 	unavail := ResolveAppliedBatch(AppliedBatchInput{
 		Pairs: []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "p1-charts", UID: "u1"}}},
 		ConfigurationsRead: ScopeRead{
@@ -370,7 +369,7 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 			Gaps:   []resourceapi.Gap{{Code: readreason.UserForbidden}},
 		},
 	})
-	if len(unavail.Items) != 1 || unavail.Items[0].CollectionState != AppliedStateUnavailable || unavail.Items[0].UnavailableCode != readreason.UserForbidden {
+	if len(unavail.Items) != 1 || unavail.Items[0].AppliedState != AppliedStateUnavailable || unavail.Items[0].HealthEligibility != HealthEligibilityUnknown || unavail.Items[0].UnavailableCode != readreason.UserForbidden || unavail.Items[0].Coverage.ReadGaps["clusterconfigurations"] != readreason.UserForbidden {
 		t.Fatalf("unavailable = %+v", unavail.Items)
 	}
 }
@@ -443,9 +442,9 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 			wantBoardCount: 0, wantAppElig: HealthEligibilityEligible, wantAppLast: "2026-12-08T16:00:00Z",
 		},
 		{name: "paused-prov", syncMode: "Continuous", paused: true, featStatus: "Provisioned", wantBoardCount: 1, wantAppElig: HealthEligibilityEligible},
-		{name: "dry-run", syncMode: "DryRun", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityDryRun},
+		{name: "dryRun", syncMode: "DryRun", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityDryRun},
 		{name: "cleaning", syncMode: "Continuous", deleting: true, featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", wantBoardCount: 0, wantAppElig: HealthEligibilityCleaning},
-		{name: "unread-sum", syncMode: "Continuous", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", unreadSum: true, wantBoardCount: 0, wantAppElig: HealthEligibilityNotDeployed},
+		{name: "unread-sum", syncMode: "Continuous", featStatus: "Provisioned", lastApplied: "2026-12-08T17:00:00Z", unreadSum: true, wantBoardCount: 0, wantAppElig: HealthEligibilityUnknown},
 	}
 
 	for _, tc := range cases {
@@ -488,7 +487,7 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 				}}}
 			}
 			ov, err := BuildOverview(OverviewInput{
-				Context: "mgmt", Installed: true, IncludeProfiles: true,
+				Context: "mgmt", Installed: new(true), IncludeProfiles: true,
 				ClusterProfiles: []*unstructured.Unstructured{cp}, Summaries: sums, SveltosClusters: []*unstructured.Unstructured{reg},
 				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: sumRead,
 			})
@@ -497,6 +496,13 @@ func TestTargetHealthEligibility_RollupAndAppliedParity(t *testing.T) {
 			}
 			if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.HealthEligible != tc.wantBoardCount {
 				t.Fatalf("overview healthEligible = %+v, want %d", ov.Profiles, tc.wantBoardCount)
+			}
+			wantUnknown := 0
+			if tc.unreadSum {
+				wantUnknown = 1
+			}
+			if got := ov.Profiles[0].Delivery.Counts.HealthEligibilityUnknown; got != wantUnknown {
+				t.Fatalf("overview unknown health eligibility count = %d, want %d", got, wantUnknown)
 			}
 			app := ResolveAppliedBatch(AppliedBatchInput{
 				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "sc-eks-1", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: tc.name, UID: uid}}},
@@ -614,7 +620,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
 			})
 			if err != nil || len(ji.Relations) != 1 || ji.Relations[0].RegistrationUID != "uid-A" ||
-				ji.Relations[0].Coverage.Status != JoinCoverageUnverified || ji.Relations[0].Coverage.Reason != "registration_uid_mismatch" {
+				ji.Relations[0].Verification.Status != JoinVerificationUnverified || ji.Relations[0].Verification.Reason != "registration_uid_mismatch" {
 				t.Fatalf("join inventory recreated = %+v (err=%v)", ji.Relations, err)
 			}
 
@@ -627,7 +633,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				CAPIClusters: capiRegs, CAPIClustersRead: allRead,
 				Configurations: []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
 			})
-			if len(appMismatch.Items) != 1 || appMismatch.Items[0].CollectionState != AppliedStateOwnerMismatch || appMismatch.Items[0].OwnerBinding != OwnerBindingMismatch {
+			if len(appMismatch.Items) != 1 || appMismatch.Items[0].AppliedState != AppliedStateOwnerMismatch || appMismatch.Items[0].OwnerBinding != OwnerBindingMismatch {
 				t.Fatalf("applied mismatch = %+v, want ownerMismatch/mismatch", appMismatch.Items)
 			}
 
@@ -638,7 +644,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				SveltosClustersRead: allRead, CAPIClustersRead: allRead,
 			})
 			if err != nil || len(jiAbsent.Relations) != 1 || jiAbsent.Relations[0].RegistrationUID != "uid-A" ||
-				jiAbsent.Relations[0].Coverage.Status != JoinCoverageUnverified || jiAbsent.Relations[0].Coverage.Reason != "registration_absent" {
+				jiAbsent.Relations[0].Verification.Status != JoinVerificationUnverified || jiAbsent.Relations[0].Verification.Reason != "registration_absent" {
 				t.Fatalf("join inventory absent = %+v (err=%v)", jiAbsent.Relations, err)
 			}
 
@@ -658,7 +664,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 			if len(appPredate.Items) != 1 || appPredate.Items[0].OwnerBinding != OwnerBindingUnverified ||
 				!appPredate.Items[0].Historical || appPredate.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
 				appPredate.Items[0].LastApplied != "" || len(appPredate.Items[0].Resources) == 0 ||
-				!slices.Contains(appPredate.Items[0].Coverage.IncompleteReasons, "applied_predates_registration") {
+				!slices.Contains(appPredate.Items[0].Coverage.EvidenceLimitations, AppliedPredatesRegistration) {
 				t.Fatalf("applied predating B = %+v, want unverified + historical + notDeployed + empty LastApplied + inspectable resources", appPredate.Items)
 			}
 
@@ -790,7 +796,7 @@ func TestResolveAppliedBatch_UnmatchedCleanupIneligibleAndHiddenMembershipStable
 	hiddenPairs := []AppliedBatchPairRequest{{Target: tkHidden, TargetUID: "uid-guessed", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}}
 	rhBefore := run(cpBefore, hiddenPairs)
 	rhAfter := run(cpAfter, hiddenPairs)
-	if len(rhBefore.Items) != 1 || len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].CollectionState != AppliedStateUnavailable {
+	if len(rhBefore.Items) != 1 || len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].AppliedState != AppliedStateUnavailable {
 		t.Fatalf("hidden target leaked mismatch from parent matchingClusters: %+v", rhAfter.Items)
 	}
 }
@@ -845,7 +851,7 @@ func TestResolveAppliedBatch_SinglePairUsesPageByteBudget(t *testing.T) {
 	capped := ResolveAppliedBatch(in)
 	if len(capped.Items) != 1 || len(capped.Items[0].Resources) == 0 || len(capped.Items[0].Resources) >= 300 ||
 		capped.Items[0].ResourcesTotal != 300 || capped.Items[0].Coverage.Status != "partial" ||
-		!slices.Contains(capped.Items[0].Coverage.IncompleteReasons, "pair_truncated") {
+		capped.Items[0].Coverage.Clipping != AppliedPairTruncated {
 		t.Fatalf("oversized pair should cap with pair_truncated: got %+v", capped.Items)
 	}
 }

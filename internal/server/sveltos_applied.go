@@ -15,7 +15,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -23,10 +22,9 @@ import (
 const maxAppliedUIDLength = 128
 
 type sveltosAppliedRequest struct {
-	IncludeDisplayMeta bool                      `json:"includeDisplayMeta,omitempty"`
-	Targets            []sveltosAppliedTargetReq `json:"targets"`
-	Limit              int                       `json:"limit,omitempty"`
-	Cursor             string                    `json:"cursor,omitempty"`
+	Targets []sveltosAppliedTargetReq `json:"targets"`
+	Limit   int                       `json:"limit,omitempty"`
+	Cursor  string                    `json:"cursor,omitempty"`
 }
 
 type sveltosAppliedTargetReq struct {
@@ -82,7 +80,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionGen := sveltosSessionGen(r.Context(), conn)
 
-	inputDigest := appliedRequestInputDigest(parsed.pairs, req.IncludeDisplayMeta)
+	inputDigest := appliedRequestInputDigest(parsed.pairs)
 
 	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	r = withRequestAccessBudget(r, budget)
@@ -187,7 +185,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	itemsBudget := max(sveltos.MaxAppliedBatchResponseBytes-len(baseProbe)-1, 0)
 
 	res := sveltos.ResolveAppliedBatch(sveltos.AppliedBatchInput{
-		Pairs: parsed.pairs, IncludeDisplayMeta: req.IncludeDisplayMeta, Redact: aicontext.RedactSecrets,
+		Pairs:           parsed.pairs,
 		ClusterProfiles: cpRead.Items, ClusterProfilesRead: cpRead.ScopeRead,
 		Profiles: pRead.Items, ProfilesRead: pRead.ScopeRead,
 		Summaries: sumRead.Items, SummariesRead: sumRead.ScopeRead,
@@ -359,9 +357,8 @@ func sortedSetKeys(m map[string]bool) []string {
 	return out
 }
 
-func appliedRequestInputDigest(pairs []sveltos.AppliedBatchPairRequest, includeDisplayMeta bool) string {
+func appliedRequestInputDigest(pairs []sveltos.AppliedBatchPairRequest) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "meta=%v\n", includeDisplayMeta)
 	encoded := make([]string, 0, len(pairs))
 	for _, p := range pairs {
 		encoded = append(encoded, sveltos.AppliedPairKey(p))

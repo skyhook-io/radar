@@ -145,8 +145,8 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
 
-	// GET overview supports paging BOTH profiles (limit/cursor) and registrations (registrationsLimit/registrationsCursor).
-	wGet1 := serveSveltosGet(handler, "/api/sveltos/overview?include=profiles,registrations&limit=1&registrationsLimit=2", "", "", "same-origin")
+	// GET overview supports paging BOTH profiles (profilesLimit/profilesCursor) and registrations (registrationsLimit/registrationsCursor).
+	wGet1 := serveSveltosGet(handler, "/api/sveltos/overview?include=profiles,registrations&profilesLimit=1&registrationsLimit=2", "", "", "same-origin")
 	if wGet1.Code != http.StatusOK {
 		t.Fatalf("GET paged overview page1 = %d %s", wGet1.Code, wGet1.Body.String())
 	}
@@ -245,11 +245,11 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 		t.Fatalf("POST >2048 targets = %d %s, want 413 targets_limit_exceeded", wTooMany.Code, wTooMany.Body.String())
 	}
 
-	// >512 KiB body returns 413 targets_limit_exceeded.
+	// >512 KiB body returns 413 request_too_large.
 	hugeBody := `{"include":["profiles"],"targets":["sveltos/fleet/` + strings.Repeat("a", 512*1024+128) + `"]}`
 	wHuge := serveSveltosPost(handler, "/api/sveltos/overview", hugeBody, "", "", "same-origin")
-	if wHuge.Code != http.StatusRequestEntityTooLarge || !strings.Contains(wHuge.Body.String(), "targets_limit_exceeded") {
-		t.Fatalf("POST >512KiB body = %d %s, want 413 targets_limit_exceeded", wHuge.Code, wHuge.Body.String())
+	if wHuge.Code != http.StatusRequestEntityTooLarge || !strings.Contains(wHuge.Body.String(), "request_too_large") {
+		t.Fatalf("POST >512KiB body = %d %s, want 413 request_too_large", wHuge.Code, wHuge.Body.String())
 	}
 }
 
@@ -315,7 +315,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 		t.Fatalf("join-inventory page1 = %+v", j1)
 	}
 	for _, r := range j1.Relations {
-		if r.Coverage.Status != sveltos.JoinCoverageVerified {
+		if r.Verification.Status != sveltos.JoinVerificationVerified {
 			t.Fatalf("relation must be verified without clusterconfigurations/clusterreports grants: %+v", r)
 		}
 	}
@@ -499,7 +499,7 @@ func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
 		if wOvPost.Code != http.StatusOK {
 			t.Fatalf("overview POST = %d %s", wOvPost.Code, wOvPost.Body.String())
 		}
-		wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{"membershipKinds":["active","cleanup","removal_preview"]}`, "tenant-a", "team-a", "same-origin")
+		wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{"membershipKinds":["active","cleanup","removalPreview"]}`, "tenant-a", "team-a", "same-origin")
 		if wJoin.Code != http.StatusOK {
 			t.Fatalf("join-inventory POST = %d %s", wJoin.Code, wJoin.Body.String())
 		}
@@ -803,7 +803,7 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	h := srv.Handler()
 
 	// Page 0 loads profiles + registrations + destinations.
-	wPage0 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles,registrations,destinations&limit=1", "", "", "same-origin")
+	wPage0 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles,registrations,destinations&profilesLimit=1", "", "", "same-origin")
 	if wPage0.Code != http.StatusOK {
 		t.Fatalf("page0 = %d %s", wPage0.Code, wPage0.Body.String())
 	}
@@ -817,7 +817,7 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 
 	// Following profilesPage.nextCursor with include=profiles (omitting destinations)
 	// continues cleanly because destinations only bind the registrations filter hash.
-	wPage1 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&limit=1&cursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
+	wPage1 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&profilesLimit=1&profilesCursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
 	if wPage1.Code != http.StatusOK {
 		t.Fatalf("page1 = %d %s", wPage1.Code, wPage1.Body.String())
 	}
@@ -833,7 +833,7 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	}
 
 	// A cursor from a different filter hash restarts from page 0.
-	wReset := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&namespaces=fleet&limit=1&cursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
+	wReset := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&namespaces=fleet&profilesLimit=1&profilesCursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
 	if wReset.Code != http.StatusOK {
 		t.Fatalf("reset = %d %s", wReset.Code, wReset.Body.String())
 	}

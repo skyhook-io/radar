@@ -34,7 +34,7 @@ func TestClassifyKind(t *testing.T) {
 		{"policy", "PodDisruptionBudget", KindClassNonWorkload},
 		{"apiextensions.k8s.io", "CustomResourceDefinition", KindClassNonWorkload},
 
-		// Removed PodSecurityPolicy must be dropped (ungraded, not non_workload)
+		// Removed PodSecurityPolicy must be dropped (ungraded, not nonWorkload)
 		{"policy", "PodSecurityPolicy", KindClassUngraded},
 
 		// CRDs / ungraded kinds

@@ -667,7 +667,8 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				t.Fatalf("idempotent pause: %v", err)
 			}
 			out = decodeToolResult(t, res)
-			if out["outcome"] != gitops.SveltosPauseOutcomeAlreadyInDesiredState || out["noChange"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
+			_, hasNoChange := out["noChange"]
+			if out["outcome"] != gitops.SveltosPauseOutcomeAlreadyInDesiredState || hasNoChange || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("idempotent pause = %+v", out)
 			}
 			if msg, _ := out["message"].(string); !strings.Contains(msg, "pause annotation was already set") {
@@ -679,7 +680,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				}
 			}
 
-			// Stale version on already-paused profile is rejected rather than silently returning noChange.
+			// A stale version is rejected even if the pause annotation already matches.
 			if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
 				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: strPtr("7"), UID: tc.uid,
 			}); err == nil || !strings.Contains(err.Error(), "changed") {
@@ -829,7 +830,8 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		}
 		out := decodeToolResult(t, res)
 		msg, _ := out["message"].(string)
-		if out["noChange"] != true || !strings.Contains(msg, "already absent") || strings.Contains(strings.ToLower(msg), "suspension") {
+		_, hasNoChange := out["noChange"]
+		if out["outcome"] != gitops.SveltosPauseOutcomeAlreadyInDesiredState || hasNoChange || !strings.Contains(msg, "already absent") || strings.Contains(strings.ToLower(msg), "suspension") {
 			t.Fatalf("no-op resume = %+v", out)
 		}
 		for _, a := range dyn.Actions() {

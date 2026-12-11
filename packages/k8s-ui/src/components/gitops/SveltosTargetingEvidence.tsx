@@ -39,7 +39,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
         <span>
           Radar’s evaluation{' '}
           <Badge severity={verdictSeverity(verdict)}>
-            {verdict === 'match' ? 'Matches' : verdict === 'no-match' ? 'Doesn’t match' : 'Can’t tell'}
+            {verdict === 'match' ? 'Matches' : verdict === 'noMatch' ? 'Doesn’t match' : 'Can’t tell'}
           </Badge>
         </span>
         <span>
@@ -47,7 +47,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
           <Badge severity={recorded === 'match' ? 'info' : 'neutral'}>
             {recorded === 'match'
               ? 'Target recorded'
-              : recorded === 'not-evaluated'
+              : recorded === 'notEvaluated'
                 ? 'Targets not evaluated'
                 : 'No target recorded'}
           </Badge>
@@ -67,7 +67,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
           {checks.map(({ result, text }, index) => (
             <li key={index} className="flex items-baseline gap-2">
               <Badge severity={verdictSeverity(result)} size="sm">
-                {result === 'match' ? 'Yes' : result === 'no-match' ? 'No' : 'Unknown'}
+                {result === 'match' ? 'Yes' : result === 'noMatch' ? 'No' : 'Unknown'}
               </Badge>
               <span className="break-words">{text}</span>
             </li>

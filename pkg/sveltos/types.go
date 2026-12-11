@@ -81,10 +81,10 @@ const (
 	StateProvisioning  TargetState = "provisioning"
 	StateWaiting       TargetState = "waiting"
 	StatePrevious      TargetState = "previous"
-	StateNotStarted    TargetState = "not-started"
+	StateNotStarted    TargetState = "notStarted"
 	StateUnknown       TargetState = "unknown"
 	StatePaused        TargetState = "paused"
-	StateDryRun        TargetState = "dry-run"
+	StateDryRun        TargetState = "dryRun"
 	StateDelivered     TargetState = "delivered"
 	// StateCleanup ranks after all non-cleanup states and is excluded from non-cleanup counters and Worst.
 	StateCleanup TargetState = "cleanup"
@@ -124,8 +124,8 @@ type PauseState string
 const (
 	PauseActive          PauseState = "active"
 	PausePaused          PauseState = "paused"
-	PauseRequested       PauseState = "pause-requested"
-	PauseResumeRequested PauseState = "resume-requested"
+	PauseRequested       PauseState = "pauseRequested"
+	PauseResumeRequested PauseState = "resumeRequested"
 	PauseSuspended       PauseState = "suspended"
 )
 
@@ -134,7 +134,7 @@ type TargetingVerdict string
 
 const (
 	VerdictMatch   TargetingVerdict = "match"
-	VerdictNoMatch TargetingVerdict = "no-match"
+	VerdictNoMatch TargetingVerdict = "noMatch"
 	VerdictUnknown TargetingVerdict = "unknown"
 )
 
@@ -144,8 +144,8 @@ type RecordedTargeting string
 
 const (
 	RecordedMatch        RecordedTargeting = "match"
-	RecordedNoMatch      RecordedTargeting = "no-match"
-	RecordedNotEvaluated RecordedTargeting = "not-evaluated"
+	RecordedNoMatch      RecordedTargeting = "noMatch"
+	RecordedNotEvaluated RecordedTargeting = "notEvaluated"
 )
 
 // TargetingCheck is one evaluated clause in a TargetExplanation, carrying the
@@ -437,14 +437,6 @@ type DestinationIdentity struct {
 	UnresolvedReason string   `json:"unresolvedReason,omitempty"`
 }
 
-// HubMatch records cross-cluster correlation stamped by Radar Hub.
-type HubMatch struct {
-	ClusterID   string `json:"clusterId,omitempty"`
-	ClusterName string `json:"clusterName,omitempty"`
-	Match       string `json:"match"`
-	Reason      string `json:"reason"`
-}
-
 // DeliveryCounts aggregates matched-target delivery states and cleanup records.
 type DeliveryCounts struct {
 	Total         int `json:"total"`
@@ -482,34 +474,33 @@ type TargetSummary struct {
 	SummaryRef        *ObjectRef        `json:"summaryRef,omitempty"`
 	StaleRegistration bool              `json:"staleRegistration,omitempty"`
 	HelmTargets       []HelmTarget      `json:"helmTargets,omitempty"`
-	HubMatch          *HubMatch         `json:"hubMatch,omitempty"`
 }
 
 // ProfileOverview is one display-only board row for a ClusterProfile or Profile.
 type ProfileOverview struct {
-	Kind                   string            `json:"kind"`
-	Namespace              string            `json:"namespace"`
-	Name                   string            `json:"name"`
-	UID                    string            `json:"uid"`
-	ResourceVersion        string            `json:"resourceVersion,omitempty"`
-	Labels                 map[string]string `json:"labels,omitempty"`
-	CreationTimestamp      string            `json:"creationTimestamp,omitempty"`
-	DeletionTimestamp      string            `json:"deletionTimestamp,omitempty"`
-	SyncMode               string            `json:"syncMode"`
-	ModeNote               *ModeNoteInfo     `json:"modeNote,omitempty"`
-	Paused                 bool              `json:"paused"`
-	PauseAnnotationPresent bool              `json:"pauseAnnotationPresent"`
-	PauseState             PauseState        `json:"pauseState"`
-	ReconciliationLabel    string            `json:"reconciliationLabel,omitempty"`
-	TargetsNotEvaluated    bool              `json:"targetsNotEvaluated,omitempty"`
-	Tier                   *int64            `json:"tier,omitempty"`
-	MaxUpdate              string            `json:"maxUpdate,omitempty"`
-	DependsOn              []string          `json:"dependsOn,omitempty"`
-	Source                 ProfileSource     `json:"source"`
-	SourceSummary          SourceSummary     `json:"sourceSummary"`
-	Delivery               DeliveryRollup    `json:"delivery"`
-	ProfileContext         *ProfileContext   `json:"profileContext,omitempty"`
-	Partial                bool              `json:"partial,omitempty"`
+	Kind                   string                `json:"kind"`
+	Namespace              string                `json:"namespace"`
+	Name                   string                `json:"name"`
+	UID                    string                `json:"uid"`
+	ResourceVersion        string                `json:"resourceVersion,omitempty"`
+	Labels                 map[string]string     `json:"labels,omitempty"`
+	CreationTimestamp      string                `json:"creationTimestamp,omitempty"`
+	DeletionTimestamp      string                `json:"deletionTimestamp,omitempty"`
+	SyncMode               string                `json:"syncMode"`
+	ModeNote               *ModeNoteInfo         `json:"modeNote,omitempty"`
+	Paused                 bool                  `json:"paused"`
+	PauseAnnotationPresent bool                  `json:"pauseAnnotationPresent"`
+	PauseState             PauseState            `json:"pauseState"`
+	ReconciliationLabel    string                `json:"reconciliationLabel,omitempty"`
+	TargetsNotEvaluated    bool                  `json:"targetsNotEvaluated,omitempty"`
+	Tier                   *int64                `json:"tier,omitempty"`
+	MaxUpdate              string                `json:"maxUpdate,omitempty"`
+	DependsOn              []string              `json:"dependsOn,omitempty"`
+	Source                 ProfileSource         `json:"source"`
+	SourceSummary          SourceSummary         `json:"sourceSummary"`
+	Delivery               DeliveryRollup        `json:"delivery"`
+	ProfileContext         *ScopedRolloutContext `json:"profileContext,omitempty"`
+	Partial                bool                  `json:"partial,omitempty"`
 }
 
 // ScopedProfileView carries a profile's delivery projected onto a selected subset of target keys.
@@ -539,7 +530,7 @@ type RegistrationState string
 
 const (
 	RegistrationUnreadable    RegistrationState = "unreadable"
-	RegistrationNotRegistered RegistrationState = "not-registered"
+	RegistrationNotRegistered RegistrationState = "notRegistered"
 	RegistrationUnknown       RegistrationState = "unknown"
 )
 
@@ -567,7 +558,6 @@ type RegistrationOverview struct {
 	Delivery               *DeliveryRollup      `json:"delivery,omitempty"`
 	Partial                bool                 `json:"partial,omitempty"`
 	Destination            *DestinationIdentity `json:"destination,omitempty"`
-	HubMatch               *HubMatch            `json:"hubMatch,omitempty"`
 }
 
 // ClusterRowsInput feeds BuildClusterRows to build registration rows with
@@ -639,9 +629,9 @@ type ClusterDetailInput struct {
 	Redact func(string) string
 }
 
-// ClusterProfileTargeting describes one profile targeting a cluster, with its
+// ProfileOnCluster describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
-type ClusterProfileTargeting struct {
+type ProfileOnCluster struct {
 	Kind                 string             `json:"kind"`
 	Namespace            string             `json:"namespace"`
 	Name                 string             `json:"name"`
@@ -660,21 +650,27 @@ type ClusterProfileTargeting struct {
 	LastAttemptTime      string             `json:"lastAttemptTime,omitempty"`
 	SummaryRef           *ObjectRef         `json:"summaryRef,omitempty"`
 	Explanation          *TargetExplanation `json:"explanation,omitempty"`
+	HealthEligibility    HealthEligibility  `json:"healthEligibility,omitempty"`
+}
+
+type NonTargetingPage struct {
+	Items      []NonTargetingProfile `json:"items"`
+	Total      int                   `json:"total"`
+	Offset     int                   `json:"offset"`
+	Limit      int                   `json:"limit"`
+	NextOffset *int                  `json:"nextOffset,omitempty"`
+	HasMore    bool                  `json:"hasMore"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
 type ClusterDetail struct {
-	Context                string                           `json:"context"`
-	Registration           RegistrationOverview             `json:"registration"`
-	Profiles               []ClusterProfileTargeting        `json:"profiles"`
-	ProfilesTotal          int                              `json:"profilesTotal"`
-	ProfilesTruncated      bool                             `json:"profilesTruncated,omitempty"`
-	NonTargeting           []NonTargetingProfile            `json:"nonTargeting,omitzero"`
-	NonTargetingTotal      int                              `json:"nonTargetingTotal,omitempty"`
-	Offset                 int                              `json:"offset,omitempty"`
-	Limit                  int                              `json:"limit,omitempty"`
-	NextOffset             *int                             `json:"nextOffset,omitempty"`
-	HasMore                bool                             `json:"hasMore,omitempty"`
+	Context           string               `json:"context"`
+	Registration      RegistrationOverview `json:"registration"`
+	Profiles          []ProfileOnCluster   `json:"profiles"`
+	ProfilesTotal     int                  `json:"profilesTotal"`
+	ProfilesTruncated bool                 `json:"profilesTruncated,omitempty"`
+
+	NonTargeting           *NonTargetingPage                `json:"nonTargeting,omitempty"`
 	Applied                []AppliedGroup                   `json:"applied,omitzero"`
 	AppliedOmittedGroups   int                              `json:"appliedOmittedGroups,omitempty"`
 	AppliedState           AppliedState                     `json:"appliedState,omitempty"`
@@ -708,7 +704,7 @@ type OverviewInput struct {
 	RegistrationsFilterHash    string
 	ProfilesCoverage           map[string]*resourceapi.Coverage
 	RegistrationsCoverage      map[string]*resourceapi.Coverage
-	Installed                  bool
+	Installed                  *bool
 	ClusterProfiles            []*unstructured.Unstructured
 	Profiles                   []*unstructured.Unstructured
 	Summaries                  []*unstructured.Unstructured
@@ -773,7 +769,7 @@ type OverviewPage struct {
 // Overview is the wire response for GET/POST /api/sveltos/overview.
 type Overview struct {
 	Context                string                           `json:"context"`
-	Installed              bool                             `json:"installed"`
+	Installed              *bool                            `json:"installed,omitempty"`
 	Scope                  DeliveryScope                    `json:"scope"`
 	Truncated              bool                             `json:"truncated,omitempty"`
 	RegistrationsTruncated bool                             `json:"registrationsTruncated,omitempty"`
@@ -957,7 +953,7 @@ type TargetDetail struct {
 	PendingFeatures                        []PendingFeature    `json:"pendingFeatures,omitempty"`
 	HasNonRetriableFailure                 bool                `json:"hasNonRetriableFailure,omitempty"`
 	ClusterPausedReason                    string              `json:"clusterPausedReason,omitempty"`
-	ModeNote                               string              `json:"modeNote,omitempty"`
+	ModeNote                               *ModeNoteInfo       `json:"modeNote,omitempty"`
 	StopMatchingBehavior                   string              `json:"stopMatchingBehavior,omitempty"`
 	ProfileFailure                         string              `json:"profileFailure,omitempty"`
 	ProfileFailureIsOptimisticLockConflict bool                `json:"profileFailureIsOptimisticLockConflict,omitempty"`
@@ -982,7 +978,6 @@ type CleanupRecord struct {
 	Cleaning             bool        `json:"cleaning"`
 	StopMatchingBehavior string      `json:"stopMatchingBehavior,omitempty"`
 	Reason               string      `json:"reason,omitempty"`
-	HubMatch             *HubMatch   `json:"hubMatch,omitempty"`
 }
 
 // TargetMembership classifies how a requested target relates to a profile.
@@ -991,8 +986,8 @@ type TargetMembership string
 const (
 	MembershipActive         TargetMembership = "active"
 	MembershipCleanup        TargetMembership = "cleanup"
-	MembershipRemovalPreview TargetMembership = "removal_preview"
-	MembershipNotTargeted    TargetMembership = "not_targeted"
+	MembershipRemovalPreview TargetMembership = "removalPreview"
+	MembershipNotTargeted    TargetMembership = "notTargeted"
 	MembershipUnverified     TargetMembership = "unverified"
 )
 
@@ -1003,6 +998,12 @@ type TargetPage struct {
 	Limit      int            `json:"limit"`
 	HasMore    bool           `json:"hasMore"`
 	PageReset  bool           `json:"pageReset"`
+	NextCursor string         `json:"nextCursor,omitempty"`
+}
+
+type RemovalPreviewPage struct {
+	Items      []TargetDetail `json:"items"`
+	Total      int            `json:"total"`
 	NextCursor string         `json:"nextCursor,omitempty"`
 }
 
@@ -1023,23 +1024,21 @@ type SelectedTarget struct {
 type ProfileDetail struct {
 	Context string `json:"context"`
 	ProfileOverview
-	StateCounts                DeliveryCounts                   `json:"stateCounts,omitempty"`
-	HasClusterPausedTarget     bool                             `json:"hasClusterPausedTarget,omitempty"`
-	HasNonRetriableFailure     bool                             `json:"hasNonRetriableFailure,omitempty"`
-	Annotations                map[string]string                `json:"annotations,omitempty"`
-	OwnerReferences            []OwnerRef                       `json:"ownerReferences,omitempty"`
-	Relationships              *topology.Relationships          `json:"relationships,omitempty"`
-	SpecSummary                SpecSummary                      `json:"specSummary"`
-	EnvelopeTruncated          []string                         `json:"envelopeTruncated,omitempty"`
-	Targets                    TargetPage                       `json:"targets"`
-	SelectedTarget             *SelectedTarget                  `json:"selectedTarget,omitempty"`
-	Cleanup                    []CleanupRecord                  `json:"cleanup"`
-	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
-	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
-	RemovalPreviews            []TargetDetail                   `json:"removalPreviews,omitempty"`
-	RemovalPreviewsTotal       int                              `json:"removalPreviewsTotal,omitempty"`
-	RemovalPreviewsTruncated   bool                             `json:"removalPreviewsTruncated,omitempty"`
-	RemovalPreviewsCursor      string                           `json:"removalPreviewsCursor,omitempty"`
+	StateCounts            DeliveryCounts          `json:"stateCounts,omitempty"`
+	HasClusterPausedTarget bool                    `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure bool                    `json:"hasNonRetriableFailure,omitempty"`
+	Annotations            map[string]string       `json:"annotations,omitempty"`
+	OwnerReferences        []OwnerRef              `json:"ownerReferences,omitempty"`
+	Relationships          *topology.Relationships `json:"relationships,omitempty"`
+	SpecSummary            SpecSummary             `json:"specSummary"`
+	EnvelopeTruncated      []string                `json:"envelopeTruncated,omitempty"`
+	Targets                TargetPage              `json:"targets"`
+	SelectedTarget         *SelectedTarget         `json:"selectedTarget,omitempty"`
+	Cleanup                []CleanupRecord         `json:"cleanup"`
+	CleanupTotal           int                     `json:"cleanupTotal,omitempty"`
+	CleanupTruncated       bool                    `json:"cleanupTruncated,omitempty"`
+
+	RemovalPreviews            RemovalPreviewPage               `json:"removalPreviews"`
 	PlanOverview               []PlanGroup                      `json:"planOverview,omitzero"`
 	PlanOverviewTotal          int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups  int                              `json:"planOverviewOmittedGroups,omitempty"`
@@ -1336,7 +1335,7 @@ type ProfileDrawerFacts struct {
 	MatchingCount          int                 `json:"matchingCount"`
 	TargetsNotEvaluated    bool                `json:"targetsNotEvaluated,omitempty"`
 	SyncMode               string              `json:"syncMode"`
-	ModeNote               string              `json:"modeNote,omitempty"`
+	ModeNote               *ModeNoteInfo       `json:"modeNote,omitempty"`
 	SourceSummary          SourceSummary       `json:"sourceSummary"`
 	Paused                 bool                `json:"paused"`
 	PauseAnnotationPresent bool                `json:"pauseAnnotationPresent"`
@@ -1360,7 +1359,7 @@ type SummaryDrawerFacts struct {
 	Paused                   bool                `json:"paused"`
 	SuspensionReason         string              `json:"suspensionReason,omitempty"`
 	PendingFeatures          []PendingFeature    `json:"pendingFeatures,omitempty"`
-	ModeNote                 string              `json:"modeNote,omitempty"`
+	ModeNote                 *ModeNoteInfo       `json:"modeNote,omitempty"`
 	StopMatchingBehavior     string              `json:"stopMatchingBehavior,omitempty"`
 	FailureMessage           string              `json:"failureMessage,omitempty"`
 	IsOptimisticLockConflict bool                `json:"isOptimisticLockConflict,omitempty"`
@@ -1467,19 +1466,6 @@ type ManagersResponse struct {
 	Managers []ManagerMatch                   `json:"managers"`
 	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
 	Partial  bool                             `json:"partial,omitempty"`
-}
-
-// ModeNote returns the user-facing sync mode note for DryRun and OneTime modes,
-// or an empty string for other sync modes.
-func ModeNote(syncMode string) string {
-	switch syncMode {
-	case "DryRun":
-		return dryRunLabel
-	case "OneTime":
-		return "OneTime: later spec changes are not applied"
-	default:
-		return ""
-	}
 }
 
 // PauseAnnotationPresent reports whether obj carries the Sveltos pause annotation

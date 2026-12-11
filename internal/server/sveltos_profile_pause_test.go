@@ -28,8 +28,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
-const sveltosResumePath = "/api/sveltos/clusterprofiles/_/platform/resume"
-const sveltosPausePath = "/api/sveltos/clusterprofiles/_/platform/pause"
+const sveltosResumePath = "/api/sveltos/profiles/clusterprofiles/_/platform/resume"
+const sveltosPausePath = "/api/sveltos/profiles/clusterprofiles/_/platform/pause"
 const sveltosReviewedVersion = `{"resourceVersion":"7","uid":"profile-uid"}`
 const sveltosProfileChanged = "the profile changed since you opened it; review it again"
 
@@ -70,7 +70,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 			profile.SetUID("profile-uid")
 			profile.SetAnnotations(map[string]string{"example.org/keep": "yes"})
 			srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, profile)
-			path := "/api/sveltos/" + scope.plural + "/" + scope.segment + "/platform/"
+			path := "/api/sveltos/profiles/" + scope.plural + "/" + scope.segment + "/platform/"
 			objs := dyn.Resource(sveltosClusterProfileTestGVR.GroupVersion().WithResource(scope.plural)).Namespace(scope.namespace)
 			for _, step := range []struct {
 				verb       string
@@ -144,8 +144,8 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		{name: "already resumed with current version is no-op", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", want: 200},
 		{name: "already paused with stale version conflicts", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", paused: true, want: 409, wantBodySubstr: sveltosProfileChanged},
 		{name: "already resumed with stale version conflicts", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", want: 409, wantBodySubstr: sveltosProfileChanged},
-		{name: "cluster profile with a namespace", path: "/api/sveltos/clusterprofiles/fleet/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
-		{name: "profile without a namespace", path: "/api/sveltos/profiles/_/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
+		{name: "cluster profile with a namespace", path: "/api/sveltos/profiles/clusterprofiles/fleet/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
+		{name: "profile without a namespace", path: "/api/sveltos/profiles/profiles/_/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
@@ -283,7 +283,7 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 			t.Cleanup(func() { k8s.SetTestConfig(previous) })
 
 			router := chi.NewRouter()
-			router.Post("/api/sveltos/clusterprofiles/{namespace}/{name}/pause", srv.bindWrite(srv.handleSveltosProfilePause("clusterprofiles", true)))
+			router.Post("/api/sveltos/profiles/clusterprofiles/{namespace}/{name}/pause", srv.bindWrite(srv.handleSveltosProfilePause("clusterprofiles", true)))
 			req := httptest.NewRequest(http.MethodPost, sveltosPausePath, strings.NewReader(sveltosReviewedVersion))
 			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "alice"}))
 			rec := httptest.NewRecorder()
@@ -347,7 +347,7 @@ func TestSveltosProfilePauseWithoutConnection(t *testing.T) {
 func TestSveltosProfilePauseRefusesOutsideNamespacePin(t *testing.T) {
 	pinNamespaceScope(t)
 	srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true})
-	rec := serve(srv, http.MethodPost, "/api/sveltos/profiles/fleet/platform/pause", sveltosReviewedVersion)
+	rec := serve(srv, http.MethodPost, "/api/sveltos/profiles/profiles/fleet/platform/pause", sveltosReviewedVersion)
 	assertOutsidePin(t, rec.Result(), rec.Body.String())
 	if len(dyn.Actions()) != 0 {
 		t.Fatalf("profile outside the pin reached Kubernetes: %v", dyn.Actions())

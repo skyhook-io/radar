@@ -19,6 +19,7 @@ import {
   sveltosOverviewToGitOpsRow,
   sveltosPauseLabel,
   sveltosProfileApiPath,
+  sveltosProfileOnClusterWorkloadHealth,
   sveltosRollupSyncBucket,
   sveltosTargetApiKey,
   sveltosTargetParam,
@@ -27,6 +28,25 @@ import {
 } from './sveltos-display'
 
 describe('sveltos-display', () => {
+  it('preserves observed health with partial coverage when eligibility is unknown', () => {
+    const row = {
+      kind: 'ClusterProfile',
+      namespace: '',
+      name: 'platform',
+      state: 'unknown',
+      healthEligibility: 'unknown',
+    } as const
+    expect(sveltosProfileOnClusterWorkloadHealth(row)).toMatchObject({ level: 'unknown', coverageStatus: 'partial' })
+    expect(sveltosProfileOnClusterWorkloadHealth({
+      ...row,
+      workloadHealth: { level: 'healthy', label: 'Healthy', coverageStatus: 'complete' },
+    })).toMatchObject({ level: 'healthy', coverageStatus: 'partial' })
+    expect(sveltosProfileOnClusterWorkloadHealth({
+      ...row,
+      workloadHealth: { level: 'neutral', label: 'Nothing deployed' },
+    })).toMatchObject({ level: 'unknown', coverageStatus: 'partial' })
+  })
+
   it('maps Go DeliveryRollup buckets to GitOps board sync facets (including wouldConflict as Warning)', () => {
     expect(sveltosRollupSyncBucket('failed')).toBe('Failed')
     expect(sveltosRollupSyncBucket('warning')).toBe('Warning')
@@ -55,7 +75,6 @@ describe('sveltos-display', () => {
         badgeLabel: 'Delivered',
         badgeSeverity: 'success',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, delivered: 1 },
       },
       ...overrides,
@@ -72,7 +91,6 @@ describe('sveltos-display', () => {
         badgeLabel: 'Would conflict',
         badgeSeverity: 'warning',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, wouldConflict: 1 },
         warnings: ['would_conflict'],
       },
@@ -92,7 +110,6 @@ describe('sveltos-display', () => {
         badgeLabel: 'Failed',
         badgeSeverity: 'error',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, failed: 1 },
       },
     }))
@@ -111,7 +128,6 @@ describe('sveltos-display', () => {
         badgeLabel: 'Paused',
         badgeSeverity: 'info',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, paused: 1 },
       },
     }))
@@ -125,7 +141,6 @@ describe('sveltos-display', () => {
         badgeLabel: 'No targets',
         badgeSeverity: 'neutral',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 0 },
       },
     }))
@@ -174,13 +189,13 @@ describe('sveltos-display', () => {
   })
 
   it('reads per-state counts and pause labels from derived wire fields', () => {
-    expect(sveltosDeliveryCountForState({ total: 5, failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'not-started')).toBe(2)
-    expect(sveltosDeliveryCountForState({ total: 5, dryRun: 1 }, 'dry-run')).toBe(1)
+    expect(sveltosDeliveryCountForState({ total: 5, failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'notStarted')).toBe(2)
+    expect(sveltosDeliveryCountForState({ total: 5, dryRun: 1 }, 'dryRun')).toBe(1)
     expect(sveltosPauseLabel('paused')).toBe('Paused')
     expect(sveltosPauseLabel('suspended')).toBe('Suspended')
     expect(sveltosPauseLabel('suspended', 'Suspended')).toBe('Suspended')
-    expect(sveltosPauseLabel('pause-requested')).toBe('Pause requested')
-    expect(sveltosPauseLabel('resume-requested')).toBe('Resume requested')
+    expect(sveltosPauseLabel('pauseRequested')).toBe('Pause requested')
+    expect(sveltosPauseLabel('resumeRequested')).toBe('Resume requested')
     expect(sveltosPauseLabel('active')).toBeUndefined()
     expect(sveltosPauseLabel('paused', 'Custom controller label')).toBe('Custom controller label')
   })
@@ -358,7 +373,7 @@ describe('sveltos display tones and cleanup labels', () => {
       .toBe('Leaving deployed objects in place (LeavePolicies)')
     expect(sveltosActiveCleanupBehaviorLabel({ state: 'cleanup', cleaning: true }))
       .toBeUndefined()
-    expect(sveltosActiveCleanupBehaviorLabel({ state: 'dry-run', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'dryRun', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
       .toBeUndefined()
     expect(sveltosActiveCleanupBehaviorLabel({ state: 'wouldConflict', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
       .toBeUndefined()

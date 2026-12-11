@@ -143,7 +143,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	// BuildOverview with IncludeRegistrations matches BuildClusterRows verbatim.
 	ov, err := BuildOverview(OverviewInput{
 		Context:              "eks-mgmt",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      cps,
 		Profiles:             ps,
 		Summaries:            summaries,
@@ -166,7 +166,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	// IncludeDestinations alone omits rollups.
 	ovDestOnly, err := BuildOverview(OverviewInput{
 		Context:             "eks-mgmt",
-		Installed:           true,
+		Installed:           new(true),
 		ClusterProfiles:     cps,
 		Profiles:            ps,
 		SveltosClusters:     clusters,
@@ -595,7 +595,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 	if rows[0].UnevaluatedProfiles != 2 {
 		t.Fatalf("UnevaluatedProfiles = %d, want 2 (1 ClusterProfile + 1 same-ns Profile)", rows[0].UnevaluatedProfiles)
 	}
-	if rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketPaused || rows[0].Delivery.CoverageStatus != RollupCoveragePartial || rows[0].Delivery.Certainty != DeliveryCertaintyUnknown {
+	if rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketPaused || rows[0].Delivery.Certainty != DeliveryCertaintyUnknown {
 		t.Fatalf("Delivery = %+v, want paused/partial/unknown for paused unevaluated profiles", rows[0].Delivery)
 	}
 
@@ -666,7 +666,7 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	budget := 8 * 1024
 	ov, err := BuildOverview(OverviewInput{
 		Context:              "ctx",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      manyCPs,
 		SveltosClusters:      manySCs,
 		ClusterProfilesRead:  cpComplete,
@@ -700,7 +700,7 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	// Few registrations with huge profiles: registrations keep 100% of rows while profiles truncate.
 	ovFewRegs, err := BuildOverview(OverviewInput{
 		Context:              "ctx",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      manyCPs,
 		SveltosClusters:      manySCs[:2],
 		ClusterProfilesRead:  cpComplete,
@@ -747,7 +747,7 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	// and repeating later rows on subsequent pages.
 	_, err = BuildOverview(OverviewInput{
 		Context:              "ctx",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      manyCPs,
 		SveltosClusters:      []*unstructured.Unstructured{hugeDisconnected, smallLaterA, smallLaterB},
 		ClusterProfilesRead:  cpComplete,
@@ -765,7 +765,7 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	// Envelope alone exceeding the budget (including the trailing newline) returns ErrDetailTooLarge.
 	envInput := OverviewInput{
 		Context:         "ctx-envelope",
-		Installed:       true,
+		Installed:       new(true),
 		IncludeProfiles: true,
 	}
 	unboundedEnv, err := BuildOverview(envInput)

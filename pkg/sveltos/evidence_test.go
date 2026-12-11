@@ -518,7 +518,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if len(detail.Applied) < 3 {
 			t.Fatalf("expected >=3 applied groups on spoke-a ClusterDetail, got %d", len(detail.Applied))
 		}
-		var pgRow *ClusterProfileTargeting
+		var pgRow *ProfileOnCluster
 		for i := range detail.Profiles {
 			if detail.Profiles[i].Name == "platform-guardrails" {
 				pgRow = &detail.Profiles[i]
@@ -545,7 +545,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var unvRow *ClusterProfileTargeting
+		var unvRow *ProfileOnCluster
 		for i := range detailBUnverified.Profiles {
 			if detailBUnverified.Profiles[i].Name == "canary-config" {
 				unvRow = &detailBUnverified.Profiles[i]
@@ -571,7 +571,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var canaryRow *ClusterProfileTargeting
+		var canaryRow *ProfileOnCluster
 		for i := range detailB.Profiles {
 			if detailB.Profiles[i].Name == "canary-config" {
 				canaryRow = &detailB.Profiles[i]
@@ -1567,12 +1567,12 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 	if err != nil {
 		t.Fatalf("first BuildProfileDetail: %v", err)
 	}
-	if first.CleanupTotal != 3 || first.RemovalPreviewsTotal != 3 {
-		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.CleanupTotal, first.RemovalPreviewsTotal)
+	if first.CleanupTotal != 3 || first.RemovalPreviews.Total != 3 {
+		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.CleanupTotal, first.RemovalPreviews.Total)
 	}
 	// Drain removal previews from first page.
-	gotRemovals := len(first.RemovalPreviews)
-	rCur := first.RemovalPreviewsCursor
+	gotRemovals := len(first.RemovalPreviews.Items)
+	rCur := first.RemovalPreviews.NextCursor
 	for steps := 0; rCur != "" && steps < 10; steps++ {
 		in := baseIn
 		in.RemovalPreviewsCursor = rCur
@@ -1580,14 +1580,14 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 		if err != nil {
 			t.Fatalf("removal page %d: %v", steps+1, err)
 		}
-		if len(page.RemovalPreviews) == 0 {
+		if len(page.RemovalPreviews.Items) == 0 {
 			t.Fatalf("removal page %d returned 0 rows with cursor", steps+1)
 		}
-		gotRemovals += len(page.RemovalPreviews)
-		rCur = page.RemovalPreviewsCursor
+		gotRemovals += len(page.RemovalPreviews.Items)
+		rCur = page.RemovalPreviews.NextCursor
 	}
 	if gotRemovals != 3 {
-		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews), first.RemovalPreviewsTruncated, first.RemovalPreviewsCursor)
+		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews.Items), (first.RemovalPreviews.NextCursor != ""), first.RemovalPreviews.NextCursor)
 	}
 }
 

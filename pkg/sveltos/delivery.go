@@ -29,8 +29,8 @@ type TargetDelivery struct {
 
 // Delivery is the full single-profile delivery evaluation returned by ReadDeliveryWithOptions.
 type Delivery struct {
-	SyncMode               string
-	ModeNote               string
+	SyncMode string
+
 	Paused                 bool
 	PauseAnnotationPresent bool
 	PauseState             PauseState
@@ -385,8 +385,8 @@ func readDeliveryIndexed(
 	label := buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial, counts)
 
 	return Delivery{
-		SyncMode:               syncMode,
-		ModeNote:               ModeNote(syncMode),
+		SyncMode: syncMode,
+
 		Paused:                 paused,
 		PauseAnnotationPresent: pauseAnn,
 		PauseState:             pauseState,
@@ -512,7 +512,8 @@ func evaluateTarget(
 	state := classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending, position, absence, cleaning, effective)
 
 	var rawDeps string
-	var summarySuspension, clusterPausedReason, summaryModeNote, summaryStopMatchingBehavior string
+	var summarySuspension, clusterPausedReason, summaryStopMatchingBehavior string
+	var summaryModeNote *ModeNoteInfo
 	var summaryRef *ObjectRef
 	if summary != nil {
 		rawDeps = strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))

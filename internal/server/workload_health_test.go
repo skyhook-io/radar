@@ -568,7 +568,7 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 			{ClaimID: "c4", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "cluster-only")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
 			// 5. Proven Missing from synced store for existing GVR inside pin.
 			{ClaimID: "c5", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "gone")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
-			// 6. Absent CRD (flagger.app/Canary not installed) -> absent_crd, Exists==nil, NOT Missing!
+			// 6. Absent CRD (flagger.app/Canary not installed) -> absentCRD, Exists==nil, NOT Missing!
 			{ClaimID: "c6", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("flagger.app", "Canary", "app", "missing-crd")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 7. Cold dynamic informer (ServiceMonitor installed, not synced) -> unsynced, Exists==nil, NOT Missing!
 			{ClaimID: "c7", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "app", "cold-sm")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
@@ -610,13 +610,13 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	if byClaim["c4"].Attribution != health.ClaimContradictory {
 		t.Fatalf("c4 (cluster stamp conflict) = %+v, want contradictory", byClaim["c4"])
 	}
-	if m := byName["gone"]; m.Exists == nil || *m.Exists || m.CollectionState != "synced" || m.Level != health.FleetUnhealthy || m.Reason != "Missing" {
+	if m := byName["gone"]; m.Exists == nil || *m.Exists || m.CollectionState != health.CollectionSynced || m.Level != health.FleetUnhealthy || m.Reason != "Missing" {
 		t.Fatalf("proven Missing = %+v", m)
 	}
-	if m := byName["missing-crd"]; m.Exists != nil || m.CollectionState != "absent_crd" || m.Level != "" {
-		t.Fatalf("absent CRD must emit absent_crd with nil Exists and empty level, got %+v", m)
+	if m := byName["missing-crd"]; m.Exists != nil || m.CollectionState != health.CollectionAbsentCRD || m.Level != "" {
+		t.Fatalf("absent CRD must emit absentCRD with nil Exists and empty level, got %+v", m)
 	}
-	if m := byName["cold-sm"]; m.Exists != nil || m.CollectionState != "disabled" || m.Level != "" {
+	if m := byName["cold-sm"]; m.Exists != nil || m.CollectionState != health.CollectionDisabled || m.Level != "" {
 		t.Fatalf("unwatched dynamic informer must emit disabled with nil Exists, got %+v", m)
 	}
 
@@ -630,7 +630,7 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	for i := range bigResp.Members {
 		bigResp.Members[i] = health.RollupMember{
 			Ref:       health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", strings.Repeat("x", 100))},
-			KindClass: health.KindClassWorkload, CollectionState: "synced", Exists: boolPtr(true), Level: health.FleetHealthy,
+			KindClass: health.KindClassWorkload, CollectionState: health.CollectionSynced, Exists: boolPtr(true), Level: health.FleetHealthy,
 			Claims: []health.RollupMemberClaim{{ClaimID: "c", Source: "direct", Attribution: health.ClaimBound}},
 		}
 	}
@@ -641,11 +641,11 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	if len(rawCapped)+1 > 1200 {
 		t.Fatalf("packed response exceeded 1200 bytes: %d", len(rawCapped)+1)
 	}
-	if bigResp.HasMore || bigResp.Coverage.Status != "partial" {
-		t.Fatalf("capped spoke response must be terminal partial (hasMore=false), got hasMore=%v cov=%+v", bigResp.HasMore, bigResp.Coverage)
+	if strings.Contains(string(rawCapped), `"hasMore"`) || bigResp.Coverage.Status != "partial" {
+		t.Fatalf("capped spoke response must be partial without pagination, got %s", rawCapped)
 	}
 
-	// Outside --namespace-scope pin: emits unpinned_namespace with nil Exists, NOT Missing.
+	// Outside --namespace-scope pin: emits unpinnedNamespace with nil Exists, NOT Missing.
 	prevPin, prevTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
 	t.Cleanup(func() {
 		k8s.ForceNamespaceScope = prevPin
@@ -658,8 +658,8 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	}, "", "", "same-origin")
 	var pinGot workloadHealthResponse
 	_ = json.Unmarshal(wPin.Body.Bytes(), &pinGot)
-	if len(pinGot.Members) != 1 || pinGot.Members[0].CollectionState != "unpinned_namespace" || pinGot.Members[0].Exists != nil || pinGot.Members[0].Level != "" {
-		t.Fatalf("outside-pin must emit unpinned_namespace with nil Exists: %+v", pinGot.Members)
+	if len(pinGot.Members) != 1 || pinGot.Members[0].CollectionState != health.CollectionUnpinnedNamespace || pinGot.Members[0].Exists != nil || pinGot.Members[0].Level != "" {
+		t.Fatalf("outside-pin must emit unpinnedNamespace with nil Exists: %+v", pinGot.Members)
 	}
 
 	// Exhausted SAR budget leaves uncached namespaces unchecked.

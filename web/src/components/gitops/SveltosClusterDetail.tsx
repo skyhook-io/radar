@@ -145,7 +145,7 @@ export function SveltosClusterDetail({
         const seen = new Set<string>()
         const merged: SveltosNonTargetingProfile[] = []
         for (const page of pages) {
-          for (const item of page.nonTargeting ?? []) {
+          for (const item of page.nonTargeting?.items ?? []) {
             const key = `${item.kind}/${item.namespace}/${item.name}`
             if (seen.has(key)) continue
             seen.add(key)
@@ -164,10 +164,10 @@ export function SveltosClusterDetail({
 
       return {
         items,
-        total: lastPage?.nonTargetingTotal ?? items.length,
+        total: lastPage?.nonTargeting?.total ?? items.length,
         loaded: lastPage !== undefined,
-        limit: lastPage?.limit,
-        nextOffset: lastPage?.nextOffset,
+        limit: lastPage?.nonTargeting?.limit,
+        nextOffset: lastPage?.nonTargeting?.nextOffset,
         hasMore: Boolean(nonTargetingQuery.hasNextPage),
         loading: nonTargetingQuery.isLoading && !pages,
         loadingMore: nonTargetingQuery.isFetchingNextPage,

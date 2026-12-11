@@ -93,7 +93,7 @@ describe('SveltosTargetList', () => {
       selected: 'fleet/elsewhere',
       selectedTarget: {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'elsewhere' },
-        membership: 'not_targeted',
+        membership: 'notTargeted',
       },
     })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
 
@@ -116,13 +116,13 @@ describe('SveltosTargetList', () => {
   it('tells a Cluster API Cluster from a SveltosCluster of the same name via selectedTarget', () => {
     const sveltosTarget: SveltosTargetDetail = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'prod' },
-      state: 'not-started',
+      state: 'notStarted',
       reason: 'No ClusterSummary yet',
       features: [],
     }
     const capiTarget: SveltosTargetDetail = {
       ref: { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace: 'fleet', name: 'prod' },
-      state: 'not-started',
+      state: 'notStarted',
       reason: 'No ClusterSummary yet',
       features: [],
     }
@@ -142,7 +142,7 @@ describe('SveltosTargetList', () => {
   it('offers search, fleet-wide state filter chips, active Load more, pageReset notice, and retryable loadMoreError', () => {
     const targets: SveltosTargetDetail[] = Array.from({ length: 50 }, (_, i) => ({
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: `spoke-${i}` },
-      state: 'not-started',
+      state: 'notStarted',
       reason: 'No ClusterSummary yet',
       features: [],
     }))
@@ -204,7 +204,7 @@ describe('SveltosTargetList', () => {
       removalPreviewsTruncated: true,
       selectedTarget: {
         ref: { ...spokeA.ref, name: 'rm-0' },
-        membership: 'removal_preview',
+        membership: 'removalPreview',
         removalPreview: { ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true },
       },
       selected: 'fleet/rm-0',
@@ -221,7 +221,7 @@ describe('SveltosTargetList', () => {
       onLoadMoreRemovalPreviews: () => {},
       selectedTarget: {
         ref: { ...spokeA.ref, name: 'rm-0' },
-        membership: 'removal_preview',
+        membership: 'removalPreview',
         removalPreview: { ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true },
       },
       selected: 'fleet/rm-0',
@@ -238,7 +238,7 @@ describe('SveltosTargetList', () => {
       onLoadMoreRemovalPreviews: () => {},
       selectedTarget: {
         ref: { ...spokeA.ref, name: 'rm-0' },
-        membership: 'removal_preview',
+        membership: 'removalPreview',
         removalPreview: { ...spokeA, ref: { ...spokeA.ref, name: 'rm-0' }, unmatched: true },
       },
       selected: 'fleet/rm-0',
@@ -248,8 +248,8 @@ describe('SveltosTargetList', () => {
   })
 
   it('loads removal-preview evidence lazily per row rather than eagerly for every row in the section', async () => {
-    const rm1: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-1' }, state: 'dry-run', unmatched: true }
-    const rm2: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-2' }, state: 'dry-run', unmatched: true }
+    const rm1: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-1' }, state: 'dryRun', unmatched: true }
+    const rm2: SveltosTargetDetail = { ...spokeA, ref: { ...spokeA.ref, name: 'rm-2' }, state: 'dryRun', unmatched: true }
     const observedEvidence: Array<{ name: string; isOpen: boolean }> = []
     const onLoadMoreRemoval = vi.fn()
 
@@ -456,7 +456,7 @@ describe('SveltosTargetList', () => {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'dryrun-spoke' },
       summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-dryrun-spoke', uid: 'u-dry' },
       unmatched: true,
-      state: 'dry-run',
+      state: 'dryRun',
       cleaning: false,
       stopMatchingBehavior: 'WithdrawPolicies',
     }

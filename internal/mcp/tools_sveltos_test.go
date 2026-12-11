@@ -740,9 +740,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		reason4K := strings.Repeat("failure detail ", 280) // > 4 KiB
 
 		// Cluster path: 20 profile rows carrying 4 KiB reasons (> 80 KiB raw).
-		clusterProfiles := make([]sveltos.ClusterProfileTargeting, 20)
+		clusterProfiles := make([]sveltos.ProfileOnCluster, 20)
 		for i := range 20 {
-			clusterProfiles[i] = sveltos.ClusterProfileTargeting{
+			clusterProfiles[i] = sveltos.ProfileOnCluster{
 				Kind:   "ClusterProfile",
 				Name:   fmt.Sprintf("prof-%02d", i),
 				State:  sveltos.StateFailed,
@@ -821,7 +821,7 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 					Urgency:         sveltos.DeliveryUrgencyCritical,
 					BadgeLabel:      "Failed",
 					BadgeSeverity:   sveltos.BadgeSeverityError,
-					RolloutHalted:   true,
+					Warnings:        []sveltos.DeliveryWarning{sveltos.WarningRolloutHalted},
 					RolloutHaltedBy: halted,
 					Counts:          sveltos.DeliveryRollupCounts{Total: 20, Failed: 20},
 				},
@@ -1334,7 +1334,7 @@ func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
 		Registration: sveltos.RegistrationOverview{
 			Ref: sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		},
-		Profiles: []sveltos.ClusterProfileTargeting{
+		Profiles: []sveltos.ProfileOnCluster{
 			{
 				Kind:                 "ClusterProfile",
 				Name:                 "one-time-app",
@@ -1408,7 +1408,7 @@ func TestSveltosProfileListIssueSync(t *testing.T) {
 	}
 	if got := sveltosProfileListIssue(sveltos.ProfileOverview{
 		Delivery: sveltos.DeliveryRollup{
-			RolloutHalted:   true,
+			Warnings:        []sveltos.DeliveryWarning{sveltos.WarningRolloutHalted},
 			RolloutHaltedBy: []sveltos.ClusterRef{{Namespace: "fleet", Name: "spoke-1"}},
 			Counts:          sveltos.DeliveryRollupCounts{Failed: 1},
 		},

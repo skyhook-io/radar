@@ -129,7 +129,7 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		if meta["resourceVersion"] != "12" {
 			t.Fatalf("patch metadata.resourceVersion = %v, want 12", meta["resourceVersion"])
 		}
-		// Idempotent repeat returns already_in_desired_state without patching.
+		// Idempotent repeat returns alreadyInDesiredState without patching.
 		dyn.ClearActions()
 		repeat, err := SetSveltosProfilePaused(context.Background(), dyn, pEntry, "fleet", "app", true, SveltosPauseOptions{ExpectedUID: "uid-1", ExpectedResourceVersion: "12"})
 		if err != nil {

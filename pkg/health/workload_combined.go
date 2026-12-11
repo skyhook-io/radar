@@ -386,10 +386,21 @@ type RollupMemberClaim struct {
 	ManagerID      string           `json:"-"`
 }
 
+type CollectionState string
+
+const (
+	CollectionSynced              CollectionState = "synced"
+	CollectionUnsynced            CollectionState = "unsynced"
+	CollectionDisabled            CollectionState = "disabled"
+	CollectionAbsentCRD           CollectionState = "absentCRD"
+	CollectionUnpinnedNamespace   CollectionState = "unpinnedNamespace"
+	CollectionDiscoveryIncomplete CollectionState = "discoveryIncomplete"
+)
+
 type RollupMember struct {
 	Ref             RollupMemberRef     `json:"ref"`
 	KindClass       KindClass           `json:"kindClass"`
-	CollectionState string              `json:"collectionState"`
+	CollectionState CollectionState     `json:"collectionState"`
 	Exists          *bool               `json:"exists,omitempty"`
 	Level           FleetLevel          `json:"level,omitempty"`
 	Reason          string              `json:"reason,omitempty"`
@@ -473,7 +484,7 @@ func preferMemberObservation(cand, cur RollupMember) bool {
 		if *m.Exists {
 			return 2
 		}
-		if m.CollectionState == "synced" {
+		if m.CollectionState == CollectionSynced {
 			return 1
 		}
 		return 0
@@ -648,7 +659,7 @@ func confirmedMemberLevel(m RollupMember) (FleetLevel, string, bool) {
 		return FleetUnknown, "", false
 	}
 	if !*m.Exists {
-		if m.CollectionState == "synced" && m.KindClass == KindClassWorkload {
+		if m.CollectionState == CollectionSynced && m.KindClass == KindClassWorkload {
 			r := m.Reason
 			if r == "" {
 				r = "Missing"

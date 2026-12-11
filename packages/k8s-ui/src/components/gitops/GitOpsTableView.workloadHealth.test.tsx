@@ -35,7 +35,6 @@ function makeProfile(name: string, delivery?: Partial<SveltosProfileOverview['de
       badgeSeverity: 'success',
       breakdown: '2/2 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, delivered: 2, healthEligible: 2 },
       ...delivery,
     },

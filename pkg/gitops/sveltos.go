@@ -21,7 +21,7 @@ const (
 	SveltosKindClusterProfile                = "ClusterProfile"
 	SveltosKindProfile                       = "Profile"
 	SveltosPauseOutcomeApplied               = "applied"
-	SveltosPauseOutcomeAlreadyInDesiredState = "already_in_desired_state"
+	SveltosPauseOutcomeAlreadyInDesiredState = "alreadyInDesiredState"
 )
 
 // SveltosKindEntry maps a Sveltos profile kind to its GVR, canonical Kind, and scope.
@@ -84,7 +84,6 @@ type SveltosPauseOutcome struct {
 	PauseAnnotationPresent bool   `json:"pauseAnnotationPresent"`
 	PauseState             string `json:"pauseState"`
 	ReconciliationLabel    string `json:"reconciliationLabel,omitempty"`
-	NoChange               bool   `json:"noChange,omitempty"`
 }
 
 // SveltosProfilePauseState returns the reconciliation pause lifecycle state,
@@ -103,7 +102,7 @@ func SveltosProfilePauseState(profile *unstructured.Unstructured) (state, label 
 			if annPresent {
 				return "paused", "Paused", paused, annPresent
 			}
-			return "resume-requested", "Resume requested", paused, annPresent
+			return "resumeRequested", "Resume requested", paused, annPresent
 		}
 		return "suspended", "Suspended", paused, annPresent
 	}
@@ -113,7 +112,7 @@ func SveltosProfilePauseState(profile *unstructured.Unstructured) (state, label 
 		if profile.GetKind() == SveltosKindProfile {
 			return "paused", "Paused", paused, annPresent
 		}
-		return "pause-requested", "Pause requested", paused, annPresent
+		return "pauseRequested", "Pause requested", paused, annPresent
 	}
 	return "active", "", paused, annPresent
 }
@@ -275,7 +274,6 @@ func buildSveltosPauseResult(
 		PauseAnnotationPresent: ann,
 		PauseState:             pauseState,
 		ReconciliationLabel:    reconLabel,
-		NoChange:               noChange,
 	}
 
 	target := name

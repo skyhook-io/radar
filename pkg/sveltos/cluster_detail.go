@@ -569,10 +569,10 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	sortClusterProfileEntries(entries)
 	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount, staleMismatch)
 
-	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
+	allTargeting := make([]ProfileOnCluster, 0, len(entries))
 	for _, e := range entries {
 		d := e.target.Detail
-		allTargeting = append(allTargeting, ClusterProfileTargeting{
+		allTargeting = append(allTargeting, ProfileOnCluster{
 			Kind:                 e.profile.GetKind(),
 			Namespace:            e.profile.GetNamespace(),
 			Name:                 e.profile.GetName(),
@@ -590,6 +590,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			LastApplied:          d.LastApplied,
 			LastAttemptTime:      d.LastAttemptTime,
 			SummaryRef:           d.SummaryRef,
+			HealthEligibility:    d.HealthEligibility,
 		})
 	}
 
@@ -811,9 +812,6 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		Registration:                            reg,
 		Profiles:                                nonNilSlice(allTargeting),
 		ProfilesTotal:                           len(allTargeting),
-		NonTargetingTotal:                       nonTargetingTotal,
-		Offset:                                  ntOffset,
-		Limit:                                   ntLimit,
 		AppliedState:                            appliedState,
 		AppliedUnavailableCode:                  appliedUnavailableCode,
 		AppliedTruncated:                        appliedTruncated,
@@ -826,10 +824,12 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		TargetingDisagreementsTotalIsLowerBound: disagreementsLowerBound,
 	}
 	if in.IncludeNonTargeting {
-		detail.NonTargeting = nonNilSlice(nonTargetingPage)
-		if next := ntStart + len(detail.NonTargeting); next < nonTargetingTotal {
-			detail.HasMore = true
-			detail.NextOffset = &next
+		detail.NonTargeting = &NonTargetingPage{
+			Items: nonNilSlice(nonTargetingPage), Total: nonTargetingTotal, Offset: ntOffset, Limit: ntLimit,
+		}
+		if next := ntStart + len(detail.NonTargeting.Items); next < nonTargetingTotal {
+			detail.NonTargeting.HasMore = true
+			detail.NonTargeting.NextOffset = &next
 		}
 	}
 	if in.IncludeApplied {
@@ -930,9 +930,9 @@ func boundClusterDetail(
 		}
 	}
 
-	if includeNonTargeting && len(detail.NonTargeting) > 0 {
-		compacted := make([]NonTargetingProfile, len(detail.NonTargeting))
-		for i, row := range detail.NonTargeting {
+	if includeNonTargeting && len(detail.NonTargeting.Items) > 0 {
+		compacted := make([]NonTargetingProfile, len(detail.NonTargeting.Items))
+		for i, row := range detail.NonTargeting.Items {
 			if len(row.Explanation.Checks) > 0 {
 				if row.Explanation.ChecksTotal == 0 {
 					row.Explanation.ChecksTotal = len(row.Explanation.Checks)
@@ -946,19 +946,19 @@ func boundClusterDetail(
 			row.Explanation.Delivery = nil
 			compacted[i] = row
 		}
-		detail.NonTargeting = compacted
+		detail.NonTargeting.Items = compacted
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}
-		for len(detail.NonTargeting) > 0 {
-			detail.NonTargeting = detail.NonTargeting[:len(detail.NonTargeting)/2]
-			next := ntStart + max(1, len(detail.NonTargeting))
+		for len(detail.NonTargeting.Items) > 0 {
+			detail.NonTargeting.Items = detail.NonTargeting.Items[:len(detail.NonTargeting.Items)/2]
+			next := ntStart + max(1, len(detail.NonTargeting.Items))
 			if next < ntTotal {
-				detail.HasMore = true
-				detail.NextOffset = &next
+				detail.NonTargeting.HasMore = true
+				detail.NonTargeting.NextOffset = &next
 			} else {
-				detail.HasMore = false
-				detail.NextOffset = nil
+				detail.NonTargeting.HasMore = false
+				detail.NonTargeting.NextOffset = nil
 			}
 			if ok, err := fits(); err != nil || ok {
 				return err
@@ -967,7 +967,7 @@ func boundClusterDetail(
 	}
 
 	if len(detail.Profiles) > 0 {
-		compacted := make([]ClusterProfileTargeting, len(detail.Profiles))
+		compacted := make([]ProfileOnCluster, len(detail.Profiles))
 		for i, row := range detail.Profiles {
 			row.Explanation = nil
 			row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)

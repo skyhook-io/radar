@@ -155,7 +155,7 @@ export function SveltosTargetList({
 
   const pinnedTarget = selectedTarget?.membership === 'active' ? selectedTarget.target : undefined
   const pinnedCleanup = selectedTarget?.membership === 'cleanup' ? selectedTarget.cleanup : undefined
-  const pinnedRemovalPreview = selectedTarget?.membership === 'removal_preview' ? selectedTarget.removalPreview : undefined
+  const pinnedRemovalPreview = selectedTarget?.membership === 'removalPreview' ? selectedTarget.removalPreview : undefined
   const parsedSelected = !selectedTarget && selected ? parseSveltosTargetParam(selected) : undefined
   const selectedKey = pinnedTarget
     ? sveltosClusterKey(pinnedTarget.ref)
@@ -267,7 +267,7 @@ export function SveltosTargetList({
     selected &&
     !loading &&
     selectedTarget &&
-    (selectedTarget.membership === 'not_targeted' || selectedTarget.membership === 'unverified'),
+    (selectedTarget.membership === 'notTargeted' || selectedTarget.membership === 'unverified'),
   )
 
   return (
@@ -416,7 +416,7 @@ export function SveltosTargetList({
                                 suspensionReason: row.summarySuspension,
                                 clusterPausedReason: row.clusterPausedReason,
                                 modeNote:
-                                  (row.state === 'dry-run' || row.state === 'wouldConflict') && row.modeNote && /^dry run\b/i.test(row.modeNote)
+                                  (row.state === 'dryRun' || row.state === 'wouldConflict') && row.modeNote?.code === 'dry_run'
                                     ? undefined
                                     : row.modeNote,
                                 profileFailure: row.profileFailure,

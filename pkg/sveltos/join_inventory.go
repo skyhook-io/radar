@@ -18,22 +18,22 @@ type JoinMembership string
 const (
 	JoinMembershipActive         JoinMembership = "active"
 	JoinMembershipCleanup        JoinMembership = "cleanup"
-	JoinMembershipRemovalPreview JoinMembership = "removal_preview"
+	JoinMembershipRemovalPreview JoinMembership = "removalPreview"
 )
 
-// JoinRelationCoverageStatus states whether both summaries and registrations
+// JoinRelationVerificationStatus states whether both summaries and registrations
 // were verified read (and UID-compatible) for the relation's target namespace.
-type JoinRelationCoverageStatus string
+type JoinRelationVerificationStatus string
 
 const (
-	JoinCoverageVerified   JoinRelationCoverageStatus = "verified"
-	JoinCoverageUnverified JoinRelationCoverageStatus = "unverified"
+	JoinVerificationVerified   JoinRelationVerificationStatus = "verified"
+	JoinVerificationUnverified JoinRelationVerificationStatus = "unverified"
 )
 
-// JoinRelationCoverage reports per-relation verification coverage.
-type JoinRelationCoverage struct {
-	Status JoinRelationCoverageStatus `json:"status"`
-	Reason string                     `json:"reason,omitempty"`
+// JoinRelationVerification reports per-relation verification coverage.
+type JoinRelationVerification struct {
+	Status JoinRelationVerificationStatus `json:"status"`
+	Reason string                         `json:"reason,omitempty"`
 }
 
 // JoinProfileRef identifies the profile side of a join-inventory relation.
@@ -45,12 +45,12 @@ type JoinProfileRef struct {
 
 // JoinRelation is one deterministic profile↔target relation row.
 type JoinRelation struct {
-	TargetKey       string               `json:"targetKey"`
-	RegistrationUID string               `json:"registrationUid,omitempty"`
-	ProfileUID      string               `json:"profileUid"`
-	ProfileRef      JoinProfileRef       `json:"profileRef"`
-	Membership      JoinMembership       `json:"membership"`
-	Coverage        JoinRelationCoverage `json:"coverage"`
+	TargetKey       string                   `json:"targetKey"`
+	RegistrationUID string                   `json:"registrationUid,omitempty"`
+	ProfileUID      string                   `json:"profileUid"`
+	ProfileRef      JoinProfileRef           `json:"profileRef"`
+	Membership      JoinMembership           `json:"membership"`
+	Verification    JoinRelationVerification `json:"verification"`
 }
 
 // JoinInventoryInput feeds BuildJoinInventory.
@@ -155,8 +155,8 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 			membership:      rel.Membership,
 		}
 		if existingIdx, exists := seen[dk]; exists {
-			if rel.Coverage.Status == JoinCoverageUnverified && all[existingIdx].Coverage.Status == JoinCoverageVerified {
-				all[existingIdx].Coverage = rel.Coverage
+			if rel.Verification.Status == JoinVerificationUnverified && all[existingIdx].Verification.Status == JoinVerificationVerified {
+				all[existingIdx].Verification = rel.Verification
 			}
 			return
 		}
@@ -164,9 +164,9 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		all = append(all, rel)
 	}
 
-	relationCoverageFor := func(ref ClusterRef, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationCoverage {
+	relationVerificationFor := func(ref ClusterRef, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationVerification {
 		if resolved.UIDMismatch {
-			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registration_uid_mismatch"}
+			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "registration_uid_mismatch"}
 		}
 		sumOK := summaryCoversCandidateNamespace(profile, ref.Namespace, in.SummariesRead)
 		regOK := false
@@ -177,15 +177,15 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		}
 		switch {
 		case !sumOK && !regOK:
-			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "summaries_and_registrations_unreadable"}
+			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "summaries_and_registrations_unreadable"}
 		case !sumOK:
-			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "summaries_unreadable"}
+			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "summaries_unreadable"}
 		case !regOK:
-			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registrations_unreadable"}
+			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "registrations_unreadable"}
 		case resolved.Object == nil:
-			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registration_absent"}
+			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "registration_absent"}
 		default:
-			return JoinRelationCoverage{Status: JoinCoverageVerified}
+			return JoinRelationVerification{Status: JoinVerificationVerified}
 		}
 	}
 
@@ -213,7 +213,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 						ProfileUID:      profileUID,
 						ProfileRef:      profileRef,
 						Membership:      JoinMembershipActive,
-						Coverage:        relationCoverageFor(m.Ref, m.Registration, p),
+						Verification:    relationVerificationFor(m.Ref, m.Registration, p),
 					})
 				}
 			}
@@ -228,7 +228,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 						ProfileUID:      profileUID,
 						ProfileRef:      profileRef,
 						Membership:      JoinMembershipRemovalPreview,
-						Coverage:        relationCoverageFor(rp.Ref, rp.Registration, p),
+						Verification:    relationVerificationFor(rp.Ref, rp.Registration, p),
 					})
 				}
 			}
@@ -243,7 +243,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 						ProfileUID:      profileUID,
 						ProfileRef:      profileRef,
 						Membership:      JoinMembershipCleanup,
-						Coverage:        relationCoverageFor(cm.Ref, cm.Registration, p),
+						Verification:    relationVerificationFor(cm.Ref, cm.Registration, p),
 					})
 				}
 			}
@@ -338,7 +338,7 @@ func computeJoinInventoryDigest(all []JoinRelation, coverage map[string]*resourc
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "n=%d\n", len(all))
 	for _, r := range all {
-		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\n", joinRelationSeekKey(r), r.Coverage.Status, r.Coverage.Reason)
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\n", joinRelationSeekKey(r), r.Verification.Status, r.Verification.Reason)
 	}
 	if len(coverage) > 0 {
 		keys := make([]string, 0, len(coverage))

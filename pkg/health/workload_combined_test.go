@@ -286,12 +286,12 @@ func memberRef(cluster, group, kind, ns, name, uid string) RollupMemberRef {
 func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// 1. Running example: 3 healthy Deployments + 1 neutral Completed Job + 2 ungraded CRs.
 	cmMembers := []RollupMember{
-		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-1", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
-		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-2", "u2"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
-		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-3", "u3"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
-		{Ref: memberRef("cl_prod_eks", "batch", "Job", "cert-manager", "cm-job", "u4"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetNeutral, Reason: "Completed", Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
-		{Ref: memberRef("cl_prod_eks", "monitoring.coreos.com", "ServiceMonitor", "cert-manager", "cm-sm", "u5"), KindClass: KindClassUngraded, CollectionState: "synced", Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
-		{Ref: memberRef("cl_prod_eks", "cert-manager.io", "Certificate", "cert-manager", "cm-cert", "u6"), KindClass: KindClassUngraded, CollectionState: "synced", Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimUnverified, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-1", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-2", "u2"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "apps", "Deployment", "cert-manager", "cm-3", "u3"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "batch", "Job", "cert-manager", "cm-job", "u4"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetNeutral, Reason: "Completed", Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "monitoring.coreos.com", "ServiceMonitor", "cert-manager", "cm-sm", "u5"), KindClass: KindClassUngraded, CollectionState: CollectionSynced, Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-cm"}}},
+		{Ref: memberRef("cl_prod_eks", "cert-manager.io", "Certificate", "cert-manager", "cm-cert", "u6"), KindClass: KindClassUngraded, CollectionState: CollectionSynced, Exists: BoolPtr(true), Claims: []RollupMemberClaim{{ClaimID: "h1", Source: "helm", Attribution: ClaimUnverified, ManagerID: "mgmt-us/cp-cm"}}},
 	}
 	cm := RollupFleetHealth(cmMembers, "")
 	if cm.Level != FleetHealthy || cm.Checked != 4 || cm.Neutral != 1 || cm.NotGraded != 2 || len(cm.NotGradedKinds) != 2 {
@@ -301,7 +301,7 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// 2. Bound + contradictory claim on the SAME member preserves BOTH confirmed health AND conflict.
 	both := RollupFleetHealth([]RollupMember{
 		{
-			Ref: memberRef("c1", "apps", "Deployment", "ns", "app", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			Ref: memberRef("c1", "apps", "Deployment", "ns", "app", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy,
 			Claims: []RollupMemberClaim{
 				{ClaimID: "c-bound", Source: "direct", Attribution: ClaimBound},
 				{ClaimID: "c-conflict", Source: "direct", Attribution: ClaimContradictory},
@@ -314,8 +314,8 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 
 	// 3. Unverified absent ref does NOT count as current-object health; unchecked (Exists==nil) does NOT count as Missing.
 	absentUnverified := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "missing-unv", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "u1", Source: "direct", Attribution: ClaimUnverified}}},
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "unchecked-bound", ""), KindClass: KindClassWorkload, CollectionState: "absent_crd", Exists: nil, Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "missing-unv", ""), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "u1", Source: "direct", Attribution: ClaimUnverified}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "unchecked-bound", ""), KindClass: KindClassWorkload, CollectionState: CollectionAbsentCRD, Exists: nil, Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
 	}, "")
 	if absentUnverified.Checked != 0 || absentUnverified.UnverifiedHealth != nil {
 		t.Fatalf("absent unverified or unchecked member must not count as checked/observed: %+v", absentUnverified)
@@ -330,17 +330,17 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// 5. Cross-chunk multi-manager competition downgrades both bound claims to unverified,
 	// while same-manager direct+helm claims stay bound and duplicate identical claims deduplicate.
 	competing := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-eu/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-eu/cp-a"}}},
 	}, "")
 	if competing.Checked != 0 || competing.UnverifiedHealth == nil || competing.UnverifiedHealth.Checked != 1 || competing.UnknownReason != "unverified_attribution" {
 		t.Fatalf("cross-chunk multi-manager competition must downgrade to unverified, got %+v", competing)
 	}
 
 	sameManager := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/h1", Source: "helm", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "owned", "u1"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy, Claims: []RollupMemberClaim{{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ManagerID: "mgmt-us/cp-a"}}},
 	}, "")
 	if sameManager.Level != FleetHealthy || sameManager.Checked != 1 || sameManager.UnverifiedHealth != nil {
 		t.Fatalf("same-manager direct+helm + duplicate claim must stay bound and dedup to 1, got %+v", sameManager)
@@ -348,7 +348,7 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 
 	// 6. Bound proven miss counts as checked + unhealthy/Missing.
 	miss := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "gone", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "gone", ""), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Claims: []RollupMemberClaim{{ClaimID: "b1", Source: "direct", Attribution: ClaimBound}}},
 	}, "")
 	if miss.Level != FleetUnhealthy || miss.Checked != 1 || miss.NotHealthy != 1 || miss.Worst == nil || miss.Worst.Reason != "Missing" {
 		t.Fatalf("bound proven miss got %+v", miss)
@@ -358,12 +358,12 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// must stay confirmed healthy in either order.
 	boundHealthy := RollupMember{
 		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
-		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+		CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy,
 		Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound}},
 	}
 	unverifiedUnhealthy := RollupMember{
 		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
-		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
+		CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
 		Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimUnverified}},
 	}
 	for name, seq := range map[string][]RollupMember{
@@ -378,7 +378,7 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// Two claims from ONE observation share that observation's grade.
 	singleObs := RollupFleetHealth([]RollupMember{{
 		Ref: memberRef("c1", "apps", "Deployment", "ns", "web", "u-web"), KindClass: KindClassWorkload,
-		CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
+		CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetUnhealthy, Reason: "CrashLoopBackOff",
 		Claims: []RollupMemberClaim{
 			{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound},
 			{ClaimID: "c-helm", Source: "helm", Attribution: ClaimUnverified},
@@ -391,8 +391,8 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// 8. Single proven miss from direct ref (with requested UID) + Helm (without UID)
 	// folds into one checked unhealthy workload keyed by spoke/GK/namespace/name.
 	dupMiss := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", "old-uid"), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound, RequestedUID: "old-uid"}}},
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", ""), KindClass: KindClassWorkload, CollectionState: "synced", Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimBound}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", "old-uid"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound, RequestedUID: "old-uid"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", ""), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimBound}}},
 	}, "")
 	if dupMiss.Checked != 1 || dupMiss.NotHealthy != 1 || dupMiss.Worst == nil || dupMiss.Worst.UID != "" {
 		t.Fatalf("duplicate proven miss got %+v, want checked=1 notHealthy=1 worst.UID=''", dupMiss)
@@ -470,7 +470,7 @@ func TestRollupFleetHealth_StampedMultiManagerAndUnknownBoundPreservesUnverified
 	stampedCompeting := RollupFleetHealth([]RollupMember{
 		{
 			Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload,
-			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy,
 			Claims: []RollupMemberClaim{
 				{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-us"},
 				{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-eu"},
@@ -488,12 +488,12 @@ func TestRollupFleetHealth_StampedMultiManagerAndUnknownBoundPreservesUnverified
 	boundUnknownPlusUnverified := RollupFleetHealth([]RollupMember{
 		{
 			Ref: memberRef("c1", "flagger.app", "Canary", "ns", "web", "u-canary"), KindClass: KindClassWorkload,
-			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetUnknown,
+			CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetUnknown,
 			Claims: []RollupMemberClaim{{ClaimID: "c-bound", Source: "direct", Attribution: ClaimBound}},
 		},
 		{
 			Ref: memberRef("c1", "flagger.app", "Canary", "ns", "web", "u-canary"), KindClass: KindClassWorkload,
-			CollectionState: "synced", Exists: BoolPtr(true), Level: FleetHealthy,
+			CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy,
 			Claims: []RollupMemberClaim{{ClaimID: "c-unv", Source: "helm", Attribution: ClaimUnverified}},
 		},
 	}, "")

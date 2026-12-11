@@ -81,7 +81,6 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 			Unmatched:  true,
 			Reason:     truncateDiagnostic(reason, MaxDiagnosticBytes),
 			SummaryRef: &refCopy,
-			HubMatch:   c.HubMatch,
 		})
 	}
 
@@ -241,7 +240,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			}
 
 			po := buildProfileOverview(p, d, rollup, profileCtx)
-			if rollup.CoverageStatus == RollupCoveragePartial {
+			if rollup.Certainty != DeliveryCertaintyExact {
 				po.Partial = true
 			}
 			allProfiles = append(allProfiles, po)
@@ -501,7 +500,7 @@ func registrationSeekKey(r RegistrationOverview) string {
 	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", rank, r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
 }
 
-func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ProfileContext) ProfileOverview {
+func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ScopedRolloutContext) ProfileOverview {
 	var tier *int64
 	if v, ok := nestedInt64(profile.Object, "spec", "tier"); ok {
 		tier = &v
@@ -522,7 +521,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		CreationTimestamp:      formatObjectTimestamp(profile, "creationTimestamp"),
 		DeletionTimestamp:      formatObjectTimestamp(profile, "deletionTimestamp"),
 		SyncMode:               d.SyncMode,
-		ModeNote:               ModeNoteDetail(d.SyncMode),
+		ModeNote:               ModeNote(d.SyncMode),
 		Paused:                 d.Paused,
 		PauseAnnotationPresent: d.PauseAnnotationPresent,
 		PauseState:             d.PauseState,
@@ -535,7 +534,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		SourceSummary:          ExtractSourceSummary(profile),
 		Delivery:               rollup,
 		ProfileContext:         profileCtx,
-		Partial:                rollup.CoverageStatus == RollupCoveragePartial,
+		Partial:                rollup.Certainty != DeliveryCertaintyExact,
 	}
 }
 

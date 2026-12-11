@@ -262,7 +262,7 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			t.Fatalf("paused spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
-			t.Fatalf("paused spoke-b state = %q, want not-started", d.Targets[1].Detail.State)
+			t.Fatalf("paused spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
 		}
 	})
 
@@ -276,7 +276,7 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			t.Fatalf("unready spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
-			t.Fatalf("unready spoke-b state = %q, want not-started", d.Targets[1].Detail.State)
+			t.Fatalf("unready spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
 		}
 	})
 

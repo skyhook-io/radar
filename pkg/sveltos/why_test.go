@@ -271,7 +271,7 @@ func TestExplainTargeting(t *testing.T) {
 			},
 		}, nil)
 		if got := ExplainTargeting(TargetingInput{Profile: p, Cluster: refA, Registration: spokeA, SiblingProfilesRead: clusterScopeRead}); got.Verdict != VerdictNoMatch {
-			t.Fatalf("expected no-match, got %+v", got)
+			t.Fatalf("expected noMatch, got %+v", got)
 		}
 		if got := ExplainTargeting(TargetingInput{Profile: p, Cluster: refA, SiblingProfilesRead: clusterScopeRead}); got.Verdict != VerdictUnknown {
 			t.Fatalf("expected unknown without registration, got %+v", got)
@@ -399,7 +399,7 @@ func TestExplainTargeting(t *testing.T) {
 			t.Fatalf("reverse dependsOn default = %+v", gotMatch)
 		}
 		// Incomplete sibling read: even with empty RelatedProfiles and recorded match,
-		// verdict stays unknown (never a false no-match or disagreement).
+		// verdict stays unknown (never a false noMatch or disagreement).
 		gotIncompleteSiblings := ExplainTargeting(TargetingInput{
 			Profile: recorded,
 			Cluster: refA,
@@ -452,7 +452,7 @@ func TestExplainTargeting(t *testing.T) {
 			SiblingProfilesRead: clusterScopeRead,
 		})
 		if got.Verdict != VerdictNoMatch || got.Disagreement || !strings.Contains(got.Reason, "being deleted") {
-			t.Fatalf("terminating unrecorded profile = %+v, want no-match 'being deleted' without disagreement", got)
+			t.Fatalf("terminating unrecorded profile = %+v, want noMatch 'being deleted' without disagreement", got)
 		}
 		pRecorded := p.DeepCopy()
 		pRecorded.Object["status"] = map[string]any{
@@ -467,7 +467,7 @@ func TestExplainTargeting(t *testing.T) {
 			SiblingProfilesRead: clusterScopeRead,
 		})
 		if gotRec.Verdict != VerdictNoMatch || gotRec.Disagreement || !strings.Contains(gotRec.Reason, "being deleted") {
-			t.Fatalf("terminating recorded profile = %+v, want no-match 'being deleted' without disagreement", gotRec)
+			t.Fatalf("terminating recorded profile = %+v, want noMatch 'being deleted' without disagreement", gotRec)
 		}
 	})
 
@@ -568,7 +568,7 @@ func TestExplainTargeting(t *testing.T) {
 		}
 	})
 
-	t.Run("disagreement in both directions, delivery passthrough, and paused not-evaluated", func(t *testing.T) {
+	t.Run("disagreement in both directions, delivery passthrough, and paused notEvaluated", func(t *testing.T) {
 		mon := findUnstructured(t, cps, "podinfo-monitoring")
 		d := ReadDeliveryWithOptions(mon, summaries, fleetScopeRead, DeliveryOptions{})
 		var delB *TargetSummary
@@ -586,20 +586,20 @@ func TestExplainTargeting(t *testing.T) {
 		altered.Object["spec"] = map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}}
 		gotNoMatch := ExplainTargeting(TargetingInput{Profile: altered, Cluster: refB, Registration: spokeB, Delivery: delB, SiblingProfilesRead: clusterScopeRead})
 		if gotNoMatch.Verdict != VerdictNoMatch || gotNoMatch.Recorded != RecordedMatch || !gotNoMatch.Disagreement || gotNoMatch.Delivery == nil || gotNoMatch.Delivery.State != StateBlocked {
-			t.Fatalf("recorded match / verdict no-match = %+v", gotNoMatch)
+			t.Fatalf("recorded match / verdict noMatch = %+v", gotNoMatch)
 		}
 
 		noStatus := mon.DeepCopy()
 		noStatus.Object["status"] = map[string]any{}
 		gotMatch := ExplainTargeting(TargetingInput{Profile: noStatus, Cluster: refB, Registration: spokeB, SiblingProfilesRead: clusterScopeRead})
 		if gotMatch.Verdict != VerdictMatch || gotMatch.Recorded != RecordedNoMatch || !gotMatch.Disagreement {
-			t.Fatalf("recorded no-match / verdict match = %+v", gotMatch)
+			t.Fatalf("recorded noMatch / verdict match = %+v", gotMatch)
 		}
 
 		paused := findUnstructured(t, cps, "experimental-flags")
 		gotPaused := ExplainTargeting(TargetingInput{Profile: paused, Cluster: refA, Registration: spokeA, SiblingProfilesRead: clusterScopeRead})
 		if gotPaused.Verdict != VerdictMatch || gotPaused.Recorded != RecordedNotEvaluated || gotPaused.Disagreement || !gotPaused.ProfilePaused {
-			t.Fatalf("paused not-evaluated = %+v", gotPaused)
+			t.Fatalf("paused notEvaluated = %+v", gotPaused)
 		}
 	})
 
@@ -667,14 +667,14 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail: %v", err)
 	}
-	if detail.NonTargetingTotal != 3 || len(detail.NonTargeting) != 2 || !detail.HasMore || detail.NextOffset == nil || *detail.NextOffset != 2 {
-		t.Fatalf("unexpected pagination: total=%d len=%d hasMore=%v next=%v", detail.NonTargetingTotal, len(detail.NonTargeting), detail.HasMore, detail.NextOffset)
+	if detail.NonTargeting.Total != 3 || len(detail.NonTargeting.Items) != 2 || !detail.NonTargeting.HasMore || detail.NonTargeting.NextOffset == nil || *detail.NonTargeting.NextOffset != 2 {
+		t.Fatalf("unexpected pagination: total=%d len=%d hasMore=%v next=%v", detail.NonTargeting.Total, len(detail.NonTargeting.Items), detail.NonTargeting.HasMore, detail.NonTargeting.NextOffset)
 	}
-	if detail.NonTargeting[0].Name != "z-disagree" || !detail.NonTargeting[0].Explanation.Disagreement {
-		t.Fatalf("expected disagreement first, got %+v", detail.NonTargeting[0])
+	if detail.NonTargeting.Items[0].Name != "z-disagree" || !detail.NonTargeting.Items[0].Explanation.Disagreement {
+		t.Fatalf("expected disagreement first, got %+v", detail.NonTargeting.Items[0])
 	}
-	if detail.NonTargeting[1].Name != "m-unknown" || detail.NonTargeting[1].Explanation.Verdict != VerdictUnknown {
-		t.Fatalf("expected unknown second, got %+v", detail.NonTargeting[1])
+	if detail.NonTargeting.Items[1].Name != "m-unknown" || detail.NonTargeting.Items[1].Explanation.Verdict != VerdictUnknown {
+		t.Fatalf("expected unknown second, got %+v", detail.NonTargeting.Items[1])
 	}
 
 	page2, err := BuildClusterDetail(ClusterDetailInput{
@@ -692,8 +692,8 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail page2: %v", err)
 	}
-	if len(page2.NonTargeting) != 1 || page2.NonTargeting[0].Name != "a-nomatch" || page2.HasMore {
-		t.Fatalf("unexpected page2: %+v", page2.NonTargeting)
+	if len(page2.NonTargeting.Items) != 1 || page2.NonTargeting.Items[0].Name != "a-nomatch" || page2.NonTargeting.HasMore {
+		t.Fatalf("unexpected page2: %+v", page2.NonTargeting.Items)
 	}
 
 	filtered, err := BuildClusterDetail(ClusterDetailInput{
@@ -710,8 +710,8 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail filtered: %v", err)
 	}
-	if filtered.NonTargetingTotal != 1 || len(filtered.NonTargeting) != 1 || filtered.NonTargeting[0].Name != "a-nomatch" {
-		t.Fatalf("unexpected filtered: %+v", filtered.NonTargeting)
+	if filtered.NonTargeting.Total != 1 || len(filtered.NonTargeting.Items) != 1 || filtered.NonTargeting.Items[0].Name != "a-nomatch" {
+		t.Fatalf("unexpected filtered: %+v", filtered.NonTargeting.Items)
 	}
 }
 
@@ -771,8 +771,8 @@ func TestBuildClusterDetailNonTargetingLinearDeps1000x10(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildClusterDetail: %v", err)
 	}
-	if detail.NonTargetingTotal != numProfiles-10 || len(detail.NonTargeting) != 50 {
-		t.Fatalf("nonTargeting total=%d len=%d, want %d/50", detail.NonTargetingTotal, len(detail.NonTargeting), numProfiles-10)
+	if detail.NonTargeting.Total != numProfiles-10 || len(detail.NonTargeting.Items) != 50 {
+		t.Fatalf("nonTargeting total=%d len=%d, want %d/50", detail.NonTargeting.Total, len(detail.NonTargeting.Items), numProfiles-10)
 	}
 	maxExpectedVisits := numProfiles + numProfiles*depsPerProfile
 	if visits > maxExpectedVisits {
@@ -1082,12 +1082,12 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail failed when first non-targeting row exceeds budget: %v", err)
 		}
-		if detail.NonTargetingTotal != 1 || !detail.Partial || len(detail.NonTargeting) != 0 {
+		if detail.NonTargeting.Total != 1 || !detail.Partial || len(detail.NonTargeting.Items) != 0 {
 			t.Fatalf("expected dropped first non-targeting row (total=1 partial=true len=0), got total=%d partial=%v len=%d",
-				detail.NonTargetingTotal, detail.Partial, len(detail.NonTargeting))
+				detail.NonTargeting.Total, detail.Partial, len(detail.NonTargeting.Items))
 		}
-		if detail.HasMore || detail.NextOffset != nil {
-			t.Fatalf("single omitted row should not loop with continuation, got hasMore=%v nextOffset=%v", detail.HasMore, detail.NextOffset)
+		if detail.NonTargeting.HasMore || detail.NonTargeting.NextOffset != nil {
+			t.Fatalf("single omitted row should not loop with continuation, got hasMore=%v nextOffset=%v", detail.NonTargeting.HasMore, detail.NonTargeting.NextOffset)
 		}
 		wire, _ := json.Marshal(detail)
 		if len(wire)+1 > MinByteBudget {
@@ -1121,11 +1121,11 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail with trailing non-targeting row: %v", err)
 		}
-		if detailMore.NonTargetingTotal != 2 || len(detailMore.NonTargeting) != 0 ||
-			!detailMore.Partial || !detailMore.HasMore || detailMore.NextOffset == nil || *detailMore.NextOffset != 1 {
+		if detailMore.NonTargeting.Total != 2 || len(detailMore.NonTargeting.Items) != 0 ||
+			!detailMore.Partial || !detailMore.NonTargeting.HasMore || detailMore.NonTargeting.NextOffset == nil || *detailMore.NonTargeting.NextOffset != 1 {
 			t.Fatalf("empty page with remaining profiles = total:%d len:%d partial:%v hasMore:%v next:%v, want 2/0/true/true/1",
-				detailMore.NonTargetingTotal, len(detailMore.NonTargeting),
-				detailMore.Partial, detailMore.HasMore, detailMore.NextOffset)
+				detailMore.NonTargeting.Total, len(detailMore.NonTargeting.Items),
+				detailMore.Partial, detailMore.NonTargeting.HasMore, detailMore.NonTargeting.NextOffset)
 		}
 		wireMore, _ := json.Marshal(detailMore)
 		if len(wireMore)+1 > MinByteBudget {

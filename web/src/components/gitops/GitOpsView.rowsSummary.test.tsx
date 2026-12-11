@@ -80,7 +80,7 @@ it('lists every Argo/Flux GitOps row kind in the summary shape', async () => {
   client.clear()
 })
 
-it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles without raw Sveltos lists', async () => {
+it.each([true, undefined])('loads Sveltos profiles with installation discovery %s without raw Sveltos lists', async (installed) => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
     { name: 'profiles', group: SVELTOS_CONFIG_GROUP },
@@ -88,7 +88,7 @@ it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles w
   ]
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
-    installed: true,
+    installed,
     truncated: false,
     profilesPage: { total: 2, limit: 200, hasMore: false },
     counts: { clusterProfiles: 2, profiles: 0, registrations: 0, attentionProfiles: 1 },
@@ -112,7 +112,6 @@ it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles w
           badgeSeverity: 'error',
           breakdown: '0/2 delivered · 1 failed · 1 not started',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, failed: 1 },
         },
       },
@@ -130,13 +129,12 @@ it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles w
         delivery: {
           scope: 'all',
           bucket: 'dryRun',
-          state: 'dry-run',
+          state: 'dryRun',
           urgency: 'info',
           badgeLabel: 'Dry run',
           badgeSeverity: 'neutral',
           breakdown: 'Nothing applied',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, dryRun: 2 },
         },
       },
@@ -176,6 +174,11 @@ it('loads Sveltos profile rows from GET /api/sveltos/overview?include=profiles w
       expect(host.textContent).toContain('guardrails-next')
     })
     expect(host.textContent).toContain('0/2 delivered · 1 failed · 1 not started')
+    if (installed === undefined) {
+      expect(host.textContent).toContain('Sveltos installation status unknown')
+    } else {
+      expect(host.textContent).not.toContain('Sveltos installation status unknown')
+    }
     expect(host.textContent).toContain('Dry run')
     expect(host.textContent).toContain('Nothing applied')
     // Sveltos-only list shows red Delivery failed tile (1), keeps Out of sync at 0, and hides Degraded.
@@ -270,7 +273,6 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
           badgeSeverity: 'error',
           breakdown: '0/2 delivered · 1 failed',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, failed: 1 },
         },
       },
@@ -356,7 +358,6 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
         badgeSeverity: 'success',
         breakdown: '1/1 delivered',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, delivered: 1 },
       },
     }],
@@ -467,7 +468,6 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
           badgeSeverity: 'error',
           breakdown: '0/2 delivered · 1 failed · 1 not started',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, failed: 1 },
         },
       },
@@ -492,7 +492,6 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
           badgeSeverity: 'error',
           breakdown: '0/3 delivered · 3 failed',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 3, failed: 3 },
         },
       },
@@ -515,7 +514,6 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
           badgeSeverity: 'error',
           breakdown: '0/2 delivered · 1 failed · 1 in progress',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, failed: 1, progressing: 1 },
         },
       },
@@ -679,7 +677,6 @@ it('keeps profile targets visible and names the registration gap when registrati
           badgeSeverity: 'error',
           breakdown: '0/1 delivered · 1 failed',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 1, failed: 1 },
         },
       },
@@ -893,7 +890,6 @@ it('qualifies Clusters and delivery-problem tiles when CAPI cluster coverage or 
       badgeSeverity: 'success' as const,
       breakdown: '1/1 delivered',
       certainty: 'exact' as const,
-      coverageStatus: 'complete' as const,
       counts: { total: 1, delivered: 1, failed: 0 },
     },
   }

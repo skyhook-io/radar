@@ -26,7 +26,6 @@ const spokeBNotReady: SveltosRegistrationOverview = {
     badgeSeverity: 'error',
     breakdown: '8/10 delivered · 1 failed · 1 in progress',
     certainty: 'exact',
-    coverageStatus: 'complete',
     counts: { total: 10, failed: 1, progressing: 1, delivered: 8 },
   },
 }
@@ -50,7 +49,6 @@ const spokeAHealthy: SveltosRegistrationOverview = {
     badgeSeverity: 'error',
     breakdown: '6/12 delivered · 3 failed · 3 dry run',
     certainty: 'exact',
-    coverageStatus: 'complete',
     counts: { total: 12, failed: 3, dryRun: 3, delivered: 6 },
   },
 }
@@ -166,7 +164,6 @@ it('shows registration truncation total and unevaluated paused profiles without 
       badgeSeverity: 'info',
       breakdown: "2 paused profiles' targets not evaluated",
       certainty: 'unknown',
-      coverageStatus: 'partial',
       counts: { total: 0 },
     },
   }
@@ -214,7 +211,6 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
       badgeSeverity: 'info',
       breakdown: "1 paused profile's targets not evaluated",
       certainty: 'unknown',
-      coverageStatus: 'partial',
       counts: { total: 0 },
     },
   }
@@ -373,7 +369,6 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
       badgeLabel: 'Delivered',
       badgeSeverity: 'success',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
     },
   }
@@ -390,7 +385,6 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
       badgeLabel: 'Would conflict',
       badgeSeverity: 'warning',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, wouldConflict: 1 },
     },
   }
@@ -597,7 +591,6 @@ it('always shows Go delivery verdict badge and tone beside count breakdown (e.g.
       badgeSeverity: 'warning',
       breakdown: '1/1 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
       driftTargets: 1,
       warnings: ['drift_active'],

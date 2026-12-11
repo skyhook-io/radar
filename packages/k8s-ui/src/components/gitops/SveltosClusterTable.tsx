@@ -16,6 +16,7 @@ import { WorkloadHealthCell, workloadHealthSortRank } from './workload-health'
 import {
   sveltosClusterKey,
   sveltosRegistrationHasDeliveryProblem,
+  sveltosRegistrationWorkloadHealth,
   type SveltosDeliveryUrgency,
   type SveltosRegistrationOverview,
 } from './sveltos-display'
@@ -257,8 +258,8 @@ function deliveryUrgencyRank(row: SveltosRegistrationOverview): number {
 }
 
 function workloadHealthRank(row: SveltosRegistrationOverview): number {
-  if (!row.workloadHealth) return 6
-  return workloadHealthSortRank(row.workloadHealth.level, row.workloadHealth.reason)
+  const health = sveltosRegistrationWorkloadHealth(row)
+  return health ? workloadHealthSortRank(health.level, health.reason) : 6
 }
 
 function compareClusterRows(
@@ -388,13 +389,13 @@ export function SveltosClusterTable({
     return name.toLowerCase().includes(needle) || Object.entries(row.labels ?? {})
       .some(([key, value]) => `${key}=${value}`.toLowerCase().includes(needle))
   }), [rows, needle])
+  const showWorkloadHealth = useMemo(() => rows.some(row => sveltosRegistrationWorkloadHealth(row) != null), [rows])
   const visible = useMemo(() => {
     const filtered = activeFilter ? searched.filter(activeFilter.matches) : searched
-    if (!sort) return filtered
+    if (!sort || (sort.key === 'workloadHealth' && !showWorkloadHealth)) return filtered
     return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key, sort.dir))
-  }, [searched, activeFilter, sort])
+  }, [searched, activeFilter, sort, showWorkloadHealth])
   const showTruncationNote = Boolean(truncated)
-  const showWorkloadHealth = useMemo(() => rows.some(row => row.workloadHealth != null), [rows])
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={clsx('flex shrink-0 flex-wrap items-center gap-2 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
@@ -474,6 +475,7 @@ export function SveltosClusterTable({
                 const profilesTip = profilesCountIncomplete
                   ? 'Partial profile coverage — actual count may be higher.'
                   : undefined
+                const workloadHealth = sveltosRegistrationWorkloadHealth(row)
                 const delivery = row.delivery
                 const fallbackDelivery = profilesPartial ? 'Unknown' : '—'
                 return (
@@ -529,9 +531,9 @@ export function SveltosClusterTable({
                     </td>
                     {showWorkloadHealth && (
                       <td className={clsx(cellClass, 'min-w-36')}>
-                        {row.workloadHealth ? (
+                        {workloadHealth ? (
                           <WorkloadHealthCell
-                            health={row.workloadHealth}
+                            health={workloadHealth}
                             onLinkClick={onOpenWorkloadHealth ? (event) => onOpenWorkloadHealth(row, event) : undefined}
                             detailClassName="max-w-xs text-xs"
                             plainDetailToneClass="text-theme-text-secondary"

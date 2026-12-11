@@ -15,6 +15,31 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+func TestOverviewInstallationDiscoveryOnWire(t *testing.T) {
+	for _, installed := range []*bool{nil, new(false), new(true)} {
+		ov, err := BuildOverview(OverviewInput{Installed: installed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := json.Marshal(ov)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(wire, &got); err != nil {
+			t.Fatal(err)
+		}
+		value, exists := got["installed"]
+		if installed == nil {
+			if exists {
+				t.Fatalf("incomplete discovery emitted installed=%s", value)
+			}
+		} else if string(value) != fmt.Sprint(*installed) {
+			t.Fatalf("installed on wire = %s, want %t", value, *installed)
+		}
+	}
+}
+
 func TestBuildOverviewLiveEKS(t *testing.T) {
 	cps, ps, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
@@ -22,7 +47,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 
 	ov, err := BuildOverview(OverviewInput{
 		Context:             "eks-mgmt",
-		Installed:           true,
+		Installed:           new(true),
 		ClusterProfiles:     cps,
 		Profiles:            ps,
 		Summaries:           summaries,
@@ -63,7 +88,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	// DestinationsDisabled omits Destination on every registration and sets flag.
 	ovDisabled, err := BuildOverview(OverviewInput{
 		Context:              "eks-mgmt",
-		Installed:            true,
+		Installed:            new(true),
 		SveltosClusters:      clusters,
 		IncludeDestinations:  true,
 		DestinationsDisabled: true,
@@ -79,7 +104,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	// Verify omitzero JSON semantics: omitted section is absent, requested empty section serializes [].
 	emptyReqOv, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
-		Installed:       true,
+		Installed:       new(true),
 		IncludeProfiles: true,
 	})
 	if err != nil {
@@ -122,7 +147,7 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 
 	ov, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
-		Installed:       true,
+		Installed:       new(true),
 		ClusterProfiles: []*unstructured.Unstructured{p},
 		SummariesRead:   ScopeReadFromCoverage(fleetCoverage()),
 		IncludeProfiles: true,
@@ -145,7 +170,7 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 	budget := 3000
 	packed, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
-		Installed:       true,
+		Installed:       new(true),
 		ClusterProfiles: many,
 		SummariesRead:   ScopeReadFromCoverage(fleetCoverage()),
 		IncludeProfiles: true,
@@ -183,7 +208,7 @@ func TestBuildOverviewDiscoversCAPIRegistrations(t *testing.T) {
 	}}
 	ov, err := BuildOverview(OverviewInput{
 		Context:             "ctx",
-		Installed:           true,
+		Installed:           new(true),
 		ClusterProfiles:     []*unstructured.Unstructured{capiProfile},
 		IncludeDestinations: true,
 	})
@@ -216,7 +241,7 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 	for _, pair := range [][2]*unstructured.Unstructured{{pBeta1, pBeta2}, {pBeta2, pBeta1}} {
 		ov, err := BuildOverview(OverviewInput{
 			Context:             "ctx",
-			Installed:           true,
+			Installed:           new(true),
 			ClusterProfiles:     []*unstructured.Unstructured{pair[0], pair[1]},
 			IncludeDestinations: true,
 		})
@@ -231,7 +256,7 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 	for _, pair := range [][2]*unstructured.Unstructured{{pBeta2, pGA}, {pGA, pBeta2}} {
 		ov, err := BuildOverview(OverviewInput{
 			Context:             "ctx",
-			Installed:           true,
+			Installed:           new(true),
 			ClusterProfiles:     []*unstructured.Unstructured{pair[0], pair[1]},
 			IncludeDestinations: true,
 		})
@@ -277,7 +302,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 	// FilterTargets inside BuildOverview filters profiles and populates scoped Delivery rollups.
 	ov, err := BuildOverview(OverviewInput{
 		Context:         "eks-mgmt",
-		Installed:       true,
+		Installed:       new(true),
 		ClusterProfiles: cps,
 		Summaries:       summaries,
 		SummariesRead:   fleetRead,
@@ -310,7 +335,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 	}
 	scoped, err := BuildOverview(OverviewInput{
 		Context:              "eks-mgmt",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      cps,
 		Summaries:            summaries,
 		SveltosClusters:      many,
@@ -501,7 +526,7 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 		t.Fatalf("selected target on page: targets=%+v selected=%+v", onPageCheck.Targets.Items, onPageCheck.SelectedTarget)
 	}
 
-	// Selecting an absent target sets SelectedTarget.Membership = not_targeted.
+	// Selecting an absent target sets SelectedTarget.Membership = notTargeted.
 	missingKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "ghost"}
 	missDetail, err := BuildProfileDetail(ProfileDetailInput{
 		Profile:        podinfo,
@@ -1344,7 +1369,7 @@ func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
 
 	ov, err := BuildOverview(OverviewInput{
 		Context:                      "ctx",
-		Installed:                    true,
+		Installed:                    new(true),
 		ClusterProfiles:              []*unstructured.Unstructured{cp},
 		SveltosClusters:              []*unstructured.Unstructured{scIn, scOut},
 		IncludeDestinations:          true,
@@ -1397,7 +1422,7 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		t.Fatalf("uncovered ClusterProfile detail: selected=%+v partial=%v, want unverified/true", dUncovered.SelectedTarget, dUncovered.Partial)
 	}
 
-	// ClusterProfile detail: covered candidate namespace confirms not_targeted.
+	// ClusterProfile detail: covered candidate namespace confirms notTargeted.
 	dCovered, err := BuildProfileDetail(ProfileDetailInput{
 		Context:        "ctx",
 		Profile:        cp,
@@ -1408,10 +1433,10 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dCovered.SelectedTarget == nil || dCovered.SelectedTarget.Membership != MembershipNotTargeted {
-		t.Fatalf("covered ClusterProfile detail: selected=%+v, want not_targeted", dCovered.SelectedTarget)
+		t.Fatalf("covered ClusterProfile detail: selected=%+v, want notTargeted", dCovered.SelectedTarget)
 	}
 
-	// Namespaced Profile in apps cannot own a summary in other -> not_targeted even when other is uncovered.
+	// Namespaced Profile in apps cannot own a summary in other -> notTargeted even when other is uncovered.
 	dProfOther, err := BuildProfileDetail(ProfileDetailInput{
 		Context:        "ctx",
 		Profile:        profApps,
@@ -1422,7 +1447,7 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dProfOther.SelectedTarget == nil || dProfOther.SelectedTarget.Membership != MembershipNotTargeted || dProfOther.Partial {
-		t.Fatalf("namespaced Profile for other ns: selected=%+v partial=%v, want not_targeted/false", dProfOther.SelectedTarget, dProfOther.Partial)
+		t.Fatalf("namespaced Profile for other ns: selected=%+v partial=%v, want notTargeted/false", dProfOther.SelectedTarget, dProfOther.Partial)
 	}
 
 	// Namespaced Profile in apps with apps uncovered -> unverified, partial=true.
@@ -1442,7 +1467,7 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	// Overview FilterTargets with uncovered candidate namespace: keeps ClusterProfile marked partial, omits Profile in other ns.
 	ovUncovered, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
-		Installed:       true,
+		Installed:       new(true),
 		ClusterProfiles: []*unstructured.Unstructured{cp},
 		Profiles:        []*unstructured.Unstructured{profApps},
 		SummariesRead:   appsOnlyRead,
@@ -1459,7 +1484,7 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	// Overview FilterTargets with covered candidate namespace: omits unmatched profiles cleanly.
 	ovCovered, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
-		Installed:       true,
+		Installed:       new(true),
 		ClusterProfiles: []*unstructured.Unstructured{cp},
 		Profiles:        []*unstructured.Unstructured{profApps},
 		SummariesRead:   appsOnlyRead,
@@ -1704,7 +1729,7 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 
 	baseInput := OverviewInput{
 		Context:              "eks-mgmt",
-		Installed:            true,
+		Installed:            new(true),
 		ClusterProfiles:      []*unstructured.Unstructured{capiProf},
 		SveltosClusters:      scClusters,
 		ClusterProfilesRead:  ScopeRead{Complete: true, ClusterComplete: true},

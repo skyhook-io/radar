@@ -57,7 +57,6 @@ const profileDetail: SveltosProfileDetailData = {
     badgeSeverity: 'success',
     breakdown: '1/1 delivered',
     certainty: 'exact',
-    coverageStatus: 'complete',
     counts: { total: 1, delivered: 1 },
   },
   stateCounts: { total: 1, delivered: 1 },
@@ -75,6 +74,7 @@ const profileDetail: SveltosProfileDetailData = {
     pageReset: false,
   },
   cleanup: [],
+  removalPreviews: { items: [], total: 0 },
   coverage: {},
   relationships: {
     ownership: {
@@ -112,7 +112,6 @@ const clusterDetail: SveltosClusterDetailData = {
       badgeSeverity: 'success',
       breakdown: '1/1 delivered',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 1, delivered: 1 },
     },
   },

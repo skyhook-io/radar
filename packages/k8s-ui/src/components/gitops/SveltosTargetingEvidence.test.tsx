@@ -9,13 +9,13 @@ describe('SveltosTargetingEvidence', () => {
   it('renders clause checks for a non-matching profile', () => {
     const explanation: SveltosTargetExplanation = {
       ref: clusterRef,
-      verdict: 'no-match',
+      verdict: 'noMatch',
       reason: 'Selector env In [prod] · cluster has env=demo',
-      recorded: 'no-match',
+      recorded: 'noMatch',
       checks: [
         { result: 'match', kind: 'eligibility', text: 'Cluster is ready' },
-        { result: 'no-match', kind: 'selector', key: 'env', text: 'Selector env In [prod] · cluster has env=demo' },
-        { result: 'no-match', kind: 'clusterRef', text: 'No explicit reference to this cluster' },
+        { result: 'noMatch', kind: 'selector', key: 'env', text: 'Selector env In [prod] · cluster has env=demo' },
+        { result: 'noMatch', kind: 'clusterRef', text: 'No explicit reference to this cluster' },
       ],
     }
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={explanation} />)
@@ -32,7 +32,7 @@ describe('SveltosTargetingEvidence', () => {
       ref: clusterRef,
       verdict: 'unknown',
       reason: "Radar couldn't read ClusterSet tier-1",
-      recorded: 'no-match',
+      recorded: 'noMatch',
       checks: [
         { result: 'unknown', kind: 'setRef', set: 'ClusterSet tier-1', text: "Radar couldn't read ClusterSet tier-1" },
       ],
@@ -46,7 +46,7 @@ describe('SveltosTargetingEvidence', () => {
   it('renders disagreement notes, delivery state, and pause/disconnect flags', () => {
     const recordedDisagree: SveltosTargetExplanation = {
       ref: clusterRef,
-      verdict: 'no-match',
+      verdict: 'noMatch',
       reason: 'Selector env In [prod] · cluster has env=demo',
       recorded: 'match',
       disagreement: true,
@@ -54,7 +54,7 @@ describe('SveltosTargetingEvidence', () => {
       summaryPaused: true,
       clusterPaused: true,
       disconnected: true,
-      checks: [{ result: 'no-match', text: 'Selector env In [prod] · cluster has env=demo' }],
+      checks: [{ result: 'noMatch', text: 'Selector env In [prod] · cluster has env=demo' }],
     }
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={recordedDisagree} />)
     expect(html).toContain('Target recorded')
@@ -69,7 +69,7 @@ describe('SveltosTargetingEvidence', () => {
       ref: clusterRef,
       verdict: 'match',
       reason: 'Cluster matches the selector',
-      recorded: 'no-match',
+      recorded: 'noMatch',
       disagreement: true,
       checks: [{ result: 'match', text: 'Cluster is ready' }],
     }
@@ -81,7 +81,7 @@ describe('SveltosTargetingEvidence', () => {
       ref: clusterRef,
       verdict: 'match',
       reason: 'Cluster matches the selector',
-      recorded: 'not-evaluated',
+      recorded: 'notEvaluated',
       profilePaused: true,
       summaryPaused: true,
       checks: [],
@@ -95,9 +95,9 @@ describe('SveltosTargetingEvidence', () => {
   it('guards null or omitted checks and renders checksTruncated note', () => {
     const omittedChecks = {
       ref: clusterRef,
-      verdict: 'no-match',
+      verdict: 'noMatch',
       reason: 'Selector mismatch',
-      recorded: 'no-match',
+      recorded: 'noMatch',
       checks: null,
       checksTotal: 3000,
       checksTruncated: true,

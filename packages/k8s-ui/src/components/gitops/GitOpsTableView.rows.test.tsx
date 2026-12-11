@@ -258,7 +258,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
       badgeSeverity: 'error',
       breakdown: '0/2 delivered · 1 failed · 1 not started',
       certainty: 'exact',
-      coverageStatus: 'complete',
       counts: { total: 2, failed: 1 },
     },
   }
@@ -294,7 +293,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
       ...canaryConfig,
       delivery: {
         ...canaryConfig.delivery,
-        rolloutHalted: true,
+        warnings: ['rollout_halted'],
         rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
         driftTargets: 2,
       },
@@ -326,7 +325,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
         badgeSeverity: 'info',
         breakdown: 'Targets not evaluated',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 0 },
       },
     })
@@ -342,7 +340,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
         badgeSeverity: 'neutral',
         breakdown: 'No matching clusters',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 0 },
       },
     })
@@ -360,7 +357,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
         badgeSeverity: 'success',
         breakdown: '2/2 delivered',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 2, delivered: 2 },
       },
     })
@@ -468,7 +464,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
           badgeSeverity: isError ? 'error' : 'warning',
           breakdown: state === 'wouldConflict' ? 'Dry run · nothing applied · 2 would conflict' : `0/2 delivered · 1 ${state}`,
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 2, ...(isError ? { failed: 1 } : {}), ...(state === 'wouldConflict' ? { wouldConflict: 2 } : {}) },
         },
       })
@@ -588,7 +583,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
         badgeSeverity: 'warning',
         breakdown: 'Dry run · 1 would conflict',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 1, wouldConflict: 1 },
         warnings: ['would_conflict'],
       },

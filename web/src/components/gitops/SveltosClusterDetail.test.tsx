@@ -49,7 +49,6 @@ function makeClusterDetail({
           badgeSeverity: 'success',
           breakdown: '1/1 delivered',
           certainty: 'exact',
-          coverageStatus: 'complete',
           counts: { total: 1, delivered: 1 },
         },
       },
@@ -93,7 +92,6 @@ function makeClusterDetail({
           badgeSeverity: 'error',
           breakdown: denyProfiles ? 'Delivery unknown · ≥1 failed · ≥1 in progress' : '0/2 delivered · 1 failed · 1 in progress',
           certainty: denyProfiles ? 'lowerBound' : 'exact',
-          coverageStatus: denyProfiles ? 'partial' : 'complete',
           counts: { total: 2, failed: 1, progressing: 1 },
         },
         partial: denyProfiles,
@@ -147,7 +145,6 @@ function makeClusterDetail({
         badgeSeverity: 'error',
         breakdown: '0/3 delivered · 3 failed',
         certainty: 'exact',
-        coverageStatus: 'complete',
         counts: { total: 3, failed: 3 },
       },
     },
@@ -231,7 +228,7 @@ async function renderCluster({
         })
       }
       if (url.searchParams.get('include') === 'non-targeting') {
-        const extra = nonTargetingHandler ? await nonTargetingHandler(url, init) : { nonTargeting: [], nonTargetingTotal: 0 }
+        const extra = nonTargetingHandler ? await nonTargetingHandler(url, init) : { nonTargeting: { items: [], total: 0, offset: 0, limit: 50, hasMore: false } }
         if (extra instanceof Response) return extra
         return Response.json({
           ...detail,
@@ -401,7 +398,7 @@ it('shows the upgrade note when features.sveltos is absent and handles list_too_
   }
 })
 
-it('shows unreadable, not-registered, and unknown registration states while keeping targeting profiles visible', async () => {
+it('shows unreadable, notRegistered, and unknown registration states while keeping targeting profiles visible', async () => {
   const unreadable = await renderCluster({
     detailOverride: {
       registration: {
@@ -426,7 +423,7 @@ it('shows unreadable, not-registered, and unknown registration states while keep
       registration: {
         ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         registered: false,
-        registrationState: 'not-registered',
+        registrationState: 'notRegistered',
         ready: undefined,
         connectionStatus: undefined,
       },
@@ -596,7 +593,7 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
       ref: clusterRef,
       verdict: 'match' as const,
       reason: 'Cluster matches the selector',
-      recorded: 'no-match' as const,
+      recorded: 'noMatch' as const,
       disagreement: true,
       checks: [{ result: 'match' as const, kind: 'selector', text: 'Selector env In [demo] · cluster has env=demo' }],
     },
@@ -607,10 +604,10 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
     name: 'prod-only',
     explanation: {
       ref: clusterRef,
-      verdict: 'no-match' as const,
+      verdict: 'noMatch' as const,
       reason: 'Selector env In [prod] · cluster has env=demo',
-      recorded: 'no-match' as const,
-      checks: [{ result: 'no-match' as const, kind: 'selector', text: 'Selector env In [prod] · cluster has env=demo' }],
+      recorded: 'noMatch' as const,
+      checks: [{ result: 'noMatch' as const, kind: 'selector', text: 'Selector env In [prod] · cluster has env=demo' }],
     },
   }
 
@@ -619,12 +616,12 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
       const q = url.searchParams.get('q') ?? ''
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (q === 'prod') {
-        return { nonTargeting: [page2Item], nonTargetingTotal: 1, offset: 0, limit: 1, hasMore: false }
+        return { nonTargeting: { items: [page2Item], total: 1, offset: 0, limit: 1, hasMore: false }, }
       }
       if (offset === 0) {
-        return { nonTargeting: [page1Item], nonTargetingTotal: 2, offset: 0, limit: 1, nextOffset: 1, hasMore: true }
+        return { nonTargeting: { items: [page1Item], total: 2, offset: 0, limit: 1, nextOffset: 1, hasMore: true }, }
       }
-      return { nonTargeting: [page2Item], nonTargetingTotal: 2, offset: 1, limit: 1, hasMore: false }
+      return { nonTargeting: { items: [page2Item], total: 2, offset: 1, limit: 1, hasMore: false }, }
     },
     explainOverride: {
       targeting: [
@@ -715,10 +712,10 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
     name: 'nt-first',
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-      verdict: 'no-match' as const,
+      verdict: 'noMatch' as const,
       reason: 'Does not match env=prod',
       checks: [],
-      recorded: 'no-match' as const,
+      recorded: 'noMatch' as const,
     },
   }
   const row1 = {
@@ -727,10 +724,10 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
     name: 'nt-second',
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-      verdict: 'no-match' as const,
+      verdict: 'noMatch' as const,
       reason: 'Does not match tier=gold',
       checks: [],
-      recorded: 'no-match' as const,
+      recorded: 'noMatch' as const,
     },
   }
 
@@ -743,12 +740,11 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (offset === 0) {
         return {
-          nonTargeting: [row0],
-          nonTargetingTotal: 2,
+          nonTargeting: { items: [row0], total: 2,
           offset: 0,
           limit: 1,
           nextOffset: 1,
-          hasMore: true,
+          hasMore: true },
         }
       }
       page1Calls++
@@ -765,11 +761,10 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
         return Response.json({ error: 'Upstream cluster read failed' }, { status: 500 })
       }
       return {
-        nonTargeting: [row1],
-        nonTargetingTotal: 2,
+        nonTargeting: { items: [row1], total: 2,
         offset: 1,
         limit: 1,
-        hasMore: false,
+        hasMore: false },
       }
     },
   })
@@ -818,10 +813,10 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
     name: 'nt-page-two',
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-      verdict: 'no-match' as const,
+      verdict: 'noMatch' as const,
       reason: 'Cluster missing label tier=gold',
       checks: [],
-      recorded: 'no-match' as const,
+      recorded: 'noMatch' as const,
     },
   }
   const page = await renderCluster({
@@ -829,20 +824,18 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (offset === 0) {
         return {
-          nonTargeting: [],
-          nonTargetingTotal: 3,
+          nonTargeting: { items: [], total: 3,
           offset: 0,
           limit: 50,
           nextOffset: 1,
-          hasMore: true,
+          hasMore: true },
         }
       }
       return {
-        nonTargeting: [row1],
-        nonTargetingTotal: 3,
+        nonTargeting: { items: [row1], total: 3,
         offset: 1,
         limit: 50,
-        hasMore: false,
+        hasMore: false },
       }
     },
   })
@@ -937,7 +930,6 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
           badgeSeverity: 'error',
           breakdown: '≥4/10 delivered · ≥1 failed · ≥1 in progress · 1 waiting for rollout · 3 dry run',
           certainty: 'lowerBound',
-          coverageStatus: 'partial',
           counts: { total: 10, delivered: 4, failed: 1, progressing: 1, waiting: 1, dryRun: 3 },
         },
       },
@@ -1046,7 +1038,7 @@ it('shows per-target cleanup policy only when observed on the ClusterSummary and
           kind: 'ClusterProfile',
           namespace: '',
           name: 'dryrun-app',
-          state: 'dry-run',
+          state: 'dryRun',
           cleaning: false,
           stopMatchingBehavior: 'WithdrawPolicies',
         },

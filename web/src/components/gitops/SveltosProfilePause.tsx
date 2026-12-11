@@ -86,7 +86,7 @@ export function sveltosOverviewToPauseData(profile: SveltosProfileOverview): Sve
 }
 
 export function sveltosPauseOutcomeMessage(pause: boolean, outcome: SveltosProfilePauseResult['outcome']): string {
-  if (outcome === 'already_in_desired_state') {
+  if (outcome === 'alreadyInDesiredState') {
     return pause ? 'Profile was already paused.' : 'Profile was already resumed.'
   }
   return pause ? 'Profile pause request accepted.' : 'Profile resume request accepted.'

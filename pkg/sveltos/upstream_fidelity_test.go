@@ -553,9 +553,9 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		t.Fatalf("Targets.Items = %+v, want [spoke-a] (dry-run removal preview belongs in RemovalPreviews)", detail.Targets.Items)
 	}
 	var spokeB *TargetDetail
-	for i := range detail.RemovalPreviews {
-		if detail.RemovalPreviews[i].Ref.Name == "spoke-b" {
-			spokeB = &detail.RemovalPreviews[i]
+	for i := range detail.RemovalPreviews.Items {
+		if detail.RemovalPreviews.Items[i].Ref.Name == "spoke-b" {
+			spokeB = &detail.RemovalPreviews.Items[i]
 		}
 	}
 	if spokeB == nil || !spokeB.Unmatched || spokeB.State != StateDryRun || spokeB.Plan == nil ||
@@ -598,9 +598,9 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		t.Fatalf("BuildProfileDetail(stale report): %v", err)
 	}
 	var staleSpokeB *TargetDetail
-	for i := range staleDetail.RemovalPreviews {
-		if staleDetail.RemovalPreviews[i].Ref.Name == "spoke-b" {
-			staleSpokeB = &staleDetail.RemovalPreviews[i]
+	for i := range staleDetail.RemovalPreviews.Items {
+		if staleDetail.RemovalPreviews.Items[i].Ref.Name == "spoke-b" {
+			staleSpokeB = &staleDetail.RemovalPreviews.Items[i]
 		}
 	}
 	if staleSpokeB == nil || !staleSpokeB.Unmatched || staleSpokeB.State != StateDryRun || staleSpokeB.Plan == nil ||
