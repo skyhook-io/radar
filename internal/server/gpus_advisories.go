@@ -65,6 +65,8 @@ type GPUAdvisoriesResponse struct {
 	// the caller's own GPU requests were not judged, so setup problems (no
 	// DCGM, no pod_uid) still show. Without Nodes a request may be a shared
 	// GPU the read never covers, so not_evaluated is left out.
+	// Whether a Node was read depends on Pods the caller may not see, so
+	// these counts can reveal that another GPU workload shares their Node.
 	NotJudgedByReason  map[string]int64 `json:"notJudgedByReason,omitempty"`
 	Rows               []GPUAdvisoryRow `json:"rows"`
 	RowsTotal          int              `json:"rowsTotal"`
