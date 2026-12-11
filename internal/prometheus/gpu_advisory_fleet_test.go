@@ -72,10 +72,11 @@ func newTestFleet(t *testing.T, cache *k8s.ResourceCache, q gpuQuerier, settings
 				return resolve(ctx, req)
 			}}
 		},
-		now:     func() time.Time { return advisoryNow },
-		minWait: 10 * time.Second,
-		wake:    make(chan struct{}, 1),
-		nodes:   map[string]GPUFleetNode{},
+		now:         func() time.Time { return advisoryNow },
+		minWait:     10 * time.Second,
+		nodeTimeout: gpuQueryTimeout,
+		wake:        make(chan struct{}, 1),
+		nodes:       map[string]GPUFleetNode{},
 	}
 	return tf
 }
@@ -396,6 +397,75 @@ func TestGPUFleet_SetupFailureKeepsDecisionsAndFailsOnlyUnjudgedNodes(t *testing
 	f.mu.Unlock()
 	if len(due) != 2 {
 		t.Fatalf("a setup failure read no Node, so both stay due; due = %v", due)
+	}
+}
+
+func TestGPUFleet_BacksOffAfterConsecutiveFailures(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	q := &switchableQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"), fleetSeries("n2"))}
+	q.failInstant.Store(true)
+	settings := GPUFleetSettings{RefreshInterval: time.Minute, PassDeadline: time.Minute, IdleStop: time.Hour}
+	f := newTestFleet(t, cache, q, settings)
+	var waits []time.Duration
+	for range 5 {
+		outcome := f.runPass(context.Background())
+		if outcome != gpuFleetPassFailed {
+			t.Fatalf("a pass whose presence probe failed = %v, want failed", outcome)
+		}
+		f.mu.Lock()
+		waits = append(waits, f.afterPassLocked(outcome))
+		f.mu.Unlock()
+	}
+	if want := "[10s 20s 40s 1m0s 1m0s]"; fmt.Sprint(waits) != want {
+		t.Fatalf("waits after failed passes = %v, want %s (doubling, capped at the refresh)", waits, want)
+	}
+	if got := f.resolves.Load(); got != 5 {
+		t.Fatalf("%d setups for 5 passes", got)
+	}
+
+	q.failInstant.Store(false)
+	outcome := f.runPass(context.Background())
+	f.mu.Lock()
+	wait := f.afterPassLocked(outcome)
+	failures := f.failures
+	f.mu.Unlock()
+	if outcome != gpuFleetPassDone || failures != 0 || wait != time.Minute {
+		t.Fatalf("after a good pass: outcome %v, failures %d, wait %s; want done, 0, the refresh", outcome, failures, wait)
+	}
+}
+
+// slowQuerier holds every range query until its context ends, as a
+// Prometheus too slow to answer would.
+type slowQuerier struct {
+	*fakeGPUQuerier
+	reads atomic.Int32
+}
+
+func (q *slowQuerier) QueryRangePost(ctx context.Context, _ string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+	q.reads.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestGPUFleet_PassEndsEarlyAfterConsecutiveNodeTimeouts(t *testing.T) {
+	cache := fleetCluster(t, 8)
+	q := &slowQuerier{fakeGPUQuerier: advisoryQuerier()}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.nodeTimeout = 20 * time.Millisecond
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassFailed {
+		t.Fatalf("a pass of timeouts = %v, want failed", outcome)
+	}
+	attempted := 0
+	for i := 1; i <= 8; i++ {
+		if n, ok := f.node(fmt.Sprintf("n%d", i)); ok {
+			if n.LastError != GPUTelemetryQueryFailed {
+				t.Fatalf("n%d = %+v, want query_failed", i, n)
+			}
+			attempted++
+		}
+	}
+	if attempted < gpuFleetMaxNodeTimeouts || attempted > gpuFleetMaxNodeTimeouts+gpuFleetNodeConcurrency-1 {
+		t.Fatalf("%d of 8 Nodes attempted, want the pass to end after %d timeouts", attempted, gpuFleetMaxNodeTimeouts)
 	}
 }
 

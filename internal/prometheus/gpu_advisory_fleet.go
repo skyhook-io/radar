@@ -38,6 +38,23 @@ const (
 	// bounds memory: each Node read holds up to the 10 MiB response cap per
 	// metric. Queries are bounded separately by the pass's shared limiter.
 	gpuFleetNodeConcurrency = 2
+	// gpuFleetMaxNodeTimeouts Node reads timing out in a row end a pass and
+	// back off: a Prometheus that slow would only time out the rest too.
+	gpuFleetMaxNodeTimeouts = 3
+)
+
+// gpuFleetPassOutcome is what a pass left for the loop to do.
+type gpuFleetPassOutcome int
+
+const (
+	// gpuFleetPassDone left no due Node.
+	gpuFleetPassDone gpuFleetPassOutcome = iota
+	// gpuFleetPassRetry left due Nodes (its deadline, the caches still
+	// syncing, a superseded backend): retry after minWait.
+	gpuFleetPassRetry
+	// gpuFleetPassFailed could not reach Prometheus or kept timing out:
+	// retry with exponential backoff.
+	gpuFleetPassFailed
 )
 
 // GPUFleetSettingsFromEnv reads RADAR_GPU_ADVISORY_FLEET_REFRESH,
@@ -147,9 +164,11 @@ type gpuFleet struct {
 	identity func() gpuFleetIdentity
 	deps     func(context.Context) gpuDeps
 	now      func() time.Time
-	// minWait is the shortest pause between passes, and the retry pause
-	// while the Pod cache is still syncing.
+	// minWait is the shortest pause between passes, the retry pause while
+	// the Pod cache is still syncing and the first backoff step.
 	minWait time.Duration
+	// nodeTimeout bounds one Node read.
+	nodeTimeout time.Duration
 
 	// wake makes a sleeping refresher start a pass now (a backend change).
 	wake chan struct{}
@@ -160,19 +179,22 @@ type gpuFleet struct {
 	unreachable bool
 	running     bool
 	lastRequest time.Time
+	// failures counts failed passes in a row; it sets the backoff.
+	failures int
 }
 
 func (c *Client) newGPUFleet() *gpuFleet {
 	return &gpuFleet{
-		settings: GPUFleetSettingsFromEnv(),
-		lifetime: c.lifetime,
-		cache:    c.cache,
-		identity: func() gpuFleetIdentity { return gpuFleetIdentity{c.DiscoveryGeneration(), c.BackendEpoch()} },
-		deps:     func(ctx context.Context) gpuDeps { return productionGPUDeps(ctx, c) },
-		now:      time.Now,
-		minWait:  10 * time.Second,
-		wake:     make(chan struct{}, 1),
-		nodes:    map[string]GPUFleetNode{},
+		settings:    GPUFleetSettingsFromEnv(),
+		lifetime:    c.lifetime,
+		cache:       c.cache,
+		identity:    func() gpuFleetIdentity { return gpuFleetIdentity{c.DiscoveryGeneration(), c.BackendEpoch()} },
+		deps:        func(ctx context.Context) gpuDeps { return productionGPUDeps(ctx, c) },
+		now:         time.Now,
+		minWait:     10 * time.Second,
+		nodeTimeout: gpuQueryTimeout,
+		wake:        make(chan struct{}, 1),
+		nodes:       map[string]GPUFleetNode{},
 	}
 }
 
@@ -231,12 +253,9 @@ func (f *gpuFleet) resetIfChangedLocked() bool {
 func (f *gpuFleet) loop() {
 	ctx := f.lifetime
 	for {
-		ready := f.runPass(ctx)
+		outcome := f.runPass(ctx)
 		f.mu.Lock()
-		wait := min(f.minWait, f.settings.RefreshInterval)
-		if ready {
-			wait = f.untilNextDueLocked()
-		}
+		wait := f.afterPassLocked(outcome)
 		// Wake at the idle deadline too, so an idle refresher stops on time
 		// and the next request can start it again.
 		wait = min(wait, f.lastRequest.Add(f.settings.IdleStop).Sub(f.now()))
@@ -261,6 +280,22 @@ func (f *gpuFleet) loop() {
 	}
 }
 
+// afterPassLocked is how long to wait before the next pass: until the next
+// Node is due, minWait to finish due work, or a backoff doubling from minWait
+// up to RefreshInterval while passes keep failing.
+func (f *gpuFleet) afterPassLocked(outcome gpuFleetPassOutcome) time.Duration {
+	refresh := f.settings.RefreshInterval
+	switch outcome {
+	case gpuFleetPassDone:
+		f.failures = 0
+		return f.untilNextDueLocked()
+	case gpuFleetPassFailed:
+		f.failures++
+		return min(f.minWait<<min(f.failures-1, 20), refresh)
+	}
+	return min(f.minWait, refresh)
+}
+
 // untilNextDueLocked is how long until the oldest retained Node is due,
 // never longer than RefreshInterval so new GPU Nodes are picked up.
 func (f *gpuFleet) untilNextDueLocked() time.Duration {
@@ -276,18 +311,17 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 // runPass reads every due Node, oldest first, until PassDeadline. Scope and
 // DCGM presence are resolved once for the pass, under the same query limiter
 // as the Node reads, so a pass never runs more than
-// gpuAdvisoryQueryConcurrency queries at once. It reports false when due work
-// is left (the Pod cache is still syncing, or the pass stopped before every
-// due Node was published), so the loop retries soon instead of after a whole
-// refresh interval.
-func (f *gpuFleet) runPass(ctx context.Context) bool {
+// gpuAdvisoryQueryConcurrency queries at once. A setup that cannot reach
+// Prometheus, or gpuFleetMaxNodeTimeouts Node reads timing out in a row, fail
+// the pass so the loop backs off.
+func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 	f.mu.Lock()
 	f.resetIfChangedLocked()
 	owner, now := f.owner, f.now()
 	targets, err := gpuFleetTargets(f.cache)
 	if err != nil {
 		f.mu.Unlock()
-		return false
+		return gpuFleetPassRetry
 	}
 	for name := range f.nodes {
 		if !targets[name] {
@@ -297,7 +331,7 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
 	f.mu.Unlock()
 	if len(due) == 0 {
-		return true
+		return gpuFleetPassDone
 	}
 
 	passCtx, cancel := context.WithTimeout(ctx, f.settings.PassDeadline)
@@ -306,7 +340,7 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
 	setup, status, err := readGPUFleetPassSetup(passCtx, deps, limit, now)
 	if err != nil {
-		return false
+		return gpuFleetPassRetry
 	}
 	f.mu.Lock()
 	if f.owner == owner {
@@ -318,23 +352,41 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 		// Nodes stay due; one that answered (no DCGM, scope unprovable)
 		// answers for every Node.
 		result := GPUFleetNode{EvaluatedAt: now, Status: status}
-		if !gpuFleetReadFailed(status) {
-			result.LastAttemptAt = now
+		if gpuFleetReadFailed(status) {
+			f.publish(owner, due, result)
+			return gpuFleetPassFailed
 		}
-		return f.publish(owner, due, result)
+		result.LastAttemptAt = now
+		if !f.publish(owner, due, result) {
+			return gpuFleetPassRetry
+		}
+		return gpuFleetPassDone
 	}
-	var published atomic.Int64
+	var published, timeouts atomic.Int64
+	var progressed, sick atomic.Bool
 	work := make(chan string)
 	var wg sync.WaitGroup
 	for range gpuFleetNodeConcurrency {
 		wg.Go(func() {
 			for name := range work {
-				result, ok := f.readNode(passCtx, deps, setup, limit, name)
+				result, ok, timedOut := f.readNode(passCtx, deps, setup, limit, name)
 				if !ok || !f.publish(owner, []string{name}, result) {
 					cancel()
 					continue
 				}
 				published.Add(1)
+				switch {
+				case timedOut:
+					if timeouts.Add(1) >= gpuFleetMaxNodeTimeouts {
+						sick.Store(true)
+						cancel()
+					}
+				case !gpuFleetReadFailed(result.Status):
+					timeouts.Store(0)
+					progressed.Store(true)
+				default:
+					timeouts.Store(0)
+				}
 			}
 		})
 	}
@@ -348,25 +400,37 @@ feed:
 	}
 	close(work)
 	wg.Wait()
-	return published.Load() == int64(len(due))
+	if progressed.Load() {
+		f.mu.Lock()
+		f.failures = 0
+		f.mu.Unlock()
+	}
+	switch {
+	case sick.Load():
+		return gpuFleetPassFailed
+	case published.Load() == int64(len(due)):
+		return gpuFleetPassDone
+	}
+	return gpuFleetPassRetry
 }
 
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
 // a closed connection or superseded discovery), leaving the old result.
-func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, setup *gpuPassSetup, limit chan struct{}, name string) (GPUFleetNode, bool) {
+// timedOut is a read that hit nodeTimeout.
+func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, setup *gpuPassSetup, limit chan struct{}, name string) (result GPUFleetNode, ok, timedOut bool) {
 	now := f.now()
-	nodeCtx, cancel := context.WithTimeout(ctx, gpuQueryTimeout)
+	nodeCtx, cancel := context.WithTimeout(ctx, f.nodeTimeout)
 	defer cancel()
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: name}
 	resp, err := collectNodeGPUAdvisoryWith(nodeCtx, deps, target, GPUAdvisoryNodeAccess{}, now, gpuTelemetryOptions{pass: setup, queryLimit: limit})
 	if err != nil {
 		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
-			return GPUFleetNode{}, false
+			return GPUFleetNode{}, false, false
 		}
 		sanitizeGPUQueryError("fleet advisory", err)
-		return GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed, LastAttemptAt: now}, true
+		return GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed, LastAttemptAt: now}, true, errors.Is(err, context.DeadlineExceeded)
 	}
-	return GPUFleetNode{EvaluatedAt: now, Status: resp.Status, Devices: resp.Devices, LastAttemptAt: now}, true
+	return GPUFleetNode{EvaluatedAt: now, Status: resp.Status, Devices: resp.Devices, LastAttemptAt: now}, true, false
 }
 
 // publish stores results only while the backend they were read from is still
