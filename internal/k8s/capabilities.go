@@ -343,6 +343,9 @@ type FeatureCapabilities struct {
 	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
 	// Capabilities.GPUAdvisory is on.
 	GPUAdvisory bool `json:"gpuAdvisory"`
+	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
+	// Devices and Workloads tabs.
+	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

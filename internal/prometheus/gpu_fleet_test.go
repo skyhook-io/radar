@@ -66,9 +66,9 @@ func TestGPUFleetProjectionsOverDemoFixture(t *testing.T) {
 		// GPU 3's reading is stale, so the instant read has 3 of the 4 GPUs.
 		w + " physical_gpu": fmt.Sprintf("exclusive 4/3 compute 41.7 over 3 fb %d/%d", int64(64424509440+17179869184+524288000),
 			int64(64424509440+21096300544+17179869184+68340940800+524288000+84996521984)),
-		w + "2 physical_gpu": fmt.Sprintf("time_sliced 1/1 compute 57.0 over 1 fb %d/%d", 9216*mib, (9216+13812)*mib),
+		w + "2 physical_gpu":         fmt.Sprintf("time_sliced 1/1 compute 57.0 over 1 fb %d/%d", 9216*mib, (9216+13812)*mib),
 		w + "3 mig_compute_instance": fmt.Sprintf("mig -/1 compute 35.0 over 1 fb %d/%d", 2147483648, 2147483648+2952790016),
-		w + "4 physical_gpu": fmt.Sprintf("hami 1/1 compute 24.0 over 1 fb %d/%d", 4000*mib, (4000+19028)*mib),
+		w + "4 physical_gpu":         fmt.Sprintf("hami 1/1 compute 24.0 over 1 fb %d/%d", 4000*mib, (4000+19028)*mib),
 	}
 	for k, v := range want {
 		if got[k] != v {
