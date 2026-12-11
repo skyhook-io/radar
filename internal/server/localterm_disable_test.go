@@ -62,7 +62,7 @@ func TestLocalTerminalInClusterRejectsRequest(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusBadRequest)
 	}
-	if got, want := w.Body.String(), "{\"error\":\"local terminal not available in-cluster mode\"}\n"; got != want {
+	if got, want := w.Body.String(), "{\"error\":\"local terminal not available when Radar runs in a pod\"}\n"; got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}
 }
@@ -219,7 +219,7 @@ func TestCapabilitiesAdvertiseLocalTerminalAvailability(t *testing.T) {
 	}))
 	t.Cleanup(apiServer.Close)
 
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: apiServer.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: apiServer.URL})
 	if err != nil {
 		t.Fatalf("build Kubernetes client: %v", err)
 	}

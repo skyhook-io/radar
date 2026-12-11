@@ -88,6 +88,12 @@ type Config struct {
 	// is empty.
 	APIServerURL string
 
+	// ClusterCAFingerprints returns the sorted sha256:<hex> fingerprints of
+	// the cluster's configured CA certificates. Re-evaluated on every Cloud
+	// tunnel handshake so CA rotations propagate on reconnect without requiring
+	// a process restart.
+	ClusterCAFingerprints func() []string
+
 	// SelfUpgradeAvailable reports whether this installation has the RBAC
 	// Radar's in-cluster self-upgrade endpoint needs. It is advertised
 	// explicitly on every Cloud tunnel handshake so the Hub never has to infer
@@ -150,6 +156,14 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	if !cfg.Enrolled {
+		apiOrigin := cfg.APIOrigin
+		if apiOrigin == "" {
+			apiOrigin, _ = HubOriginFromWebSocketURL(cfg.URL) // validate checked the URL
+		}
+		// Verified even with InsecureSkipVerify: the answer picks the page's link.
+		setJoinHub(apiOrigin, hubTLSConfig(cfg.CA, false))
+	}
 
 	var sourcePoller *metricsSourcePoller
 	if cfg.OnMetricsSource != nil {
@@ -192,6 +206,7 @@ func Run(ctx context.Context, cfg Config) error {
 		sess, err := dial(ctx, cfg, advertised)
 		if err != nil {
 			failures++
+			setJoinStatus(tunnelJoinStatus(err, cfg.URL, cfg.Enrolled))
 			if cfg.Enrolled && errors.Is(err, errEnrolledTokenRejected) {
 				return ErrTokenRejected
 			}
@@ -214,6 +229,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 		log.Printf("[cloud] connected to Radar Cloud; serving streams")
 		connectedAt := time.Now()
+		setJoinStatus(JoinStatus{Phase: JoinJoined})
 		publishHubAPI(cfg)
 		if cfg.OnConnected != nil {
 			cfg.OnConnected()
@@ -234,6 +250,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[cloud] session ended: %v", err)
 		}
+		setJoinStatus(JoinStatus{Phase: JoinConnecting})
 
 		if ctx.Err() != nil {
 			return ctx.Err()

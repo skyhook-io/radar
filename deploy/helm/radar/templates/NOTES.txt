@@ -3,6 +3,11 @@
        scaffold. Keep it that way: don't add claims the docs don't make.
        Never print a value that can hold a credential. cloud.url is named, not
        printed, because a URL can carry userinfo or a token in its query. */ -}}
+{{- if .Values.rbacOnly }}
+Installed only Radar's RBAC in this cluster (rbacOnly=true): no Radar pod runs here.
+Radar Cloud people get their access in this cluster from these bindings when a Radar
+in another cluster reads this one through a kubeconfig.
+{{- else }}
 {{- $fullName := include "radar.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $port := .Values.service.port -}}
@@ -104,4 +109,5 @@ Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the n
 Each person still sees only the Secrets their own RBAC allows. To remove this
 access, set rbac.secretAccess=none, or manual to grant it yourself in the
 namespaces you choose.
+{{- end }}
 {{- end }}

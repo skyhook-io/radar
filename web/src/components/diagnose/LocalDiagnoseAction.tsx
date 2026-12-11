@@ -328,7 +328,7 @@ function LastInvestigationPopover({
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onPanelKeyDown}
             className={clsx(
-              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-surface p-3 text-left shadow-theme-lg",
+              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-raised p-3 text-left shadow-theme-lg",
               TRANSITION_MENU,
               isOpen ? "scale-100 opacity-100" : "scale-[0.97] opacity-0",
               !open && "pointer-events-none",
@@ -396,12 +396,14 @@ export function useIssueDiagnoseShown(): boolean {
 // keeps a finger-sized target. A resource investigated recently gets the same
 // marking and panel as the resource view's button.
 export function IssueDiagnoseButton({
+  issueId,
   kind,
   group,
   namespace,
   name,
   size = "default",
 }: {
+  issueId?: string;
   kind: string;
   group?: string;
   namespace: string;
@@ -410,7 +412,8 @@ export function IssueDiagnoseButton({
 }) {
   const d = useDiagnose();
   const shown = useIssueDiagnoseShown();
-  const last = useRecentInvestigation(kind, group, namespace, name);
+  const recent = useRecentInvestigation(kind, group, namespace, name);
+  const last = !issueId || recent?.issueId === issueId ? recent : undefined;
   const [historyOpen, setHistoryOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
   if (historyOpen && !last) setHistoryOpen(false);
@@ -419,7 +422,7 @@ export function IssueDiagnoseButton({
   const investigate = () => {
     recordUsageEvent({ type: "ui", name: "issue_action:investigate" });
     if (ready)
-      d.openInvestigation({ kind, group: group ?? "", namespace, name });
+      d.openInvestigation({ kind, group: group ?? "", namespace, name, issueId });
     else d.openHome();
   };
   const button = (

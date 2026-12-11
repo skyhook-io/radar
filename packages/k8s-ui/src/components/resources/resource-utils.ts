@@ -159,10 +159,69 @@ export const SEVERITY_DOT_COLOR: Record<PodProblem['severity'], string> = {
   medium: 'bg-yellow-400',
 }
 
-/** Check whether a pod's problems match a given problem category (filter chip label) */
-export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string): boolean {
+/**
+ * The level the dashboard's pod health counts give a pod (pkg/health Pod),
+ * which differs from the badge in four places: a pod on a lost node (phase Unknown) is
+ * unknown whatever its stale container states say; a Pending pod inside the
+ * startup grace is not yet a problem, even when the scheduler has refused it;
+ * a deletion in progress doesn't change the count; and a container back up
+ * after an OOM kill stays unhealthy through the settle window unless a
+ * readiness probe vouches for it, which the badge says only beside a gate.
+ */
+function podHealthCountLevel(pod: any): HealthLevel {
+  if (pod.status?.phase === 'Unknown') return 'unknown'
+  if (pod.status?.phase !== 'Succeeded' && readinessGateOOMRecovery(pod)) return 'unhealthy'
+  const live = pod.metadata?.deletionTimestamp ? { ...pod, metadata: { ...pod.metadata, deletionTimestamp: undefined } } : pod
+  const status = getPodStatus(live)
+  const level = status.level
+  // The badge marks any unready container; the count waits for a readiness
+  // probe failing five minutes, or a container still restarting.
+  if (level === 'degraded' && pod.status?.phase === 'Running' && status.text.startsWith('Running (')) {
+    return runningPodNotReadyCounts(pod) ? 'degraded' : 'healthy'
+  }
+  if (level === 'degraded' && pod.status?.phase === 'Pending' && pod.metadata?.creationTimestamp && minutesSince(pod.metadata.creationTimestamp) < PENDING_STUCK_MINUTES) return 'healthy'
+  return level
+}
+
+const HIGH_RESTART_THRESHOLD = 3
+
+// pkg/health's podHasReadinessProbeFailure and podActiveThrashContainer.
+function runningPodNotReadyCounts(pod: any): boolean {
+  const now = Date.now()
+  const containers: any[] = pod.spec?.containers || []
+  const statuses: any[] = pod.status?.containerStatuses || []
+  const notReadyCondition = (pod.status?.conditions || []).find((c: any) => (c.type === 'Ready' || c.type === 'ContainersReady') && c.status === 'False')
+  const since = Date.parse(notReadyCondition?.lastTransitionTime || pod.metadata?.creationTimestamp)
+  const notReadyLongEnough = !!notReadyCondition && (!Number.isFinite(since) || now - since >= CRASH_SETTLE_MS)
+  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe))
+  const thrashing = statuses.some((cs) => {
+    if ((cs.restartCount ?? 0) <= HIGH_RESTART_THRESHOLD || cs.ready) return false
+    if (cs.state?.waiting) return true
+    const finished = Date.parse(cs.lastState?.terminated?.finishedAt)
+    return Number.isFinite(finished) && now - finished <= CRASH_SETTLE_MS
+  })
+  return probeFailing || thrashing
+}
+
+/**
+ * Check whether a pod's problems match a given problem category (filter chip label).
+ * `Degraded` reads the pod's own health badge (degraded, or unknown on a lost
+ * node) rather than its problem list, which has nothing to say about a pod
+ * pending past its grace.
+ */
+export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string, pod?: any): boolean {
   const msgs = problems.map(p => p.message)
   switch (category) {
+    case 'Degraded': {
+      if (!pod) return false
+      const level = podHealthCountLevel(pod)
+      return level === 'degraded' || level === 'unknown'
+    }
+    // The dashboard's failing-pod count: the badge's unhealthy level, which covers every
+    // fatal waiting reason (Config Error, CreateContainerError, …) and not only
+    // the ones with a chip of their own.
+    case 'Failing':
+      return !!pod && podHealthCountLevel(pod) === 'unhealthy'
     case 'CrashLoopBackOff':
       return msgs.includes('CrashLoopBackOff')
     case 'ImagePullBackOff':

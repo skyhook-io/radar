@@ -19,6 +19,8 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
+  | 'kueue.x-k8s.io/Workload/stop'
+  | 'kueue.x-k8s.io/Workload/resume'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -228,6 +230,7 @@ export interface ResourceActionClientAdapter {
     connectionId?: string
     lockKey: string
     suppressToast?: boolean
+    successMessage?: string
   }) => Promise<ResourceActionExecuteResult>
   invalidateBulk?: () => void
   reportBulkResult?: (params: {

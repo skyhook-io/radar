@@ -239,8 +239,7 @@ export interface RunSummary {
   group: string;
   namespace: string;
   name: string;
-  /** The issue this session is for, on hosts that key sessions by issue. Always
-   *  absent from Radar's own backend, which records no issue. */
+  /** The original issue, when the backend verified one at admission. */
   issueId?: string;
   context: string;
   agent?: string; // backend CLI that drove this run ("claude"/"codex")
@@ -459,6 +458,26 @@ export function investigationRefusal(
 
 const RUNS = () => `${getApiBase()}/diagnose/runs`;
 
+/** A fresh observation of the specific issue associated with an investigation. */
+export interface OriginalIssueObservation {
+  status: 'active' | 'cleared' | 'unknown';
+  reason: 'detected' | 'detected_again' | 'healthy_target' | 'unverified_origin' | 'incomplete_read' | 'unconfirmed_health' | 'recently_stable'
+    | 'target_changed' | 'different_occurrence' | 'read_unavailable';
+  checkedAt: string;
+  category?: string;
+  evidence?: string;
+}
+
+export async function getOriginalIssue(runId: string, signal: AbortSignal): Promise<OriginalIssueObservation> {
+  const response = await fetch(`${RUNS()}/${encodeURIComponent(runId)}/original-issue`, {
+    credentials: getCredentialsMode(),
+    headers: { ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
+    signal,
+  });
+  if (!response.ok) throw await diagnoseError(response);
+  return response.json();
+}
+
 // createRun starts a server-side investigation (or focuses a live one for the same
 // target) and returns its run summary.
 export async function createRun(
@@ -468,10 +487,7 @@ export async function createRun(
     group: string;
     namespace: string;
     name: string;
-    // Associates the session with the issue it was started from, for hosts that
-    // group sessions that way. Inert for Radar's own backend, which neither reads
-    // it on start nor emits it on RunSummary — carried so both hosts share one
-    // request shape.
+    // The backend validates this issue against the investigated resource.
     issueId?: string;
     // Start a new session rather than continuing whatever the backend would
     // otherwise hand back for this target. Inert for Radar's own backend, which

@@ -199,6 +199,15 @@ export interface IssueConditionalCleanup {
   removals: IssueFinalizerRemoval[];
 }
 
+export interface IssueReviewedAction {
+  /** Catalog action ID, e.g. "core/Node/cordon". */
+  action_id: string;
+  /** The body target the action's preview takes. */
+  target: { namespace?: string; name: string };
+  /** Evidence codes "<source>:<detail>", e.g. "node_condition:GpuMemWatch=True". */
+  evidence: string[];
+}
+
 /** "No tracked non-status changes in the window" — the claim is scoped by
  *  window_seconds so a change just outside it can't be misread as absent. */
 export interface IssueNoRecentChanges {
@@ -268,6 +277,10 @@ export interface Issue {
   action_secondary?: string[];
   remediation_kind?: string;
   remediation_target?: string;
+  /** Reviewed resource actions (GET /api/resource-actions) the evidence
+   *  supports for this issue. A pointer, not an approval: running one still
+   *  takes that action's preview and execute. */
+  reviewed_actions?: IssueReviewedAction[];
   /** A cleanup that is right only when its condition holds — never part of
    *  `action`. Shown collapsed, labeled with the condition. */
   conditional_cleanup?: IssueConditionalCleanup;

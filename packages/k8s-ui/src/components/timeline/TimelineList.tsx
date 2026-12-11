@@ -1311,7 +1311,7 @@ function RoutineActivityToggle({ shown, count, onChange }: { shown: boolean; cou
           type="checkbox"
           checked={shown}
           onChange={(e) => onChange(e.target.checked)}
-          className="h-3.5 w-3.5 rounded border-theme-border bg-theme-base"
+          className="h-3.5 w-3.5 rounded border-theme-border bg-theme-field"
         />
         Show routine activity
       </label>

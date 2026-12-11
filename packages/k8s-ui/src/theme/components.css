@@ -7,11 +7,22 @@
 
 @layer components {
 
+  /* ── APP CANVAS ── the app shell's page floor; --canvas-decoration paints on it. */
+
+  .app-canvas {
+    background-image: var(--canvas-decoration);
+  }
+
+  /* ── FIGURES ── `.num` marks a number shown as a figure (a count, a total, a
+     ratio), so the typeface of figures can be chosen in one place. It has no
+     style of its own yet. Mark the number itself, not a sentence that
+     contains it. */
+
   /* ── BRAND BUTTONS ── */
 
   .btn-brand {
     background-color: var(--color-brand);
-    color: white;
+    color: var(--on-brand);
     border-radius: 0.625rem;
     transition: background-color 0.15s ease;
   }
@@ -72,7 +83,7 @@
   /* ── DIALOG / MODAL ── */
 
   .dialog {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-raised);
     border: 0.5px solid var(--border-default);
     border-radius: 0.875rem;
     box-shadow: var(--shadow-lg);
@@ -142,14 +153,14 @@
   /* ── INNER CARDS ── */
 
   .card-inner {
-    background: var(--bg-base);
+    background: var(--bg-well);
     border-radius: 0.375rem;
     border: 1px solid var(--border-subtle);
     padding: 0.5rem;
   }
 
   .card-inner-lg {
-    background: var(--bg-base);
+    background: var(--bg-well);
     border-radius: 0.625rem;
     border: 1px solid var(--border-subtle);
     padding: 0.75rem;

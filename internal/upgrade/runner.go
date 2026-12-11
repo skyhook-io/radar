@@ -110,7 +110,9 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts Options) (
 	if includesUpgradeEvidenceKind(opts.CurrentVersion, opts.TargetVersion, string(k8score.Events)) {
 		eventNamespaces := cachedEvidenceNamespaceScope(cache, string(k8score.Events), namespaces, opts.EventNamespaces)
 		if !readscope.NoNamespaceAccess(eventNamespaces) {
-			events = audit.ListNamespaced(cache.Events(), eventNamespaces)
+			events = audit.FilterEventsNamespaced(cache, eventNamespaces, func(ev k8score.EventView) bool {
+				return upgradereadiness.EventRelevant(ev.Reason(), ev.Message())
+			})
 		}
 		input.CacheScopedKinds = recordEvidenceNamespaceScope(input.CacheScopedKinds, string(k8score.Events), eventNamespaces, namespaces)
 	}

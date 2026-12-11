@@ -139,10 +139,10 @@ function Resources({ namespace, instances }: { namespace: string; instances: CNP
     return <div><h3 className="mb-1 text-sm font-semibold text-theme-text-primary">Resource usage</h3><div className="text-xs text-theme-text-tertiary">CPU and memory not measured: the metrics API has no readings for these Pods (metrics-server may be missing, or has not sampled them yet).</div></div>
   }
   return (
-    <div>
+    <div className="@container/cnpg-sessions">
       <h3 className="mb-1 text-sm font-semibold text-theme-text-primary">Resource usage</h3>
       <div className="mb-1 text-xs text-theme-text-tertiary">CPU and memory of each instance’s postgres container (metrics-server)</div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 @[520px]/cnpg-sessions:grid-cols-2 @[820px]/cnpg-sessions:grid-cols-3">
         {instances.map((i) => (
           <InstanceResources key={i.pod} namespace={namespace} inst={i} />
         ))}
@@ -181,7 +181,7 @@ function InstanceResources({ namespace, inst }: { namespace: string; inst: CNPGS
     )
   }
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm">
+    <div className="rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-sm">
       <div className="font-mono text-xs font-semibold">
         {inst.pod} <span className="font-sans font-normal text-theme-text-tertiary">{inst.role}</span>
       </div>
@@ -207,7 +207,7 @@ function SessionRow({ node, depth, namespace, cluster, data }: { node: BlockingN
   const victims = countVictims(node)
   const waiting = s.waitEventType === 'Lock'
   return (
-    <div className="my-1 rounded-lg border border-theme-border bg-theme-base p-3">
+    <div className="my-1 rounded-lg border border-theme-border bg-theme-well p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="font-mono font-semibold">pid {s.pid}</span>
         {depth === 0 && victims > 0 && <span className={clsx('text-xs font-medium', toneTextClass('unhealthy'))}>blocks {victims}</span>}

@@ -1,4 +1,4 @@
-suite: CSI VolumeSnapshot collection reads only the three snapshot kinds
+suite: CSI VolumeSnapshot collection reads the three snapshot kinds and the group snapshot kinds
 templates:
   - clusterrole.yaml
 tests:
@@ -10,10 +10,18 @@ tests:
             apiGroups: ["snapshot.storage.k8s.io"]
             resources: ["volumesnapshots", "volumesnapshotcontents", "volumesnapshotclasses"]
             verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["groupsnapshot.storage.k8s.io"]
+            resources: ["volumegroupsnapshots", "volumegroupsnapshotcontents", "volumegroupsnapshotclasses"]
+            verbs: ["get", "list", "watch"]
   - it: removes the grant when disabled
     set:
       rbac.crdGroups.volumeSnapshots: false
     asserts:
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "groupsnapshot.storage.k8s.io")]
       - notContains:
           path: rules
           content:

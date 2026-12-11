@@ -619,7 +619,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
             {c.command?.length > 0 && (
               <div>
                 <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">Command</div>
-                <code className="mt-0.5 block rounded bg-theme-base px-2 py-1 font-mono text-[11px] text-theme-text-primary break-all">
+                <code className="mt-0.5 block rounded bg-theme-well px-2 py-1 font-mono text-[11px] text-theme-text-primary break-all">
                   {c.command.join(' ')}
                 </code>
               </div>
@@ -627,7 +627,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
             {c.args?.length > 0 && (
               <div>
                 <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">Args</div>
-                <code className="mt-0.5 block rounded bg-theme-base px-2 py-1 font-mono text-[11px] text-theme-text-secondary break-all">
+                <code className="mt-0.5 block rounded bg-theme-well px-2 py-1 font-mono text-[11px] text-theme-text-secondary break-all">
                   {c.args.join(' ')}
                 </code>
               </div>

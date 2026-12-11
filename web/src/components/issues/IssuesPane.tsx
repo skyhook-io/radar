@@ -36,8 +36,8 @@ import { SharedInstallAiLine } from "../cloudHints/SharedInstallAiLine";
 import { useDiagnose } from "../diagnose/DiagnoseContext";
 import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
 import { recordUsageEvent } from "../../api/usage-data";
-import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
-import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
+import { uncheckedSourceNotice, uncheckedSubjectWhy } from "./uncheckedSources";
+import { UncheckedLoadingLine, UncheckedSourceHelp } from "./UncheckedSourceHelp";
 import { useClearLinkedIssue } from "../../utils/page-links";
 import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
 import {
@@ -73,16 +73,51 @@ import { issueSharePath } from "../share/shareLink";
 // cpu, node-pinned, zonal PVC, a non-Karpenter managed node group) is NOT
 // Karpenter's to solve and gets no link, even in a Karpenter cluster. Clusters
 // without Karpenter never reach the signal checks (hasKarpenter is false).
-export function capacityHrefForIssue(
+export interface CapacityIssueAction {
+  href: string;
+  label: string;
+}
+
+export function capacityActionForIssue(
   issue: Issue,
   hasKarpenter: boolean,
-): string | null {
+  canViewActivity = true,
+): CapacityIssueAction | null {
   if (!hasKarpenter) return null;
   // (1) A NodePool-subject issue (not ready, limit pressure, …) → its pool detail.
   if (issue.kind === "NodePool" && issue.group === "karpenter.sh") {
-    return `/capacity/pools/${encodeURIComponent(issue.name)}`;
+    return {
+      href: `/capacity/pools/${encodeURIComponent(issue.name)}`,
+      label: "View in Capacity →",
+    };
   }
-  // (2) A pod the backend flagged as requiring a Karpenter NodePool → the Demand
+  // (2) An unschedulable pod/workload waiting on Ready Karpenter NodePool(s) →
+  // Capacity Activity filtered to that pool so launch failures are one click away.
+  // Activity requires node visibility; when denied, omit the Activity shortcut
+  // without hiding Pool detail or Demand links.
+  if (canViewActivity) {
+    const provisioningFact = issue.diagnostic_context?.facts?.find(
+      (fact) => fact.type === "karpenter_pool_provisioning",
+    );
+    if (provisioningFact) {
+      const pools = (provisioningFact.refs ?? []).filter(
+        (ref) => ref.kind === "NodePool" && ref.group === "karpenter.sh" && ref.name,
+      );
+      if (pools.length === 1) {
+        return {
+          href: `/capacity/activity?pool=${encodeURIComponent(pools[0].name)}`,
+          label: "View pool activity →",
+        };
+      }
+      if (pools.length > 1) {
+        return {
+          href: "/capacity/activity",
+          label: "View pool activity →",
+        };
+      }
+    }
+  }
+  // (3) A pod the backend flagged as requiring a Karpenter NodePool → the Demand
   // queue, which groups pending pods by scheduling signature and shows which
   // pools can (or can't) take them. The link carries its subject (?owner=) so
   // Demand lands filtered server-side: grouped scheduling issues have the
@@ -104,9 +139,12 @@ export function capacityHrefForIssue(
           ? { kind: issue.kind, namespace: issue.namespace, name: issue.name }
           : undefined;
     if (owner?.namespace) {
-      return `/capacity/demand?owner=${encodeURIComponent(`${owner.namespace}/${owner.kind}/${owner.name}`)}`;
+      return {
+        href: `/capacity/demand?owner=${encodeURIComponent(`${owner.namespace}/${owner.kind}/${owner.name}`)}`,
+        label: "View in Capacity →",
+      };
     }
-    return "/capacity/demand";
+    return { href: "/capacity/demand", label: "View in Capacity →" };
   }
   return null;
 }
@@ -240,10 +278,11 @@ export function IssuesPane({
     diagnose.unavailableReason === "shared";
   const apiResources = useAPIResources();
   const capacityDisabled = useIsFeatureDisabled("capacity");
-  const karpenterCapability = useCapabilitiesContext().karpenter;
+  const capabilities = useCapabilitiesContext();
+  const canListNodes = capabilities.resources?.nodes !== false;
   const hasKarpenter =
     !capacityDisabled &&
-    karpenterCapacityAvailable(karpenterCapability, apiResources.data);
+    karpenterCapacityAvailable(capabilities.karpenter, apiResources.data);
   const [severityFilter, setSeverityFilter] = useState<Set<IssueSeverity>>(
     new Set(),
   );
@@ -328,7 +367,8 @@ export function IssuesPane({
   const [onlyNew, setOnlyNew] = useState(false);
   // The filter lives in the row: once the row is gone, so is the filter.
   const filterNew = onlyNew && sinceRowVisible;
-  const uncheckedLines = subject ? [] : uncheckedSourceLines(data?.unchecked_sources);
+  const uncheckedNotice = uncheckedSourceNotice(subject ? [] : data?.unchecked_sources);
+  const uncheckedLines = uncheckedNotice.lines;
   // With a subject set, the tiles and the list both describe the subject.
   const scopeIssues = subjectState
     ? subjectState.state === "found" ? subjectState.issues : []
@@ -390,6 +430,7 @@ export function IssuesPane({
   return (
     <div className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
       <PageHeader
+        page="issues"
         icon={AlertTriangle}
         title="Issues"
         description="Live cluster problems, with critical issues first."
@@ -478,12 +519,17 @@ export function IssuesPane({
       {/* Unchecked-source honesty: the rows can't include issues from a
           source Radar couldn't check. With no rows the empty state below says
           it instead. */}
-      {issueCount > 0 && uncheckedLines.length > 0 && (
+      {issueCount > 0 && uncheckedNotice.onlyLoading && (
+        <p className="loading-border relative rounded-lg border border-theme-border px-3 py-1.5 text-xs text-theme-text-tertiary">
+          <UncheckedLoadingLine kinds={uncheckedNotice.loadingKinds} />
+        </p>
+      )}
+      {issueCount > 0 && uncheckedLines.length > 0 && !uncheckedNotice.onlyLoading && (
         <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs text-theme-text-secondary">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
           <div className="min-w-0 flex-1">
             {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
-            <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />
+            <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} loadingKinds={uncheckedNotice.loadingKinds} />
           </div>
         </div>
       )}
@@ -564,9 +610,9 @@ export function IssuesPane({
         <EmptyState
           tone="neutral"
           variant="card"
-          headline="No issues found"
-          body={uncheckedLines.join(" ")}
-          action={<UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />}
+          headline={uncheckedNotice.onlyLoading ? "No issues found yet" : "No issues found"}
+          body={uncheckedNotice.onlyLoading ? <UncheckedLoadingLine kinds={uncheckedNotice.loadingKinds} /> : uncheckedLines.join(" ")}
+          action={uncheckedNotice.onlyLoading ? undefined : <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />}
         />
       ) : !subject && error && issueCount === 0 ? (
         <EmptyState
@@ -620,7 +666,7 @@ export function IssuesPane({
           }
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue, open }) => {
-            const capacityHref = capacityHrefForIssue(issue, hasKarpenter);
+            const capacityAction = capacityActionForIssue(issue, hasKarpenter, canListNodes);
             return (
               <div className="flex items-center gap-2">
                 {/* Only on the open issue: a link icon on every row would be noise. */}
@@ -631,19 +677,20 @@ export function IssuesPane({
                     size="sm"
                   />
                 )}
-                {capacityHref && (
+                {capacityAction && (
                   <button
                     type="button"
                     onClick={() => {
                       recordUsageEvent({ type: "ui", name: "issue_action:capacity" });
-                      navigate(capacityHref);
+                      navigate(capacityAction.href);
                     }}
                     className="rounded-md border border-theme-border px-2 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-theme-hover"
                   >
-                    View in Capacity →
+                    {capacityAction.label}
                   </button>
                 )}
                 <IssueDiagnoseButton
+                  issueId={issue.id}
                   kind={issue.kind}
                   group={issue.group}
                   namespace={issue.namespace ?? ""}

@@ -25,11 +25,18 @@ import {
   type CapacitySourceCoverage,
 } from "@skyhook-io/k8s-ui";
 import { ClusterSchedulingCard } from "./ClusterSchedulingCard";
+import {
+  formatKueueGpuResources,
+  KueueAdmissionCard,
+  kueueCoverageCertainty,
+  kueueCoverageSummary,
+} from "./KueueAdmissionSection";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
-import type { useCapacityOverview } from "../../api/client";
+import { useCapabilities, type useCapacityOverview } from "../../api/client";
+import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
-import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObservations, coverageIsDenied, coverageIsLowerBound, formatQuantity, coverageMessage, DeniedBadge, errorMessage, formatTimestamp, humanizeCode, identityToSelectedResource, InlineEmpty, integrationBlock, InventoryQuantityCell, KpiTile, LinkButton, managerStatusTone, pickWorstPressure, PoolReadyBadge, poolReadinessDetail, RefreshError, relativeTime, ScopeBadges, ScrollableContent, SectionCard, shortResourceLabel, sortedResourceEntries, worstManagerStatus, type CapacityConnectionState } from "./shared";
-import { CertaintyGlyph } from "@skyhook-io/k8s-ui";
+import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObservations, coverageIsDenied, coverageIsLowerBound, formatActionReasons, formatQuantity, coverageMessage, DeniedBadge, errorMessage, formatTimestamp, humanizeCode, identityToSelectedResource, InlineEmpty, integrationBlock, InventoryQuantityCell, KpiTile, LinkButton, managerStatusTone, pickWorstPressure, PoolReadyBadge, poolReadinessDetail, RefreshError, relativeTime, ScopeBadges, ScrollableContent, SectionCard, shortResourceLabel, sortedResourceEntries, worstManagerStatus, type CapacityConnectionState } from "./shared";
+import { CertaintyGlyph, PageArtFrame } from "@skyhook-io/k8s-ui";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -79,6 +86,11 @@ const EXPLAIN_CARDS: { term: string; body: string }[] = [
     body: "Requests of unscheduled pods. Shown as a count, never to scale — demand can exceed the whole fleet. Demand is what Karpenter still has to answer for, not usage.",
   },
 ];
+
+const KUEUE_EXPLAIN_CARD = {
+  term: "Kueue admission demand",
+  body: "Workloads waiting for Kueue admission remain suspended (Jobs, JobSets, etc.) or scheduling-gated (Pod-based integrations) until admitted, so they do not appear in Pending pods on Overview. Radar keeps declared demand (unreserved Workloads), reserved quota (Workloads awaiting checks or topology), and current Pending Pod requests (admitted Workloads) separate so nothing is double-counted. AdmissionCheck-rejected and deactivated Workloads are separated from actively waiting Workloads.",
+};
 
 const SEVERITY_RANK: Record<string, number> = {
   error: 0,
@@ -261,7 +273,12 @@ export function CapacityOverview({
 }) {
   const [showExplain, setShowExplain] = useState(false);
   const inventoryRef = useRef<HTMLDivElement>(null);
+  const kueueRef = useRef<HTMLDivElement>(null);
   const openExplainer = () => setShowExplain(true);
+  const { data: capabilities } = useCapabilities();
+  const kueueCapabilityEnabled =
+    radarFeatureSupport("capacityKueueAdmission", capabilities, undefined) !==
+    "unsupported";
 
   // A Karpenter-less cluster — or one whose NodePools this identity cannot read
   // — still has capacity worth showing: its nodes, node groups owned by other
@@ -317,6 +334,39 @@ export function CapacityOverview({
   const summary = data.summary;
   const coverage = data.coverage;
   const podsDeniedFlag = coverageIsDenied(coverage.pods);
+  const kueueAdmission = kueueCapabilityEnabled
+    ? data.kueueAdmission
+    : undefined;
+  const kueueAwaiting = kueueAdmission?.awaiting;
+  const kueueDeclaredGpu = formatKueueGpuResources(
+    kueueAwaiting?.declaredDemand,
+  );
+  const kueueReservedGpu = formatKueueGpuResources(
+    kueueAwaiting?.reservedQuota,
+  );
+  const kueueCertainty = kueueAdmission
+    ? kueueAdmission.workloadsError
+      ? "unknown"
+      : (kueueAwaiting?.certainty ??
+        kueueCoverageCertainty(kueueAdmission.workloadsCoverage))
+    : "unknown";
+  const kueueLowerBound = kueueAdmission ? kueueCertainty !== "exact" : false;
+  const kueueRejectedCount = kueueAdmission?.rejected?.count ?? 0;
+  const kueueSubline = kueueAdmission
+    ? kueueAdmission.workloadsError
+      ? "Workloads unavailable — not zero"
+      : kueueAwaiting && kueueAwaiting.count > 0
+        ? kueueDeclaredGpu
+          ? `Kueue · ${kueueAwaiting.declaredDemand?.certainty !== "exact" ? "≥" : ""}${kueueDeclaredGpu} declared`
+          : kueueReservedGpu
+            ? `Kueue · ${kueueAwaiting.reservedQuota?.certainty !== "exact" ? "≥" : ""}${kueueReservedGpu} reserved`
+            : "Kueue · awaiting admission"
+        : kueueRejectedCount > 0
+          ? `Kueue · ${kueueLowerBound ? "≥" : ""}${kueueRejectedCount} ${kueueRejectedCount === 1 ? "check" : "checks"} rejected`
+          : kueueLowerBound
+            ? "Kueue · none observed"
+            : "Kueue · none awaiting"
+    : undefined;
   const unavailableRefresh = query.error ? errorMessage(query.error) : null;
   // Cluster scope is the honest headline once the server measures every node;
   // the Karpenter-only ledger is the fallback until it does — and only while
@@ -334,23 +384,25 @@ export function CapacityOverview({
     <ScrollableContent>
       <div>
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-          <div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h1 className="text-lg font-semibold text-theme-text-primary">
-                Capacity overview
-              </h1>
-              <span className="text-xs text-theme-text-tertiary">
-                cluster capacity posture · read-only diagnosis
-              </span>
+          <PageArtFrame page="capacity">
+            <div>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 className="text-lg font-semibold text-theme-text-primary">
+                  Capacity overview
+                </h1>
+                <span className="text-xs text-theme-text-tertiary">
+                  cluster capacity posture · read-only diagnosis
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExplain(true)}
+                className="mt-1 text-xs font-medium text-accent-text hover:underline phone:text-left"
+              >
+                Scheduling capacity ≠ actual usage — how to read these numbers
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowExplain(true)}
-              className="mt-1 text-xs font-medium text-accent-text hover:underline phone:text-left"
-            >
-              Scheduling capacity ≠ actual usage — how to read these numbers
-            </button>
-          </div>
+          </PageArtFrame>
           <div className="flex items-center gap-2 phone:flex-wrap phone:gap-y-1">
             <ScopeBadges coverage={coverage} />
             <CapacityFreshness
@@ -361,7 +413,11 @@ export function CapacityOverview({
           </div>
         </div>
       </div>
-      <ExplainDialog open={showExplain} onClose={() => setShowExplain(false)} />
+      <ExplainDialog
+        open={showExplain}
+        onClose={() => setShowExplain(false)}
+        showKueue={Boolean(kueueAdmission)}
+      />
 
       {unavailableRefresh && <RefreshError message={unavailableRefresh} />}
 
@@ -375,7 +431,13 @@ export function CapacityOverview({
 
       {/* Phones: managers take the full row, the counts pair up beside each
           other, and a count left alone on the last row takes it whole. */}
-      <div className="grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-5">
+      <div
+        className={
+          kueueAdmission && karpenterActive
+            ? "grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-6"
+            : "grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-5"
+        }
+      >
         <ManagersTile
           managers={summary.managers}
           groups={data.groups}
@@ -422,7 +484,7 @@ export function CapacityOverview({
             )}
             attention={(summary.claimStages?.failed ?? 0) > 0}
             // Keeps the row full when the denied Pending pods tile below takes its own.
-            className={podsDeniedFlag ? "phone:col-span-2" : undefined}
+            className={podsDeniedFlag && !kueueAdmission ? "phone:col-span-2" : undefined}
           />
         )}
         {podsDeniedFlag ? (
@@ -454,6 +516,33 @@ export function CapacityOverview({
             }
           />
         )}
+        {kueueAdmission && (
+          <KpiTile
+            label="Awaiting admission"
+            value={
+              kueueAdmission.workloadsError || !kueueAwaiting
+                ? "Unavailable"
+                : kueueAwaiting.count
+            }
+            sub={kueueSubline}
+            certainty={kueueCertainty}
+            certaintyTitle={kueueCoverageSummary(
+              kueueAdmission.workloadsCoverage,
+              kueueAdmission.workloadsError,
+            )}
+            attention={
+              (kueueAwaiting?.count ?? 0) > 0 ||
+              (kueueAdmission.rejected?.count ?? 0) > 0
+            }
+            linkLabel="Inspect queues ↓"
+            onClick={() =>
+              kueueRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              })
+            }
+          />
+        )}
       </div>
 
       <ClusterSchedulingCard
@@ -469,6 +558,14 @@ export function CapacityOverview({
         podsObserved={coverageHasObservations(coverage.pods)}
         podsPartial={coverageIsLowerBound(coverage.pods)}
       />
+
+      {kueueAdmission && (
+        <KueueAdmissionCard
+          overview={kueueAdmission}
+          sectionRef={kueueRef}
+          onOpenResource={onOpenResource}
+        />
+      )}
 
       {/* Operational signals are Karpenter-scoped: the actions come from the
           Karpenter action ledger and every link lands on a Karpenter-gated
@@ -858,10 +955,13 @@ function NodeGroupsSection({
 function ExplainDialog({
   open,
   onClose,
+  showKueue,
 }: {
   open: boolean;
   onClose: () => void;
+  showKueue: boolean;
 }) {
+  const cards = showKueue ? [...EXPLAIN_CARDS, KUEUE_EXPLAIN_CARD] : EXPLAIN_CARDS;
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -908,7 +1008,7 @@ function ExplainDialog({
             bar here is a health score.
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            {EXPLAIN_CARDS.map((card) => (
+            {cards.map((card) => (
               <div key={card.term} className="text-xs leading-relaxed">
                 <div className="font-semibold text-theme-text-primary">
                   {card.term}
@@ -1625,17 +1725,20 @@ function buildSignals(
       open: () => handlers.onOpenPool(pool.ref.name),
     }));
     const detailParts: string[] = [];
+    const reasonDetail = formatActionReasons(action.reasons);
+    if (reasonDetail) detailParts.push(reasonDetail);
     // The wire caps subjects at 25 (`truncated`), so the visible array length
     // must never masquerade as the total — an action over 50 pools is
     // "+22+ more", not "+22 more".
     const remainder = action.pools.length - subjects.length;
     if (remainder > 0)
       detailParts.push(`+${remainder}${action.truncated ? "+" : ""} more`);
-    if (action.count > 0)
+    if (!reasonDetail && action.count > 0)
       detailParts.push(
         `${action.count} ${action.count === 1 ? "occurrence" : "occurrences"}`,
       );
     const firstPool = action.pools[0];
+    const isLaunchFailureAction = action.code === "pool_launches_failing";
     const action_: OverviewSignal["action"] = demandState
       ? {
           label: "View demand",
@@ -1644,12 +1747,22 @@ function buildSignals(
               `/capacity/demand?state=${encodeURIComponent(demandState)}`,
             ),
         }
-      : firstPool
+      : isLaunchFailureAction
         ? {
-            label: "Diagnose pool",
-            run: () => handlers.onOpenPool(firstPool.ref.name),
+            label: "View activity",
+            run: () =>
+              handlers.onNavigate(
+                action.pools.length === 1 && firstPool
+                  ? `/capacity/activity?pool=${encodeURIComponent(firstPool.ref.name)}`
+                  : "/capacity/activity",
+              ),
           }
-        : undefined;
+        : firstPool
+          ? {
+              label: "Diagnose pool",
+              run: () => handlers.onOpenPool(firstPool.ref.name),
+            }
+          : undefined;
     return {
       key: `action:${action.code}`,
       severity: actionSeverity(action.highestSeverity),

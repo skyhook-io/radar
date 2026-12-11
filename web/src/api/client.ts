@@ -12,6 +12,7 @@ import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/ut
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
+import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
 import type { KueueQueueMembership, KueueQueueWorkloadsResponse } from '@skyhook-io/k8s-ui/types/kueue-queues'
 import { kueueQueueRetryable } from '@skyhook-io/k8s-ui/utils/kueue-queue-workloads'
@@ -32,6 +33,7 @@ import type {
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
   NamespaceCollection,
+  NodeAllocatedResources,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -110,6 +112,9 @@ import type { DeploymentMode } from '../types'
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
+// While Radar is still loading part of the cluster, the answer changes within
+// seconds, so the loading state shouldn't outlive the load by a whole cycle.
+const WARMUP_REFRESH_INTERVAL_MS = 5_000;
 const COST_REFRESH_INTERVAL_MS = 60_000;
 const CAPACITY_REFRESH_INTERVAL_MS = 30_000;
 const COST_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
@@ -435,9 +440,11 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
+  baseOverride?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(`${getApiBase()}${path}`, requestInit);
+  const base = baseOverride ?? getApiBase();
+  const response = await apiFetch(`${base}${path}`, requestInit);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -768,7 +775,8 @@ export function useDashboard(
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
-    refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      dashboardClusterLoadState(query.state.data).loading ? WARMUP_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS,
   });
 }
 
@@ -929,7 +937,10 @@ export function useIssues(namespaces: string[] = [], enabled = true, kind?: stri
     queryKey: view ? [...key, view] : key,
     queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
-    refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.unchecked_sources?.some((source) => source.reason === 'kind_sync_pending')
+        ? WARMUP_REFRESH_INTERVAL_MS
+        : ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }
@@ -1041,6 +1052,15 @@ export function useResourceIssues(
     return () => window.clearTimeout(timer);
   }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
+}
+
+// The Node's own issues read refuses a caller who can't get the Node, so a
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a failed read, which may be a refusal, so any
+// failure drops it until a read succeeds again.
+export function useNodeFaults(nodeName: string | undefined): Issue[] {
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  return useMemo(() => (error ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, error]);
 }
 
 // The Issues page narrowed to one subject: the same per-resource lookup with
@@ -2522,6 +2542,7 @@ export interface CloudInstallPlanSummary {
   uncertainty?: string
   advisories?: string[]
   sharedListener?: boolean
+  retainedPodExec?: boolean
 }
 
 export interface CloudInstallConnected {
@@ -6702,6 +6723,53 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
     refetchInterval: (query) => query.state.error instanceof RadarFeatureUnsupportedError ? false : ISSUES_REFRESH_INTERVAL_MS,
     retry: shouldRetryRadarQuery,
   })
+}
+
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+) {
+  const apiBase = getApiBase()
+  const capabilities = useCapabilities()
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
+  const query = useQuery<NodeAllocatedResources>({
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<NodeAllocatedResources>(
+          `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
+          signal,
+          apiBase,
+        ),
+      ),
+    enabled: Boolean(nodeName) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  const capabilitiesUnavailable = !unsupported && support === 'unknown' && capabilities.isError
+  const checking = !unsupported && Boolean(nodeName) && (
+    (support === 'unknown' && capabilities.isPending) ||
+    (support === 'supported' && query.isPending)
+  )
+  const unavailable = !unsupported && (query.isError || capabilitiesUnavailable)
+  const errorMessage = !unsupported
+    ? (query.isError
+      ? query.error?.message
+      : capabilitiesUnavailable
+        ? (capabilities.error instanceof Error ? capabilities.error.message : 'Failed to check server capabilities')
+        : undefined)
+    : undefined
+  return {
+    ...query,
+    unsupported,
+    upgrade: unsupported ? upgrade : null,
+    checking,
+    unavailable,
+    errorMessage,
+  }
 }
 
 export type NodeDrainActivity = {

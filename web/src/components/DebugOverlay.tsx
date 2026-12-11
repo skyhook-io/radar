@@ -34,7 +34,7 @@ export function DebugOverlay() {
   const runtime = data?.runtime
 
   return (
-    <div className="fixed bottom-3 right-3 z-50 bg-theme-surface/95 border border-theme-border rounded-lg shadow-lg backdrop-blur-sm text-xs font-mono">
+    <div className="fixed bottom-3 right-3 z-50 bg-theme-raised/95 border border-theme-border rounded-lg shadow-lg backdrop-blur-sm text-xs font-mono">
       {/* Header */}
       <div className="flex items-center gap-2 px-2 py-1.5 border-b border-theme-border/50">
         <Bug className="w-3 h-3 text-theme-text-tertiary" />

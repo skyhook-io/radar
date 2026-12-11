@@ -154,6 +154,12 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// GPUAdvisory: the operator turned on the GPU efficiency advisory
+	// (RADAR_GPU_ADVISORY=on or validation). Off by default.
+	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
+	// GPUAdvisoryValidation: RADAR_GPU_ADVISORY=validation, so the UI also
+	// shows why each GPU did not fire. Absent means it shows firing GPUs only.
+	GPUAdvisoryValidation bool `json:"gpuAdvisoryValidation,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -299,7 +305,9 @@ type FeatureCapabilities struct {
 	PodSidecarMarks bool `json:"podSidecarMarks"`
 	// GET /api/kueue/clusterqueues/{name}/workloads and
 	// /api/kueue/localqueues/{namespace}/{name}/workloads
-	KueueQueueWorkloads     bool `json:"kueueQueueWorkloads"`
+	KueueQueueWorkloads bool `json:"kueueQueueWorkloads"`
+	// GET /api/capacity carries kueueAdmission when Kueue is detected.
+	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
@@ -325,6 +333,16 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
+	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
+	GPUTelemetry bool `json:"gpuTelemetry"`
+	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
+	GPUWorkspace bool `json:"gpuWorkspace"`
+	// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory and
+	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
+	// Capabilities.GPUAdvisory is on.
+	GPUAdvisory bool `json:"gpuAdvisory"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.
@@ -578,8 +596,8 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	// Check each capability in parallel.
 	// Try cluster-wide first, then namespace-scoped as fallback for namespace-scoped users.
 	// Track API errors to avoid caching transient failures for the full TTL.
-	inCluster := IsInCluster()
-	localTerminal := !inCluster && !ForceDisableLocalTerminal
+	server := RunsAsServer()
+	localTerminal := !server && !ForceDisableLocalTerminal
 	// Radar's own identity does the Helm writes these capabilities describe.
 	disableHelmWrite, disableExec := !HelmWriteAvailable(false), ForceDisableExec
 	fallbackNs := conn.capabilityProbeNamespace()
@@ -642,10 +660,10 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	caps.LocalTerminal = localTerminal
 
 	// Port-forward binds a local TCP listener on the radar host; like the local
-	// terminal it's meaningless in-cluster (the listener would be on the radar
+	// terminal it's meaningless in a pod (the listener would be on the radar
 	// pod, not the user's machine), so force it off regardless of RBAC. The HTTP
 	// capabilities handler re-applies this after its namespace merge.
-	if inCluster {
+	if server {
 		caps.PortForward = false
 	}
 

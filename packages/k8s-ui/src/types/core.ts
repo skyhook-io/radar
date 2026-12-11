@@ -1,6 +1,7 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ResourceReadCoverage } from './resource-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
 
 // Topology types matching the Go backend
@@ -171,6 +172,10 @@ export interface Capabilities {
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
+  /** The operator turned on the GPU efficiency advisory (RADAR_GPU_ADVISORY=on or validation). */
+  gpuAdvisory?: boolean
+  /** RADAR_GPU_ADVISORY=validation: also show why each GPU did not fire. Older Radars never send it. */
+  gpuAdvisoryValidation?: boolean
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
@@ -265,6 +270,7 @@ export interface FeatureCapabilities {
   // Workload Pod info marks native sidecars (containerStatuses[].sidecar).
   podSidecarMarks?: boolean
   kueueQueueWorkloads?: boolean
+  capacityKueueAdmission?: boolean
   podFileUpload?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
@@ -277,6 +283,10 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
+  gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
+  gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
+  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory, while capabilities.gpuAdvisory is on
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -2094,6 +2104,10 @@ export interface WorkloadPodInfo {
   stepPhase?: string
   revisionIdentity?: string
   updatedRevision?: boolean
+  /** Being deleted; absent from older Radars. */
+  terminating?: boolean
+  /** No node could take it past the startup grace; absent from older Radars. */
+  cannotSchedule?: boolean
 }
 
 // SSE event types for workload log streaming
@@ -2149,3 +2163,23 @@ export interface WorkloadLogStreamEvent {
   // error event
   message?: string
 }
+
+interface NodeAllocatedResourcesBase {
+  node: string
+  nodeUid: string
+  podCoverage: ResourceReadCoverage
+  generatedAt: string
+}
+
+/** Per-node scheduled resource requests summed from visible non-terminal Pods. */
+export type NodeAllocatedResources =
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'exact' | 'lower_bound'
+      requests: Record<string, string>
+      requestingPods?: Record<string, number>
+    })
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'unknown'
+      requests?: never
+      requestingPods?: never
+    })

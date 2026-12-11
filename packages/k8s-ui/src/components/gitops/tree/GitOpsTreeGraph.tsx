@@ -15,15 +15,17 @@ import {
   type NodeTypes,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { AlertTriangle, ChevronRight, Maximize, Search, X } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Clock3, Hand, Loader2, Maximize, Pause, Search, X, XCircle } from 'lucide-react'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { Input } from '../../ui/Input'
 import { clsx } from 'clsx'
 
 import type { GitOpsIssue, GitOpsResourceTree, GitOpsTreeNode, GitOpsTreeRef, HealthStatus } from '../../../types'
 import { displayKind } from '../../../types'
-import { healthToSeverity, SEVERITY_DOT } from '../../../utils/badge-colors'
+import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatCompactAge } from '../../../utils/format'
+import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
+import { useNow } from '../../../hooks/useNow'
 import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
 import { getTopologyIcon } from '../../../utils/resource-icons'
@@ -126,7 +128,23 @@ function GitOpsTreeGraphInner({
     if (preset !== 'compact') setExpandedGroups(new Set())
   }, [preset])
   const causeByRef = useMemo(() => buildCauseByRef(issues), [issues])
-  const { nodes, edges } = useMemo(() => buildFlowGraph(tree, preset, query, filters, expandedGroups, causeByRef), [tree, preset, query, filters, expandedGroups, causeByRef])
+  // A requested reconcile turns into "not picked up" on a clock, not on a
+  // cluster change, so the graph rebuilds itself when the next one does: its
+  // edges stop marching.
+  const [lapsed, setLapsed] = useState(0)
+  const { nodes, edges, calm, builtAt } = useMemo(
+    () => buildFlowGraph(tree, preset, query, filters, expandedGroups, causeByRef),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- lapsed re-reads the clock
+    [tree, preset, query, filters, expandedGroups, causeByRef, lapsed],
+  )
+  // Deadlines are taken against the clock the graph was built with, so one
+  // that passed between that build and this effect still rebuilds it at once.
+  useEffect(() => {
+    const next = Math.min(...(tree?.nodes ?? []).map((n) => activityLapsesAt(n.data) ?? Infinity).filter((t) => t > builtAt))
+    if (!Number.isFinite(next)) return
+    const id = window.setTimeout(() => setLapsed((n) => n + 1), Math.max(0, next - Date.now()) + 50)
+    return () => window.clearTimeout(id)
+  }, [tree, builtAt])
 
   useEffect(() => {
     if (nodes.length === 0) return
@@ -209,7 +227,8 @@ function GitOpsTreeGraphInner({
           showInteractive={false}
         />
       </ReactFlow>
-      <EdgeLegend edges={edges} />
+      <EdgeLegend edges={edges} calm={calm} />
+      <ActivitySummary nodes={nodes} />
     </div>
   )
 }
@@ -218,14 +237,19 @@ function GitOpsTreeGraphInner({
 // renders rows for edge types actually present in the current view —
 // hides the legend entirely when the graph has only `owns` edges (the
 // default for Argo apps without dependencies).
-function EdgeLegend({ edges }: { edges: Edge[] }) {
+function EdgeLegend({ edges, calm }: { edges: Edge[]; calm: boolean }) {
   const types = new Set(edges.map((e) => e.data?.type as string).filter(Boolean))
-  const rows: Array<{ key: string; color: string; label: string }> = []
+  const rows: Array<{ key: string; color: string; label: string; dashed?: boolean }> = []
   if (types.has('source')) rows.push({ key: 'source', color: getEdgeColor('source'), label: 'Source artifact' })
   if (types.has('dependsOn')) rows.push({ key: 'dependsOn', color: getEdgeColor('dependsOn'), label: 'Depends on' })
   // Always show the default ownership color when there are 2+ edge kinds —
   // operators need to compare against it. Hide when "owns" is the only kind.
   if (rows.length > 0) rows.unshift({ key: 'owns', color: getEdgeColor('owns'), label: 'Ownership' })
+  // Joins a legend that's already shown, never opens one: the dashes move
+  // beside a spinner, which says it on its own.
+  if (rows.length > 0 && edges.some((e) => e.data?.flowing)) {
+    rows.push({ key: 'flowing', color: getEdgeColor('owns'), label: calm ? 'Change in progress (still: many at once)' : 'Change in progress', dashed: true })
+  }
   if (rows.length === 0) return null
   return (
     <div className="absolute bottom-4 left-4 z-10 rounded-md border border-theme-border bg-theme-surface/90 px-2.5 py-1.5 text-[10px] backdrop-blur">
@@ -233,11 +257,64 @@ function EdgeLegend({ edges }: { edges: Edge[] }) {
       <div className="flex flex-col gap-1">
         {rows.map((row) => (
           <div key={row.key} className="flex items-center gap-2 text-theme-text-secondary">
-            <span className="inline-block h-[2px] w-5 rounded" style={{ backgroundColor: row.color }} />
+            {row.dashed
+              ? <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: row.color }} />
+              : <span className="inline-block h-[2px] w-5 rounded" style={{ backgroundColor: row.color }} />}
             {row.label}
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+// ActivitySummary counts the cards shown that are in progress, that wait for
+// approval (a person's promote, or a confirmation webhook), that can't
+// proceed and whose reconcile request Flux hasn't picked up, so the one node
+// nothing will move until someone acts is found in a large tree without
+// scanning it.
+function ActivitySummary({ nodes }: { nodes: Node[] }) {
+  let working = 0
+  let awaiting = 0
+  let blocked = 0
+  let unanswered = 0
+  const now = Date.now()
+  for (const flowNode of nodes) {
+    const node = flowNode.data.node as GitOpsTreeNode
+    if (node.missing || isNodeTerminating(node)) continue
+    const kind = nodeActivity(node.data, now)?.kind
+    if (kind === 'working') working++
+    else if (kind === 'awaiting') awaiting++
+    else if (kind === 'blocked') blocked++
+    else if (kind === 'unanswered') unanswered++
+  }
+  if (working === 0 && awaiting === 0 && blocked === 0 && unanswered === 0) return null
+  return (
+    <div className="absolute left-4 top-4 z-10 flex items-center gap-3 rounded-md border border-theme-border bg-theme-surface/90 px-2.5 py-1.5 text-xs backdrop-blur">
+      {working > 0 && (
+        <span className="flex items-center gap-1 text-theme-text-secondary">
+          <Loader2 className={clsx('h-3 w-3 animate-spin', SEVERITY_TEXT.info)} aria-hidden />
+          {working} in progress
+        </span>
+      )}
+      {awaiting > 0 && (
+        <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.warning)}>
+          <Hand className="h-3 w-3" aria-hidden />
+          {awaiting} waiting for approval
+        </span>
+      )}
+      {blocked > 0 && (
+        <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.error)}>
+          <XCircle className="h-3 w-3" aria-hidden />
+          {blocked} can't proceed
+        </span>
+      )}
+      {unanswered > 0 && (
+        <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.warning)}>
+          <AlertTriangle className="h-3 w-3" aria-hidden />
+          {unanswered} not picked up
+        </span>
+      )}
     </div>
   )
 }
@@ -266,7 +343,7 @@ function GitOpsTreeToolbar({
             className={clsx(
               'rounded-md px-2.5 py-1 text-xs transition-colors',
               preset === value
-                ? 'bg-skyhook-600 text-white'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
             )}
           >
@@ -319,8 +396,19 @@ function getEdgeColor(type: string): string {
   }
 }
 
-function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePreset, query: string, filters?: GitOpsTreeFilters, expandedGroups?: Set<string>, causeByRef?: Map<string, NodeCause>): { nodes: Node[]; edges: Edge[] } {
-  if (!tree) return { nodes: [], edges: [] }
+// Past this many marching edges (a root with hundreds of children mid-
+// reconcile), or once marching edges times shown cards pass
+// MAX_MARCHING_LOAD (each animated frame costs more on a bigger canvas), they
+// stay dashed but still: animated paths cost frames and say nothing a still
+// dash doesn't. Clocks on cards slow down the same way past CALM_CARDS
+// working cards.
+const MAX_MARCHING_EDGES = 60
+const MAX_MARCHING_LOAD = 25_000
+const CALM_CARDS = 12
+
+export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePreset, query: string, filters?: GitOpsTreeFilters, expandedGroups?: Set<string>, causeByRef?: Map<string, NodeCause>): { nodes: Node[]; edges: Edge[]; calm: boolean; builtAt: number } {
+  const now = Date.now()
+  if (!tree) return { nodes: [], edges: [], calm: false, builtAt: now }
   const visibleTree = applyGraphFilters(applyPreset(tree, preset, expandedGroups), filters)
   const byID = new Map(visibleTree.nodes.map(node => [node.id, node]))
   const ranks = groupRanks(rankTree(visibleTree), byID)
@@ -328,6 +416,16 @@ function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePrese
   const upstreamTargets = new Set(upstreamEdges(visibleTree).map(edge => edge.target))
   const shortcuts = shortcutEdges(visibleTree)
   const normalizedQuery = query.trim().toLowerCase()
+  const working = new Set(Array.from(positioned.keys()).filter((id) => {
+    const node = byID.get(id)!
+    return !node.missing && !isNodeTerminating(node) && nodeActivity(node.data, now)?.kind === 'working'
+  }))
+  const shownEdges = visibleTree.edges.filter(edge => positioned.has(edge.source) && positioned.has(edge.target) && !shortcuts.has(edge))
+  // Edges out of a node at work carry the change, except those to what it
+  // depends on: a source feeding the root is drawn into it and carries nothing.
+  const carriesChange = (edge: GitOpsResourceTree['edges'][number]) => working.has(edge.source) && !upstreamTargets.has(edge.target)
+  const marching = shownEdges.filter(carriesChange).length
+  const calm = marching > MAX_MARCHING_EDGES || marching * positioned.size > MAX_MARCHING_LOAD || working.size > CALM_CARDS
   const nodes = Array.from(positioned.entries()).map(([id, position]) => {
     const node = byID.get(id)!
     return {
@@ -338,33 +436,38 @@ function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePrese
         node,
         highlighted: normalizedQuery !== '' && matchesQuery(node, normalizedQuery),
         cause: causeByRef?.get(refKey(node.ref)),
+        calm,
       },
     }
   })
 
-  const edges = visibleTree.edges
-    .filter(edge => positioned.has(edge.source) && positioned.has(edge.target) && !shortcuts.has(edge))
-    .map(edge => ({
-      id: `${edge.source}->${edge.target}`,
-      ...renderedEdge(edge, upstreamTargets),
-      type: 'smoothstep',
-      // The legend reads back edge.data?.type to decide which rows to render —
-      // ReactFlow doesn't preserve our custom `type` field at the top level
-      // because it overloads `type` for the edge component identity ("smoothstep").
-      data: { type: edge.type },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        width: 16,
-        height: 16,
-        color: getEdgeColor(edge.type),
-      },
-      style: {
-        stroke: getEdgeColor(edge.type),
-        strokeWidth: edge.type === 'owns' ? 1.5 : 1.75,
-      },
-    }))
+  const edges = shownEdges
+    .map(edge => {
+      const flowing = carriesChange(edge)
+      return {
+        id: `${edge.source}->${edge.target}`,
+        ...renderedEdge(edge, upstreamTargets),
+        type: 'smoothstep',
+        animated: flowing && !calm,
+        // The legend reads back edge.data?.type to decide which rows to render —
+        // ReactFlow doesn't preserve our custom `type` field at the top level
+        // because it overloads `type` for the edge component identity ("smoothstep").
+        data: { type: edge.type, flowing },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 16,
+          height: 16,
+          color: getEdgeColor(edge.type),
+        },
+        style: {
+          stroke: getEdgeColor(edge.type),
+          strokeWidth: flowing ? 2.25 : edge.type === 'owns' ? 1.5 : 1.75,
+          ...(flowing && calm ? { strokeDasharray: '5 4' } : {}),
+        },
+      }
+    })
 
-  return { nodes, edges }
+  return { nodes, edges, calm, builtAt: now }
 }
 
 function applyPreset(tree: GitOpsResourceTree, preset: GitOpsTreePreset, expandedGroups?: Set<string>): GitOpsResourceTree {
@@ -539,11 +642,16 @@ function positionRanks(ranks: Map<number, string[]>, nodes: Map<string, GitOpsTr
   return positioned
 }
 
-const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<Node<{ node: GitOpsTreeNode; highlighted?: boolean; cause?: NodeCause }>>) {
+const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<Node<{ node: GitOpsTreeNode; highlighted?: boolean; cause?: NodeCause; calm?: boolean }>>) {
   const node = data.node
   const kind = normalizeDisplayKind(node)
-  const status = node.missing ? 'unhealthy' : normalizeHealth(node.topologyStatus)
+  const status = nodeTone(node)
   const terminating = isNodeTerminating(node)
+  // Deletion and absence dominate: a card being torn down isn't "working".
+  const settledOut = terminating || Boolean(node.missing)
+  const ticking = !settledOut && activityTicks(nodeActivity(node.data))
+  const now = useNow(ticking, data.calm ? 5000 : 1000)
+  const activity = settledOut ? undefined : nodeActivity(node.data, now)
   const gitopsTool = gitopsToolForNode(node)
   const chips = buildChips(node)
   const dim = getNodeDimensions(node)
@@ -563,6 +671,7 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
     ? servicePortsTooltip((node.data?.ports as ServicePortEntry[] | undefined) ?? [])
     : null
   const subtitle = getSubtitle(node)
+  const awaiting = activity?.kind === 'awaiting'
 
   const card = (
       <div
@@ -578,13 +687,17 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
             : status === 'healthy' && 'border-l-green-500',
           !terminating && status === 'degraded' && 'border-l-yellow-500',
           !terminating && status === 'unhealthy' && 'border-l-red-500',
+          !terminating && status === 'neutral' && 'border-l-sky-500',
           !terminating && status === 'unknown' && 'border-l-slate-500',
           // GitOps portal nodes get a slightly stronger ring so the user's
           // eye picks them out from generic K8s leaves. Combined with the
           // tool-icon overlay + "→ Open" affordance below, this signals
           // "click me to dive into this CR's own GitOps view" without
           // making the node look broken or alarming.
-          gitopsTool && !data.highlighted && 'ring-1 ring-skyhook-500/30 hover:ring-skyhook-500/60',
+          // Waiting for approval is the one card nothing will change until
+          // it's approved, so it gets its own ring.
+          awaiting && !data.highlighted && 'ring-1 ring-amber-500/60',
+          gitopsTool && !data.highlighted && !awaiting && 'ring-1 ring-skyhook-500/30 hover:ring-skyhook-500/60',
           gitopsTool && 'cursor-pointer',
           // Group nodes are interactive (click toggles expand) but the
           // default ReactFlow handler doesn't add a hover state. A subtle
@@ -625,7 +738,9 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
               own page". The subtitle text alone wasn't enough — users were
               treating the count as an immutable fact rather than a button. */}
           <div className="mt-0.5 flex items-center gap-1 text-xs text-theme-text-secondary">
-            {portsTooltip ? (
+            {activity ? (
+              <ActivityLine node={node} activity={activity} now={now} />
+            ) : portsTooltip ? (
               <Tooltip content={portsTooltip} position="bottom" wrapperClassName="min-w-0">
                 <span className="cursor-help truncate">{subtitle}</span>
               </Tooltip>
@@ -670,11 +785,81 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
   return (
     <>
       <Handle type="target" position={Position.Left} className="!h-0 !w-0 !border-0 !bg-transparent" />
-      {cause ? <Tooltip content={cause} delay={200}>{card}</Tooltip> : card}
+      {/* A failure's cause wins the hover; otherwise what the controller is
+          doing, in its own words, or what the node waits for. */}
+      {cause || activity?.note ? <Tooltip content={cause || activity?.note} delay={200}>{card}</Tooltip> : card}
       <Handle type="source" position={Position.Right} className="!h-0 !w-0 !border-0 !bg-transparent" />
     </>
   )
 })
+
+// ActivityLine replaces the subtitle while a controller is at work or a
+// rollout waits: the same spinner the fleet row and the detail header show
+// for a pass in flight, with how long it has run (amber past half its
+// timeout); a hand for a wait only an approval ends; a pause or clock for a
+// rollout holding between steps; a red cross for a rollout that can't
+// proceed; an amber warning, with its age, for a reconcile request Flux hasn't
+// picked up. Sync stays in front, and so does a failing verdict: activity
+// never hides that something is broken.
+function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity: NodeActivity; now: number }) {
+  const prefix = activityPrefix(node)
+  if (activity.kind === 'awaiting') {
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <Hand className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span></span>
+      </span>
+    )
+  }
+  if (activity.kind === 'blocked') {
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <XCircle className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.error)} aria-hidden />
+        <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.error)}>{activity.label}</span></span>
+      </span>
+    )
+  }
+  if (activity.kind === 'unanswered') {
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <AlertTriangle className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span></span>
+        {activity.requestedAt && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· requested {formatCompactAge(activity.requestedAt, now)} ago</span>
+        )}
+      </span>
+    )
+  }
+  if (activity.kind === 'holding') {
+    const Icon = activity.phase === 'paused' ? Pause : Clock3
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <Icon className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" aria-hidden />
+        <span className="truncate">{prefix}{activity.label}</span>
+      </span>
+    )
+  }
+  const text = activity.label ? `${prefix}${activity.label}` : getSubtitle(node)
+  const sinceMs = activity.since ? Date.parse(activity.since) : NaN
+  const timeoutMs = parseSpecDuration(activity.timeout)
+  const slow = Number.isFinite(sinceMs) && timeoutMs !== undefined && now - sinceMs > timeoutMs / 2
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <Loader2 className={clsx('h-3.5 w-3.5 shrink-0 animate-spin', SEVERITY_TEXT.info)} aria-label="In progress" />
+      <span className="truncate">{text}</span>
+      {Number.isFinite(sinceMs) && (
+        <span className={clsx('shrink-0 tabular-nums', slow ? clsx('font-medium', SEVERITY_TEXT.warning) : 'text-theme-text-tertiary')}>
+          · {formatCompactAge(activity.since, now)}{slow ? ` of ${activity.timeout}` : ''}
+        </span>
+      )}
+    </span>
+  )
+}
+
+export function activityPrefix(node: GitOpsTreeNode): string {
+  const failing = node.health === 'Degraded' || node.health === 'Missing' ? node.health : undefined
+  return [node.sync, failing].filter(Boolean).map((part) => `${part} • `).join('')
+}
 
 const nodeTypes: NodeTypes = {
   gitopsResource: GitOpsResourceNode,
@@ -789,9 +974,8 @@ export function nodeCause(node: GitOpsTreeNode, cause?: NodeCause): string | und
 // So all three share the line, and "Healthy" is the part that yields when the
 // space is contested. It is the one health value the node already states without
 // words — healthToTopology maps it onto the green status dot and the green left
-// stripe, one value to one colour. Progressing and Suspended are both yellow and
-// Degraded and Missing are both red, so for those the word is the only thing
-// that tells them apart and it keeps its place. "Healthy" gives up the line only
+// stripe, one value to one colour. Degraded and Missing are both red, so for
+// those the word is the only thing that tells them apart and it keeps its place. "Healthy" gives up the line only
 // when there is a concrete info line to spend it on, so a node with nothing to
 // say instead still reads as Healthy.
 export function getSubtitle(node: GitOpsTreeNode): string {
@@ -817,8 +1001,17 @@ function normalizeDisplayKind(node: GitOpsTreeNode): string {
 }
 
 function normalizeHealth(status?: string): HealthStatus {
-  if (status === 'healthy' || status === 'degraded' || status === 'unhealthy') return status
+  if (status === 'healthy' || status === 'degraded' || status === 'unhealthy' || status === 'neutral') return status
   return 'unknown'
+}
+
+// nodeTone is the card's stripe and dot. Suspended is paused on purpose and
+// takes the product's neutral tone, as on every other surface, though the
+// server sends Progressing's yellow for it.
+export function nodeTone(node: GitOpsTreeNode): HealthStatus {
+  if (node.missing) return 'unhealthy'
+  if (node.health === 'Suspended') return 'neutral'
+  return normalizeHealth(node.topologyStatus)
 }
 
 function getStatusDotColor(status: HealthStatus): string {

@@ -57,7 +57,7 @@ func NewInspector() *Inspector {
 
 	i := &Inspector{
 		cacheDir: cacheDir,
-		newGuard: func() *guardedTransport { return newLayerTransport(k8s.IsInCluster()) },
+		newGuard: func() *guardedTransport { return newLayerTransport(k8s.RunsAsServer()) },
 	}
 
 	// Clean cache directory on startup

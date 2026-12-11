@@ -1223,7 +1223,7 @@ function HelmOperationBanner({
           <p className="mt-1 text-sm text-theme-text-secondary">{operation.message}</p>
           {hasRawMessage && (
             <Disclosure className="mt-2" summaryClassName="select-none text-xs font-medium text-theme-text-tertiary hover:text-theme-text-secondary" summary="Show raw Helm error">
-              <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-theme-base/60 p-2 font-mono text-[11px] leading-relaxed text-theme-text-tertiary">
+              <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-theme-well/60 p-2 font-mono text-[11px] leading-relaxed text-theme-text-tertiary">
                 {rawMessage}
               </pre>
             </Disclosure>
@@ -1334,7 +1334,7 @@ function PrimaryOperationResourceSignal({
   }
 
   return (
-    <div className="rounded-md bg-theme-base/50 p-2 text-xs">
+    <div className="rounded-md bg-theme-well/50 p-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-theme-text-secondary">Likely resource to inspect</span>
         {canNavigate ? (
@@ -1383,7 +1383,7 @@ function hookDiagnosticTone(diagnostic: HookDiagnostic): 'error' | 'warning' {
 
 function HookSignal({ diagnostic }: { diagnostic: HookDiagnostic }) {
   return (
-    <div className="mt-2 rounded-md bg-theme-base/50 p-2 text-xs">
+    <div className="mt-2 rounded-md bg-theme-well/50 p-2 text-xs">
       <div className="font-medium text-theme-text-secondary">
         Hook signal: {formatHookRef(diagnostic)} is {diagnostic.phase}
       </div>
@@ -1517,7 +1517,7 @@ function OverviewTab({ release, onCopy, copied }: OverviewTabProps) {
           </div>
           <div className="space-y-2">
             {release.dependencies.map((dep) => (
-              <div key={dep.name} className="flex items-center justify-between bg-theme-base/50 rounded p-2 text-sm">
+              <div key={dep.name} className="flex items-center justify-between bg-theme-well/50 rounded p-2 text-sm">
                 <div className="flex items-center gap-2">
                   <span className="text-theme-text-primary font-medium">{dep.name}</span>
                   <span className="text-theme-text-tertiary">{dep.version}</span>
@@ -1557,7 +1557,7 @@ function OverviewTab({ release, onCopy, copied }: OverviewTabProps) {
               Copy
             </button>
           </div>
-          <div className="text-xs bg-theme-base/50 rounded p-3 max-h-96 overflow-auto">
+          <div className="text-xs bg-theme-well/50 rounded p-3 max-h-96 overflow-auto">
             <Markdown allowImages>{release.readme}</Markdown>
           </div>
         </div>
@@ -1722,7 +1722,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.jobs && evidence.jobs.length > 0 && (
             <div className="space-y-1">
               {evidence.jobs.map((job) => (
-                <div key={`${job.namespace || ''}/${job.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${job.namespace || ''}/${job.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Job</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className="break-all font-medium">{job.namespace ? `${job.namespace}/` : ''}{job.name}</span>
@@ -1742,7 +1742,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.pods && evidence.pods.length > 0 && (
             <div className="space-y-1">
               {evidence.pods.map((pod) => (
-                <div key={`${pod.namespace || ''}/${pod.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${pod.namespace || ''}/${pod.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Pod</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className="break-all font-medium">{pod.namespace ? `${pod.namespace}/` : ''}{pod.name}</span>
@@ -1764,7 +1764,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.events && evidence.events.length > 0 && (
             <div className="space-y-1">
               {evidence.events.map((event, index) => (
-                <div key={`${event.involvedKind}/${event.involvedName}/${event.reason || index}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${event.involvedKind}/${event.involvedName}/${event.reason || index}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Event</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className={clsx('badge-sm mr-2', event.type === 'Warning' ? SEVERITY_BADGE.warning : SEVERITY_BADGE.neutral)}>
@@ -1804,7 +1804,7 @@ function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
   const visibleLines = (log.lines || []).slice(0, 8)
 
   return (
-    <div className="rounded bg-theme-base/40 px-2 py-2">
+    <div className="rounded bg-theme-well/40 px-2 py-2">
       <div className="mb-1 flex flex-wrap items-center gap-2 text-theme-text-secondary">
         <span className="font-medium">Logs</span>
         <span className="break-all">{log.pod}/{log.container}</span>
@@ -1815,7 +1815,7 @@ function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
         <div className="text-theme-text-tertiary">{log.error}</div>
       ) : (
         <>
-          <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-base px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
+          <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-well px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
             {visibleLines.join('\n')}
           </pre>
           {log.lines && log.lines.length > visibleLines.length && (

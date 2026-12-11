@@ -485,7 +485,7 @@ function QueryDiagnostics({ query }: { query: string }) {
         Show PromQL query
       </button>
       <Collapse open={open} id={panelId}>
-        <div className="mt-2 break-all rounded border border-theme-border bg-theme-base p-2 font-mono text-xs text-theme-text-secondary">
+        <div className="mt-2 break-all rounded border border-theme-border bg-theme-well p-2 font-mono text-xs text-theme-text-secondary">
           {query}
         </div>
       </Collapse>

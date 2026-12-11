@@ -1,9 +1,13 @@
 import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/NodeRenderer'
 import { useNavigate } from 'react-router-dom'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
+import { nodeHasDcgmGpuSignals } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { useNodeGPUAdvisory, useNodeGPUTelemetry } from '../../../api/gpus'
+import { RefreshFailedNotice } from '../../workspace/layout'
 import { serializeColumnFilters } from '../resource-utils'
+import { relatedResourcePath } from '../../../utils/navigation'
 
 interface NodeRendererProps {
   data: any
@@ -14,8 +18,13 @@ interface NodeRendererProps {
 export function NodeRenderer({ data, relationships, expanded }: NodeRendererProps) {
   const navigate = useNavigate()
   const nodeName = data.metadata?.name
+  const nodeUid = data.metadata?.uid
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
+  const allocatedQuery = useNodeAllocated(nodeName, nodeUid)
+  const hasDcgmGpus = nodeHasDcgmGpuSignals(data)
+  const gpuQuery = useNodeGPUTelemetry(nodeName, hasDcgmGpus)
+  const gpuAdvisory = useNodeGPUAdvisory(nodeName, hasDcgmGpus && gpuQuery.data?.status === 'available')
 
   // Fetch node metrics
   const metricsHistoryQuery = useNodeMetricsHistory(nodeName)
@@ -54,6 +63,18 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       metricsHistory={metricsHistory}
       metricsUnavailable={metricsUnavailable}
       hideMetricsServer={hideMetricsServer}
+      allocated={allocatedQuery.data}
+      allocatedLoading={allocatedQuery.checking}
+      allocatedUnavailable={allocatedQuery.unavailable}
+      allocatedError={allocatedQuery.errorMessage}
+      allocatedUnsupported={allocatedQuery.unsupported}
+      allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
+      gpuTelemetry={hasDcgmGpus && gpuQuery.supported
+        ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message, refreshNotice: <RefreshFailedNotice queries={[gpuQuery]} />, updatedAt: gpuQuery.dataUpdatedAt }
+        : undefined}
+      gpuAdvisory={gpuAdvisory.on
+        ? { data: gpuAdvisory.data, refreshNotice: <RefreshFailedNotice queries={[gpuAdvisory]} />, showReasons: gpuAdvisory.validation, onOpenTarget: (target) => navigate(relatedResourcePath(target)) }
+        : undefined}
     />
   )
 }

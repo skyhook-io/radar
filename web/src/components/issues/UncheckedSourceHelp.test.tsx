@@ -40,3 +40,20 @@ it('keeps the coverage warning visible when help closes and prevents duplicate r
     host.remove()
   }
 })
+
+it('names what is still loading beside the other gaps', async () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <UncheckedSourceHelp onRetry={vi.fn()} isRefreshing={false} loadingKinds={['ClusterQueues', 'Secrets']} />,
+    ))
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click())
+    expect(host.textContent).toContain('Radar is still loading ClusterQueues and Secrets from the cluster.')
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Check again')).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})

@@ -25,7 +25,7 @@ import (
 
 func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Server {
 	t.Helper()
-	cfg := &rest.Config{Host: "http://apiserver.test", Transport: rt}
+	cfg := &rest.Config{QPS: -1, Host: "http://apiserver.test", Transport: rt}
 	dynClient, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		t.Fatalf("dynamic.NewForConfig: %v", err)
@@ -93,6 +93,8 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"helm.toolkit.fluxcd.io/HelmRelease/reconcile":        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/resume":           {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/suspend":          {observe: false, scope: pkgactions.ScopeNamespaced},
+		"kueue.x-k8s.io/Workload/resume":                      {observe: false, scope: pkgactions.ScopeNamespaced},
+		"kueue.x-k8s.io/Workload/stop":                        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kustomize.toolkit.fluxcd.io/Kustomization/reconcile": {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kustomize.toolkit.fluxcd.io/Kustomization/resume":    {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kustomize.toolkit.fluxcd.io/Kustomization/suspend":   {observe: false, scope: pkgactions.ScopeNamespaced},
@@ -114,6 +116,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"source.toolkit.fluxcd.io/OCIRepository/resume":       {observe: false, scope: pkgactions.ScopeNamespaced},
 		"source.toolkit.fluxcd.io/OCIRepository/suspend":      {observe: false, scope: pkgactions.ScopeNamespaced},
 		"core/Node/cordon":                                    {observe: false, scope: pkgactions.ScopeCluster},
+		"core/Node/drain":                                     {observe: false, scope: pkgactions.ScopeCluster},
 		"core/Node/uncordon":                                  {observe: false, scope: pkgactions.ScopeCluster},
 		"apps/Deployment/set-images":                          {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/set-images":                         {observe: false, scope: pkgactions.ScopeNamespaced},

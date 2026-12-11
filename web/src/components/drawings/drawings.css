@@ -1,0 +1,41 @@
+/* Drawings on page headers (components/drawings). Each drawing
+   uses the part vocabulary in pageDrawings.tsx; these rules colour the parts.
+   Light mode uses two-ink, dark mode paper: each reads best on its theme. */
+
+.drawing {
+  display: block;
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+}
+
+html:not(.dark) .drawing-dark-only,
+html.dark .drawing-light-only {
+  display: none;
+}
+
+/* Paper: pastel cut-outs, each with a small shadow. */
+.drawing-paper :is(.b, .b2, .k, .k2, .hole, .shk) { filter: var(--drawing-paper); }
+.drawing-paper .b { fill: light-dark(color-mix(in srgb, var(--brand-200) 60%, var(--brand-300)), var(--brand-300)); }
+.drawing-paper .b2 { fill: light-dark(color-mix(in srgb, var(--brand-100) 50%, var(--brand-200)), var(--brand-200)); }
+.drawing-paper .hole { fill: light-dark(#F4F7FC, color-mix(in srgb, var(--brand-800) 70%, #0B1020)); }
+.drawing-paper .dt { fill: none; stroke: color-mix(in srgb, var(--brand-700) 85%, #000); stroke-width: 1.4; }
+.drawing-paper .shk { fill: none; stroke: var(--brand-500); stroke-width: 6; }
+.drawing-paper .shk.arm { stroke-width: 4; }
+.drawing-paper .led { fill: #F4F7FC; }
+.drawing-paper .k { fill: color-mix(in srgb, var(--c) 80%, #fff); }
+.drawing-paper .k2 { fill: color-mix(in srgb, var(--c) 92%, #000); }
+.drawing-paper .kd { fill: none; stroke: color-mix(in srgb, var(--c) 60%, #000); stroke-width: 1.5; }
+.drawing-paper :is(.kd.karc, .kd.legs) { stroke: color-mix(in srgb, var(--c) 85%, #000); stroke-width: 4; filter: var(--drawing-paper); }
+.drawing-paper .dt.dash { stroke: var(--brand-500); stroke-width: 2; }
+.drawing-paper .sym { fill: color-mix(in srgb, var(--brand-800) 70%, #0B1020); }
+
+/* Two-ink: a brand colour layer out of register under an ink outline. */
+.drawing-two-ink .lay-c * { stroke: none; }
+.drawing-two-ink .lay-c :is(.b, .b2) { fill: var(--brand-500); fill-opacity: 0.38; }
+.drawing-two-ink .lay-c .shk { fill: none; stroke: var(--brand-500); stroke-opacity: 0.38; stroke-width: 6; }
+.drawing-two-ink .lay-c :is(.hole, .dt, .led, .kd, .sym) { display: none; }
+.drawing-two-ink .lay-c :is(.k, .k2) { fill: var(--c); fill-opacity: 0.85; }
+.drawing-two-ink .lay-c :is(.kd.karc, .kd.legs) { display: inline; fill: none; stroke: var(--c); stroke-width: 5; }
+.drawing-two-ink .lay-i * { fill: none; stroke: var(--text-primary); stroke-width: 1.7; }
+.drawing-two-ink .lay-i :is(.led, .sym) { fill: var(--text-primary); stroke: none; }

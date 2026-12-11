@@ -77,6 +77,7 @@ type ViewMetric struct {
 	Name                    string
 	Subject                 string
 	AnchorLabel             string
+	AnchorAltLabels         []string
 	AnchorValues            []string
 	AnchorNamespace         string
 	AnchorNamespaceExported bool
@@ -105,6 +106,7 @@ type ViewMetric struct {
 type ForeignCheck struct {
 	Reference         string
 	Keys              []ForeignKey
+	KeyAltLabels      map[string][]string
 	NamespaceExported bool
 	Namespace         string
 }
@@ -129,6 +131,16 @@ func PodForeignCheck(namespaceExported bool) ForeignCheck {
 // kube_node_info.
 func NodeForeignCheck(label string) ForeignCheck {
 	return ForeignCheck{Reference: "kube_node_info", Keys: []ForeignKey{{Label: label, Reference: "node"}}}
+}
+
+// NodeForeignCheckAny checks a metric that may carry the node name under any
+// of the listed labels (e.g. "hostname" or "Hostname") against kube_node_info.
+func NodeForeignCheckAny(label string, altLabels ...string) ForeignCheck {
+	f := NodeForeignCheck(label)
+	if len(altLabels) > 0 {
+		f.KeyAltLabels = map[string][]string{label: altLabels}
+	}
+	return f
 }
 
 // PersistentVolumeForeignCheck checks a metric naming the PersistentVolume in
@@ -221,6 +233,24 @@ func normalizeViewScopeRequest(req ViewScopeRequest) (ViewScopeRequest, error) {
 		if m.AnchorLabel != "" && (!viewScopeLabelName.MatchString(m.AnchorLabel) || strings.HasPrefix(m.AnchorLabel, "__")) {
 			return req, fmt.Errorf("view scope: invalid anchor label %q", m.AnchorLabel)
 		}
+		if len(m.AnchorAltLabels) > 0 {
+			if m.AnchorLabel == "" {
+				return req, errors.New("view scope: anchor alt labels require AnchorLabel")
+			}
+			altSeen := map[string]bool{m.AnchorLabel: true}
+			alts := make([]string, 0, len(m.AnchorAltLabels))
+			for _, alt := range m.AnchorAltLabels {
+				if !validViewLabel(alt) {
+					return req, fmt.Errorf("view scope: invalid anchor alt label %q", alt)
+				}
+				if !altSeen[alt] {
+					altSeen[alt] = true
+					alts = append(alts, alt)
+				}
+			}
+			slices.Sort(alts)
+			m.AnchorAltLabels = alts
+		}
 		seen[m.Name] = true
 		m.AnchorValues = BoundViewAnchors(m.AnchorValues)
 		if m.AnchorLabel == "" || len(m.AnchorValues) == 0 {
@@ -257,22 +287,50 @@ func normalizeForeignCheck(f ForeignCheck) (ForeignCheck, error) {
 	if !viewScopeMetricName.MatchString(f.Reference) || len(f.Keys) == 0 {
 		return f, fmt.Errorf("invalid foreign check on %q", f.Reference)
 	}
-	labels, refs := map[string]bool{}, map[string]bool{}
-	for _, k := range f.Keys {
-		if !validViewLabel(k.Label) || !validViewLabel(k.Reference) || labels[k.Label] || refs[k.Reference] || k.Label == "exported_namespace" {
+	labelOwner, refs := map[string]int{}, map[string]bool{}
+	for i, k := range f.Keys {
+		if !validViewLabel(k.Label) || !validViewLabel(k.Reference) || refs[k.Reference] || k.Label == "exported_namespace" {
 			return f, fmt.Errorf("invalid or repeated foreign check key %q→%q", k.Label, k.Reference)
 		}
-		labels[k.Label], refs[k.Reference] = true, true
+		if _, exists := labelOwner[k.Label]; exists {
+			return f, fmt.Errorf("invalid or repeated foreign check key %q→%q", k.Label, k.Reference)
+		}
+		labelOwner[k.Label], refs[k.Reference] = i, true
 	}
-	for _, k := range f.Keys {
-		if k.Label != k.Reference && labels[k.Reference] {
+	var normAlts map[string][]string
+	for _, primary := range slices.Sorted(maps.Keys(f.KeyAltLabels)) {
+		rawAlts := f.KeyAltLabels[primary]
+		ownerIdx, ok := labelOwner[primary]
+		if !ok {
+			return f, fmt.Errorf("foreign check alt labels for unknown key %q", primary)
+		}
+		alts := make([]string, 0, len(rawAlts))
+		for _, alt := range rawAlts {
+			if _, exists := labelOwner[alt]; !validViewLabel(alt) || alt == "exported_namespace" || exists {
+				return f, fmt.Errorf("invalid or repeated foreign check alt label %q for %q", alt, primary)
+			}
+			labelOwner[alt] = ownerIdx
+			alts = append(alts, alt)
+		}
+		if len(alts) > 0 {
+			slices.Sort(alts)
+			if normAlts == nil {
+				normAlts = map[string][]string{}
+			}
+			normAlts[primary] = alts
+		}
+	}
+	f.KeyAltLabels = normAlts
+	for i, k := range f.Keys {
+		if owner, exists := labelOwner[k.Reference]; exists && owner != i {
 			return f, fmt.Errorf("foreign check key %q→%q renames onto another key label", k.Label, k.Reference)
 		}
 	}
-	if f.NamespaceExported && !labels["namespace"] {
+	_, hasNS := labelOwner["namespace"]
+	if f.NamespaceExported && !hasNS {
 		return f, errors.New("foreign check reads exported_namespace but has no namespace key")
 	}
-	if f.Namespace != "" && !labels["namespace"] {
+	if f.Namespace != "" && !hasNS {
 		return f, errors.New("foreign check keeps to a namespace but has no namespace key")
 	}
 	f.Keys = slices.Clone(f.Keys)
@@ -303,6 +361,12 @@ func promSeconds(d time.Duration) string {
 // or the request is invalid); the scope is then the unknown one. Every other
 // failure is the unknown state.
 func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache) (ViewScope, error) {
+	return c.resolveViewScope(ctx, req, cache, false)
+}
+
+// A measurement with explicit historic endpoints must key a scope decision to
+// the exact sample time, even if that endpoint happens to be near now.
+func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache, exactTime bool) (ViewScope, error) {
 	if c == nil {
 		return unknownViewScope(), errors.New("Prometheus client not initialized")
 	}
@@ -324,7 +388,7 @@ func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 	}
 	now := time.Now()
 	at, live := req.At, false
-	if at.IsZero() || (at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
+	if at.IsZero() || (!exactTime && at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
 		live = true
 		if at.IsZero() {
 			at = now
@@ -420,11 +484,12 @@ func viewScopeKey(generation, epoch uint64, config prom.WorkloadMetricsScope, be
 	}
 	write("view", req.View, strconv.FormatBool(req.Joined), req.Namespace, promSeconds(req.Span))
 	for _, m := range req.Metrics {
-		write(append([]string{"metric", m.Name, m.Subject, m.AnchorLabel, m.AnchorNamespace, strconv.FormatBool(m.AnchorNamespaceExported), strconv.FormatBool(m.AnchorOptionalPort)}, m.AnchorValues...)...)
+		metricKey := []string{"metric", m.Name, m.Subject, m.AnchorLabel, strings.Join(m.AnchorAltLabels, ","), m.AnchorNamespace, strconv.FormatBool(m.AnchorNamespaceExported), strconv.FormatBool(m.AnchorOptionalPort)}
+		write(append(metricKey, m.AnchorValues...)...)
 		if f := m.Foreign; f.Reference != "" {
 			foreign := []string{"foreign", f.Reference, strconv.FormatBool(f.NamespaceExported), f.Namespace}
 			for _, k := range f.Keys {
-				foreign = append(foreign, k.Label, k.Reference)
+				foreign = append(foreign, k.Label, strings.Join(f.KeyAltLabels[k.Label], ","), k.Reference)
 			}
 			write(foreign...)
 		}
