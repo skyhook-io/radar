@@ -1,6 +1,6 @@
 import { Layers3 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { CertaintyGlyph, StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
+import { StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
 import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useCapacityOverview } from '../../api/client'
 import { useGPUAdvisories, useGPUSidebarDiscovery } from '../../api/gpus'
@@ -138,9 +138,6 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
                 {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
                 {advisoryWindowLabel(advisory)}
               </span>
-              {advisory.lowerBound && (
-                <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so the count is at least this." />
-              )}
             </button>
           )}
         </div>

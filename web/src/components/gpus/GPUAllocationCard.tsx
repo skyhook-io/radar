@@ -734,9 +734,6 @@ function AdvisorySplitLine({ split }: { split: GPUAdvisoryClassSplit }) {
     <span data-advisory-split={split.classId} className="inline-flex flex-wrap items-center gap-1 text-[11px] tabular-nums text-theme-text-secondary">
       <span>{formatClassSplit(split)}</span>
       {reasons && <span className="text-theme-text-tertiary">({reasons})</span>}
-      {split.lowerBound && (
-        <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so every count is at least its value." />
-      )}
     </span>
   )
 }
