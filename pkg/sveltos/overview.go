@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/version"
 )
@@ -159,6 +160,13 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 	)
 }
 
+type DestinationTarget struct {
+	PullMode   bool
+	Endpoint   string
+	SecretName string
+	SecretKey  string
+}
+
 // BuildOverview builds compact profile board rows, registration rows, and
 // pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
 // profiles and registrations are packed in worst-first order within the budget
@@ -258,7 +266,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			Destinations:                 in.Destinations,
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
 			Redact:                       in.Redact,
-		}, evaluated, in.IncludeRegistrations)
+		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
 		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
 			// Filter before packing: otherwise unrelated registrations can use
 			// the byte budget and push a requested target out of the response.
@@ -435,13 +443,9 @@ func compareAPIVersion(a, b string) int {
 	if a == b {
 		return 0
 	}
-	verOf := func(av string) string {
-		if _, v, ok := strings.Cut(av, "/"); ok {
-			return v
-		}
-		return av
-	}
-	if c := version.CompareKubeAwareVersionStrings(verOf(a), verOf(b)); c != 0 {
+	_, aVersion := resourceid.SplitAPIVersion(a)
+	_, bVersion := resourceid.SplitAPIVersion(b)
+	if c := version.CompareKubeAwareVersionStrings(aVersion, bVersion); c != 0 {
 		return c
 	}
 	return cmp.Compare(a, b)

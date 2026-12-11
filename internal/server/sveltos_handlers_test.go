@@ -111,7 +111,7 @@ func assertValidCoverageMap(t *testing.T, covs map[string]*resourceapi.Coverage)
 	}
 }
 
-func sveltosAPIResources() []k8s.APIResource {
+func SveltosTestAPIResources() []k8s.APIResource {
 	verbs := []string{"get", "list", "watch"}
 	return []k8s.APIResource{
 		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
@@ -121,7 +121,14 @@ func sveltosAPIResources() []k8s.APIResource {
 	}
 }
 
-func loadSveltosEKSFixture(t *testing.T) []runtime.Object {
+func SveltosTestAPIResourcesWithCAPI() []k8s.APIResource {
+	return append(SveltosTestAPIResources(), k8s.APIResource{
+		Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true,
+		Verbs: []string{"get", "list", "watch"},
+	})
+}
+
+func LoadSveltosTestEKSFixture(t *testing.T) []runtime.Object {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "sveltos", "testdata", "sveltos-v1.18-eks.json"))
 	if err != nil {
@@ -213,17 +220,37 @@ users:
 				}
 				client.ClearActions()
 			}
-			target := sveltosRegisteredTarget(cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke-a", map[string]any{
+			registration := cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke-a", map[string]any{
 				"kubeconfigKeyName": tc.key, "pullMode": tc.pull, "workloadIdentity": map[string]any{"endpoint": tc.endpoint},
-			}, nil))
-			if tc.forbidden {
-				client.PrependReactor("get", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
-					return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, target.secretName, fmt.Errorf("permission denied"))
-				})
+			}, nil)
+			resolve := func(targets map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity {
+				key := sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+				target, ok := targets[key]
+				if len(targets) != 1 || !ok {
+					t.Fatalf("destination candidates = %+v, want %v", targets, key)
+				}
+				if tc.forbidden {
+					client.PrependReactor("get", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
+						return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, target.SecretName, fmt.Errorf("permission denied"))
+					})
+				}
+				identity := resolveSveltosDestination(t.Context(), func(ctx context.Context, ns, name string) (*corev1.Secret, error) {
+					return client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+				}, key, target)
+				return map[sveltos.TargetKey]sveltos.DestinationIdentity{key: identity}
 			}
-			got := resolveSveltosDestination(t.Context(), func(ctx context.Context, ns, name string) (*corev1.Secret, error) {
-				return client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-			}, target)
+			overview, err := sveltos.BuildOverview(sveltos.OverviewInput{
+				SveltosClusters:     []*unstructured.Unstructured{registration},
+				IncludeDestinations: true,
+				ResolveDestinations: resolve,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(overview.Registrations) != 1 || overview.Registrations[0].Destination == nil {
+				t.Fatalf("registrations = %+v, want a destination", overview.Registrations)
+			}
+			got := *overview.Registrations[0].Destination
 			if got.IdentitySource != tc.source || got.UnresolvedReason != tc.reason || len(client.Actions()) != tc.gets {
 				t.Fatalf("destination = %+v; Kubernetes operations = %v", got, client.Actions())
 			}
@@ -253,19 +280,17 @@ func TestSveltosDestinationsNoSecretCollection(t *testing.T) {
 	k8s.ForceDisableSecretCollection = true
 
 	client := fake.NewSimpleClientset()
-	target := sveltosDestinationTarget{
-		key:        sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke"},
-		secretName: "spoke-sveltos-kubeconfig",
-	}
+	key := sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke"}
+	target := sveltos.DestinationTarget{SecretName: "spoke-sveltos-kubeconfig"}
 	got := resolveSveltosDestination(t.Context(), func(ctx context.Context, ns, name string) (*corev1.Secret, error) {
 		return client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-	}, target)
+	}, key, target)
 	if got.UnresolvedReason != "secret-unreadable" || len(client.Actions()) != 0 {
 		t.Fatalf("Secret policy ignored: %+v (%v)", got, client.Actions())
 	}
 
 	// Overview with include=destinations still succeeds (200) and reports secret-unreadable.
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke", nil, nil),
 	)
 	srv := New(Config{ListenAddress: "127.0.0.1"})
@@ -329,7 +354,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 	prevCtx := k8s.SetTestContextName("eks-mgmt")
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), loadSveltosEKSFixture(t)...)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), LoadSveltosTestEKSFixture(t)...)
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
@@ -636,7 +661,7 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 		return u
 	}
 
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		profile("ClusterProfile", "", "cp-global", "default", "capi-from-cp"),
 		profile("Profile", "default", "prof-default", "default", "capi-default"),
 		profile("Profile", "broken", "prof-broken", "broken", "capi-broken"),
@@ -905,14 +930,15 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 	sveltosDynamicSyncWait = 25 * time.Millisecond
 	t.Cleanup(func() { sveltosDynamicSyncWait = prevWait })
 
-	kinds := sveltosAPIResources()
+	kinds := SveltosTestAPIResources()
 	listKinds := map[schema.GroupVersionResource]string{}
 	for _, k := range kinds {
 		listKinds[schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Name}] = k.Kind + "List"
 	}
 
-	t.Run("radar_forbidden on denied dynamic kind", func(t *testing.T) {
-		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
+	t.Run("radar_forbidden on denied dynamic kind still serves readable profiles", func(t *testing.T) {
+		profile := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "default", "prof-1", map[string]any{"syncMode": "Continuous"}, nil)
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, profile)
 		dyn.PrependReactor("list", "clusterprofiles", func(action ktesting.Action) (bool, runtime.Object, error) {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: sveltos.ConfigGroup, Resource: "clusterprofiles"}, "", errors.New("sa forbidden"))
 		})
@@ -920,6 +946,12 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(k8s.ResetTestDynamicState)
+
+		dc := k8s.GetDynamicResourceCache()
+		profiles := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+		if err := dc.EnsureWatching(profiles); err != nil || !dc.WaitForSync(profiles, 5*time.Second) {
+			t.Fatalf("sync profiles: %v", err)
+		}
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -932,8 +964,11 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if cov := ov.Coverage["clusterprofiles"]; cov == nil || cov.Status != resourceapi.CoveragePartial || len(cov.Gaps) != 1 || cov.Gaps[0].Code != readreason.RadarForbidden {
+		if cov := ov.Coverage["clusterprofiles"]; cov == nil || cov.Status != resourceapi.CoveragePartial || cov.Read != nil || len(cov.Gaps) != 1 || cov.Gaps[0].Code != readreason.RadarForbidden {
 			t.Fatalf("clusterprofiles coverage = %+v, want radar_forbidden", cov)
+		}
+		if !ov.Partial || len(ov.Profiles) != 1 || ov.Profiles[0].Name != "prof-1" {
+			t.Fatalf("partial=%v profiles=%+v, want partial overview with prof-1", ov.Partial, ov.Profiles)
 		}
 	})
 
@@ -1047,7 +1082,7 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 }
 
 func TestSveltosDestinationsOptOut(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "default", "spoke-wi", map[string]any{
 			"workloadIdentity": map[string]any{"endpoint": "https://wi.example"},
 		}, nil),
@@ -1106,7 +1141,7 @@ func TestSveltosNamespacePin(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, map[string]any{
 			"matchingClusters": []any{
 				map[string]any{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "namespace": "apps", "name": "capi-in"},
@@ -1239,7 +1274,7 @@ func TestSveltosNamespacePin(t *testing.T) {
 }
 
 func TestSveltosContextSwitchReturns409(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 	)
 
@@ -1254,7 +1289,7 @@ func TestSveltosContextSwitchReturns409(t *testing.T) {
 		{"managers", "/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=default&name=app&target=sveltos/default/spoke-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 				cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 			)
 			dc := k8s.GetDynamicResourceCache()
@@ -1307,7 +1342,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			}
 			objs = append(objs, u)
 		}
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), objs...)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -1341,50 +1376,6 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("direct read ErrResourceListTooLarge degrades to coverage gap and 200", func(t *testing.T) {
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
-			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
-			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-2", map[string]any{"syncMode": "Continuous"}, nil),
-			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-3", map[string]any{"syncMode": "Continuous"}, nil),
-			cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "default", "prof-1", map[string]any{"syncMode": "Continuous"}, nil),
-		)
-
-		prevBypass := sveltosShouldBypassDynamic
-		prevLimit := sveltosDirectListLimit
-		sveltosShouldBypassDynamic = func(gvr schema.GroupVersionResource) bool {
-			return gvr.Resource == "clusterprofiles"
-		}
-		sveltosDirectListLimit = 2
-		t.Cleanup(func() {
-			sveltosShouldBypassDynamic = prevBypass
-			sveltosDirectListLimit = prevLimit
-		})
-
-		srv := New(Config{ListenAddress: "127.0.0.1"})
-		t.Cleanup(srv.Stop)
-
-		w := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles", "", "", "same-origin")
-		if w.Code != http.StatusOK {
-			t.Fatalf("direct list_too_large must degrade to 200, got %d %s", w.Code, w.Body.String())
-		}
-		var ov sveltos.Overview
-		if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
-			t.Fatal(err)
-		}
-		assertValidCoverageMap(t, ov.Coverage)
-		if !ov.Partial {
-			t.Fatalf("expected partial=true on direct list_too_large")
-		}
-		cpCov := ov.Coverage["clusterprofiles"]
-		if cpCov == nil || cpCov.Status != resourceapi.CoveragePartial || cpCov.Read != nil || len(cpCov.Gaps) != 1 || cpCov.Gaps[0].Code != readreason.ListTooLarge {
-			t.Fatalf("clusterprofiles coverage = %+v, want list_too_large gap", cpCov)
-		}
-		// Remaining kind (profiles) still served cleanly.
-		if len(ov.Profiles) != 1 || ov.Profiles[0].Name != "prof-1" {
-			t.Fatalf("remaining kind profiles = %+v, want prof-1", ov.Profiles)
-		}
-	})
-
 	t.Run("ErrDetailTooLarge maps to list_too_large read error (400), never 500", func(t *testing.T) {
 		// Create a ClusterProfile with large required ownerReferences so the
 		// minimum envelope exceeds MinByteBudget (4 KiB).
@@ -1407,7 +1398,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			},
 			"spec": map[string]any{"syncMode": "Continuous"},
 		}}
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cp)
 
 		prevBudget := sveltosProfileDetailByteBudget
 		sveltosProfileDetailByteBudget = sveltos.MinByteBudget
@@ -1425,7 +1416,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 }
 
 func TestSveltosRouteValidation(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources())
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources())
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
@@ -1502,7 +1493,7 @@ func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
 		},
 	})
 	cp.SetUID(types.UID("uid-cp-capi"))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp)
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cp)
 
 	var mu sync.Mutex
 	var secretGets []string
@@ -1550,8 +1541,8 @@ func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestSveltosPinValidationUsesPerKindDecisions(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+func TestSveltosPinValidation(t *testing.T) {
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "other", "spoke-other", nil, nil),
@@ -1593,16 +1584,21 @@ func TestSveltosPinValidationUsesPerKindDecisions(t *testing.T) {
 	allow(hiddenPerms, sveltos.ClusterGroup, "sveltosclusters", "other", false)
 	srv.seedUserPerms("hidden-other", nil, hiddenPerms)
 
-	wHiddenOv := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles&namespaces=other", "hidden-other", "", "same-origin")
-	if wHiddenOv.Code != http.StatusOK {
-		t.Fatalf("hidden overview = %d %s, want 200 (not 409)", wHiddenOv.Code, wHiddenOv.Body.String())
+	for _, path := range []string{
+		"/api/sveltos/overview?include=profiles&namespaces=apps,other",
+		"/api/sveltos/overview?include=profiles&namespaces=other",
+		"/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=other&name=app&target=sveltos/other/spoke-other",
+	} {
+		w := serveSveltosGet(srv.Handler(), path, "hidden-other", "", "same-origin")
+		if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.OutsideNamespacePin {
+			t.Fatalf("GET %s = %d %s, want 409 outside_namespace_pin", path, w.Code, w.Body.String())
+		}
 	}
-	var ov sveltos.Overview
-	if err := json.Unmarshal(wHiddenOv.Body.Bytes(), &ov); err != nil {
-		t.Fatal(err)
-	}
-	if ov.Coverage["profiles"].Gaps[0].Code != readreason.UserForbidden {
-		t.Fatalf("hidden overview profiles gap = %+v, want user_forbidden", ov.Coverage["profiles"])
+
+	path := "/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=apps&name=app&target=sveltos/other/spoke-other,sveltos/apps/spoke-apps"
+	wMixed := serveSveltosGet(srv.Handler(), path, "hidden-other", "", "same-origin")
+	if wMixed.Code != http.StatusOK {
+		t.Fatalf("managers with one target inside the pin = %d %s, want 200", wMixed.Code, wMixed.Body.String())
 	}
 
 	wHiddenDetail := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profiles/other/prof-other", "hidden-other", "", "same-origin")
@@ -1616,7 +1612,7 @@ func TestSveltosListAuthFallback(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
 	)
@@ -1721,12 +1717,12 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		}}
 	}
 
-	t.Run("denied, pinned-out, explicit-namespace-scoped, and oversized summary namespaces", func(t *testing.T) {
+	t.Run("cached, denied, pinned-out, and explicit-namespace-scoped summary namespaces", func(t *testing.T) {
 		useTestResourceCache(t, fake.NewClientset(
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
 		))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 			makeFormerCP(),
 			makeCleanupSummary("other", "spoke"),
 			makeCleanupSummary("other", "spoke-2"),
@@ -1776,37 +1772,28 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 			t.Fatalf("?namespaces=apps&targets=sveltos/other/spoke: partial=%v profiles=%+v, want partial cp-former", ovScoped.Partial, ovScoped.Profiles)
 		}
 
-		// 3. Oversized direct-read summary namespace (ErrResourceListTooLarge in other).
-		prevBypass := sveltosShouldBypassDynamic
-		prevLimit := sveltosDirectListLimit
-		sveltosShouldBypassDynamic = func(gvr schema.GroupVersionResource) bool { return gvr.Resource == "clustersummaries" }
-		sveltosDirectListLimit = 2
-		t.Cleanup(func() {
-			sveltosShouldBypassDynamic = prevBypass
-			sveltosDirectListLimit = prevLimit
-		})
-
-		wDetBig := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "", "", "same-origin")
-		var detBig sveltos.ProfileDetail
-		if wDetBig.Code != http.StatusOK || json.Unmarshal(wDetBig.Body.Bytes(), &detBig) != nil {
-			t.Fatalf("oversized former detail = %d %s", wDetBig.Code, wDetBig.Body.String())
+		// All cached summaries contribute to cleanup, even when the selected target is a former match.
+		wDetCached := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "", "", "same-origin")
+		var detCached sveltos.ProfileDetail
+		if wDetCached.Code != http.StatusOK || json.Unmarshal(wDetCached.Body.Bytes(), &detCached) != nil {
+			t.Fatalf("cached former detail = %d %s", wDetCached.Code, wDetCached.Body.String())
 		}
-		if detBig.PinnedTargetMissing || !detBig.Partial {
-			t.Fatalf("oversized former detail: missing=%v partial=%v, want false/true", detBig.PinnedTargetMissing, detBig.Partial)
+		if detCached.Partial || detCached.PinnedTargetMissing || detCached.CleanupTotal != 3 ||
+			!slices.ContainsFunc(detCached.Cleanup, func(record sveltos.CleanupRecord) bool { return record.Ref.Name == "spoke" }) {
+			t.Fatalf("cached former detail = %+v, want complete coverage and all three cleanup rows", detCached)
 		}
 
-		wOvBig := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/other/spoke", "", "", "same-origin")
-		var ovBig sveltos.Overview
-		if wOvBig.Code != http.StatusOK || json.Unmarshal(wOvBig.Body.Bytes(), &ovBig) != nil {
-			t.Fatalf("oversized former overview = %d %s", wOvBig.Code, wOvBig.Body.String())
+		wOvCached := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/other/spoke", "", "", "same-origin")
+		var ovCached sveltos.Overview
+		if wOvCached.Code != http.StatusOK || json.Unmarshal(wOvCached.Body.Bytes(), &ovCached) != nil {
+			t.Fatalf("cached former overview = %d %s", wOvCached.Code, wOvCached.Body.String())
 		}
-		if !ovBig.Partial || len(ovBig.Profiles) != 1 || !ovBig.Profiles[0].Partial {
-			t.Fatalf("oversized former overview: partial=%v profiles=%+v, want partial cp-former", ovBig.Partial, ovBig.Profiles)
+		if ovCached.Partial || len(ovCached.Profiles) != 1 || ovCached.Profiles[0].Name != "cp-former" ||
+			ovCached.Profiles[0].Partial || ovCached.Profiles[0].Scoped == nil || ovCached.Profiles[0].Scoped.CleanupCount != 1 {
+			t.Fatalf("cached former overview: partial=%v profiles=%+v, want complete coverage and the selected cleanup row", ovCached.Partial, ovCached.Profiles)
 		}
 
 		// 4. Outside-pin summary namespace (pinned to apps, former target in other).
-		sveltosShouldBypassDynamic = prevBypass
-		sveltosDirectListLimit = prevLimit
 		pinNamespaceScope(t)
 
 		wDetPin := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "", "", "same-origin")
@@ -1839,7 +1826,7 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		}
 		allNS = append(allNS, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns-70"}})
 		useTestResourceCache(t, fake.NewClientset(allNS...))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 			makeFormerCP(),
 			makeCleanupSummary("ns-70", "former"),
 		)
@@ -1898,7 +1885,7 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 }
 
 func TestSveltosContextSwitchDuringDetailBuildBeatsDetailTooLarge(t *testing.T) {
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
 	)
 	dc := k8s.GetDynamicResourceCache()
@@ -1928,7 +1915,7 @@ func TestSveltosRelayedKubernetesTokenUsesReviewedGroups(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
 	))
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-token", map[string]any{"syncMode": "Continuous"}, nil),
 		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-token", map[string]any{"syncMode": "Continuous"}, nil),
 	)
@@ -2055,12 +2042,7 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		useTestResourceCache(t, fake.NewClientset(
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}},
 		))
-		objs := loadSveltosEKSFixture(t)
-		capiAPI := append(sveltosAPIResources(), k8s.APIResource{
-			Name: "clusters", Namespaced: true,
-			Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster",
-			Verbs: []string{"get", "list", "watch"},
-		})
+		objs := LoadSveltosTestEKSFixture(t)
 		capiCluster := cnpgObj(sveltos.CAPIGroup+"/v1beta1", "Cluster", "fleet", "capi-spoke", nil, nil)
 		capiCluster.SetLabels(map[string]string{"env": "staging"})
 		capiProfile := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "capi-baseline", map[string]any{"syncMode": "Continuous"}, map[string]any{
@@ -2071,7 +2053,7 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		})
 		capiProfile.SetUID(types.UID("uid-capi-baseline"))
 		objs = append(objs, capiCluster, capiProfile)
-		seedSyncedCNPGWorkspace(t, capiAPI, objs...)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResourcesWithCAPI(), objs...)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -2100,6 +2082,21 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		}
 		if ov.Registrations[1].Ref.Name != "spoke-b" || !ov.Registrations[1].HasDeliveryProblem || !strings.HasPrefix(ov.Registrations[1].DeliveryLabel, "1 failed · 1 blocked") {
 			t.Fatalf("spoke-b registration = %+v", ov.Registrations[1])
+		}
+
+		wCombined := serveSveltosGet(handler, "/api/sveltos/overview?include=registrations,destinations", "", "", "same-origin")
+		var combined sveltos.Overview
+		if wCombined.Code != http.StatusOK || json.Unmarshal(wCombined.Body.Bytes(), &combined) != nil {
+			t.Fatalf("overview?include=registrations,destinations = %d %s", wCombined.Code, wCombined.Body.String())
+		}
+		if len(combined.Registrations) != len(ov.Registrations) {
+			t.Fatalf("combined registration rows = %d, want %d", len(combined.Registrations), len(ov.Registrations))
+		}
+		for i, row := range combined.Registrations {
+			want := ov.Registrations[i]
+			if row.Ref != want.Ref || row.DeliveryLabel != want.DeliveryLabel || row.Destination == nil {
+				t.Fatalf("combined registration = %+v, want destination and rollup for %+v", row, want)
+			}
 		}
 
 		// Cluster detail: case-insensitive type=Sveltos returns registration + worst-first profiles.
@@ -2191,7 +2188,7 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 			},
 		})
 		prof.SetUID(types.UID("uid-p-apps"))
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), scApps, scOther, cp, prof)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), scApps, scOther, cp, prof)
 
 		// Fail any unseeded SAR or namespace list with 500 so check-failure paths return 503.
 		client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
@@ -2341,11 +2338,9 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		})
 		cp.SetUID(types.UID("uid-cp-fleet"))
 		// Seed config group only (no SveltosCluster GVR), then install partial discovery failing lib.projectsveltos.io.
-		configOnlyAPIs := []k8s.APIResource{
-			{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: []string{"get", "list", "watch"}},
-			{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
-			{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
-		}
+		configOnlyAPIs := slices.DeleteFunc(SveltosTestAPIResources(), func(r k8s.APIResource) bool {
+			return r.Group != sveltos.ConfigGroup
+		})
 		seedSyncedCNPGWorkspace(t, configOnlyAPIs, cp)
 
 		dc := k8s.GetDynamicResourceCache()
@@ -2359,16 +2354,13 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		}
 
 		fakeDisc := fake.NewSimpleClientset().Discovery().(*fakediscovery.FakeDiscovery)
-		fakeDisc.Resources = []*metav1.APIResourceList{
-			{
-				GroupVersion: sveltos.ConfigGroup + "/v1beta1",
-				APIResources: []metav1.APIResource{
-					{Name: "clusterprofiles", Kind: "ClusterProfile", Namespaced: false, Verbs: metav1.Verbs{"get", "list", "watch"}},
-					{Name: "profiles", Kind: "Profile", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}},
-					{Name: "clustersummaries", Kind: "ClusterSummary", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}},
-				},
-			},
+		configDiscovery := &metav1.APIResourceList{GroupVersion: sveltos.ConfigGroup + "/v1beta1"}
+		for _, r := range configOnlyAPIs {
+			configDiscovery.APIResources = append(configDiscovery.APIResources, metav1.APIResource{
+				Name: r.Name, Kind: r.Kind, Namespaced: r.Namespaced, Verbs: r.Verbs,
+			})
 		}
+		fakeDisc.Resources = []*metav1.APIResourceList{configDiscovery}
 		fakeDisc.PrependReactor("get", "resource", func(ktesting.Action) (bool, runtime.Object, error) {
 			return true, nil, &discovery.ErrGroupDiscoveryFailed{
 				Groups: map[schema.GroupVersion]error{
@@ -2413,33 +2405,37 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 
 	t.Run("overview envelope exceeding byte budget maps to 400 list_too_large and respects writer newline", func(t *testing.T) {
 		sc := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "default", "spoke-a", nil, map[string]any{"ready": true})
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), sc)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), sc)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
 
-		prevBudget := sveltosOverviewByteBudget
-		sveltosOverviewByteBudget = 64
-		t.Cleanup(func() { sveltosOverviewByteBudget = prevBudget })
+		budget := 64
+		prevBuild := buildSveltosOverview
+		buildSveltosOverview = func(in sveltos.OverviewInput) (sveltos.Overview, error) {
+			in.ByteBudget = budget
+			return prevBuild(in)
+		}
+		t.Cleanup(func() { buildSveltosOverview = prevBuild })
 
 		wTooLarge := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
 		if wTooLarge.Code != readStatusFor(readreason.ListTooLarge) || !strings.Contains(wTooLarge.Body.String(), string(readreason.ListTooLarge)) {
 			t.Fatalf("oversized overview envelope = %d %s, want %d %q", wTooLarge.Code, wTooLarge.Body.String(), readStatusFor(readreason.ListTooLarge), readreason.ListTooLarge)
 		}
 
-		sveltosOverviewByteBudget = 2048
+		budget = 2048
 		wFit := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
 		if wFit.Code != http.StatusOK {
 			t.Fatalf("overview within budget = %d %s", wFit.Code, wFit.Body.String())
 		}
-		if len(wFit.Body.Bytes()) > sveltosOverviewByteBudget {
-			t.Fatalf("written overview HTTP body (with newline) = %d bytes, exceeds budget %d", len(wFit.Body.Bytes()), sveltosOverviewByteBudget)
+		if wFit.Body.Len() > budget {
+			t.Fatalf("written overview HTTP body (with newline) = %d bytes, exceeds budget %d", wFit.Body.Len(), budget)
 		}
 	})
 
 	t.Run("cluster detail context switch returns 409 and ErrDetailTooLarge maps to 400 list_too_large", func(t *testing.T) {
 		sc := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "default", "spoke-a", nil, map[string]any{"ready": true})
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), sc)
+		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), sc)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -2468,17 +2464,17 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 	})
 }
 
-func sveltosEvidenceAPIResources() []k8s.APIResource {
-	return append(sveltosAPIResources(),
-		k8s.APIResource{
+func SveltosTestEvidenceAPIResources() []k8s.APIResource {
+	return []k8s.APIResource{
+		{
 			Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterConfiguration", Name: "clusterconfigurations",
 			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
 		},
-		k8s.APIResource{
+		{
 			Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterReport", Name: "clusterreports",
 			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
 		},
-	)
+	}
 }
 
 func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
@@ -2542,7 +2538,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 
 	t.Run("local mode serves plan-overview, redacted evidence, and cluster applied", func(t *testing.T) {
 		addPackageNamespaces(t, "fleet", "other")
-		seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources(), cpDry, cpApp, scA, scB, repA, repB, cfgA)
+		seedSyncedCNPGWorkspace(t, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...), cpDry, cpApp, scA, scB, repA, repB, cfgA)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
@@ -2621,7 +2617,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 
 	t.Run("auth partial, denied, check-failed, and namespace pin", func(t *testing.T) {
 		addPackageNamespaces(t, "fleet", "other")
-		seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources(), cpDry, cpApp, scA, scB, repA, repB, cfgA)
+		seedSyncedCNPGWorkspace(t, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...), cpDry, cpApp, scA, scB, repA, repB, cfgA)
 
 		// Partial: viewer sees fleet summaries/reports, denied other.
 		srv := newProxyAuthServer(t)
@@ -2712,7 +2708,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 			map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "huge"},
 				"message": "--- deployed\n+++ proposed\n" + strings.Repeat("+ line\n", 800)},
 		}, "status", "resourceReports")
-		seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources(), cpDry, scA, bigRep)
+		seedSyncedCNPGWorkspace(t, append(SveltosTestAPIResources(), SveltosTestEvidenceAPIResources()...), cpDry, scA, bigRep)
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
 
@@ -2751,7 +2747,7 @@ func TestSveltosRolloutRegistrationAccessAndCoverageGaps(t *testing.T) {
 	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
 	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta2", Resource: "clusters"}
 
-	apis := append(sveltosAPIResources(), k8s.APIResource{
+	apis := append(SveltosTestAPIResources(), k8s.APIResource{
 		Group: sveltos.CAPIGroup, Version: "v1beta2", Kind: "Cluster", Name: "clusters",
 		Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
 	})

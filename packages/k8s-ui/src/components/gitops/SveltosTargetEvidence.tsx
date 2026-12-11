@@ -142,7 +142,7 @@ export interface SveltosTargetEvidenceProps extends SveltosAppliedRenderers {
   plan?: SveltosPlanEvidence
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
 }
 
 /**
@@ -181,7 +181,11 @@ export function SveltosTargetEvidence({
         </p>
       )}
       {dryRun && (
-        unsupportedNote ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {unsupportedNote}</p>
+        unsupportedNote ? (
+          typeof unsupportedNote === 'string'
+            ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {unsupportedNote}</p>
+            : unsupportedNote
+        )
           : error ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {error}</p>
           : plan?.unavailable ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {plan.unavailable}</p>
           : loading && !plan ? <p className="text-theme-text-secondary">Reading the dry-run plan…</p>
@@ -227,7 +231,11 @@ export function SveltosTargetEvidence({
           )
       )}
       {!dryRun && (
-        unsupportedNote ? <p className="text-theme-text-secondary">Applied objects unavailable: {unsupportedNote}</p>
+        unsupportedNote ? (
+          typeof unsupportedNote === 'string'
+            ? <p className="text-theme-text-secondary">Applied objects unavailable: {unsupportedNote}</p>
+            : unsupportedNote
+        )
           : error ? <p className="text-theme-text-secondary">Applied objects unavailable: {error}</p>
           : applied?.unavailable ? <p className="text-theme-text-secondary">Applied objects unavailable: {applied.unavailable}</p>
           : loading && !applied ? <p className="text-theme-text-secondary">Reading applied objects…</p>
@@ -265,7 +273,7 @@ export interface SveltosPlanOverviewProps {
   unavailableCount?: number
   loading?: boolean
   error?: string
-  unsupportedNote?: string
+  unsupportedNote?: ReactNode
   truncated?: boolean
 }
 
@@ -282,7 +290,7 @@ export function SveltosPlanOverview({
   if (unsupportedNote) {
     return (
       <div className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">
-        Dry-run plan overview unavailable: {unsupportedNote}
+        {typeof unsupportedNote === 'string' ? `Dry-run plan overview unavailable: ${unsupportedNote}` : unsupportedNote}
       </div>
     )
   }

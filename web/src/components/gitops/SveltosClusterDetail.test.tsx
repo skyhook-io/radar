@@ -346,7 +346,7 @@ it('shows unknown connection and capi target links for a CAPI cluster without ca
 it('shows the upgrade note on a sveltosDelivery-only Radar without sveltosClusters and handles list_too_large cleanly', async () => {
   const older = await renderCluster({ sveltosDelivery: true, sveltosClusters: false })
   try {
-    await older.contains('Sveltos cluster details need a newer Radar')
+    await older.contains('Sveltos managed clusters need a newer Radar')
     expect(older.fetch).not.toHaveBeenCalled()
   } finally {
     await older.cleanup()
@@ -516,7 +516,7 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
   try {
     await older.contains('In conflict')
     await older.click('Applied')
-    await older.contains('Applied objects need a newer Radar')
+    await older.contains('Sveltos dry-run plans and applied objects need a newer Radar')
     expect(older.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
   } finally {
     await older.cleanup()
@@ -528,7 +528,7 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
     await pending.click('Applied')
     await act(async () => {})
     expect(pending.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
-    expect(pending.host.textContent).not.toContain('Applied objects need a newer Radar')
+    expect(pending.host.textContent).not.toContain('Sveltos dry-run plans and applied objects need a newer Radar')
     expect(pending.host.textContent).not.toContain('No ClusterConfiguration found')
   } finally {
     await pending.cleanup()

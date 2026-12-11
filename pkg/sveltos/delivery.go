@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -57,15 +58,18 @@ func indexSummaries(summaries []*unstructured.Unstructured) map[string][]*unstru
 			continue
 		}
 		for _, owner := range s.GetOwnerReferences() {
-			uid := string(owner.UID)
-			if uid == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup ||
-				(owner.Kind != "ClusterProfile" && owner.Kind != "Profile") {
-				continue
+			if isSummaryProfileOwner(owner) {
+				uid := string(owner.UID)
+				byOwner[uid] = append(byOwner[uid], s)
 			}
-			byOwner[uid] = append(byOwner[uid], s)
 		}
 	}
 	return byOwner
+}
+
+func isSummaryProfileOwner(owner metav1.OwnerReference) bool {
+	return owner.UID != "" && resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup &&
+		(owner.Kind == "ClusterProfile" || owner.Kind == "Profile")
 }
 
 // DeliveryOptions supplies optional secondary evidence for ReadDeliveryWithOptions.
@@ -113,9 +117,7 @@ func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructure
 			continue
 		}
 		for _, owner := range s.GetOwnerReferences() {
-			if string(owner.UID) == uid &&
-				resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup &&
-				(owner.Kind == "ClusterProfile" || owner.Kind == "Profile") {
+			if string(owner.UID) == uid && isSummaryProfileOwner(owner) {
 				owned = append(owned, s)
 				break
 			}
@@ -187,7 +189,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			nestedString(s.Object, "status", "suspensionReason") == "Cluster is paused" {
 			hasClusterPausedTarget = true
 		}
-		summaryDryRun := dryRun || nestedString(s.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		summaryDryRun := dryRun || SummarySyncMode(s) == "DryRun"
 		for _, item := range nestedSlice(s.Object, "status", "featureSummaries") {
 			if fm, ok := item.(map[string]any); ok && EffectiveFeatureState(fm, summaryDryRun).NonRetriable {
 				hasNonRetriableFailure = true
@@ -343,7 +345,7 @@ func evaluateTarget(
 	read ScopeRead,
 	redact func(string) string,
 ) TargetDelivery {
-	summaryDryRun := summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
@@ -424,7 +426,7 @@ func evaluateTarget(
 		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
 			clusterPausedReason = summarySuspension
 		}
-		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
+		summaryModeNote = ModeNote(SummarySyncMode(summary))
 	}
 
 	detail := TargetDetail{
@@ -472,7 +474,7 @@ func evaluateCleanupRecord(
 	unmatched, cleaning bool,
 	redact func(string) string,
 ) CleanupRecord {
-	summaryDryRun := nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
@@ -647,12 +649,12 @@ func rawTargetReason(
 		// Prefer a failing feature not already explained by a Helm conflict.
 		for _, f := range features {
 			if f.Failing && !(f.FeatureID == "Helm" && helmConflictExplainsFailure(f.FailureMessage, conflicts)) {
-				return fmt.Sprintf("%s: %s", f.FeatureID, firstNonEmpty(f.FailureMessage, f.FailureReason, f.RawStatus))
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
 			}
 		}
 		for _, f := range features {
 			if f.Failing {
-				return fmt.Sprintf("%s: %s", f.FeatureID, firstNonEmpty(f.FailureMessage, f.FailureReason, f.RawStatus))
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
 			}
 		}
 		if summaryFailure != "" {
@@ -664,7 +666,7 @@ func rawTargetReason(
 	case StateConflict, StateWouldConflict:
 		if len(conflicts) > 0 {
 			c := conflicts[0]
-			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, firstNonEmpty(c.conflictMessage, "claimed by another profile"))
+			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, cmp.Or(c.conflictMessage, "claimed by another profile"))
 		}
 	case StateBlocked:
 		return rawDeps

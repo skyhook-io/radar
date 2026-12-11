@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"sync"
 
+	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -78,16 +78,8 @@ func (a SveltosReadAuth) partitionNamespacesByCanRead(ctx context.Context, group
 
 func (a SveltosReadAuth) namespaceSelection(ctx context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := a.userNamespacesStatus(ctx)
-	var pin *string
-	if k8s.ForceNamespaceScope {
-		target := conn.NamespaceScopeTarget()
-		pin = &target
-	}
-	var missing []string
-	if !failed && ceiling == nil && requested != nil {
-		missing = cache.KnownMissingNamespaces(requested)
-	}
-	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, pin, missing)
+	access := readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}
+	return resolveListNamespaces(cache, requested, access, namespaceScopePin(conn), !failed && ceiling == nil)
 }
 
 // CapCoverage returns a copy of cov whose NameSet/KindSet/ObjectSet listings
@@ -96,22 +88,7 @@ func CapCoverage(cov *resourceapi.Coverage, limit int) *resourceapi.Coverage {
 	if cov == nil {
 		return nil
 	}
-	out := *cov
-	out.Scope.Namespaces = out.Scope.Namespaces.Capped(limit)
-	if out.Read != nil {
-		r := *out.Read
-		r.Namespaces = r.Namespaces.Capped(limit)
-		out.Read = &r
-	}
-	if len(out.Gaps) > 0 {
-		out.Gaps = make([]resourceapi.Gap, len(cov.Gaps))
-		for i, g := range cov.Gaps {
-			g.Namespaces = g.Namespaces.Capped(limit)
-			g.Kinds = g.Kinds.Capped(limit)
-			g.Objects = g.Objects.Capped(limit)
-			out.Gaps[i] = g
-		}
-	}
+	out := capCoverage(*cov, limit, true)
 	return &out
 }
 
@@ -132,22 +109,24 @@ func ReadSveltosProfilesDelivery(
 ) (overview sveltos.Overview, summariesCoverage *resourceapi.Coverage, changed bool) {
 	scNS, capiNS := sveltosRolloutRegistrationNamespaces(profiles, requested)
 	var sumRead, scRead, capiRead sveltosKindRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+		return sumRead.errIfChanged()
 	})
 	if len(scNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+			return scRead.errIfChanged()
 		})
 	}
 	if len(capiNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			capiRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+			return capiRead.errIfChanged()
 		})
 	}
-	wg.Wait()
-	if sumRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.Overview{}, nil, true
 	}
 
@@ -262,31 +241,37 @@ func ReadSveltosProfileDetailWithOptions(
 	scNS, capiNS := sveltosRolloutRegistrationNamespaces([]*unstructured.Unstructured{profile}, sumRequested)
 	var sumRead, cfgRead, repRead, scRead, capiRead sveltosKindRead
 	var reportsFullRead sveltos.ScopeRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, sumRequested)
+		return sumRead.errIfChanged()
 	})
 	if len(scNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+			return scRead.errIfChanged()
 		})
 	}
 	if len(capiNS) > 0 {
-		wg.Go(func() {
+		wg.Go(func() error {
 			capiRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+			return capiRead.errIfChanged()
 		})
 	}
 	if readConfigs {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cfgRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterConfigurations, evidenceNS)
+			return cfgRead.errIfChanged()
 		})
 	}
 	if readReports {
-		wg.Go(func() {
+		wg.Go(func() error {
 			repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, evidenceNS)
+			return repRead.errIfChanged()
 		})
-		wg.Go(func() {
-			fullAllowed, _, _ := readAuth.partitionNamespacesByCanReadExact(ctx, sveltos.ConfigGroup, "clusterreports", "list", evidenceNS)
+		wg.Go(func() error {
+			selection, _ := resolveListNamespaces(started, evidenceNS, readscope.NamespaceAccess{Checked: true}, namespaceScopePin(conn), false)
+			fullAllowed, _, _ := readAuth.partitionNamespacesByCanReadExact(ctx, sveltos.ConfigGroup, "clusterreports", "list", selection.Namespaces)
 			fullSet := make(map[string]bool, len(fullAllowed))
 			for _, ns := range fullAllowed {
 				fullSet[ns] = true
@@ -294,11 +279,10 @@ func ReadSveltosProfileDetailWithOptions(
 			reportsFullRead = sveltos.ScopeRead{
 				Covers: func(ns string) bool { return fullSet[ns] },
 			}
+			return nil
 		})
 	}
-	wg.Wait()
-
-	if sumRead.Changed || cfgRead.Changed || repRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil
 	}
 
@@ -368,19 +352,20 @@ func ReadSveltosClustersRollup(
 	redact func(string) string,
 ) (rows []sveltos.RegistrationOverview, relatedCoverage map[string]*resourceapi.Coverage, changed bool) {
 	var cpRead, pRead, sumRead sveltosKindRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		cpRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+		return cpRead.errIfChanged()
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		pRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
+		return pRead.errIfChanged()
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+		return sumRead.errIfChanged()
 	})
-	wg.Wait()
-
-	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return nil, nil, true
 	}
 
@@ -478,24 +463,26 @@ func ReadSveltosClusterDetailWithOptions(
 	nsScope := []string{target.Namespace}
 	var cpRead, pRead, sumRead sveltosKindRead
 	var cfgRead sveltosClusterConfigRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		cpRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+		return cpRead.errIfChanged()
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		pRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindProfiles, nsScope)
+		return pRead.errIfChanged()
 	})
-	wg.Go(func() {
+	wg.Go(func() error {
 		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, nsScope)
+		return sumRead.errIfChanged()
 	})
 	if opts.IncludeApplied {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cfgRead = readSveltosClusterConfiguration(ctx, readAuth, conn, started, startedDynamic, target)
+			return cfgRead.errIfChanged()
 		})
 	}
-	wg.Wait()
-
-	if cpRead.Changed || pRead.Changed || sumRead.Changed || cfgRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ClusterDetail{}, true, nil
 	}
 

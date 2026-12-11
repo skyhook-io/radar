@@ -19,6 +19,7 @@ import {
   getAcceleratorKindLabel,
   getAcceleratorSharingLabel,
   getExtendedCapacityRows,
+  isAcceleratorCountKey,
   type ExtendedCapacityRow,
 } from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
@@ -29,7 +30,7 @@ import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/co
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
-import { NodeGPUTelemetryStrip, type GPUTelemetryInput } from '../GPUTelemetryStrip'
+import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 interface NodeRendererProps {
   data: any
@@ -51,6 +52,21 @@ interface NodeRendererProps {
   removalPlanError?: string
   /** Measured DCGM readings; omit to hide the section (no GPUs, or an older Radar). */
   gpuTelemetry?: GPUTelemetryInput
+  /** The GPU efficiency advisory per device; omit while the operator has it off. */
+  gpuAdvisory?: NodeGPUAdvisoryInput
+}
+
+// NVSentinel's fault quarantine records a cordon it applied with
+// quarantineHealthEventIsCordoned, and one that was already there with
+// quarantineHealthEventCordonPreExisting (which it leaves in place on
+// recovery). An empty or "[]" quarantineHealthEvent means no quarantine. Its
+// cordon-by label is not used: the prefix is configurable and the label may
+// outlive an uncordon.
+function cordonedByNVSentinel(annotations: Record<string, string>): boolean {
+  const quarantine = (annotations.quarantineHealthEvent ?? '').trim()
+  return quarantine !== '' && quarantine !== '[]' &&
+    annotations.quarantineHealthEventIsCordoned === 'True' &&
+    annotations.quarantineHealthEventCordonPreExisting === undefined
 }
 
 const UNKNOWN_STRIPE_STYLE = {
@@ -625,6 +641,10 @@ function AcceleratorCapacityCard({
   // — never substitute status.capacity, which can include unallocatable devices.
   const allocStr = row.allocatable
   const allocNum = allocStr !== undefined ? parseQuantityToNumber(allocStr) : NaN
+  const capNum = row.capacity !== undefined ? parseQuantityToNumber(row.capacity) : NaN
+  const notAllocatable = isAcceleratorCountKey(row.key) && Number.isInteger(capNum) && Number.isInteger(allocNum) && capNum > allocNum
+    ? capNum - allocNum
+    : 0
 
   const rawRequested = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
     ? (allocated.requests?.[row.key] ?? '0')
@@ -717,7 +737,10 @@ function AcceleratorCapacityCard({
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-theme-text-tertiary">Allocatable</span>
-          <span className="text-theme-text-primary tabular-nums">{row.allocatable ?? '-'}</span>
+          <span className="tabular-nums">
+            <span className="text-theme-text-primary">{row.allocatable ?? '-'}</span>
+            {notAllocatable > 0 && <span className="text-theme-text-tertiary"> · {notAllocatable} of {capNum} not allocatable</span>}
+          </span>
         </div>
       </div>
 
@@ -787,6 +810,7 @@ export function NodeRenderer({
   removalPlanLoading,
   removalPlanError,
   gpuTelemetry,
+  gpuAdvisory,
 }: NodeRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
@@ -804,6 +828,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
+  const quarantinedByNVSentinel = cordonedByNVSentinel(annotations)
   const currentPlan = !removalPlanError && removalPlan?.node === metadata.name ? removalPlan : undefined
   const possibleBlockers = currentPlan?.pods.filter(pod => pod.outcome === 'may-block') ?? []
   const terminatingPods = currentPlan?.pods.filter(pod => pod.terminating).length
@@ -908,8 +933,10 @@ export function NodeRenderer({
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
-          title="Cordoned"
-          message="New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."
+          title={quarantinedByNVSentinel ? 'Cordoned by NVSentinel' : 'Cordoned'}
+          message={quarantinedByNVSentinel
+            ? "New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
+            : "New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."}
         />
       ) : null}
 
@@ -1099,7 +1126,7 @@ export function NodeRenderer({
 
       {gpuTelemetry && (
         <Section title="GPU activity" icon={Gauge} defaultExpanded>
-          <NodeGPUTelemetryStrip input={gpuTelemetry} />
+          <NodeGPUTelemetryStrip input={gpuTelemetry} advisory={gpuAdvisory} />
         </Section>
       )}
 

@@ -79,7 +79,7 @@ export function KagentDetailPage({
       hideKindBadge
       hideBackButton
       onCollapseToDrawer={collapseToDrawer}
-      inlineBadges
+      workspaceHeader
       onBack={() => navigate(spec.listPath)}
       onNavigateToResource={onOpenResource}
       extraTabs={tabs}

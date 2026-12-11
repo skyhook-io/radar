@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, GitBranch } from 'lucide-react'
 import yaml from 'yaml'
@@ -14,7 +14,7 @@ import {
   gitOpsRouteForOwner,
   isSveltosClusterTarget,
   kindToPluralWithGroup,
-  radarUpgradeNoteText,
+  RadarUpgradeNote,
   sveltosClusterKey,
   sveltosTargetParam,
   type RadarUpgradeRequirement,
@@ -45,15 +45,15 @@ const PROFILE_FACTS_TRUNCATED_SECTIONS = new Set([
   'dependsOn',
 ])
 
-function formatEvidenceUnsupported(
+function evidenceUpgradeNote(
   support: string,
   error: unknown,
   upgrade: RadarUpgradeRequirement | null | undefined,
   fallback: string,
-): string | undefined {
+): ReactNode {
   if (support !== 'unsupported' && !isRadarFeatureUnsupported(error)) return undefined
   const req = error instanceof RadarFeatureUnsupportedError ? error.radarUpgrade : upgrade
-  return req ? radarUpgradeNoteText(req) : fallback
+  return req ? <RadarUpgradeNote requirement={req} /> : fallback
 }
 
 function SveltosProfilePlanOverview({
@@ -69,7 +69,7 @@ function SveltosProfilePlanOverview({
 }) {
   const overviewQuery = useSveltosPlanOverview(kind, namespace, name, { namespaces })
   if (overviewQuery.support === 'unknown') return null
-  const unsupportedNote = formatEvidenceUnsupported(
+  const unsupportedNote = evidenceUpgradeNote(
     overviewQuery.support,
     overviewQuery.error,
     overviewQuery.upgrade,
@@ -112,7 +112,7 @@ function SveltosProfileTargetEvidence({
   })
   const unsupportedNote = alreadyLoaded
     ? undefined
-    : formatEvidenceUnsupported(
+    : evidenceUpgradeNote(
         evidenceQuery.support,
         evidenceQuery.error,
         evidenceQuery.upgrade,
@@ -307,11 +307,15 @@ export function SveltosProfileDetail({
       </header>
       {unsupportedFeature ? (
         <div className="p-5">
-          <AlertBanner
-            variant="info"
-            title="Sveltos profile details need a newer Radar"
-            message={upgradeRequirement ? radarUpgradeNoteText(upgradeRequirement) : 'Upgrade Radar on this cluster to view Sveltos delivery details.'}
-          />
+          {upgradeRequirement ? (
+            <RadarUpgradeNote requirement={upgradeRequirement} />
+          ) : (
+            <AlertBanner
+              variant="info"
+              title="Sveltos profile details need a newer Radar"
+              message="Upgrade Radar on this cluster to view Sveltos delivery details."
+            />
+          )}
         </div>
       ) : detailQuery.isLoading && !detail ? (
         <PaneLoader label="Loading profile…" className="flex-1" />

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -62,7 +63,7 @@ func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
 	}
 	ownerUIDs := configOwnerUIDs(config)
 	resolveUID := func(kind, name string, entry map[string]any) string {
-		if uid := firstNonEmpty(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID")); uid != "" {
+		if uid := cmp.Or(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID")); uid != "" {
 			return uid
 		}
 		if uids := ownerUIDs[profileOwnerKey{kind: kind, name: name}]; len(uids) == 1 {
@@ -390,7 +391,7 @@ func ReadPlanWithDetail(
 			Action:    action,
 			Kind:      "Helm release",
 			Namespace: nestedString(m, "releaseNamespace"),
-			Name:      firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
+			Name:      cmp.Or(nestedString(m, "releaseName"), nestedString(m, "chartName")),
 			Version:   nestedString(m, "chartVersion"),
 		}
 		if detail == PlanDetailFull {
@@ -561,9 +562,9 @@ func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease 
 		return
 	}
 	switch {
-	case message == SecretDiffWithheld:
+	case message == k8score.SveltosSecretDiffWithheld:
 		entry.Withheld = "secret"
-	case message == ValuesDiffWithheld:
+	case message == k8score.SveltosValuesDiffWithheld:
 		entry.Withheld = "values"
 	case strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- "):
 		if isCoreSecret {

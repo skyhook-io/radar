@@ -157,7 +157,7 @@ func matchSummaryRelease(in ManagersInput, sum *unstructured.Unstructured) (rawH
 	}
 	// DryRun publishes no release status; the spec snapshot supports dryRun
 	// evidence only for a literal release identity it names.
-	if nestedString(sum.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun" {
+	if SummarySyncMode(sum) == "DryRun" {
 		for _, item := range nestedSlice(sum.Object, "spec", "clusterProfileSpec", "helmCharts") {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -244,7 +244,7 @@ func classifyManagerEvidence(
 	}
 
 	dryRun := nestedString(profile.Object, "spec", "syncMode") == "DryRun" ||
-		nestedString(sum.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		SummarySyncMode(sum) == "DryRun"
 	ef := EffectiveFeatureState(featureMap, dryRun)
 	rawFeatureMsg := nestedString(featureMap, "failureMessage")
 
@@ -285,29 +285,9 @@ func releaseFailed(sum *unstructured.Unstructured, release rawHelmRelease, featu
 	if slices.ContainsFunc(releases, func(r rawHelmRelease) bool { return r.failureMessage != "" }) {
 		return false
 	}
-	if messageNamesRelease(featureMessage, namespace, name) {
+	if containsBoundedToken(featureMessage, "releaseNamespace="+namespace+", releaseName="+name) {
 		return true
 	}
 	charts := nestedSlice(sum.Object, "spec", "clusterProfileSpec", "helmCharts")
 	return len(releases) <= 1 && len(charts) == 1
-}
-
-// messageNamesRelease finds "releaseNamespace=<ns>, releaseName=<name>" with
-// a release-name boundary so "redis" does not match "redis-canary".
-func messageNamesRelease(message, namespace, name string) bool {
-	needle := "releaseNamespace=" + namespace + ", releaseName=" + name
-	for rest := message; ; {
-		i := strings.Index(rest, needle)
-		if i < 0 {
-			return false
-		}
-		rest = rest[i+len(needle):]
-		if rest == "" || !isReleaseNameByte(rest[0]) {
-			return true
-		}
-	}
-}
-
-func isReleaseNameByte(c byte) bool {
-	return c == '-' || c == '.' || c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }

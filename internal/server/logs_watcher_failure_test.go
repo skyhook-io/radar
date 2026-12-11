@@ -41,7 +41,7 @@ func TestWorkloadLogsStream_RepeatedWatcherFailureKeepsNotice(t *testing.T) {
 				_, _ = io.WriteString(w, "failed to create fsnotify watcher: too many open files\n")
 			}))
 			t.Cleanup(api.Close)
-			client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
+			client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestWorkloadLogsStream_RecoveryRequiresOpenedFollowOrFiniteRead(t *testing.
 				}
 			}))
 			t.Cleanup(api.Close)
-			client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
+			client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 			if err != nil {
 				t.Fatal(err)
 			}

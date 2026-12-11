@@ -34,8 +34,8 @@ import {
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
 import { ClusterHealthCard } from './ClusterHealthCard'
 import { AlertTriangle, CheckCircle, Loader2, Shield } from 'lucide-react'
-import { uncheckedSourceLines } from '../issues/uncheckedSources'
-import { UncheckedSourceHelp } from '../issues/UncheckedSourceHelp'
+import { uncheckedSourceNotice, type UncheckedNotice } from '../issues/uncheckedSources'
+import { UncheckedLoadingLine, UncheckedSourceHelp } from '../issues/UncheckedSourceHelp'
 import { clsx } from 'clsx'
 import { getVersionUpdateStatus } from '../../utils/version'
 import { RadarVersionLine } from './RadarVersionLine'
@@ -274,7 +274,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
             issues={issues}
             issueCount={issueCount}
             visibility={issuesData?.visibility}
-            uncheckedLines={uncheckedSourceLines(issuesData?.unchecked_sources)}
+            uncheckedNotice={uncheckedSourceNotice(issuesData?.unchecked_sources)}
             onRetryIssues={() => { void refetchIssues({ cancelRefetch: false }) }}
             hasData={!!issuesData}
             isLoading={issuesLoading && !issuesData}
@@ -326,9 +326,9 @@ interface ProblemsPanelProps {
   issues: Issue[]
   issueCount: number
   visibility?: IssuesResponse['visibility']
-  /** One line per issue source Radar couldn't check. Any line means an
-   *  empty list isn't an all-clear. */
-  uncheckedLines?: string[]
+  /** The issue sources Radar couldn't check. Any line means an empty list
+   *  isn't an all-clear. */
+  uncheckedNotice?: UncheckedNotice
   onRetryIssues: () => void
   hasData: boolean
   isLoading: boolean
@@ -344,7 +344,7 @@ export function ProblemsPanel({
   issues,
   issueCount,
   visibility,
-  uncheckedLines = [],
+  uncheckedNotice = NO_UNCHECKED,
   onRetryIssues,
   hasData,
   isLoading,
@@ -355,7 +355,11 @@ export function ProblemsPanel({
   onNavigateToIssue,
   onResourceClick,
 }: ProblemsPanelProps) {
+  const { lines: uncheckedLines, loadingKinds, onlyLoading } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
+  const uncheckedHelp = (
+    <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} loadingKinds={loadingKinds} />
+  )
   // While rows swap their age and chip for Investigate, those two lose their
   // tooltips: hovering them is what swaps them out, and the tooltip would open
   // over the action under a pointer that hasn't moved since.
@@ -365,18 +369,22 @@ export function ProblemsPanel({
   const hasHardError = !!error && !hasData
   const hasLimitedVisibility = !!visibility?.impact
   const isTruncated = issueCount > totalReturned
+  // A first load clears on its own, so it doesn't color the panel.
+  const uncheckedGap = unchecked && !onlyLoading
   const titleClass = hasCriticalIssues
     ? 'text-red-500'
-    : hasIssues || hasHardError || hasLimitedVisibility || unchecked
+    : hasIssues || hasHardError || hasLimitedVisibility || uncheckedGap
       ? 'text-amber-500'
       : 'text-theme-text-secondary'
   const countClass = hasHardError
     ? 'status-unknown'
     : hasCriticalIssues
       ? 'status-unhealthy'
-      : hasIssues || hasLimitedVisibility || unchecked
+      : hasIssues || hasLimitedVisibility || uncheckedGap
         ? 'status-degraded'
-        : 'status-healthy'
+        : unchecked
+          ? 'status-unknown'
+          : 'status-healthy'
   const countLabel = isLoading ? '...' : hasHardError ? 'error' : String(issueCount)
 
   return (
@@ -426,10 +434,16 @@ export function ProblemsPanel({
               </ProblemsPanelNotice>
             )}
             {(issues.length > 0 || hasLimitedVisibility) && unchecked && (
-              <ProblemsPanelNotice tone="warning">
-                {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
-                <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} />
-              </ProblemsPanelNotice>
+              onlyLoading ? (
+                <ProblemsPanelNotice tone="quiet" loading>
+                  <p><UncheckedLoadingLine kinds={loadingKinds} /></p>
+                </ProblemsPanelNotice>
+              ) : (
+                <ProblemsPanelNotice tone="warning">
+                  {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
+                  {uncheckedHelp}
+                </ProblemsPanelNotice>
+              )
             )}
             {isTruncated && (
               <ProblemsPanelNotice tone="neutral">
@@ -440,19 +454,23 @@ export function ProblemsPanel({
             {issues.length === 0 ? (
               <ProblemsPanelState
                 icon={
-                  hasLimitedVisibility || unchecked
-                    ? <AlertTriangle className="h-5 w-5 text-amber-500" />
-                    : <CheckCircle className="h-5 w-5 text-green-500" />
+                  onlyLoading && !hasLimitedVisibility
+                    ? <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" />
+                    : hasLimitedVisibility || unchecked
+                      ? <AlertTriangle className="h-5 w-5 text-amber-500" />
+                      : <CheckCircle className="h-5 w-5 text-green-500" />
                 }
-                title={hasLimitedVisibility ? 'No visible active issues' : unchecked ? 'No issues found' : 'No active issues'}
+                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : 'No active issues'}
                 body={
                   hasLimitedVisibility
                     ? 'Radar could not read every workload source in this scope.'
-                    : unchecked
-                      ? uncheckedLines.join(' ')
-                      : 'No critical or warning issues across the selected scope.'
+                    : onlyLoading
+                      ? <UncheckedLoadingLine kinds={loadingKinds} />
+                      : unchecked
+                        ? uncheckedLines.join(' ')
+                        : 'No critical or warning issues across the selected scope.'
                 }
-                action={unchecked && !hasLimitedVisibility ? <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} /> : undefined}
+                action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />
             ) : (
               <div className="divide-y divide-theme-border">
@@ -520,7 +538,7 @@ export function ProblemsPanel({
                         <div className={ISSUE_ROW_ACTION_CLASS}>
                           <span aria-hidden className={clsx(ISSUE_ROW_STRUT, 'text-[10px] py-0.5')}>{'\u200b'}</span>
                           <span className={ISSUE_ROW_ACTION_HIT_CLASS}>
-                            <IssueDiagnoseButton size="compact" kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
+                            <IssueDiagnoseButton size="compact" issueId={issue.id} kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
                           </span>
                         </div>
                       )}
@@ -536,7 +554,7 @@ export function ProblemsPanel({
   )
 }
 
-function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; title: string; body: string; action?: ReactNode }) {
+function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; title: string; body: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 px-6 py-10 text-center">
       <div className="flex h-9 w-9 items-center justify-center rounded-full bg-theme-elevated">
@@ -549,15 +567,20 @@ function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; ti
   )
 }
 
-function ProblemsPanelNotice({ tone, children }: { tone: 'warning' | 'neutral'; children: ReactNode }) {
+const NO_UNCHECKED: UncheckedNotice = { lines: [], loadingKinds: [], onlyLoading: false }
+
+function ProblemsPanelNotice({ tone, loading = false, children }: { tone: 'warning' | 'neutral' | 'quiet'; loading?: boolean; children: ReactNode }) {
   return (
     <div className="px-3 pt-3">
       <div
         className={clsx(
-          'rounded-lg border px-3 py-2 text-xs leading-5',
+          'relative rounded-lg border px-3 text-xs leading-5',
+          loading && 'loading-border',
           tone === 'warning'
-            ? 'border-amber-500/20 bg-amber-500/10 text-theme-text-secondary'
-            : 'border-theme-border bg-theme-elevated text-theme-text-secondary',
+            ? 'border-amber-500/20 bg-amber-500/10 py-2 text-theme-text-secondary'
+            : tone === 'quiet'
+              ? 'border-theme-border py-1.5 text-theme-text-tertiary'
+              : 'border-theme-border bg-theme-elevated py-2 text-theme-text-secondary',
         )}
       >
         {children}

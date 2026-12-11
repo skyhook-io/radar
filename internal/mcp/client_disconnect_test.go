@@ -261,7 +261,7 @@ func TestWriteToolKeepsRunningWhenANewProtocolClientLeaves(t *testing.T) {
 	}))
 	defer apiServer.Close()
 
-	dyn, err := dynamic.NewForConfig(&rest.Config{Host: apiServer.URL})
+	dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: apiServer.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

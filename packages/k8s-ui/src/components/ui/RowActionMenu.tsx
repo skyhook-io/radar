@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useId, type ComponentType, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useId, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Check, Loader2, MoreVertical } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Tooltip } from './Tooltip'
@@ -41,9 +42,12 @@ interface RowActionMenuProps {
   variant?: 'row' | 'toolbar'
   /** Which trigger edge the menu lines up with (default: end). */
   align?: 'start' | 'end'
+  /** Render the menu in document.body so a scrolling table can't clip it; it
+   *  closes on scroll or resize instead of following the trigger. */
+  portal?: boolean
 }
 
-export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact = true, variant = 'row', align = 'end', onOpenChange, renderOpenItems }: RowActionMenuProps) {
+export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact = true, variant = 'row', align = 'end', onOpenChange, renderOpenItems, portal = false }: RowActionMenuProps) {
   const descriptionId = useId()
   const [open, setOpen] = useState(false)
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('menu'))
@@ -64,6 +68,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const [anchor, setAnchor] = useState<DOMRect | null>(null)
 
   useLayoutEffect(() => {
     if (!open || !shouldRender) return
@@ -92,26 +97,42 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
 
   // Focus the first item once the menu is mounted, as a menu does, so the
   // keyboard is already in it. Unavailable items with a reason are focusable
-  // too, so this is the top item, never one scrolled out of view.
+  // too, so this is the top item, never one scrolled out of view. A portaled
+  // menu with no focusable item takes focus itself: it sits at the end of the
+  // document, where Tab from the trigger would never reach it.
   useEffect(() => {
     if (!open || !shouldRender) return
-    menuRef.current?.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled)')?.focus({ preventScroll: true })
-  }, [open, shouldRender])
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled)')
+    if (first) first.focus({ preventScroll: true })
+    else if (portal) menuRef.current?.focus({ preventScroll: true })
+  }, [open, shouldRender, portal])
+
+  // A portaled menu that closes with focus inside it hands focus back to the
+  // trigger, so the page's focus order carries on from the row.
+  const returnFocus = () => {
+    if (portal && menuRef.current?.contains(document.activeElement)) triggerRef.current?.focus({ preventScroll: true })
+  }
 
   useEffect(() => {
     if (!open) return
+    const close = () => {
+      setOpen(false)
+      onOpenChange?.(false)
+    }
+    const dismiss = () => {
+      returnFocus()
+      close()
+    }
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false)
-        onOpenChange?.(false)
-      }
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !menuRef.current?.contains(target)) close()
     }
     // Capture phase, consumed: Escape that closes the menu must not also run
     // the page's own Escape (close the drawer, leave the full view).
     const onKey = (e: KeyboardEvent) => {
       // Only while focus is on the trigger or in the menu: a user who tabbed
       // away keeps their keys.
-      const focusInside = !!ref.current?.contains(document.activeElement)
+      const focusInside = !!ref.current?.contains(document.activeElement) || !!menuRef.current?.contains(document.activeElement)
       if (focusInside && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
         const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^=menuitem]:not(:disabled)') ?? [])]
         if (items.length === 0) return
@@ -130,11 +151,18 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
+    if (portal) {
+      window.addEventListener('scroll', dismiss, true)
+      window.addEventListener('resize', dismiss)
+    }
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
     }
-  }, [open, onOpenChange])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- returnFocus reads only refs and portal
+  }, [open, onOpenChange, portal])
 
   const triggerSize = compact ? 'p-1' : 'p-1.5'
   const iconSize = variant === 'toolbar' ? 'h-3.5 w-3.5' : compact ? 'h-4 w-4' : 'h-5 w-5'
@@ -229,6 +257,27 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     </>
   )
 
+  const portalPlacement = portal && anchor
+    ? {
+        ...(side === 'start' ? { left: anchor.left } : { right: window.innerWidth - anchor.right }),
+        ...(openUp ? { bottom: window.innerHeight - anchor.top + 4 } : { top: anchor.bottom + 4 }),
+      }
+    : undefined
+  const wrap = (menu: ReactNode) => (portal ? createPortal(menu, document.body) : menu)
+  // Tab past either end of a portaled menu returns to the trigger instead of
+  // running on from the end of the body.
+  const onPortalKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !menuRef.current) return
+    const focusable = Array.from(menuRef.current.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const active = document.activeElement
+    const leaving = focusable.length === 0 || (e.shiftKey ? active === focusable[0] || active === menuRef.current : active === focusable.at(-1))
+    if (!leaving) return
+    e.preventDefault()
+    returnFocus()
+    setOpen(false)
+    onOpenChange?.(false)
+  }
+
   return (
     <div ref={ref} className="relative inline-block">
       <button
@@ -239,6 +288,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
         aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation()
+          if (!open && portal) setAnchor(ref.current?.getBoundingClientRect() ?? null)
           onOpenChange?.(!open)
           setOpen(!open)
         }}
@@ -248,19 +298,22 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       >
         <MoreVertical className={iconSize} />
       </button>
-      {shouldRender && (
+      {shouldRender && (!portal || anchor) && wrap(
         <div
           ref={menuRef}
           role="menu"
           inert={!open}
+          tabIndex={portal ? -1 : undefined}
           className={clsx(
-            'absolute z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
+            'z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
+            portal ? 'fixed outline-none' : 'absolute',
             described && 'w-72',
             variant === 'toolbar' && 'max-h-[min(70vh,32rem)] overflow-y-auto',
-            side === 'start' ? 'left-0' : 'right-0',
+            !portal && (side === 'start' ? 'left-0' : 'right-0'),
+            !portal && (openUp ? 'bottom-full mb-1' : 'top-full mt-1'),
             openUp
-              ? side === 'start' ? 'bottom-full mb-1 origin-bottom-left' : 'bottom-full mb-1 origin-bottom-right'
-              : side === 'start' ? 'top-full mt-1 origin-top-left' : 'top-full mt-1 origin-top-right',
+              ? side === 'start' ? 'origin-bottom-left' : 'origin-bottom-right'
+              : side === 'start' ? 'origin-top-left' : 'origin-top-right',
             TRANSITION_MENU,
             isOpen
               ? 'opacity-100 translate-y-0 scale-100'
@@ -269,11 +322,12 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
                 : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
           )}
-          style={{ ...overlayTransitionStyle(isOpen, 'menu'), ...(variant === 'toolbar' && fitHeight ? { maxHeight: `min(70vh, 32rem, ${fitHeight}px)` } : {}) }}
+          style={{ ...portalPlacement, ...overlayTransitionStyle(isOpen, 'menu'), ...(variant === 'toolbar' && fitHeight ? { maxHeight: `min(70vh, 32rem, ${fitHeight}px)` } : {}) }}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={portal ? onPortalKeyDown : undefined}
         >
           {renderOpenItems ? renderOpenItems(renderItems, open) : renderItems(items, note)}
-        </div>
+        </div>,
       )}
     </div>
   )

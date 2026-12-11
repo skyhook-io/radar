@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -2414,3 +2415,126 @@ func getGPUsJSON[T any](t *testing.T, handler http.HandlerFunc, req *http.Reques
 }
 
 func ptrString(s string) *string { return &s }
+
+func TestGPUsWorkloadsNamesKueueWorkloadOwnedByRoot(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	podA := gpuTestPod("ml", "train-a-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podB := gpuTestPod("ml", "train-b-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podC := gpuTestPod("ml", "train-c-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podD := gpuTestPod("ml", "train-d-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	kueueWL := func(name, ownerKind, ownerName string, finished bool) *unstructured.Unstructured {
+		obj := map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta1",
+			"kind":       "Workload",
+			"metadata": map[string]any{
+				"namespace": "ml",
+				"name":      name,
+				"uid":       "wl-" + name,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "batch/v1", "kind": ownerKind, "name": ownerName, "uid": "uid-" + ownerName, "controller": true,
+				}},
+			},
+		}
+		if finished {
+			obj["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Finished", "status": "True"}}}
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+	snap := &gpuClusterSnapshot{
+		pods: []*corev1.Pod{podA, podB, podC, podD},
+		kueueWorkloads: []*unstructured.Unstructured{
+			kueueWL("job-train-a-1", "Job", "train-a", false),
+			kueueWL("job-train-b-old", "Job", "train-b", true),
+			kueueWL("job-train-c-1", "Job", "train-c", false),
+			kueueWL("job-train-c-2", "Job", "train-c", false),
+			kueueWL("job-train-d-old", "Job", "train-d", false),
+		},
+		model: gpus.BuildWorkspace(gpus.WorkspaceInput{
+			Nodes: []*corev1.Node{node}, NodesState: gpus.SourceFull,
+			Pods: []*corev1.Pod{podA, podB, podC, podD}, PodsState: gpus.SourceFull,
+		}),
+	}
+	roots := map[string]GPUWorkloadRef{
+		"ml/train-a-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-a", uid: "uid-train-a"},
+		"ml/train-b-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-b", uid: "uid-train-b"},
+		"ml/train-c-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-c", uid: "uid-train-c"},
+		// Recreated under the same name: the old Job's Workload isn't this one's.
+		"ml/train-d-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-d", uid: "uid-train-d-new"},
+	}
+	got := map[string]string{}
+	for _, row := range aggregateGPUWorkloads(snap, roots, nil) {
+		got[row.Ref.Name] = row.KueueWorkload + "/" + string(row.KueueWorkloadUID)
+		if want := "uid-" + row.Ref.Name; row.Ref.Name != "train-d" && string(row.UID) != want {
+			t.Errorf("%s: uid = %q, want %q", row.Ref.Name, row.UID, want)
+		}
+	}
+	want := map[string]string{"train-a": "job-train-a-1/wl-job-train-a-1", "train-b": "/", "train-c": "/", "train-d": "/"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("kueueWorkload by root = %v, want %v (finished, ambiguous and predecessor Workloads are not named)", got, want)
+	}
+}
+
+func TestGPUsWorkloadsKueueWorkloadFollowsCallerListAccess(t *testing.T) {
+	controller := true
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "train", UID: "uid-job-train"}}
+	pod := gpuTestPod("ml", "train-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"},
+		&metav1.OwnerReference{APIVersion: "batch/v1", Kind: "Job", Name: "train", UID: "uid-job-train", Controller: &controller})
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	wl := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kueue.x-k8s.io/v1beta1",
+		"kind":       "Workload",
+		"metadata": map[string]any{
+			"namespace": "ml",
+			"name":      "job-train-abc",
+			"uid":       "uid-wl-train",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "batch/v1", "kind": "Job", "name": "train", "uid": "uid-job-train", "controller": true,
+			}},
+		},
+	}}
+	dynKinds := []k8s.APIResource{
+		{Group: "kueue.x-k8s.io", Version: "v1beta1", Name: "workloads", Kind: "Workload", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+	}
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, job, pod}, dynKinds, wl)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	kueueFor := func(user string, canListWorkloads bool) string {
+		t.Helper()
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", "", "nodes", "", true)
+		perms.SetCanI("list", "", "pods", "ml", true)
+		perms.SetCanI("get", "", "pods", "ml", true)
+		perms.SetCanI("get", "batch", "jobs", "ml", true)
+		perms.SetCanI("list", "kueue.x-k8s.io", "workloads", "", false)
+		perms.SetCanI("list", "kueue.x-k8s.io", "workloads", "ml", canListWorkloads)
+		s.seedUserPerms(user, nil, perms)
+		rec := httptest.NewRecorder()
+		s.handleGPUsWorkloads(rec, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: user}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", user, rec.Code, rec.Body.String())
+		}
+		var resp GPUWorkloadsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode %s: %v", user, err)
+		}
+		if len(resp.Items) != 1 || resp.Items[0].Ref.Kind != "Job" {
+			t.Fatalf("%s: expected one Job row, got %+v", user, resp.Items)
+		}
+		item := resp.Items[0]
+		if item.UID != "uid-job-train" {
+			t.Errorf("%s: uid = %q, want the Job's uid", user, item.UID)
+		}
+		if item.KueueWorkload == "" {
+			return ""
+		}
+		return item.KueueWorkload + "/" + string(item.KueueWorkloadUID)
+	}
+
+	if got := kueueFor("kueue-reader", true); got != "job-train-abc/uid-wl-train" {
+		t.Errorf("caller who can list Workloads: kueueWorkload = %q, want job-train-abc/uid-wl-train", got)
+	}
+	if got := kueueFor("no-kueue", false); got != "" {
+		t.Errorf("caller who can't list Workloads must not learn one exists, got kueueWorkload = %q", got)
+	}
+}

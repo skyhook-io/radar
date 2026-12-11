@@ -1,6 +1,12 @@
 {
   "name": "@skyhook-io/k8s-ui",
   "version": "0.2.0",
+  "sideEffects": [
+    "*.css",
+    "./src/components/ui/monacoEditorFeatures.ts",
+    "./src/components/ui/monacoRuntime.ts",
+    "./src/components/ui/monacoYaml.worker.ts"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/skyhook-io/radar",
@@ -37,7 +43,6 @@
       "./src/components/ui/*.tsx",
       "./src/components/ui/*.ts"
     ],
-    "./components/gitops/sveltos": "./src/components/gitops/sveltos.ts",
     "./components/gitops/*": [
       "./src/components/gitops/*.tsx",
       "./src/components/gitops/*.ts"

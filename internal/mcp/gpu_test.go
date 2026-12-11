@@ -270,7 +270,7 @@ func TestGetResourceGPU_UnsupportedKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := extractText(t, res); !strings.Contains(body, "source, gpu)") {
+	if body := extractText(t, res); !strings.Contains(body, "source, gpu, gpu-advisory)") {
 		t.Fatalf("unknown include message does not list gpu: %s", body)
 	}
 }
@@ -289,6 +289,9 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 	}
 	cpu := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}}}
 	gpu := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}}
+	hamiMem := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpumem": resource.MustParse("4000")}}}}}
+	hamiCores := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpucores": resource.MustParse("30")}}}}}
+	hamiPct := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpumem-percentage": resource.MustParse("50")}}}}}
 	claim := *cpu.DeepCopy()
 	claim.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu"}}
 	rs := func(name, uid string, template corev1.PodSpec) *appsv1.ReplicaSet {
@@ -298,6 +301,12 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cpu-node"}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "plugin-down", Labels: map[string]string{"nvidia.com/gpu.count": "8"}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gke-l4", Labels: map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"}},
+			Status: corev1.NodeStatus{Capacity: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("0")}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "hami-node", Annotations: map[string]string{"hami.io/node-nvidia-register": "GPU-0,10,24576,100,NVIDIA-L4,0,true"}}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-mem-0", UID: "uid-hami-mem-0"}, Spec: hamiMem, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-cores-0", UID: "uid-hami-cores-0"}, Spec: hamiCores, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "hami-pct-0", UID: "uid-hami-pct-0"}, Spec: hamiPct, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "web-0", UID: "uid-web-0"}, Spec: cpu, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "claim-0", UID: "uid-claim-0"}, Spec: claim, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 		rs("web-rs", "uid-web-rs", cpu), owned("web-rs-a", "web-rs", "uid-web-rs", cpu), owned("web-rs-b", "web-rs", "uid-web-rs", cpu),
@@ -335,7 +344,6 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 	for _, tc := range []struct{ kind, group, namespace, name string }{
 		{"Pod", "", "ml", "web-0"},
 		{"ReplicaSet", "apps", "ml", "web-rs"},
-		{"ReplicaSet", "apps", "ml", "idle-rs"},
 		{"Node", "", "", "cpu-node"},
 	} {
 		result := read(tc.kind, tc.group, tc.namespace, tc.name)
@@ -351,12 +359,28 @@ func TestGetResourceGPU_NoGPUTargetsSkipPrometheus(t *testing.T) {
 		{"ReplicaSet", "apps", "ml", "rollout-rs"},
 		{"ReplicaSet", "apps", "ml", "limits-rs"},
 		{"Pod", "", "ml", "claim-0"},
+		{"Pod", "", "ml", "hami-mem-0"},
+		{"Pod", "", "ml", "hami-cores-0"},
+		{"Pod", "", "ml", "hami-pct-0"},
 		{"Node", "", "", "plugin-down"},
+		{"Node", "", "", "gke-l4"},
+		{"Node", "", "", "hami-node"},
 	} {
 		before := queries.Load()
 		if got := status(read(tc.kind, tc.group, tc.namespace, tc.name)); got == string(prometheus.GPUTelemetryNoGPURequested) || queries.Load() == before {
 			t.Fatalf("%s %s was not read: status %s", tc.kind, tc.name, got)
 		}
+	}
+
+	// A workload with no current Pods (scaled to zero, a CronJob between runs)
+	// answers as the REST route does rather than claiming it uses no GPU.
+	idle := read("ReplicaSet", "apps", "ml", "idle-rs")["gpu"].(gpuModelAnswer)
+	var idleREST prometheus.GPUTelemetryResponse
+	if err := json.Unmarshal(restGPU(t, "/prometheus/gpu/workloads/ReplicaSet/ml/idle-rs"), &idleREST); err != nil {
+		t.Fatal(err)
+	}
+	if idle.Status != prometheus.GPUTelemetryNoSeriesForTarget || idle.Status != idleREST.Status {
+		t.Fatalf("idle-rs: MCP status %s, REST status %s", idle.Status, idleREST.Status)
 	}
 
 	// Discovery that failed for resource.k8s.io cannot rule DRA out; a failure

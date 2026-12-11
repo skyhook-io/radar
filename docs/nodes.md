@@ -6,6 +6,7 @@ This cross-surface contract is implemented in `pkg/health/node_lifecycle.go` and
 - Readiness loss is expected only after a trustworthy removal start; earlier failures and unknown timing remain actionable. CA records Unix seconds; deletion also dates removal. Karpenter's marker alone supplies no start.
 - Memory/disk/PID pressure remains critical independently. NetworkUnavailable warns after two minutes; missing/future transition times establish no grace. Known removals warn at 10 minutes and become critical at 30.
 - Plain cordon is amber, names no actor and raises no issue. Confirm maintenance finished before uncordoning. GKE host maintenance or upgrades do not establish removal.
+- A cordon NVSentinel's fault quarantine applied is named on the Node page ("Cordoned by NVSentinel"): an unschedulable node with a non-empty `quarantineHealthEvent`, `quarantineHealthEventIsCordoned: "True"` and no `quarantineHealthEventCordonPreExisting`. A cordon that was already there, which NVSentinel leaves in place on recovery, and a quarantine that only taints read as a plain Cordoned. The status stays Cordoned.
 
 ## Surfaces
 
@@ -28,6 +29,10 @@ Radar reads a closed list of node conditions written by GPU and node health moni
 | node-problem-detector | `KernelDeadlock`, `ReadonlyFilesystem` | True | critical |
 
 NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
+
+Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel holds an active quarantine on the node, by cordon, taint or both, since its node-drainer owns the evacuation; a dry-run quarantine evacuates nothing, so the pointer stays); see [Issue pointers](resource-actions.md#issue-pointers).
+
+Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
 Every Pod on a faulted node shows the fault in a banner on its page, read from the Node's own Issues (`/api/issues/resource/nodes/_/{node}`), so only a caller who can read the Node sees it; for anyone else that read is refused and the page shows nothing. The Pod's own Issues and every Issues list stay as they are.
 

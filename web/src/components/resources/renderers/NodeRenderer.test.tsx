@@ -7,6 +7,7 @@ const useNodeGPUTelemetryMock = vi.fn()
 
 vi.mock('../../../api/gpus', () => ({
   useNodeGPUTelemetry: (...args: unknown[]) => useNodeGPUTelemetryMock(...args),
+  useNodeGPUAdvisory: () => ({ on: false, validation: false, data: undefined }),
 }))
 
 vi.mock('../../../api/client', async () => {

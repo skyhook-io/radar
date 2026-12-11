@@ -909,7 +909,7 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 	switch mode {
 	case IncludeSummary:
 		if obj != nil {
-			k8s.SetTypeMeta(obj)
+			obj = k8s.WithTypeMeta(obj)
 			if s, err := aicontext.Minify(obj, aicontext.LevelSummary); err == nil {
 				h.Summary = s
 			}
@@ -918,7 +918,7 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 		}
 	case IncludeRaw:
 		if obj != nil {
-			k8s.SetTypeMeta(obj)
+			obj = k8s.WithTypeMeta(obj)
 			if s, err := aicontext.Minify(obj, aicontext.LevelDetail); err == nil {
 				h.Raw = s
 			}

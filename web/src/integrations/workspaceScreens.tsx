@@ -1,17 +1,24 @@
-import { KagentView } from '../components/kagent/KagentView'
-import type { ComponentType } from 'react'
-import { AgentSandboxView } from '../components/agentsandbox/AgentSandboxView'
-import { CapacityView } from '../components/capacity/CapacityView'
-import { CNPGView } from '../components/cnpg/CNPGView'
-import { SubstrateView } from '../components/substrate/SubstrateView'
-import { GPUView } from '../components/gpus/GPUView'
-import { VeleroView } from '../components/velero/VeleroView'
+import { Suspense, type ComponentType } from 'react'
+import { PaneLoader } from '@skyhook-io/k8s-ui'
+import { lazyNamed } from '../utils/lazyNamed'
 import type { WorkspaceRoute, WorkspaceScreenProps } from './workspaceRoute'
+
+const KagentView = lazyNamed(() => import('../components/kagent/KagentView'), 'KagentView')
+const AgentSandboxView = lazyNamed(() => import('../components/agentsandbox/AgentSandboxView'), 'AgentSandboxView')
+const CapacityView = lazyNamed(() => import('../components/capacity/CapacityView'), 'CapacityView')
+const CNPGView = lazyNamed(() => import('../components/cnpg/CNPGView'), 'CNPGView')
+const SubstrateView = lazyNamed(() => import('../components/substrate/SubstrateView'), 'SubstrateView')
+const GPUView = lazyNamed(() => import('../components/gpus/GPUView'), 'GPUView')
+const VeleroView = lazyNamed(() => import('../components/velero/VeleroView'), 'VeleroView')
+
+function CapacityWorkspaceScreen({ onOpenResource }: WorkspaceScreenProps) {
+  return <CapacityView onOpenResource={onOpenResource} />
+}
 
 const screens: Record<WorkspaceRoute['id'], ComponentType<WorkspaceScreenProps>> = {
   kagent: KagentView,
   cnpg: CNPGView,
-  capacity: ({ onOpenResource }) => <CapacityView onOpenResource={onOpenResource} />,
+  capacity: CapacityWorkspaceScreen,
   velero: VeleroView,
   substrate: SubstrateView,
   'agent-sandbox': AgentSandboxView,
@@ -20,5 +27,9 @@ const screens: Record<WorkspaceRoute['id'], ComponentType<WorkspaceScreenProps>>
 
 export function WorkspaceScreen({ workspace, ...props }: WorkspaceScreenProps & { workspace: WorkspaceRoute }) {
   const Component = screens[workspace.id]
-  return <Component {...props} />
+  return (
+    <Suspense fallback={<PaneLoader className="flex-1 min-h-0 bg-theme-base" />}>
+      <Component {...props} />
+    </Suspense>
+  )
 }

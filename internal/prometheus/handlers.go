@@ -38,11 +38,14 @@ func (h Routes) RegisterRoutes(r chi.Router) {
 	r.Get("/prometheus/pvc/{namespace}/{name}", h.handlePVCUsage)
 	r.Get("/prometheus/rightsizing/{kind}/{namespace}/{name}", h.handleRightsizing)
 	r.Get("/prometheus/workload/{kind}/{namespace}/{name}", h.handleWorkloadMetrics)
+	r.Get("/prometheus/workload/{kind}/{namespace}/{name}/http-recovery", h.handleWorkloadHTTPRecovery)
 	r.Get("/prometheus/substrate/workerpools/{namespace}/{name}", h.handleSubstrateWorkerPool)
 	r.Get("/prometheus/substrate/nodes/{name}", h.handleSubstrateNode)
 	r.Get("/prometheus/gpu/cluster", h.handleClusterGPUTelemetry)
 	r.Get("/prometheus/gpu/nodes/{name}", h.handleNodeGPUTelemetry)
+	r.Get("/prometheus/gpu/nodes/{name}/advisory", h.handleNodeGPUAdvisory)
 	r.Get("/prometheus/gpu/workloads/{kind}/{namespace}/{name}", h.handleWorkloadGPUTelemetry)
+	r.Get("/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory", h.handleWorkloadGPUAdvisory)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
