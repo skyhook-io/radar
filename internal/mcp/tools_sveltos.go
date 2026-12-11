@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,13 +26,22 @@ import (
 )
 
 const (
-	mcpSveltosTargetsLimit  = 20
-	mcpSveltosProfilesLimit = 20
+	mcpSveltosTargetsLimit          = 20
+	mcpSveltosProfilesLimit         = 20
+	mcpSveltosAppliedGroupsLimit    = 10
+	mcpSveltosAppliedResourcesLimit = 25
+	mcpSveltosAppliedChartsLimit    = 15
+	mcpSveltosPlanEntriesLimit      = 25
+	mcpSveltosPlanGroupsLimit       = 10
+	mcpSveltosPlanDiffBytes         = 2 << 10
 )
 
 var (
 	mcpSveltosClusterEnrichMaxCount = 200
 	mcpSveltosClusterEnrichMaxBytes = 256 * 1024
+	// mcpSveltosContextMaxBytes caps the encoded JSON size of projected Sveltos
+	// profile/cluster context returned by MCP get_resource and diagnose.
+	mcpSveltosContextMaxBytes = 64 << 10
 )
 
 // diagnoseSveltos carries derived Sveltos delivery context for diagnose on
@@ -49,10 +59,54 @@ func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
 		CanReadDecision: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
 			return canReadInNamespaceDecision(reqCtx, group, resource, namespace, verb)
 		},
+		CanReadExactDecision: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return canReadExactInNamespaceDecision(reqCtx, group, resource, namespace, verb)
+		},
 		UserNamespacesStatus: func(reqCtx context.Context) ([]string, bool) {
 			return filterNamespacesForUserWithStatus(reqCtx, nil)
 		},
 	}
+}
+
+func projectMCPSveltosReport(ctx context.Context, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
+	if !k8score.IsSveltosClusterReport(u) {
+		return u
+	}
+	if allowed, _ := canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", u.GetNamespace(), verb); allowed {
+		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+	}
+	return k8score.ProjectSveltosReportStructureCopy(u)
+}
+
+func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured) []*unstructured.Unstructured {
+	if len(items) == 0 {
+		return items
+	}
+	var out []*unstructured.Unstructured
+	allowedByNS := make(map[string]bool)
+	for i, u := range items {
+		if !k8score.IsSveltosClusterReport(u) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(items)
+		}
+		ns := u.GetNamespace()
+		allowed, seen := allowedByNS[ns]
+		if !seen {
+			allowed, _ = canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", ns, "list")
+			allowedByNS[ns] = allowed
+		}
+		if allowed {
+			out[i] = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+		} else {
+			out[i] = k8score.ProjectSveltosReportStructureCopy(u)
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return items
 }
 
 func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, bool) {
@@ -260,13 +314,26 @@ func enrichSveltosProfileList(
 		}
 	}
 
-	if sumCov != nil {
+	if len(ov.Coverage) > 0 {
+		relatedCoverage = make(map[string]*resourceapi.Coverage, len(ov.Coverage))
+		for k, cov := range ov.Coverage {
+			if cov != nil {
+				relatedCoverage[k] = cov
+			}
+		}
+	} else if sumCov != nil {
 		relatedCoverage = map[string]*resourceapi.Coverage{
 			"clustersummaries": sumCov,
 		}
-		if sumCov.Status == resourceapi.CoveragePartial || len(sumCov.NarrowedBy) > 0 {
-			summarySuffix = " Delivery status is partial: ClusterSummaries could not be read in full (see relatedCoverage.clustersummaries)."
+	}
+	var partialKinds []string
+	for _, k := range []string{"clustersummaries", "sveltosclusters", "clusters"} {
+		if cov := relatedCoverage[k]; cov != nil && (cov.Status == resourceapi.CoveragePartial || len(cov.NarrowedBy) > 0) {
+			partialKinds = append(partialKinds, k)
 		}
+	}
+	if len(partialKinds) > 0 {
+		summarySuffix = fmt.Sprintf(" Delivery status is partial: %s could not be read in full (see relatedCoverage).", strings.Join(partialKinds, ", "))
 	}
 	return relatedCoverage, summarySuffix, false
 }
@@ -286,7 +353,7 @@ func buildMCPSveltosContext(
 	gvk := u.GetObjectKind().GroupVersionKind()
 	switch {
 	case gvk.Group == sveltos.ConfigGroup && (gvk.Kind == "ClusterProfile" || gvk.Kind == "Profile"):
-		detail, changed, err := server.ReadSveltosProfileDetail(
+		detail, changed, err := server.ReadSveltosProfileDetailWithOptions(
 			ctx,
 			mcpSveltosReadAuth(ctx),
 			conn,
@@ -298,6 +365,10 @@ func buildMCPSveltosContext(
 			mcpSveltosTargetsLimit,
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
+			server.SveltosProfileDetailOptions{
+				IncludeEvidence:     true,
+				IncludePlanOverview: true,
+			},
 		)
 		if changed {
 			return nil, true
@@ -314,8 +385,14 @@ func buildMCPSveltosContext(
 		if facts == nil || facts.Summary == nil {
 			return nil, false
 		}
+		parent, notice, changed := loadSveltosSummaryParentContext(ctx, conn, started, startedDynamic, u, facts.Summary)
+		if changed {
+			return nil, true
+		}
 		return &resourcecontext.SveltosContext{
-			Summary: facts.Summary,
+			Summary:             facts.Summary,
+			ParentProfile:       parent,
+			ParentProfileNotice: notice,
 		}, false
 	case gvk.Group == sveltos.ClusterGroup && gvk.Kind == "SveltosCluster",
 		gvk.Group == sveltos.CAPIGroup && gvk.Kind == "Cluster" && sveltosAPIInstalled(conn):
@@ -326,7 +403,7 @@ func buildMCPSveltosContext(
 			Name:      u.GetName(),
 			UID:       string(u.GetUID()),
 		}
-		detail, changed, err := server.ReadSveltosClusterDetail(
+		detail, changed, err := server.ReadSveltosClusterDetailWithOptions(
 			ctx,
 			mcpSveltosReadAuth(ctx),
 			conn,
@@ -336,6 +413,9 @@ func buildMCPSveltosContext(
 			server.SveltosClusterRegistrationRead{Object: u},
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
+			server.SveltosClusterDetailOptions{
+				IncludeApplied: true,
+			},
 		)
 		if changed {
 			return nil, true
@@ -373,45 +453,542 @@ func projectSveltosClusterContext(d sveltos.ClusterDetail) *resourcecontext.Svel
 	if profiles == nil {
 		profiles = []sveltos.ClusterProfileTargeting{}
 	}
-	return &resourcecontext.SveltosClusterContext{
-		Registration:      d.Registration,
-		Profiles:          profiles,
-		ProfilesTotal:     d.ProfilesTotal,
-		ProfilesTruncated: truncated,
-		Partial:           d.Partial || truncated,
-		Coverage:          d.Coverage,
+	appliedTotal := len(d.Applied) + d.AppliedOmittedGroups
+	applied, omittedGroups, appliedTrunc := boundMCPAppliedGroups(d.Applied)
+	omittedGroups += d.AppliedOmittedGroups
+	out := &resourcecontext.SveltosClusterContext{
+		Registration:           d.Registration,
+		Profiles:               profiles,
+		ProfilesTotal:          d.ProfilesTotal,
+		ProfilesTruncated:      truncated,
+		Applied:                applied,
+		AppliedGroupsTotal:     appliedTotal,
+		AppliedOmittedGroups:   omittedGroups,
+		AppliedState:           d.AppliedState,
+		AppliedUnavailableCode: d.AppliedUnavailableCode,
+		AppliedTruncated:       d.AppliedTruncated || appliedTrunc || d.AppliedOmittedGroups > 0,
+		Partial:                d.Partial || truncated,
+		Coverage:               d.Coverage,
 	}
+	enforceMCPClusterContextBudget(out, mcpSveltosContextMaxBytes)
+	return out
 }
 
 func projectSveltosProfileContext(d sveltos.ProfileDetail) *resourcecontext.SveltosProfileContext {
-	return &resourcecontext.SveltosProfileContext{
-		Kind:                   d.Kind,
-		Namespace:              d.Namespace,
-		Name:                   d.Name,
-		SyncMode:               d.SyncMode,
-		ModeNote:               d.ModeNote,
-		Paused:                 d.Paused,
-		PauseState:             d.PauseState,
-		Worst:                  d.Worst,
-		BoardState:             d.BoardState,
-		DeliveryLabel:          d.DeliveryLabel,
-		Partial:                d.Partial,
-		Counts:                 d.Counts,
-		TargetCount:            d.TargetCount,
-		RolloutHaltedBy:        d.RolloutHaltedBy,
-		DriftTargets:           d.DriftTargets,
-		HasClusterPausedTarget: d.HasClusterPausedTarget,
-		HasNonRetriableFailure: d.HasNonRetriableFailure,
-		Targets:                d.Targets,
-		TargetsTotal:           d.TargetsTotal,
-		TargetsTruncated:       d.HasMore,
-		PinnedTarget:           d.PinnedTarget,
-		Cleanup:                d.Cleanup,
-		CleanupTotal:           d.CleanupTotal,
-		CleanupTruncated:       d.CleanupTruncated,
-		PinnedCleanup:          d.PinnedCleanup,
-		Coverage:               d.Coverage,
+	evidenceTruncated := d.EvidenceTruncated
+	targets := d.Targets
+	if len(targets) > 0 {
+		bounded := make([]sveltos.TargetDetail, len(targets))
+		for i, t := range targets {
+			var trunc bool
+			bounded[i], trunc = boundMCPTargetEvidence(t)
+			if trunc {
+				evidenceTruncated = true
+			}
+		}
+		targets = bounded
 	}
+	var pinned *sveltos.TargetDetail
+	if d.PinnedTarget != nil {
+		t, trunc := boundMCPTargetEvidence(*d.PinnedTarget)
+		if trunc {
+			evidenceTruncated = true
+		}
+		pinned = &t
+	}
+	planTotal := d.PlanOverviewTotal
+	if planTotal == 0 {
+		planTotal = len(d.PlanOverview) + d.PlanOverviewOmittedGroups
+	}
+	planOverview, omittedPlanGroups, planTrunc := boundMCPPlanOverview(d.PlanOverview)
+	omittedPlanGroups += d.PlanOverviewOmittedGroups
+	if planTrunc {
+		evidenceTruncated = true
+	}
+	out := &resourcecontext.SveltosProfileContext{
+		Kind:                      d.Kind,
+		Namespace:                 d.Namespace,
+		Name:                      d.Name,
+		SyncMode:                  d.SyncMode,
+		ModeNote:                  d.ModeNote,
+		Paused:                    d.Paused,
+		PauseState:                d.PauseState,
+		Worst:                     d.Worst,
+		BoardState:                d.BoardState,
+		DeliveryLabel:             d.DeliveryLabel,
+		Partial:                   d.Partial,
+		Counts:                    d.Counts,
+		TargetCount:               d.TargetCount,
+		RolloutHaltedBy:           d.RolloutHaltedBy,
+		DriftTargets:              d.DriftTargets,
+		HasClusterPausedTarget:    d.HasClusterPausedTarget,
+		HasNonRetriableFailure:    d.HasNonRetriableFailure,
+		Targets:                   targets,
+		TargetsTotal:              d.TargetsTotal,
+		TargetsTruncated:          d.HasMore,
+		PinnedTarget:              pinned,
+		Cleanup:                   d.Cleanup,
+		CleanupTotal:              d.CleanupTotal,
+		CleanupTruncated:          d.CleanupTruncated,
+		PinnedCleanup:             d.PinnedCleanup,
+		PlanOverview:              planOverview,
+		PlanOverviewTotal:         planTotal,
+		PlanOverviewOmittedGroups: omittedPlanGroups,
+		PlanUnavailableCount:      d.PlanUnavailableCount,
+		EvidenceTruncated:         evidenceTruncated,
+		Coverage:                  d.Coverage,
+	}
+	enforceMCPProfileContextBudget(out, mcpSveltosContextMaxBytes)
+	return out
+}
+
+func encodedJSONSize(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+const mcpSveltosClipReasonBytes = 128
+
+func clipMCPReason(s string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		if s == "" {
+			return "", false
+		}
+		return "", true
+	}
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		return s[:maxBytes], true
+	}
+	n := maxBytes - len(ellipsis)
+	for n > 0 && (s[n]&0xc0) == 0x80 {
+		n--
+	}
+	return s[:n] + ellipsis, true
+}
+
+func clipTargetDetailReasons(t *sveltos.TargetDetail, maxBytes int) bool {
+	if t == nil {
+		return false
+	}
+	changed := false
+	clip := func(dst *string) {
+		if v, ok := clipMCPReason(*dst, maxBytes); ok {
+			*dst = v
+			changed = true
+		}
+	}
+	clip(&t.Reason)
+	clip(&t.ProfileFailure)
+	clip(&t.SummaryFailure)
+	clip(&t.ClusterPausedReason)
+	clip(&t.SummarySuspension)
+	clip(&t.Dependencies)
+	for i := range t.Features {
+		clip(&t.Features[i].FailureMessage)
+		clip(&t.Features[i].FailureReason)
+	}
+	for i := range t.HelmReleases {
+		clip(&t.HelmReleases[i].FailureMessage)
+		clip(&t.HelmReleases[i].ConflictMessage)
+	}
+	if t.Plan != nil {
+		clip(&t.Plan.Unavailable)
+	}
+	if t.Applied != nil {
+		clip(&t.Applied.Unavailable)
+	}
+	return changed
+}
+
+func enforceMCPProfileContextBudget(out *resourcecontext.SveltosProfileContext, budget int) {
+	if out == nil || budget <= 0 {
+		return
+	}
+	var trimmedDiffs, trimmedEntries, trimmedAppliedRows, trimmedTargets, trimmedCleanup, trimmedHaltedBy int
+	var clippedReasons bool
+	initialOmittedGroups := out.PlanOverviewOmittedGroups
+
+	stripPlanDiffs := func(p *sveltos.Plan) {
+		for i := range p.Entries {
+			if p.Entries[i].Diff != "" {
+				p.Entries[i].Diff = ""
+				p.Entries[i].DiffTruncated = true
+				p.Truncated = true
+				trimmedDiffs++
+			}
+		}
+	}
+	stripPlanEntries := func(p *sveltos.Plan) {
+		if len(p.Entries) > 0 {
+			trimmedEntries += len(p.Entries)
+			p.Entries = nil
+			p.Truncated = true
+		}
+	}
+
+	// Stage 1: trim diffs across planOverview, targets, and pinnedTarget.
+	if encodedJSONSize(out) > budget {
+		for i := range out.PlanOverview {
+			stripPlanDiffs(&out.PlanOverview[i].Plan)
+		}
+		for i := range out.Targets {
+			if out.Targets[i].Plan != nil {
+				stripPlanDiffs(&out.Targets[i].Plan.Plan)
+			}
+		}
+		if out.PinnedTarget != nil && out.PinnedTarget.Plan != nil {
+			stripPlanDiffs(&out.PinnedTarget.Plan.Plan)
+		}
+	}
+
+	// Stage 2: trim plan entries and applied rows while preserving summaries and totals.
+	if encodedJSONSize(out) > budget {
+		for i := range out.PlanOverview {
+			stripPlanEntries(&out.PlanOverview[i].Plan)
+		}
+		for i := range out.Targets {
+			if out.Targets[i].Plan != nil {
+				stripPlanEntries(&out.Targets[i].Plan.Plan)
+			}
+			if out.Targets[i].Applied != nil && (len(out.Targets[i].Applied.Resources) > 0 || len(out.Targets[i].Applied.Charts) > 0) {
+				trimmedAppliedRows += len(out.Targets[i].Applied.Resources) + len(out.Targets[i].Applied.Charts)
+				out.Targets[i].Applied.Resources = nil
+				out.Targets[i].Applied.Charts = nil
+				out.Targets[i].Applied.Truncated = true
+			}
+		}
+		if out.PinnedTarget != nil {
+			if out.PinnedTarget.Plan != nil {
+				stripPlanEntries(&out.PinnedTarget.Plan.Plan)
+			}
+			if out.PinnedTarget.Applied != nil && (len(out.PinnedTarget.Applied.Resources) > 0 || len(out.PinnedTarget.Applied.Charts) > 0) {
+				trimmedAppliedRows += len(out.PinnedTarget.Applied.Resources) + len(out.PinnedTarget.Applied.Charts)
+				out.PinnedTarget.Applied.Resources = nil
+				out.PinnedTarget.Applied.Charts = nil
+				out.PinnedTarget.Applied.Truncated = true
+			}
+		}
+	}
+
+	refreshNotes := func() {
+		var notes []string
+		if trimmedDiffs > 0 {
+			notes = append(notes, fmt.Sprintf("%d diffs trimmed", trimmedDiffs))
+		}
+		if trimmedEntries > 0 {
+			notes = append(notes, fmt.Sprintf("%d plan entries omitted", trimmedEntries))
+		}
+		if trimmedAppliedRows > 0 {
+			notes = append(notes, fmt.Sprintf("%d applied rows omitted", trimmedAppliedRows))
+		}
+		if out.PlanOverviewOmittedGroups > 0 {
+			notes = append(notes, fmt.Sprintf("%d plan groups omitted", out.PlanOverviewOmittedGroups))
+		}
+		if clippedReasons {
+			notes = append(notes, "reasons clipped")
+		}
+		if trimmedCleanup > 0 {
+			notes = append(notes, fmt.Sprintf("%d cleanup rows omitted", trimmedCleanup))
+		}
+		if trimmedHaltedBy > 0 {
+			notes = append(notes, fmt.Sprintf("%d halted-wave references omitted", trimmedHaltedBy))
+		}
+		if trimmedTargets > 0 {
+			notes = append(notes, fmt.Sprintf("%d target rows omitted", trimmedTargets))
+		}
+		if trimmedDiffs > 0 || trimmedEntries > 0 || trimmedAppliedRows > 0 || out.PlanOverviewOmittedGroups > initialOmittedGroups {
+			out.EvidenceTruncated = true
+		}
+		if len(notes) > 0 {
+			out.EvidenceOmitted = "MCP response budget reached: " + strings.Join(notes, ", ") + "."
+		}
+	}
+
+	// Stage 3: clear member target lists on plan groups, then drop tail plan groups.
+	refreshNotes()
+	if encodedJSONSize(out) > budget {
+		for i := range out.PlanOverview {
+			if len(out.PlanOverview[i].Targets) > 0 {
+				if out.PlanOverview[i].TargetsTotal == 0 {
+					out.PlanOverview[i].TargetsTotal = len(out.PlanOverview[i].Targets)
+				}
+				out.PlanOverview[i].Targets = []sveltos.ClusterRef{}
+				out.PlanOverview[i].Truncated = true
+			}
+		}
+		refreshNotes()
+	}
+	for len(out.PlanOverview) > 0 && encodedJSONSize(out) > budget {
+		out.PlanOverview = out.PlanOverview[:len(out.PlanOverview)-1]
+		out.PlanOverviewOmittedGroups++
+		refreshNotes()
+	}
+
+	// Stage 4: clip free-form reasons and messages across targets and cleanup rows.
+	if encodedJSONSize(out) > budget {
+		for i := range out.Targets {
+			if clipTargetDetailReasons(&out.Targets[i], mcpSveltosClipReasonBytes) {
+				clippedReasons = true
+			}
+		}
+		if clipTargetDetailReasons(out.PinnedTarget, mcpSveltosClipReasonBytes) {
+			clippedReasons = true
+		}
+		for i := range out.Cleanup {
+			if v, ok := clipMCPReason(out.Cleanup[i].Reason, mcpSveltosClipReasonBytes); ok {
+				out.Cleanup[i].Reason = v
+				clippedReasons = true
+			}
+		}
+		if out.PinnedCleanup != nil {
+			if v, ok := clipMCPReason(out.PinnedCleanup.Reason, mcpSveltosClipReasonBytes); ok {
+				out.PinnedCleanup.Reason = v
+				clippedReasons = true
+			}
+		}
+		refreshNotes()
+	}
+
+	// Stage 5: drop cleanup rows and halted-wave references while keeping their counts.
+	if encodedJSONSize(out) > budget && len(out.Cleanup) > 0 {
+		if out.CleanupTotal < len(out.Cleanup) {
+			out.CleanupTotal = len(out.Cleanup)
+		}
+		trimmedCleanup += len(out.Cleanup)
+		out.Cleanup = nil
+		out.CleanupTruncated = true
+		out.Partial = true
+		refreshNotes()
+	}
+	if encodedJSONSize(out) > budget && out.PinnedCleanup != nil {
+		trimmedCleanup++
+		out.PinnedCleanup = nil
+		out.CleanupTruncated = true
+		out.Partial = true
+		refreshNotes()
+	}
+	if encodedJSONSize(out) > budget && len(out.RolloutHaltedBy) > 0 {
+		if out.RolloutHaltedByTotal < len(out.RolloutHaltedBy) {
+			out.RolloutHaltedByTotal = len(out.RolloutHaltedBy)
+		}
+		trimmedHaltedBy += len(out.RolloutHaltedBy)
+		out.RolloutHaltedBy = nil
+		out.Partial = true
+		refreshNotes()
+	}
+
+	// Stage 6: drop tail target rows (and pinnedTarget if still needed), keeping TargetsTotal.
+	for len(out.Targets) > 0 && encodedJSONSize(out) > budget {
+		if out.TargetsTotal < len(out.Targets) {
+			out.TargetsTotal = len(out.Targets)
+		}
+		out.Targets = out.Targets[:len(out.Targets)-1]
+		out.TargetsTruncated = true
+		out.Partial = true
+		trimmedTargets++
+		refreshNotes()
+	}
+	if out.PinnedTarget != nil && encodedJSONSize(out) > budget {
+		out.PinnedTarget = nil
+		out.TargetsTruncated = true
+		out.Partial = true
+		trimmedTargets++
+		refreshNotes()
+	}
+	// Safety floor: clear remaining optional envelope strings if still over budget.
+	if encodedJSONSize(out) > budget {
+		out.ModeNote = ""
+		out.Coverage = nil
+		refreshNotes()
+	}
+	refreshNotes()
+}
+
+func enforceMCPClusterContextBudget(out *resourcecontext.SveltosClusterContext, budget int) {
+	if out == nil || budget <= 0 {
+		return
+	}
+	var trimmedRows, trimmedProfiles int
+	var clippedReasons bool
+	refreshNotes := func() {
+		var notes []string
+		if trimmedRows > 0 {
+			notes = append(notes, fmt.Sprintf("%d applied rows omitted", trimmedRows))
+		}
+		if out.AppliedOmittedGroups > 0 {
+			notes = append(notes, fmt.Sprintf("%d applied groups omitted", out.AppliedOmittedGroups))
+		}
+		if clippedReasons {
+			notes = append(notes, "reasons clipped")
+		}
+		if trimmedProfiles > 0 {
+			notes = append(notes, fmt.Sprintf("%d profile rows omitted", trimmedProfiles))
+		}
+		if len(notes) > 0 {
+			out.EvidenceOmitted = "MCP response budget reached: " + strings.Join(notes, ", ") + "."
+		}
+	}
+	// Stage 1: omit rows from tail applied groups while keeping group summaries and totals.
+	for i := len(out.Applied) - 1; i >= 0 && encodedJSONSize(out) > budget; i-- {
+		if len(out.Applied[i].Resources) > 0 || len(out.Applied[i].Charts) > 0 {
+			trimmedRows += len(out.Applied[i].Resources) + len(out.Applied[i].Charts)
+			out.Applied[i].Resources = nil
+			out.Applied[i].Charts = nil
+			out.Applied[i].Truncated = true
+			out.AppliedTruncated = true
+			refreshNotes()
+		}
+	}
+	// Stage 2: drop tail applied groups only if even summary-only groups exceed budget.
+	refreshNotes()
+	for len(out.Applied) > 0 && encodedJSONSize(out) > budget {
+		out.Applied = out.Applied[:len(out.Applied)-1]
+		out.AppliedOmittedGroups++
+		out.AppliedTruncated = true
+		refreshNotes()
+	}
+	// Stage 3: clip free-form reasons/messages on profile rows and cluster registration.
+	if encodedJSONSize(out) > budget {
+		for i := range out.Profiles {
+			if v, ok := clipMCPReason(out.Profiles[i].Reason, mcpSveltosClipReasonBytes); ok {
+				out.Profiles[i].Reason = v
+				clippedReasons = true
+			}
+		}
+		if v, ok := clipMCPReason(out.Registration.Reason, mcpSveltosClipReasonBytes); ok {
+			out.Registration.Reason = v
+			clippedReasons = true
+		}
+		refreshNotes()
+	}
+	// Stage 4: drop tail profile rows while keeping ProfilesTotal.
+	for len(out.Profiles) > 0 && encodedJSONSize(out) > budget {
+		if out.ProfilesTotal < len(out.Profiles) {
+			out.ProfilesTotal = len(out.Profiles)
+		}
+		out.Profiles = out.Profiles[:len(out.Profiles)-1]
+		out.ProfilesTruncated = true
+		out.Partial = true
+		trimmedProfiles++
+		refreshNotes()
+	}
+	// Safety floor: trim registration metadata if still over budget.
+	if encodedJSONSize(out) > budget {
+		out.Registration.Labels = nil
+		out.Registration.Reason = ""
+		out.Coverage = nil
+		out.Partial = true
+		refreshNotes()
+	}
+	refreshNotes()
+}
+
+func boundMCPTargetEvidence(t sveltos.TargetDetail) (sveltos.TargetDetail, bool) {
+	truncated := false
+	if t.Applied != nil {
+		ev := *t.Applied
+		if len(ev.Resources) > mcpSveltosAppliedResourcesLimit {
+			ev.Resources = ev.Resources[:mcpSveltosAppliedResourcesLimit]
+			ev.Truncated = true
+			truncated = true
+		}
+		if len(ev.Charts) > mcpSveltosAppliedChartsLimit {
+			ev.Charts = ev.Charts[:mcpSveltosAppliedChartsLimit]
+			ev.Truncated = true
+			truncated = true
+		}
+		t.Applied = &ev
+	}
+	if t.Plan != nil {
+		pe := *t.Plan
+		var pTrunc bool
+		pe.Plan, pTrunc = boundMCPPlan(pe.Plan)
+		if pTrunc {
+			truncated = true
+		}
+		t.Plan = &pe
+	}
+	return t, truncated
+}
+
+func boundMCPPlan(p sveltos.Plan) (sveltos.Plan, bool) {
+	truncated := false
+	if len(p.Entries) > mcpSveltosPlanEntriesLimit {
+		p.Entries = p.Entries[:mcpSveltosPlanEntriesLimit]
+		p.Truncated = true
+		truncated = true
+	}
+	if len(p.Entries) > 0 {
+		entries := make([]sveltos.PlanEntry, len(p.Entries))
+		copy(entries, p.Entries)
+		for i := range entries {
+			if len(entries[i].Diff) > mcpSveltosPlanDiffBytes {
+				entries[i].Diff = entries[i].Diff[:mcpSveltosPlanDiffBytes] + "\n… (truncated)"
+				entries[i].DiffTruncated = true
+				truncated = true
+			}
+		}
+		p.Entries = entries
+	}
+	return p, truncated
+}
+
+func boundMCPPlanOverview(groups []sveltos.PlanGroup) ([]sveltos.PlanGroup, int, bool) {
+	if len(groups) == 0 {
+		return nil, 0, false
+	}
+	truncated := false
+	omitted := 0
+	if len(groups) > mcpSveltosPlanGroupsLimit {
+		omitted = len(groups) - mcpSveltosPlanGroupsLimit
+		groups = groups[:mcpSveltosPlanGroupsLimit]
+		truncated = true
+	}
+	out := make([]sveltos.PlanGroup, len(groups))
+	for i, g := range groups {
+		var pTrunc bool
+		g.Plan, pTrunc = boundMCPPlan(g.Plan)
+		if pTrunc {
+			truncated = true
+		}
+		out[i] = g
+	}
+	return out, omitted, truncated
+}
+
+func boundMCPAppliedGroups(groups []sveltos.AppliedGroup) ([]sveltos.AppliedGroup, int, bool) {
+	if len(groups) == 0 {
+		return nil, 0, false
+	}
+	truncated := false
+	omitted := 0
+	if len(groups) > mcpSveltosAppliedGroupsLimit {
+		omitted = len(groups) - mcpSveltosAppliedGroupsLimit
+		groups = groups[:mcpSveltosAppliedGroupsLimit]
+		truncated = true
+	}
+	out := make([]sveltos.AppliedGroup, len(groups))
+	for i, g := range groups {
+		if len(g.Resources) > mcpSveltosAppliedResourcesLimit {
+			g.Resources = g.Resources[:mcpSveltosAppliedResourcesLimit]
+			g.Truncated = true
+			truncated = true
+		}
+		if len(g.Charts) > mcpSveltosAppliedChartsLimit {
+			g.Charts = g.Charts[:mcpSveltosAppliedChartsLimit]
+			g.Truncated = true
+			truncated = true
+		}
+		out[i] = g
+	}
+	return out, omitted, truncated
 }
 
 func sveltosDiagnoseTarget(conn *k8s.Connection, kind, group string) (canonicalKind, outGroup, resource string, clusterScoped, ok bool) {
@@ -487,7 +1064,7 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 
 	switch canonicalKind {
 	case "ClusterProfile", "Profile":
-		detail, changed, detailErr := server.ReadSveltosProfileDetail(
+		detail, changed, detailErr := server.ReadSveltosProfileDetailWithOptions(
 			ctx,
 			mcpSveltosReadAuth(ctx),
 			conn,
@@ -499,6 +1076,10 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 			mcpSveltosTargetsLimit,
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
+			server.SveltosProfileDetailOptions{
+				IncludeEvidence:     true,
+				IncludePlanOverview: true,
+			},
 		)
 		if changed {
 			return nil, nil, errConnectionChanged()
@@ -533,7 +1114,7 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 				Name:      u.GetName(),
 				UID:       string(u.GetUID()),
 			}
-			detail, changed, detailErr := server.ReadSveltosClusterDetail(
+			detail, changed, detailErr := server.ReadSveltosClusterDetailWithOptions(
 				ctx,
 				mcpSveltosReadAuth(ctx),
 				conn,
@@ -543,6 +1124,9 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 				server.SveltosClusterRegistrationRead{Object: u},
 				resourceapi.MCPSetLimit,
 				aicontext.RedactSecrets,
+				server.SveltosClusterDetailOptions{
+					IncludeApplied: true,
+				},
 			)
 			if changed {
 				return nil, nil, errConnectionChanged()
@@ -661,7 +1245,7 @@ func loadSveltosSummaryParentContext(
 		k := summaryFacts.Target.Key()
 		pinned = &k
 	}
-	detail, changed, detailErr := server.ReadSveltosProfileDetail(
+	detail, changed, detailErr := server.ReadSveltosProfileDetailWithOptions(
 		ctx,
 		mcpSveltosReadAuth(ctx),
 		conn,
@@ -673,6 +1257,9 @@ func loadSveltosSummaryParentContext(
 		mcpSveltosTargetsLimit,
 		resourceapi.MCPSetLimit,
 		aicontext.RedactSecrets,
+		server.SveltosProfileDetailOptions{
+			IncludeEvidence: true,
+		},
 	)
 	if changed {
 		return nil, "", true

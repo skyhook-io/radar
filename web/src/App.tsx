@@ -1376,10 +1376,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         if (sveltosProfileInvalidationPendingRef.current) {
           sveltosProfileInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile-evidence'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile-plan-overview'] })
         }
         if (sveltosClusterInvalidationPendingRef.current) {
           sveltosClusterInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster-applied'] })
         }
         if (gpusInvalidationPendingRef.current) {
           gpusInvalidationPendingRef.current = false

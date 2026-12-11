@@ -15,7 +15,13 @@ const ROW_KINDS: Record<string, string> = {
 }
 
 // Sveltos kinds whose changes invalidate /api/sveltos/overview, /profiles/..., and /clusters/....
-const SVELTOS_DELIVERY_KINDS = new Set(['ClusterProfile', 'Profile', 'ClusterSummary'])
+const SVELTOS_DELIVERY_KINDS = new Set([
+  'ClusterProfile',
+  'Profile',
+  'ClusterSummary',
+  'ClusterConfiguration',
+  'ClusterReport',
+])
 
 /** Whether a resource change can alter an Argo CD or Flux row in ['gitops-rows-main', …]. */
 export function changesGitOpsRow(kind: string, group: string | undefined): boolean {

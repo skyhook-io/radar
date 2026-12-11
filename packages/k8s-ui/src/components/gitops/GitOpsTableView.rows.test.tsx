@@ -268,17 +268,19 @@ describe('sveltosOverviewToGitOpsRow', () => {
     const scopedRow = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
       scoped: {
-        deliveryLabel: 'Not started',
-        worst: 'not-started',
-        boardState: 'not-started',
-        attention: 0,
-        destination: 'fleet/spoke-b',
+        deliveryLabel: 'Failed',
+        reason: "Resources: health check 'canary-ready' failed\nsecond line",
+        worst: 'failed',
+        boardState: 'failed',
+        attention: 1,
+        destination: 'fleet/spoke-a',
       },
     })
-    expect(scopedRow.sync).toBe('Not started')
-    expect(scopedRow.sveltosState).toBe('not-started')
-    expect(scopedRow.sveltosFailedTargets).toBe(0)
-    expect(scopedRow.destination).toBe('fleet/spoke-b')
+    expect(scopedRow.sync).toBe('Failed')
+    expect(scopedRow.sveltosState).toBe('failed')
+    expect(scopedRow.sveltosFailedTargets).toBe(1)
+    expect(scopedRow.sveltosReason).toBe("Resources: health check 'canary-ready' failed")
+    expect(scopedRow.destination).toBe('fleet/spoke-a')
 
     const haltedAndDrifted = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
@@ -287,9 +289,10 @@ describe('sveltosOverviewToGitOpsRow', () => {
       hasDrift: true,
     })
     const html = renderToStaticMarkup(
-      <GitOpsTableView rows={[haltedAndDrifted]} counts={{}} onRowClick={() => {}} />,
+      <GitOpsTableView rows={[haltedAndDrifted, scopedRow]} counts={{}} onRowClick={() => {}} />,
     )
     expect(html).toContain('Rollout halted')
     expect(html).toContain('2 drifted')
+    expect(html).toContain("health check &#x27;canary-ready&#x27; failed")
   })
 })

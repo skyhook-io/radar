@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, GitBranch } from 'lucide-react'
 import yaml from 'yaml'
@@ -7,6 +7,8 @@ import {
   PageHeader,
   PaneLoader,
   SVELTOS_CONFIG_GROUP,
+  SveltosPlanOverview,
+  SveltosTargetEvidence,
   SveltosTargetList,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
@@ -15,7 +17,9 @@ import {
   RadarUpgradeNote,
   sveltosClusterKey,
   sveltosTargetParam,
+  type RadarUpgradeRequirement,
   type SelectedResource,
+  type SveltosAppliedResource,
   type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
@@ -25,7 +29,7 @@ import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { isListTooLargeError, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { useSveltosProfileDetail } from '../../api/sveltos'
+import { useSveltosPlanOverview, useSveltosProfileDetail, useSveltosTargetEvidence } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClusterLocation } from './gitops-navigation'
 
@@ -40,6 +44,116 @@ const PROFILE_FACTS_TRUNCATED_SECTIONS = new Set([
   'specSummary.setRefs',
   'dependsOn',
 ])
+
+function evidenceUpgradeNote(
+  support: string,
+  error: unknown,
+  upgrade: RadarUpgradeRequirement | null | undefined,
+  fallback: string,
+): ReactNode {
+  if (support !== 'unsupported' && !isRadarFeatureUnsupported(error)) return undefined
+  const req = error instanceof RadarFeatureUnsupportedError ? error.radarUpgrade : upgrade
+  return req ? <RadarUpgradeNote requirement={req} /> : fallback
+}
+
+function SveltosProfilePlanOverview({
+  kind,
+  namespace,
+  name,
+  namespaces,
+}: {
+  kind: string
+  namespace: string
+  name: string
+  namespaces: string[]
+}) {
+  const overviewQuery = useSveltosPlanOverview(kind, namespace, name, { namespaces })
+  if (overviewQuery.support === 'unknown') return null
+  const unsupportedNote = evidenceUpgradeNote(
+    overviewQuery.support,
+    overviewQuery.error,
+    overviewQuery.upgrade,
+    'this cluster runs a Radar that predates dry-run plans.',
+  )
+  return (
+    <SveltosPlanOverview
+      groups={overviewQuery.data?.planOverview}
+      omittedGroups={overviewQuery.data?.planOverviewOmittedGroups}
+      unavailableCount={overviewQuery.data?.planUnavailableCount}
+      loading={overviewQuery.isLoading}
+      error={unsupportedNote ? undefined : overviewQuery.error?.message}
+      unsupportedNote={unsupportedNote}
+      truncated={overviewQuery.data?.evidenceTruncated}
+    />
+  )
+}
+
+function SveltosProfileTargetEvidence({
+  kind,
+  namespace,
+  name,
+  namespaces,
+  dryRun,
+  target,
+  onOpenResource,
+}: {
+  kind: string
+  namespace: string
+  name: string
+  namespaces: string[]
+  dryRun: boolean
+  target: SveltosTargetDetail
+  onOpenResource: (resource: SelectedResource) => void
+}) {
+  const alreadyLoaded = target.applied !== undefined || target.plan !== undefined
+  const evidenceQuery = useSveltosTargetEvidence(kind, namespace, name, sveltosTargetParam(target.ref), {
+    enabled: !alreadyLoaded,
+    namespaces,
+  })
+  const unsupportedNote = alreadyLoaded
+    ? undefined
+    : evidenceUpgradeNote(
+        evidenceQuery.support,
+        evidenceQuery.error,
+        evidenceQuery.upgrade,
+        dryRun
+          ? 'this cluster runs a Radar that predates dry-run plans.'
+          : 'this cluster runs a Radar that predates applied-object details.',
+      )
+  const resolved = evidenceQuery.target ?? target
+  const renderAppliedResource = (resource: SveltosAppliedResource) => {
+    if (resource.deploymentType !== 'Local') return undefined
+    const label = [resource.namespace, resource.name].filter(Boolean).join('/')
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenResource({
+          kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
+          namespace: resource.namespace ?? '',
+          name: resource.name,
+          group: resource.group,
+        })}
+        className="text-accent-text hover:underline"
+      >
+        {label}
+      </button>
+    )
+  }
+
+  return (
+    <SveltosTargetEvidence
+      target={target.ref}
+      dryRun={dryRun}
+      rolloutPosition={resolved.rolloutPosition}
+      applied={resolved.applied}
+      plan={resolved.plan}
+      loading={!alreadyLoaded && evidenceQuery.isLoading}
+      error={unsupportedNote ? undefined : evidenceQuery.error?.message}
+      unsupportedNote={unsupportedNote}
+      renderAppliedResource={renderAppliedResource}
+    />
+  )
+}
 
 export function SveltosProfileDetail({
   kind,
@@ -289,6 +403,14 @@ export function SveltosProfileDetail({
                 {summaryCoverageNote && (
                   <AlertBanner variant="warning" title="Partial ClusterSummary coverage" message={summaryCoverageNote} />
                 )}
+                {detail.syncMode === 'DryRun' && detail.targetCount >= 2 && (
+                  <SveltosProfilePlanOverview
+                    kind={kind}
+                    namespace={namespace}
+                    name={name}
+                    namespaces={namespaces}
+                  />
+                )}
                 <SveltosTargetList
                   targets={allTargets}
                   targetsTotal={detail.targetsTotal}
@@ -300,6 +422,7 @@ export function SveltosProfileDetail({
                   pinnedCleanup={pinnedCleanup}
                   pinnedTargetMissing={detailQuery.isPlaceholderData ? undefined : detail.pinnedTargetMissing}
                   targetsNotEvaluated={detail.targetsNotEvaluated}
+                  rolloutHaltedBy={detail.rolloutHaltedBy}
                   paused={detail.paused}
                   loading={detailQuery.isLoading}
                   hasMore={!detailQuery.isPlaceholderData && Boolean(detailQuery.hasNextPage)}
@@ -316,6 +439,17 @@ export function SveltosProfileDetail({
                       {ref.namespace}/{ref.name}
                     </Link>
                   ) : <SveltosTargetLink target={ref} onNavigate={open} />}
+                  renderTargetEvidence={target => (
+                    <SveltosProfileTargetEvidence
+                      kind={kind}
+                      namespace={namespace}
+                      name={name}
+                      namespaces={namespaces}
+                      dryRun={detail.syncMode === 'DryRun'}
+                      target={target}
+                      onOpenResource={onOpenResource}
+                    />
+                  )}
                   renderCleanupSummary={record => (
                     <button
                       type="button"

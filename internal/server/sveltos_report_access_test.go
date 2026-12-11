@@ -1,0 +1,281 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
+)
+
+var sveltosClusterReportGVR = schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+
+const (
+	sveltosSecretValue     = "c3VwZXItc2VjcmV0"
+	sveltosValuesSecret    = "c2VjcmV0LXZhbHVl"
+	sveltosConfigMapValueA = "replicas-from-60"
+	sveltosConfigMapValueB = "replicas-from-90"
+	sveltosWebhookSecret   = "sk-liveSecretToken1234567890abcd"
+)
+
+func setupSveltosClusterReport(t *testing.T) {
+	t.Helper()
+	addPackageNamespaces(t, "fleet")
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	repGVR := sveltosClusterReportGVR
+
+	cpUID := types.UID("team-quotas-uid")
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "team-quotas", "uid": string(cpUID)},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "limits"}},
+			"helmCharts": []any{map[string]any{"chartName": "app"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+			},
+		},
+	}}
+
+	makeReport := func(clusterName, configMapDiff string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"spec": map[string]any{"clusterName": clusterName, "clusterNamespace": "fleet"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "creds"},
+						"message": "--- deployed\n+++ proposed\n-  token: " + sveltosSecretValue + "\n"},
+					map[string]any{"action": "Error", "resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "webhook-err"},
+						"message": "admission webhook rejected value " + sveltosWebhookSecret},
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "limits"},
+						"message": "--- deployed\n+++ proposed\n-  cpu: " + configMapDiff + "\n"},
+				},
+				"releaseReports": []any{
+					map[string]any{"action": "Update Values", "chartName": "app", "releaseNamespace": "apps",
+						"message": "--- old\n+++ new\n-  password: " + sveltosValuesSecret + "\n"},
+				},
+			},
+		}}
+		u.SetAPIVersion("config.projectsveltos.io/v1beta1")
+		u.SetKind("ClusterReport")
+		u.SetNamespace("fleet")
+		u.SetName("team-quotas--sveltos--" + clusterName)
+		u.SetLabels(map[string]string{"projectsveltos.io/cluster-type": "Sveltos"})
+		u.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: "config.projectsveltos.io/v1beta1", Kind: "ClusterProfile", Name: "team-quotas", UID: cpUID,
+		}})
+		return u
+	}
+
+	repA := makeReport("spoke-a", sveltosConfigMapValueA)
+	repB := makeReport("spoke-b", sveltosConfigMapValueB)
+
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cpGVR:  "ClusterProfileList",
+		sumGVR: "ClusterSummaryList",
+		repGVR: "ClusterReportList",
+		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
+	}, cp, repA, repB)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: repGVR.Group, Version: repGVR.Version, Kind: "ClusterReport", Name: repGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	dc := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{cpGVR, sumGVR, repGVR} {
+		if err := dc.EnsureWatching(gvr); err != nil {
+			t.Fatal(err)
+		}
+		if !dc.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("%s cache did not sync", gvr.Resource)
+		}
+	}
+}
+
+func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
+	setupSveltosClusterReport(t)
+	for _, tt := range []struct {
+		name               string
+		summaries, reports bool
+	}{
+		{"summary reader without report RBAC", true, false},
+		{"summary and exact report reader", true, true},
+		{"report RBAC without summary access", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newProxyAuthServer(t)
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+			perms.SetCanI("get", "config.projectsveltos.io", "clusterprofiles", "", true)
+			for _, ns := range []string{"", "fleet"} {
+				for _, verb := range []string{"list", "get"} {
+					perms.SetCanI(verb, "config.projectsveltos.io", "clustersummaries", ns, tt.summaries)
+					perms.SetCanI(verb, "config.projectsveltos.io", "clusterreports", ns, tt.reports)
+				}
+			}
+			srv.seedUserPerms("viewer", nil, perms)
+
+			// 1. Generic resource read paths.
+			for _, path := range []string{
+				"/api/resources/clusterreports?group=config.projectsveltos.io&namespaces=fleet",
+				"/api/resources/clusterreports/fleet/team-quotas--sveltos--spoke-a?group=config.projectsveltos.io",
+			} {
+				w := serveSveltosGet(srv.Handler(), path, "viewer", "", "same-origin")
+				body := w.Body.String()
+				if strings.Contains(body, sveltosSecretValue) || strings.Contains(body, sveltosValuesSecret) || strings.Contains(body, sveltosWebhookSecret) {
+					t.Fatalf("%s: response leaked secret material: %s", path, body)
+				}
+				switch {
+				case tt.summaries && tt.reports:
+					if w.Code != http.StatusOK || !strings.Contains(body, sveltosConfigMapValueA) ||
+						!strings.Contains(body, k8score.SveltosSecretDiffWithheld) ||
+						!strings.Contains(body, k8score.SveltosValuesDiffWithheld) ||
+						!strings.Contains(body, "[REDACTED]") {
+						t.Errorf("%s: status %d body %s, want full secret-redacted report", path, w.Code, body)
+					}
+				case tt.summaries && !tt.reports:
+					if w.Code != http.StatusOK ||
+						strings.Contains(body, sveltosConfigMapValueA) ||
+						strings.Contains(body, "admission webhook") ||
+						strings.Contains(body, `"message"`) ||
+						!strings.Contains(body, `"limits"`) ||
+						!strings.Contains(body, `"Update Values"`) {
+						t.Errorf("%s: status %d body %s, want structure-only report without messages", path, w.Code, body)
+					}
+				default:
+					if w.Code != http.StatusForbidden || strings.Contains(body, sveltosConfigMapValueA) {
+						t.Errorf("%s: status %d body %s, want 403 without report", path, w.Code, body)
+					}
+				}
+			}
+
+			// 2. Derived Sveltos profile detail evidence and plan-overview includes.
+			for _, path := range []string{
+				"/api/sveltos/profiles/clusterprofiles/_/team-quotas?include=evidence",
+				"/api/sveltos/profiles/clusterprofiles/_/team-quotas?include=plan-overview",
+			} {
+				w := serveSveltosGet(srv.Handler(), path, "viewer", "", "same-origin")
+				body := w.Body.String()
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: status %d body %s, want 200", path, w.Code, body)
+				}
+				if strings.Contains(body, sveltosSecretValue) || strings.Contains(body, sveltosValuesSecret) || strings.Contains(body, sveltosWebhookSecret) {
+					t.Fatalf("%s: response leaked secret material: %s", path, body)
+				}
+				var detail sveltos.ProfileDetail
+				if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+					t.Fatalf("%s: decode ProfileDetail: %v", path, err)
+				}
+				switch {
+				case tt.summaries && tt.reports:
+					if !strings.Contains(body, sveltosConfigMapValueA) ||
+						!strings.Contains(body, `"detail":"full"`) ||
+						!strings.Contains(body, `"withheld":"secret"`) ||
+						!strings.Contains(body, `"withheld":"values"`) ||
+						!strings.Contains(body, "[REDACTED]") {
+						t.Errorf("%s: body %s, want full secret-redacted plan", path, body)
+					}
+					if strings.Contains(path, "plan-overview") && len(detail.PlanOverview) != 2 {
+						t.Errorf("%s: full reader should see 2 distinct plan groups for differing ConfigMap diffs, got %d", path, len(detail.PlanOverview))
+					}
+				case tt.summaries && !tt.reports:
+					if !strings.Contains(body, `"detail":"structure"`) ||
+						strings.Contains(body, sveltosConfigMapValueA) ||
+						strings.Contains(body, sveltosConfigMapValueB) ||
+						strings.Contains(body, "admission webhook") ||
+						strings.Contains(body, `"diff"`) ||
+						strings.Contains(body, `"note"`) ||
+						strings.Contains(body, `"withheld"`) {
+						t.Errorf("%s: body %s, want structure-only plan without diffs or notes", path, body)
+					}
+					if strings.Contains(path, "plan-overview") && len(detail.PlanOverview) != 1 {
+						t.Errorf("%s: structure-only reader must see 1 merged plan group (not leak differing diffs via hash), got %d", path, len(detail.PlanOverview))
+					}
+				default:
+					if strings.Contains(body, sveltosConfigMapValueA) || !strings.Contains(body, `"user_forbidden"`) {
+						t.Errorf("%s: body %s, want user_forbidden gap without plan", path, body)
+					}
+				}
+			}
+
+			// 3. REST search (token + raw + CEL filter): only exact list clusterreports callers can search ClusterReports.
+			searchQueries := []string{
+				"/api/search?q=" + url.QueryEscape("kind:ClusterReport "+sveltosConfigMapValueA) + "&include=raw&context=none",
+				"/api/search?q=" + url.QueryEscape("kind:ClusterReport") + "&filter=" + url.QueryEscape(`status.resourceReports.exists(r, r.message.contains("`+sveltosConfigMapValueA+`"))`) + "&include=raw&context=none",
+			}
+			for _, path := range searchQueries {
+				w := serveSveltosGet(srv.Handler(), path, "viewer", "", "same-origin")
+				body := w.Body.String()
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: status %d body %s, want 200", path, w.Code, body)
+				}
+				for _, secret := range []string{sveltosSecretValue, sveltosValuesSecret, sveltosWebhookSecret} {
+					if strings.Contains(body, secret) {
+						t.Fatalf("%s: search leaked secret %q: %s", path, secret, body)
+					}
+				}
+				var res struct {
+					Hits []struct {
+						Kind string `json:"kind"`
+						Name string `json:"name"`
+					} `json:"hits"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+					t.Fatalf("%s: decode search result: %v", path, err)
+				}
+				if tt.reports {
+					if len(res.Hits) != 1 || res.Hits[0].Kind != "ClusterReport" || !strings.Contains(body, sveltosConfigMapValueA) {
+						t.Errorf("%s: exact report caller expected 1 ClusterReport hit, got %+v body=%s", path, res.Hits, body)
+					}
+				} else {
+					if len(res.Hits) != 0 || strings.Contains(body, sveltosConfigMapValueA) || strings.Contains(body, "team-quotas--sveltos--spoke-a") {
+						t.Errorf("%s: caller without exact list clusterreports got hits=%+v body=%s", path, res.Hits, body)
+					}
+				}
+			}
+		})
+	}
+
+	// Local / no-auth search keeps ClusterReports searchable while still redacting secrets.
+	t.Run("local no-auth search still finds ClusterReports with secret redaction", func(t *testing.T) {
+		srv := New(Config{})
+		t.Cleanup(srv.Stop)
+		w := serveSveltosGet(srv.Handler(), "/api/search?q="+url.QueryEscape("kind:ClusterReport "+sveltosConfigMapValueA)+"&include=raw&context=none", "", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("local search status %d: %s", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, "team-quotas--sveltos--spoke-a") || !strings.Contains(body, sveltosConfigMapValueA) {
+			t.Fatalf("local search missed ClusterReport: %s", body)
+		}
+		for _, secret := range []string{sveltosSecretValue, sveltosValuesSecret, sveltosWebhookSecret} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("local search leaked secret %q: %s", secret, body)
+			}
+		}
+		wSec := serveSveltosGet(srv.Handler(), "/api/search?q="+url.QueryEscape("kind:ClusterReport "+sveltosWebhookSecret)+"&context=none", "", "", "same-origin")
+		if wSec.Code != http.StatusOK || strings.Contains(wSec.Body.String(), "team-quotas--sveltos--spoke-a") {
+			t.Fatalf("local search matched redacted webhook secret: status=%d body=%s", wSec.Code, wSec.Body.String())
+		}
+	})
+}

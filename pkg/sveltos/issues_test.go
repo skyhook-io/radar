@@ -261,10 +261,214 @@ func TestEvaluateObjectIssuesProfileFailedTargetUIDAndCurrentFilter(t *testing.T
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
-	if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
-		t.Fatalf("profile failed targets = %+v", got)
+	for _, kind := range []string{"ClusterProfile", "Profile"} {
+		t.Run(kind, func(t *testing.T) {
+			profile := u.DeepCopy()
+			profile.SetKind(kind)
+			if kind == "Profile" {
+				profile.SetNamespace("fleet")
+			}
+			got := EvaluateObjectIssues(profile, time.Now())
+			if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
+				t.Fatalf("profile failed targets = %+v", got)
+			}
+		})
 	}
+}
+
+func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
+	mkSummary := func(lastDetected, lastApplied string, resources []any) *unstructured.Unstructured {
+		fs := map[string]any{
+			"featureID": "Resources",
+			"status":    "Provisioned",
+			"driftHistory": map[string]any{
+				"lastDetectedTime": lastDetected,
+				"resources":        resources,
+			},
+		}
+		if lastApplied != "" {
+			fs["lastAppliedTime"] = lastApplied
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name": "apps-sveltos-spoke-a", "namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "apps", "uid": "cp-1",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{fs}},
+		}}
+	}
+
+	drifted := []any{
+		map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg", "detectedTime": "2026-12-06T12:05:00Z"},
+	}
+
+	// Within 5m grace -> suppressed, though underlying FeatureDrift remains intact.
+	withinGrace := mkSummary("2026-12-06T12:06:00Z", "2026-12-06T12:00:00Z", drifted)
+	if got := EvaluateObjectIssues(withinGrace, now); len(got) != 0 {
+		t.Fatalf("within 5m grace should suppress SveltosDriftDetected, got %+v", got)
+	}
+	if facts := DescribeObject(withinGrace); facts == nil || facts.Summary == nil || facts.Summary.Features[0].Drift == nil || facts.Summary.Features[0].Drift.Reconciled {
+		t.Fatalf("underlying FeatureDrift must stay intact during grace: %+v", facts)
+	}
+
+	// At/past 5m grace and unreconciled -> emitted.
+	pastGrace := mkSummary("2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
+	got := EvaluateObjectIssues(pastGrace, now)
+	if len(got) != 1 || got[0].Reason != "SveltosDriftDetected" || got[0].Fingerprint != "drift/Resources" {
+		t.Fatalf("at 5m grace = %+v, want SveltosDriftDetected", got)
+	}
+	if !strings.Contains(got[0].Message, "ConfigMap app/cfg") {
+		t.Fatalf("drift issue message = %q, want drifted resource name", got[0].Message)
+	}
+
+	// Reconciled (lastAppliedTime >= lastDetectedTime) -> suppressed even past grace.
+	reconciled := mkSummary("2026-12-06T12:00:00Z", "2026-12-06T12:01:00Z", drifted)
+	if got := EvaluateObjectIssues(reconciled, now); len(got) != 0 {
+		t.Fatalf("reconciled drift should not raise issue, got %+v", got)
+	}
+
+	// Zero now -> suppressed.
+	if got := EvaluateObjectIssues(pastGrace, time.Time{}); len(got) != 0 {
+		t.Fatalf("zero now should suppress drift issue, got %+v", got)
+	}
+}
+
+func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
+
+	t.Run("new dependency on a week-old summary starts grace at blocked onset, not creationTimestamp", func(t *testing.T) {
+		sum := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":              "app-sveltos-spoke-a",
+				"namespace":         "fleet",
+				"creationTimestamp": now.Add(-7 * 24 * time.Hour).Format(time.RFC3339),
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-app",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+				"clusterProfileSpec": map[string]any{"dependsOn": []any{"base"}},
+			},
+			"status": map[string]any{
+				"dependencies":     "waiting on ClusterProfile base",
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
+			},
+		}}
+
+		// First observed now -> within 5m grace despite 7-day-old creationTimestamp.
+		evFresh := EvaluateTargetBlocked(TargetBlockedInput{
+			Summary:       sum,
+			ObservedSince: now.Add(-1 * time.Minute),
+			Now:           now,
+		})
+		if !evFresh.Blocked || evFresh.PastGrace {
+			t.Fatalf("week-old summary freshly blocked = %+v, want Blocked=true PastGrace=false", evFresh)
+		}
+
+		// Observed for >= 5m -> past grace.
+		evOldObs := EvaluateTargetBlocked(TargetBlockedInput{
+			Summary:       sum,
+			ObservedSince: now.Add(-6 * time.Minute),
+			Now:           now,
+		})
+		if !evOldObs.Blocked || !evOldObs.PastGrace || !evOldObs.Onset.Equal(now.Add(-6*time.Minute)) {
+			t.Fatalf("observed past grace = %+v, want PastGrace=true", evOldObs)
+		}
+
+		// When Sveltos records a blocked transition timestamp on status.conditions, that timestamp drives grace.
+		sumWithCond := sum.DeepCopy()
+		_ = unstructured.SetNestedSlice(sumWithCond.Object, []any{
+			map[string]any{
+				"type":               "Dependencies",
+				"status":             "False",
+				"reason":             "BlockedOnDependencies",
+				"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
+			},
+		}, "status", "conditions")
+		evCondYoung := EvaluateTargetBlocked(TargetBlockedInput{
+			Summary:       sumWithCond,
+			ObservedSince: now.Add(-10 * time.Minute),
+			Now:           now,
+		})
+		if !evCondYoung.OnsetFromSveltos || evCondYoung.PastGrace {
+			t.Fatalf("condition transition 2m ago = %+v, want OnsetFromSveltos=true PastGrace=false", evCondYoung)
+		}
+	})
+
+	t.Run("staged update uses summary embedded dependsOn (base-v1), never current profile (base-v2)", func(t *testing.T) {
+		mkCP := func(name, uid string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": name, "uid": uid},
+				"status": map[string]any{
+					"matchingClusters": []any{
+						map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					},
+				},
+			}}
+		}
+		mkSum := func(name, ownerName, ownerUID, status string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+				"metadata": map[string]any{
+					"name": name, "namespace": "fleet",
+					"ownerReferences": []any{map[string]any{
+						"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": ownerName, "uid": ownerUID,
+					}},
+				},
+				"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+				"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": status}}},
+			}}
+		}
+		baseV1CP := mkCP("base-v1", "cp-v1")
+		baseV2CP := mkCP("base-v2", "cp-v2")
+		appCP := mkCP("app", "cp-app")
+		_ = unstructured.SetNestedStringSlice(appCP.Object, []string{"base-v2"}, "spec", "dependsOn")
+
+		sumApp := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"name": "app-sveltos-spoke-a", "namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-app",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+				"clusterProfileSpec": map[string]any{"dependsOn": []any{"base-v1"}},
+			},
+			"status": map[string]any{
+				"dependencies":     "waiting on ClusterProfile base-v1",
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
+			},
+		}}
+		sumV1 := mkSum("base-v1-sveltos-spoke-a", "base-v1", "cp-v1", "Provisioning")
+		sumV2 := mkSum("base-v2-sveltos-spoke-a", "base-v2", "cp-v2", "Failed")
+
+		ev := EvaluateTargetBlocked(TargetBlockedInput{
+			Summary:            sumApp,
+			DependencyProfiles: []*unstructured.Unstructured{baseV1CP, baseV2CP, appCP},
+			TargetSummaries:    []*unstructured.Unstructured{sumV1, sumV2, sumApp},
+			TargetSummariesOK:  true,
+			ObservedSince:      now,
+			Now:                now,
+		})
+		if ev.FailingDepName != "" {
+			t.Fatalf("staged update blamed %q (%s), want no failing dep (base-v1 is provisioning, base-v2 is only on current profile)", ev.FailingDepName, ev.FailingDepState)
+		}
+		if len(ev.Blockers) != 1 || ev.Blockers[0] != "base-v1" {
+			t.Fatalf("blockers = %v, want [base-v1]", ev.Blockers)
+		}
+	})
 }
 
 func TestEvaluateObjectIssuesSummaryFeatureStates(t *testing.T) {
@@ -277,14 +481,17 @@ func TestEvaluateObjectIssuesSummaryFeatureStates(t *testing.T) {
 			"status":     map[string]any{"featureSummaries": features},
 		}}
 	}
+	waiting := mkSummary("",
+		map[string]any{"featureID": "Helm", "status": "Provisioning"},
+		map[string]any{"featureID": "Resources", "status": "Blocked"})
+	waiting.Object["status"].(map[string]any)["dependencies"] = "A dependency is not fully deployed yet"
+
 	cases := []struct {
 		name    string
 		summary *unstructured.Unstructured
 		reasons []string
 	}{
-		{"waiting and provisioning do not fail", mkSummary("",
-			map[string]any{"featureID": "Helm", "status": "Provisioning"},
-			map[string]any{"featureID": "Resources", "status": "Blocked"}), nil},
+		{"waiting and provisioning do not fail", waiting, nil},
 		// Live Sveltos v1.18: a failing health check alternates Failed and
 		// Provisioning on every retry, keeping the message and the count.
 		{"a retry after a failure is still a failure", mkSummary("",

@@ -19,6 +19,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -111,51 +112,67 @@ type ResourceContext struct {
 // ClusterProfile, Profile, ClusterSummary, SveltosCluster, and CAPI Cluster
 // resourceContext blocks.
 type SveltosContext struct {
-	Profile *SveltosProfileContext      `json:"profile,omitempty"`
-	Summary *sveltos.SummaryDrawerFacts `json:"summary,omitempty"`
-	Cluster *SveltosClusterContext      `json:"cluster,omitempty"`
+	Profile             *SveltosProfileContext      `json:"profile,omitempty"`
+	Summary             *sveltos.SummaryDrawerFacts `json:"summary,omitempty"`
+	Cluster             *SveltosClusterContext      `json:"cluster,omitempty"`
+	ParentProfile       *SveltosProfileContext      `json:"parentProfile,omitempty"`
+	ParentProfileNotice string                      `json:"parentProfileNotice,omitempty"`
 }
 
 // SveltosClusterContext is the compact cluster-detail projection reused across
 // get_resource (SveltosCluster and CAPI Cluster) and diagnose (SveltosCluster).
 type SveltosClusterContext struct {
-	Registration      sveltos.RegistrationOverview      `json:"registration"`
-	Profiles          []sveltos.ClusterProfileTargeting `json:"profiles"`
-	ProfilesTotal     int                               `json:"profilesTotal"`
-	ProfilesTruncated bool                              `json:"profilesTruncated,omitempty"`
-	Partial           bool                              `json:"partial,omitempty"`
-	Coverage          map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
+	Registration           sveltos.RegistrationOverview      `json:"registration"`
+	Profiles               []sveltos.ClusterProfileTargeting `json:"profiles"`
+	ProfilesTotal          int                               `json:"profilesTotal"`
+	ProfilesTruncated      bool                              `json:"profilesTruncated,omitempty"`
+	Applied                []sveltos.AppliedGroup            `json:"applied,omitempty"`
+	AppliedGroupsTotal     int                               `json:"appliedGroupsTotal,omitempty"`
+	AppliedOmittedGroups   int                               `json:"appliedOmittedGroups,omitempty"`
+	AppliedState           sveltos.AppliedState              `json:"appliedState,omitempty"`
+	AppliedUnavailableCode readreason.Code                   `json:"appliedUnavailableCode,omitempty"`
+	AppliedTruncated       bool                              `json:"appliedTruncated,omitempty"`
+	EvidenceOmitted        string                            `json:"evidenceOmitted,omitempty"`
+	Partial                bool                              `json:"partial,omitempty"`
+	Coverage               map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
 }
 
 // SveltosProfileContext is the compact profile-detail projection reused across
 // get_resource and diagnose on ClusterProfile and Profile objects.
 type SveltosProfileContext struct {
-	Kind                   string                           `json:"kind,omitempty"`
-	Namespace              string                           `json:"namespace,omitempty"`
-	Name                   string                           `json:"name,omitempty"`
-	SyncMode               string                           `json:"syncMode"`
-	ModeNote               string                           `json:"modeNote,omitempty"`
-	Paused                 bool                             `json:"paused"`
-	PauseState             sveltos.PauseState               `json:"pauseState"`
-	Worst                  sveltos.TargetState              `json:"worst,omitempty"`
-	BoardState             sveltos.TargetState              `json:"boardState,omitempty"`
-	DeliveryLabel          string                           `json:"deliveryLabel"`
-	Partial                bool                             `json:"partial,omitempty"`
-	Counts                 sveltos.DeliveryCounts           `json:"counts"`
-	TargetCount            int                              `json:"targetCount"`
-	RolloutHaltedBy        []sveltos.ClusterRef             `json:"rolloutHaltedBy,omitempty"`
-	DriftTargets           int                              `json:"driftTargets,omitempty"`
-	HasClusterPausedTarget bool                             `json:"hasClusterPausedTarget,omitempty"`
-	HasNonRetriableFailure bool                             `json:"hasNonRetriableFailure,omitempty"`
-	Targets                []sveltos.TargetDetail           `json:"targets,omitempty"`
-	TargetsTotal           int                              `json:"targetsTotal,omitempty"`
-	TargetsTruncated       bool                             `json:"targetsTruncated,omitempty"`
-	PinnedTarget           *sveltos.TargetDetail            `json:"pinnedTarget,omitempty"`
-	Cleanup                []sveltos.CleanupRecord          `json:"cleanup,omitempty"`
-	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
-	CleanupTruncated       bool                             `json:"cleanupTruncated,omitempty"`
-	PinnedCleanup          *sveltos.CleanupRecord           `json:"pinnedCleanup,omitempty"`
-	Coverage               map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
+	Kind                      string                           `json:"kind,omitempty"`
+	Namespace                 string                           `json:"namespace,omitempty"`
+	Name                      string                           `json:"name,omitempty"`
+	SyncMode                  string                           `json:"syncMode"`
+	ModeNote                  string                           `json:"modeNote,omitempty"`
+	Paused                    bool                             `json:"paused"`
+	PauseState                sveltos.PauseState               `json:"pauseState"`
+	Worst                     sveltos.TargetState              `json:"worst,omitempty"`
+	BoardState                sveltos.TargetState              `json:"boardState,omitempty"`
+	DeliveryLabel             string                           `json:"deliveryLabel"`
+	Partial                   bool                             `json:"partial,omitempty"`
+	Counts                    sveltos.DeliveryCounts           `json:"counts"`
+	TargetCount               int                              `json:"targetCount"`
+	RolloutHaltedBy           []sveltos.ClusterRef             `json:"rolloutHaltedBy,omitempty"`
+	RolloutHaltedByTotal      int                              `json:"rolloutHaltedByTotal,omitempty"`
+	DriftTargets              int                              `json:"driftTargets,omitempty"`
+	HasClusterPausedTarget    bool                             `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure    bool                             `json:"hasNonRetriableFailure,omitempty"`
+	Targets                   []sveltos.TargetDetail           `json:"targets,omitempty"`
+	TargetsTotal              int                              `json:"targetsTotal,omitempty"`
+	TargetsTruncated          bool                             `json:"targetsTruncated,omitempty"`
+	PinnedTarget              *sveltos.TargetDetail            `json:"pinnedTarget,omitempty"`
+	Cleanup                   []sveltos.CleanupRecord          `json:"cleanup,omitempty"`
+	CleanupTotal              int                              `json:"cleanupTotal,omitempty"`
+	CleanupTruncated          bool                             `json:"cleanupTruncated,omitempty"`
+	PinnedCleanup             *sveltos.CleanupRecord           `json:"pinnedCleanup,omitempty"`
+	PlanOverview              []sveltos.PlanGroup              `json:"planOverview,omitempty"`
+	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
+	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
+	PlanUnavailableCount      int                              `json:"planUnavailableCount,omitempty"`
+	EvidenceTruncated         bool                             `json:"evidenceTruncated,omitempty"`
+	EvidenceOmitted           string                           `json:"evidenceOmitted,omitempty"`
+	Coverage                  map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
 }
 
 // AutoInstrumentationContext separates native provider observations. Missing

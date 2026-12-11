@@ -491,7 +491,7 @@ func isSveltosDeliveryChange(change k8s.ResourceChange) bool {
 	switch change.Group {
 	case sveltos.ConfigGroup:
 		switch change.Kind {
-		case "ClusterProfile", "Profile", "ClusterSummary":
+		case "ClusterProfile", "Profile", "ClusterSummary", "ClusterConfiguration", "ClusterReport":
 			return true
 		}
 	case sveltos.ClusterGroup:
@@ -522,7 +522,7 @@ func resourceChangeEventData(change k8s.ResourceChange, group string) map[string
 		"name":      change.Name,
 		"operation": change.Operation,
 	}
-	if change.Diff != nil {
+	if change.Diff != nil && !(group == sveltos.ConfigGroup && change.Kind == "ClusterReport") {
 		eventData["diff"] = map[string]any{
 			"fields":  change.Diff.Fields,
 			"summary": change.Diff.Summary,

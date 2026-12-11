@@ -110,9 +110,9 @@ func Classify(in classifyInput) issuesapi.Category {
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
 		switch in.Reason {
-		case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+		case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget", "SveltosRolloutHalted":
 			return issuesapi.CategoryGitOpsOperationFailed
-		case "SveltosHelmConflict":
+		case "SveltosHelmConflict", "SveltosTargetBlocked", "SveltosDriftDetected":
 			return issuesapi.CategoryGitOpsSyncFailed
 		case "SveltosHelmWouldConflict":
 			// A dry run's preview: nothing synced, so nothing failed to.

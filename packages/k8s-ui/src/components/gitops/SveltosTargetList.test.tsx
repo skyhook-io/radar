@@ -216,4 +216,34 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('Cleanup · 1 record')
     expect(html).toContain('List shortened (showing 0 of 1 cleanup records).')
   })
+
+  it('shows the Rollout halted banner, neutral waiting/previous badges, Drift badge, and expanded target evidence', () => {
+    const waitingTarget: SveltosTargetDetail = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' },
+      state: 'waiting',
+      rolloutPosition: 'waiting',
+      reason: 'Waiting for a rollout slot: Sveltos is updating spoke-b',
+      features: [],
+    }
+    const driftedTarget: SveltosTargetDetail = {
+      ...spokeA,
+      state: 'previous',
+      rolloutPosition: 'previous',
+      hasDrift: true,
+      driftReconciled: false,
+    }
+    const html = render({
+      targets: [spokeB, waitingTarget, driftedTarget],
+      rolloutHaltedBy: [spokeB.ref],
+      renderTargetEvidence: target => <span data-evidence={target.ref.name}>evidence:{target.ref.name}</span>,
+    })
+    expect(html).toContain('Rollout halted')
+    expect(html).toContain('Updates are failing on spoke-b. The rollout has no free slots.')
+    expect(html).toContain('Waiting for rollout')
+    expect(html).toContain('Previous version')
+    expect(html).toContain('Drift')
+    // Only failed spoke-b starts expanded; waiting/previous rows mount evidence lazily on expand.
+    expect(html).toContain('evidence:spoke-b')
+    expect(html).not.toContain('evidence:spoke-c')
+  })
 })

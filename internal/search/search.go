@@ -657,10 +657,14 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				continue
 			}
 			matchObject := u
+			hitObject := u
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)
 				c.Annotations = matchObject.GetAnnotations()
+			} else if k8score.IsSveltosClusterReport(u) {
+				matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				hitObject = matchObject
 			}
 			if len(q.Tokens) > 0 {
 				addUnstructuredContent(&c, matchObject, findings)
@@ -690,8 +694,8 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				}
 			}
 			pending = append(pending, pendingHit{
-				hit: buildHit(score, matched, snippets, c, opts.Include, nil, u),
-				u:   u,
+				hit: buildHit(score, matched, snippets, c, opts.Include, nil, hitObject),
+				u:   hitObject,
 				c:   c,
 			})
 		}

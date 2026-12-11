@@ -76,6 +76,7 @@ export function SveltosClusterTable({
   filter,
   renderCluster,
   onOpenCluster,
+  rowKey = row => sveltosClusterKey(row.ref),
   searchInputRef,
   onClearNamespaces,
 }: {
@@ -92,6 +93,8 @@ export function SveltosClusterTable({
   }
   renderCluster: (row: SveltosRegistrationOverview) => ReactNode
   onOpenCluster?: (row: SveltosRegistrationOverview) => void
+  /** Rows from several management clusters can share a registration identity; the caller then keys them. */
+  rowKey?: (row: SveltosRegistrationOverview) => string
   searchInputRef?: Ref<HTMLInputElement>
   onClearNamespaces?: () => void
 }) {
@@ -184,7 +187,7 @@ export function SveltosClusterTable({
                 const profilesCountIncomplete = profilesPartial || unevaluatedProfiles > 0
                 return (
                   <tr
-                    key={sveltosClusterKey(ref)}
+                    key={rowKey(row)}
                     className={clsx('bg-theme-base hover:bg-theme-hover', onOpenCluster && 'cursor-pointer')}
                     onClick={onOpenCluster && (event => {
                       if (event.target instanceof Element && !event.target.closest('a, button')) onOpenCluster(row)

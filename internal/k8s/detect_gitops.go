@@ -50,6 +50,10 @@ const (
 	// by a wide margin so a live app is never purged mid-drift.
 	argoDriftRetain = time.Hour
 
+	// maxDriftTrackerEntries bounds per-cluster state-observation trackers so
+	// resource churn cannot grow memory without limit.
+	maxDriftTrackerEntries = 4096
+
 	// argoStaleFloor is the minimum "sync verdict is stale" threshold, used when
 	// argocd-cm's timeout.reconciliation is unreadable or small.
 	argoStaleFloor = 30 * time.Minute
@@ -76,16 +80,27 @@ type argoDriftEntry struct {
 // clock, which is why the gated warning is deliberately conservative (we would
 // rather under-warn than invent a drift-onset time we never observed).
 type argoDriftTracker struct {
-	mu      sync.Mutex
-	entries map[types.UID]argoDriftEntry
+	mu         sync.Mutex
+	entries    map[types.UID]argoDriftEntry
+	maxEntries int
 }
 
 func newArgoDriftTracker() *argoDriftTracker {
-	return &argoDriftTracker{entries: map[types.UID]argoDriftEntry{}}
+	return &argoDriftTracker{
+		entries:    map[types.UID]argoDriftEntry{},
+		maxEntries: maxDriftTrackerEntries,
+	}
 }
 
-// observe records the app's current sync state and returns the exact first
-// OutOfSync observation. An in-sync observation clears the entry.
+func (t *argoDriftTracker) limit() int {
+	if t.maxEntries > 0 {
+		return t.maxEntries
+	}
+	return maxDriftTrackerEntries
+}
+
+// observe records the resource's current state and returns the exact first
+// continuous observation timestamp. A non-active observation clears the entry.
 func (t *argoDriftTracker) observe(uid types.UID, outOfSync bool, now time.Time) time.Time {
 	if t == nil || uid == "" {
 		return time.Time{}
@@ -98,11 +113,39 @@ func (t *argoDriftTracker) observe(uid types.UID, outOfSync bool, now time.Time)
 	}
 	e, ok := t.entries[uid]
 	if !ok {
+		if capLimit := t.limit(); len(t.entries) >= capLimit {
+			var oldestUID types.UID
+			var oldest argoDriftEntry
+			haveOldest := false
+			for k, v := range t.entries {
+				if !haveOldest ||
+					v.lastObserved.Before(oldest.lastObserved) ||
+					(v.lastObserved.Equal(oldest.lastObserved) && v.firstSeen.Before(oldest.firstSeen)) ||
+					(v.lastObserved.Equal(oldest.lastObserved) && v.firstSeen.Equal(oldest.firstSeen) && k < oldestUID) {
+					oldestUID = k
+					oldest = v
+					haveOldest = true
+				}
+			}
+			if haveOldest {
+				delete(t.entries, oldestUID)
+			}
+		}
 		e.firstSeen = now
 	}
 	e.lastObserved = now
 	t.entries[uid] = e
 	return e.firstSeen
+}
+
+// forget immediately removes uid from the tracker (e.g. on delete or recovery).
+func (t *argoDriftTracker) forget(uid types.UID) {
+	if t == nil || uid == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.entries, uid)
+	t.mu.Unlock()
 }
 
 // purge drops entries not observed within retain, covering apps deleted without
@@ -173,6 +216,7 @@ func DetectGitOpsProblems(cache *ResourceCache, dynamicCache *DynamicResourceCac
 	// other namespaces' drift clocks and restart their 24h gate.
 	if namespace == "" {
 		driftTracker(cache).purge(now, argoDriftRetain)
+		cache.PurgeSveltosBlocked(now)
 		problems = append(problems, detectArgoStaleFromCache(cache, argoApps, now)...)
 	}
 	problems = append(problems, detectFluxProblems(list("Kustomization", fluxKustGrp), "Kustomization", fluxKustGrp, now)...)

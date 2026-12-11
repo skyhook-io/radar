@@ -116,7 +116,7 @@ var diffFunctions = map[string]kindDiffRegistration{
 	"ProvisioningRequest":            {group: "autoscaling.x-k8s.io", diff: diffProvisioningRequest, backstopRoot: "spec"},
 	"ClusterProfile":                 {group: sveltos.ConfigGroup, diff: diffSveltosProfile, prepare: prepareSveltosInlineConfig, backstopRoot: "spec", backstopIgnored: sveltosInlineConfigCovered},
 	"Profile":                        {group: sveltos.ConfigGroup, diff: diffSveltosProfile, prepare: prepareSveltosInlineConfig, backstopRoot: "spec", backstopIgnored: sveltosInlineConfigCovered},
-	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltosClusterSummary},
+	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltosClusterSummary, prepare: prepareSveltosInlineConfig},
 	"ClusterReport":                  {group: sveltos.ConfigGroup, diff: diffSveltosClusterReport, prepare: prepareSveltosClusterReport},
 }
 

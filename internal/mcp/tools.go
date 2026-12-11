@@ -2881,7 +2881,7 @@ func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]st
 				return perms.CanI("list", group, resource, ns)
 			},
 			func(ns string) (bool, bool) {
-				return canReadInNamespaceDecision(ctx, group, resource, ns, "list")
+				return canReadExactInNamespaceDecision(ctx, group, resource, ns, "list")
 			})
 	}
 }

@@ -280,4 +280,32 @@ describe('SveltosRenderers', () => {
       cluster: { ready: true, disconnected: false, connectionStatus: 'Healthy', paused: false, pullMode: false },
     })).toMatchObject({ text: 'Connection healthy', level: 'healthy' })
   })
+
+  it('renders inline feature drift summary with earlier detections and unreconciled status', () => {
+    const html = renderToStaticMarkup(
+      <SveltosSummaryFacts
+        facts={{
+          features: [
+            {
+              featureID: 'Resources',
+              status: 'Provisioned',
+              drift: {
+                lastDetected: '2026-12-06T12:05:00Z',
+                reconciled: false,
+                truncated: true,
+                latest: [{ kind: 'ConfigMap', namespace: 'app', name: 'cfg', detectedTime: '2026-12-06T12:05:00Z' }],
+                other: [{ kind: 'Deployment', namespace: 'app', name: 'web', detectedTime: '2026-12-06T11:00:00Z' }],
+                otherLabel: 'Earlier',
+              },
+            },
+          ],
+        }}
+      />,
+    )
+    expect(html).toContain('Drift last detected')
+    expect(html).toContain('on ConfigMap app/cfg and more')
+    expect(html).toContain('Earlier:')
+    expect(html).toContain('Deployment app/web')
+    expect(html).toContain('not reapplied yet')
+  })
 })

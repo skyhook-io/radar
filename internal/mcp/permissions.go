@@ -420,6 +420,14 @@ func canReadInNamespace(ctx context.Context, group, resource, namespace, verb st
 }
 
 func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace, verb string) (bool, bool) {
+	return canReadInNamespaceDecisionMode(ctx, group, resource, namespace, verb, true)
+}
+
+func canReadExactInNamespaceDecision(ctx context.Context, group, resource, namespace, verb string) (bool, bool) {
+	return canReadInNamespaceDecisionMode(ctx, group, resource, namespace, verb, false)
+}
+
+func canReadInNamespaceDecisionMode(ctx context.Context, group, resource, namespace, verb string, remap bool) (bool, bool) {
 	user, perms, authoritative := resolveUserPermsDecision(ctx)
 	if user == nil {
 		return true, true
@@ -432,6 +440,9 @@ func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace,
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
+	if remap {
+		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
+	}
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	return accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
 		if client == nil {

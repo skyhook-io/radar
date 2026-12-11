@@ -512,7 +512,7 @@ entries:
     scope: Namespaced
     collection: "sveltos"
     decision: withhold
-    reason: "Dry-run reports carry unified diffs of whole objects, including Secrets' old and new data and Helm values rendered from Secrets. Radar withholds those diffs from its own readers; a direct grant would expose them."
+    reason: "Dry-run reports carry unified diffs of whole objects, including Secrets' old and new data and Helm values rendered from Secrets. Radar withholds those diffs from its own readers and serves the reports to callers who can read ClusterSummaries in the namespace; a direct grant would expose them."
     source: "pkg/k8score/sveltos_redact.go"
   - group: "lib.projectsveltos.io"
     resources: ["sveltosclusters"]

@@ -29,7 +29,7 @@ func (s *Server) computeSearchKindRBAC(r *http.Request) func([]string, string, s
 				return perms.CanI("list", group, resource, ns)
 			},
 			func(ns string) (bool, bool) {
-				return s.canReadDecision(r, group, resource, ns, "list")
+				return s.canReadExactDecision(r, group, resource, ns, "list")
 			})
 	}
 }

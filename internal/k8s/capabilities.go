@@ -281,6 +281,7 @@ type FeatureCapabilities struct {
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	SveltosDelivery              bool `json:"sveltosDelivery"`          // GET /api/sveltos/{overview,profiles,managers} and resourceReadResponse.sveltos
 	SveltosClusters              bool `json:"sveltosClusters"`          // GET /api/sveltos/overview?include=registrations and GET /api/sveltos/clusters/{type}/{namespace}/{name}
+	SveltosEvidence              bool `json:"sveltosEvidence"`          // GET /api/sveltos/profiles/...?include=evidence|plan-overview and GET /api/sveltos/clusters/...?include=applied
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

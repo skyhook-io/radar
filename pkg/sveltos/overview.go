@@ -187,7 +187,13 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 
 	var evaluated []evaluatedProfile
 	if in.IncludeProfiles || in.IncludeRegistrations {
-		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+		var regs map[TargetKey]*unstructured.Unstructured
+		if in.HasRolloutRegistrations {
+			regs = indexRegistrations(in.RolloutRegistrations)
+		} else {
+			regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
+		}
+		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, regs, in.Redact)
 	}
 
 	var allProfiles []ProfileOverview
@@ -230,6 +236,12 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			if po.Counts.Attention > 0 {
 				out.Counts.AttentionProfiles++
 			}
+			if len(po.RolloutHaltedBy) > 0 {
+				out.Counts.HaltedRollouts++
+			}
+			if po.DriftTargets > 0 {
+				out.Counts.DriftProfiles++
+			}
 			if po.Partial {
 				out.Partial = true
 			}
@@ -255,6 +267,21 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
 			Redact:                       in.Redact,
 		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
+		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
+			// Filter before packing: otherwise unrelated registrations can use
+			// the byte budget and push a requested target out of the response.
+			allowed := make(map[TargetKey]bool, len(in.FilterTargets))
+			for k := range in.FilterTargets {
+				allowed[normalizeTargetKey(k)] = true
+			}
+			kept := allRegs[:0]
+			for _, r := range allRegs {
+				if allowed[normalizeTargetKey(r.Ref.Key())] {
+					kept = append(kept, r)
+				}
+			}
+			allRegs = kept
+		}
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 		for _, r := range allRegs {
@@ -338,6 +365,9 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) Profil
 		DeliveryLabel:           d.DeliveryLabel,
 		Partial:                 d.Partial,
 		Counts:                  d.Counts,
+		RolloutHaltedBy:         d.RolloutHaltedBy,
+		DriftTargets:            d.DriftTargets,
+		HasDrift:                d.HasDrift,
 		LastApplied:             d.LastApplied,
 		TargetCount:             d.Counts.Total,
 		ProblemTargets:          problems,

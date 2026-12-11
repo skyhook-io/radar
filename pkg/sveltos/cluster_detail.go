@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -68,13 +69,15 @@ type clusterProfileEntry struct {
 // delivery rollups across readable SveltosCluster registrations and
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
 func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, regs, in.Redact)
 	return buildRegistrationRows(in, evaluated, true, nil)
 }
 
 func evaluateProfiles(
 	clusterProfiles, profiles, summaries []*unstructured.Unstructured,
 	summariesRead ScopeRead,
+	regs map[TargetKey]*unstructured.Unstructured,
 	redact func(string) string,
 ) []evaluatedProfile {
 	byOwner := indexSummaries(summaries)
@@ -90,7 +93,7 @@ func evaluateProfiles(
 			}
 			out = append(out, evaluatedProfile{
 				profile:  p,
-				delivery: readDeliveryIndexed(p, owned, summariesRead, redact),
+				delivery: readDeliveryIndexed(p, owned, summariesRead, regs, redact),
 			})
 		}
 	}
@@ -522,7 +525,11 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	reg.KubeconfigSecret = truncateDiagnostic(reg.KubeconfigSecret, maxSpecStringBytes)
 
 	targetKey := reg.Ref.Key()
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+	var singleReg map[TargetKey]*unstructured.Unstructured
+	if in.Registration != nil {
+		singleReg = indexRegistrations([]*unstructured.Unstructured{in.Registration})
+	}
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, singleReg, in.Redact)
 	var entries []clusterProfileEntry
 	var unevaluatedCount int
 	for _, ep := range evaluated {
@@ -549,17 +556,20 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	for _, e := range entries {
 		d := e.target.Detail
 		allTargeting = append(allTargeting, ClusterProfileTargeting{
-			Kind:        e.profile.GetKind(),
-			Namespace:   e.profile.GetNamespace(),
-			Name:        e.profile.GetName(),
-			UID:         string(e.profile.GetUID()),
-			SyncMode:    e.delivery.SyncMode,
-			Paused:      e.delivery.Paused,
-			State:       d.State,
-			Cleaning:    d.Cleaning,
-			Reason:      d.Reason,
-			LastApplied: d.LastApplied,
-			SummaryRef:  d.SummaryRef,
+			Kind:            e.profile.GetKind(),
+			Namespace:       e.profile.GetNamespace(),
+			Name:            e.profile.GetName(),
+			UID:             string(e.profile.GetUID()),
+			SyncMode:        e.delivery.SyncMode,
+			Paused:          e.delivery.Paused,
+			State:           d.State,
+			Cleaning:        d.Cleaning,
+			RolloutPosition: d.RolloutPosition,
+			HasDrift:        d.HasDrift,
+			DriftReconciled: d.DriftReconciled,
+			Reason:          d.Reason,
+			LastApplied:     d.LastApplied,
+			SummaryRef:      d.SummaryRef,
 		})
 	}
 
@@ -573,6 +583,9 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	})
 
 	partial := reg.Partial
+	if in.IncludeApplied && in.Configuration == nil && !in.ConfigurationRead.coversNamespace(reg.Ref.Namespace) {
+		partial = true
+	}
 	for _, cov := range coverage {
 		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
 			partial = true
@@ -580,24 +593,56 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 		}
 	}
 
-	detail := ClusterDetail{
-		Context:           ctx,
-		Registration:      reg,
-		Profiles:          []ClusterProfileTargeting{},
-		ProfilesTotal:     len(allTargeting),
-		EnvelopeTruncated: envelopeTruncated,
-		Partial:           partial,
-		Coverage:          coverage,
+	var allApplied []AppliedGroup
+	var appliedTruncated bool
+	var appliedState AppliedState
+	var appliedUnavailableCode readreason.Code
+	if in.IncludeApplied {
+		switch {
+		case in.Configuration != nil:
+			appliedState = AppliedStateRecorded
+			allApplied, appliedTruncated = boundClusterAppliedGroups(
+				ReadAppliedGroups(in.Configuration),
+				MaxClusterAppliedResources,
+				MaxClusterAppliedCharts,
+				in.Redact,
+			)
+		case in.ConfigurationRead.coversNamespace(reg.Ref.Namespace):
+			appliedState = AppliedStateNoConfiguration
+			allApplied = []AppliedGroup{}
+		default:
+			appliedState = AppliedStateUnavailable
+			appliedUnavailableCode = in.ConfigurationRead.gapCodeFor(reg.Ref.Namespace, coverage["clusterconfigurations"])
+			allApplied = []AppliedGroup{}
+		}
 	}
 
-	packClusterDetail(&detail, allTargeting, budget)
+	detail := ClusterDetail{
+		Context:                ctx,
+		Registration:           reg,
+		Profiles:               []ClusterProfileTargeting{},
+		ProfilesTotal:          len(allTargeting),
+		AppliedState:           appliedState,
+		AppliedUnavailableCode: appliedUnavailableCode,
+		AppliedTruncated:       appliedTruncated,
+		EnvelopeTruncated:      envelopeTruncated,
+		Partial:                partial,
+		Coverage:               coverage,
+	}
+
+	packClusterDetail(&detail, allTargeting, allApplied, in.IncludeApplied, budget)
 	return finalizeClusterDetail(detail, budget)
 }
 
-func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTargeting, budget int) {
+func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTargeting, allApplied []AppliedGroup, includeApplied bool, budget int) {
 	probe := *detail
 	probe.Profiles = []ClusterProfileTargeting{}
 	probe.ProfilesTruncated = true
+	if includeApplied {
+		probe.Applied = []AppliedGroup{}
+		probe.AppliedOmittedGroups = len(allApplied)
+		probe.AppliedTruncated = true
+	}
 	probe.Partial = true
 	// Account for the trailing newline added by the HTTP JSON writer.
 	used := jsonLen(probe) + 1
@@ -624,6 +669,103 @@ func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTarge
 		used += delta
 	}
 	detail.Profiles = packed
+
+	if includeApplied {
+		packedApplied := make([]AppliedGroup, 0, len(allApplied))
+		groupLens := make([]int, 0, len(allApplied))
+		// Pass 1: reserve every group's identity, state, and totals before filling
+		// rows so an early large group cannot starve later group summaries.
+		for _, grp := range allApplied {
+			summary := grp
+			summary.Resources = nil
+			summary.Charts = nil
+			if len(grp.Resources) > 0 || len(grp.Charts) > 0 {
+				summary.Truncated = true
+			}
+			sLen := jsonLen(summary)
+			delta := sLen
+			if len(packedApplied) > 0 {
+				delta++
+			}
+			if used+delta <= budget {
+				packedApplied = append(packedApplied, summary)
+				groupLens = append(groupLens, sLen)
+				used += delta
+				continue
+			}
+			detail.AppliedOmittedGroups = len(allApplied) - len(packedApplied)
+			detail.AppliedTruncated = true
+			detail.Partial = true
+			break
+		}
+		// Pass 2: fill rows in group order while budget remains.
+		for i := range packedApplied {
+			full := allApplied[i]
+			if len(full.Resources) == 0 && len(full.Charts) == 0 {
+				continue
+			}
+			baseLen := groupLens[i]
+			fullLen := jsonLen(full)
+			if used-baseLen+fullLen <= budget {
+				packedApplied[i] = full
+				used = used - baseLen + fullLen
+				continue
+			}
+			partialGrp := packedApplied[i]
+			partialGrp.Truncated = true
+			detail.AppliedTruncated = true
+			detail.Partial = true
+			resExhausted := false
+			for _, r := range full.Resources {
+				if len(partialGrp.Resources) == 0 {
+					cand := partialGrp
+					cand.Resources = []AppliedResource{r}
+					candLen := jsonLen(cand)
+					if used-baseLen+candLen > budget {
+						resExhausted = true
+						break
+					}
+					partialGrp = cand
+					used = used - baseLen + candLen
+					baseLen = candLen
+					continue
+				}
+				delta := 1 + jsonLen(r)
+				if used+delta > budget {
+					resExhausted = true
+					break
+				}
+				partialGrp.Resources = append(partialGrp.Resources, r)
+				used += delta
+				baseLen += delta
+			}
+			if !resExhausted {
+				for _, ch := range full.Charts {
+					if len(partialGrp.Charts) == 0 {
+						cand := partialGrp
+						cand.Charts = []AppliedChart{ch}
+						candLen := jsonLen(cand)
+						if used-baseLen+candLen > budget {
+							break
+						}
+						partialGrp = cand
+						used = used - baseLen + candLen
+						baseLen = candLen
+						continue
+					}
+					delta := 1 + jsonLen(ch)
+					if used+delta > budget {
+						break
+					}
+					partialGrp.Charts = append(partialGrp.Charts, ch)
+					used += delta
+					baseLen += delta
+				}
+			}
+			packedApplied[i] = partialGrp
+		}
+		detail.Applied = packedApplied
+	}
 }
 
 func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) ClusterProfileTargeting {

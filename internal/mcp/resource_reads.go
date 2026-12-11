@@ -1101,6 +1101,9 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 	if isObjectNotFound(err) {
 		return obj, resourceGetError(ctx, err, kind, namespace, name)
 	}
+	if err == nil && obj != nil {
+		obj = projectMCPSveltosReport(ctx, obj, "get")
+	}
 	return obj, err
 }
 

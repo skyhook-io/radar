@@ -213,8 +213,104 @@ export interface SveltosClusterProfileTargeting {
   state: SveltosRowTargetState
   cleaning?: boolean
   reason?: string
+  rolloutPosition?: SveltosRolloutPosition
+  hasDrift?: boolean
+  driftReconciled?: boolean
   lastApplied?: string
   summaryRef?: SveltosObjectRef
+}
+
+export type SveltosAppliedState =
+  | 'recorded'
+  | 'noConfiguration'
+  | 'noProfileGroup'
+  | 'ownerMismatch'
+  | 'unavailable'
+
+export interface SveltosAppliedResource {
+  /** API group (`""` for core resources; always serialized explicitly). */
+  group: string
+  kind: string
+  namespace?: string
+  name: string
+  /** `"Local"` or `"Remote"` when recorded by Sveltos; omitted when unknown. */
+  deploymentType?: 'Local' | 'Remote' | string
+  lastAppliedTime?: string
+}
+
+export interface SveltosAppliedChart {
+  releaseName: string
+  releaseNamespace?: string
+  chartVersion?: string
+  repoURL?: string
+  lastAppliedTime?: string
+}
+
+export interface SveltosAppliedGroup {
+  state?: SveltosAppliedState
+  kind: 'ClusterProfile' | 'Profile'
+  namespace?: string
+  name: string
+  uid?: string
+  resources?: SveltosAppliedResource[]
+  charts?: SveltosAppliedChart[]
+  resourcesTotal?: number
+  chartsTotal?: number
+  truncated?: boolean
+  unavailable?: string
+  unavailableCode?: string
+}
+
+export interface SveltosAppliedEvidence {
+  state?: SveltosAppliedState
+  uid?: string
+  resources?: SveltosAppliedResource[]
+  charts?: SveltosAppliedChart[]
+  resourcesTotal?: number
+  chartsTotal?: number
+  truncated?: boolean
+  unavailable?: string
+  unavailableCode?: string
+}
+
+export interface SveltosPlanEntry {
+  source: string
+  action: string
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  version?: string
+  diff?: string
+  diffTruncated?: boolean
+  note?: string
+  withheld?: 'secret' | 'values'
+}
+
+export type SveltosPlanDetailLevel = 'structure' | 'full'
+
+export interface SveltosPlan {
+  detail?: SveltosPlanDetailLevel
+  hash?: string
+  summary: string
+  pending?: string[]
+  entries?: SveltosPlanEntry[]
+  entriesTotal?: number
+  changes?: number
+  previous?: boolean
+  mayPredateProfile?: boolean
+  failed?: string[]
+  hasWithheld?: boolean
+  truncated?: boolean
+}
+
+export interface SveltosPlanEvidence extends SveltosPlan {
+  unavailable?: string
+}
+
+export interface SveltosPlanGroup extends SveltosPlan {
+  targets: SveltosClusterRef[]
+  targetsTotal?: number
 }
 
 export interface SveltosClusterDetail {
@@ -223,6 +319,11 @@ export interface SveltosClusterDetail {
   profiles: SveltosClusterProfileTargeting[]
   profilesTotal: number
   profilesTruncated?: boolean
+  applied?: SveltosAppliedGroup[]
+  appliedOmittedGroups?: number
+  appliedState?: SveltosAppliedState
+  appliedUnavailableCode?: string
+  appliedTruncated?: boolean
   envelopeTruncated?: string[]
   partial?: boolean
   coverage: Record<string, ResourceCoverage>
@@ -358,6 +459,8 @@ export interface SveltosTargetDetail extends SveltosTargetSummary {
   dependencyBlockers?: string[]
   features: SveltosFeatureDetail[]
   helmReleases?: SveltosHelmReleaseDetail[]
+  applied?: SveltosAppliedEvidence
+  plan?: SveltosPlanEvidence
   truncated?: boolean
 }
 
@@ -392,6 +495,11 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   cleanupTotal?: number
   cleanupTruncated?: boolean
   pinnedCleanup?: SveltosCleanupRecord
+  planOverview?: SveltosPlanGroup[]
+  planOverviewTotal?: number
+  planOverviewOmittedGroups?: number
+  planUnavailableCount?: number
+  evidenceTruncated?: boolean
   coverage: Record<string, ResourceCoverage>
 }
 
@@ -486,15 +594,17 @@ export const SVELTOS_STATE_LABEL: Record<SveltosRowTargetState, string> = {
   cleanup: 'Cleanup',
 }
 
-// A pause or dry run is the operator's choice, not a problem, so both read as neutral context.
+// Color marks what needs attention. A pause or dry run is the operator's choice,
+// and waiting or running the previous version is a rollout's normal course, so
+// these read as neutral.
 export const SVELTOS_STATE_TONE: Record<SveltosRowTargetState, { badge: BadgeSeverity; dot: StatusTone }> = {
   failed: { badge: 'error', dot: 'unhealthy' },
   conflict: { badge: 'error', dot: 'unhealthy' },
   wouldConflict: { badge: 'warning', dot: 'degraded' },
   blocked: { badge: 'warning', dot: 'degraded' },
   provisioning: { badge: 'info', dot: 'neutral' },
-  waiting: { badge: 'info', dot: 'neutral' },
-  previous: { badge: 'info', dot: 'neutral' },
+  waiting: { badge: 'neutral', dot: 'neutral' },
+  previous: { badge: 'neutral', dot: 'neutral' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
   paused: { badge: 'neutral', dot: 'unknown' },

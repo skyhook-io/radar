@@ -65,3 +65,15 @@ func SveltosExactGVR(disc *ResourceDiscovery, kind, group string) (schema.GroupV
 	}
 	return gvr, true
 }
+
+// ReadAuthorizingResource names the permission that authorizes a caller's
+// read of group/resource. Radar serves ClusterReports with every diff that
+// can carry Secret data withheld, so a caller who may read a profile's
+// ClusterSummaries may read its dry-run reports; a direct clusterreports
+// grant would also expose the unredacted diffs through kubectl.
+func ReadAuthorizingResource(group, resource, verb string) (string, string) {
+	if group == sveltosConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		return group, "clustersummaries"
+	}
+	return group, resource
+}

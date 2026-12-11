@@ -165,3 +165,18 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAuthorizingResourceMapsOnlySveltosReportReads(t *testing.T) {
+	for _, tt := range []struct{ group, resource, verb, wantResource string }{
+		{"config.projectsveltos.io", "clusterreports", "list", "clustersummaries"},
+		{"config.projectsveltos.io", "clusterreports", "get", "clustersummaries"},
+		{"config.projectsveltos.io", "clusterreports", "watch", "clustersummaries"},
+		{"config.projectsveltos.io", "clusterreports", "delete", "clusterreports"},
+		{"openreports.io", "clusterreports", "list", "clusterreports"},
+		{"config.projectsveltos.io", "clusterconfigurations", "list", "clusterconfigurations"},
+	} {
+		if group, resource := ReadAuthorizingResource(tt.group, tt.resource, tt.verb); group != tt.group || resource != tt.wantResource {
+			t.Errorf("%s/%s %s → %s/%s, want %s", tt.group, tt.resource, tt.verb, group, resource, tt.wantResource)
+		}
+	}
+}

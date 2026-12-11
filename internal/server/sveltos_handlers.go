@@ -9,10 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -104,30 +105,32 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 
 	var cpRead, pRead, sumRead, scRead sveltosKindRead
 
-	var wg sync.WaitGroup
+	var wg errgroup.Group
 	if needCP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			return cpRead.errIfChanged()
 		})
 	}
 	if needP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, requested)
+			return pRead.errIfChanged()
 		})
 	}
 	if needSum {
-		wg.Go(func() {
+		wg.Go(func() error {
 			sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+			return sumRead.errIfChanged()
 		})
 	}
 	if needSC {
-		wg.Go(func() {
+		wg.Go(func() error {
 			scRead = s.readSveltosKind(r, conn, started, startedDynamic, scSpec, requested)
+			return scRead.errIfChanged()
 		})
 	}
-	wg.Wait()
-
-	if cpRead.Changed || pRead.Changed || sumRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -170,13 +173,60 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		installed = *inst
 	}
 
+	var capiRead sveltosKindRead
+	sveltosClusters := scRead.Items
+	var rolloutRegs []*unstructured.Unstructured
+	var hasRolloutRegs bool
+	if includeProfiles {
+		allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
+		allProfs = append(allProfs, cpRead.Items...)
+		allProfs = append(allProfs, pRead.Items...)
+		scWaveNS, capiWaveNS := sveltosRolloutRegistrationNamespaces(allProfs, requested)
+		needRolloutSC := len(scWaveNS) > 0 && !(needSC && includeDestinations)
+		var extraSC sveltosKindRead
+		var extraWG errgroup.Group
+		if needRolloutSC {
+			extraWG.Go(func() error {
+				extraSC = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusters, scWaveNS)
+				return extraSC.errIfChanged()
+			})
+		}
+		if len(capiWaveNS) > 0 {
+			extraWG.Go(func() error {
+				capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, capiWaveNS)
+				return capiRead.errIfChanged()
+			})
+		}
+		if extraWG.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+			return
+		}
+		if needRolloutSC && extraSC.Coverage != nil && extraSC.Coverage.Status != resourceapi.CoverageComplete {
+			coverage[sveltosKindSveltosClusters.Key] = extraSC.Coverage
+		}
+		if len(capiWaveNS) > 0 && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
+			coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
+		}
+		if !needSC {
+			sveltosClusters = extraSC.Items
+		} else if needRolloutSC {
+			hasRolloutRegs = true
+			rolloutRegs = make([]*unstructured.Unstructured, 0, len(extraSC.Items)+len(capiRead.Items))
+			rolloutRegs = append(rolloutRegs, extraSC.Items...)
+			rolloutRegs = append(rolloutRegs, capiRead.Items...)
+		}
+	}
+
 	overview, buildErr := buildSveltosOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
 		Installed:                    installed,
 		ClusterProfiles:              cpRead.Items,
 		Profiles:                     pRead.Items,
 		Summaries:                    sumRead.Items,
-		SveltosClusters:              scRead.Items,
+		SveltosClusters:              sveltosClusters,
+		CAPIClusters:                 capiRead.Items,
+		RolloutRegistrations:         rolloutRegs,
+		HasRolloutRegistrations:      hasRolloutRegs,
 		ClusterProfilesRead:          cpRead.ScopeRead,
 		ProfilesRead:                 pRead.ScopeRead,
 		SummariesRead:                sumRead.ScopeRead,
@@ -234,8 +284,9 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
-	if strings.TrimSpace(q.Get("include")) != "" {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "unsupported include token")
+	includeEvidence, includePlanOverview, err := parseSveltosProfileInclude(q.Get("include"))
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 	if strings.TrimSpace(q.Get("explain")) != "" {
@@ -292,6 +343,18 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if kindPlural == "clusterprofiles" && requestedNS != nil {
+		pinFail := checkExplicitOutsidePin(conn, requestedNS, false)
+		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+			return
+		}
+		if pinFail != nil {
+			s.writeReadFailure(w, kindPlural, pinFail, nil)
+			return
+		}
+	}
+
 	// Enforce an exact per-kind `get` decision on the requested profile kind so
 	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
 	if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, kindPlural, namespace, "get"); !allowed {
@@ -334,17 +397,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindUnknown, "cannot resolve %q in group %q", kindPlural, sveltos.ConfigGroup), nil)
 		return
 	}
-	if kindPlural == "clusterprofiles" && requestedNS != nil {
-		pinFail := checkExplicitOutsidePin(conn, requestedNS, false)
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-			return
-		}
-		if pinFail != nil {
-			s.writeReadFailure(w, kindPlural, pinFail, nil)
-			return
-		}
-	}
 
 	obj, err := readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -367,41 +419,28 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	obj = k8s.WithTypeMeta(obj)
 	rels := s.relationshipsFor(r, obj)
 
-	var sumRequested []string
-	if kindPlural == "profiles" {
-		sumRequested = []string{namespace}
-	} else {
-		sumRequested = requestedNS
-		if sumRequested != nil && pinnedTarget != nil && pinnedTarget.Namespace != "" && !slices.Contains(sumRequested, pinnedTarget.Namespace) {
-			sumRequested = append(slices.Clone(sumRequested), pinnedTarget.Namespace)
-		}
-	}
-	sumRead := s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, sumRequested)
-	if sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
-		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-		return
-	}
-
-	coverage := map[string]*resourceapi.Coverage{}
-	if sumRead.Coverage != nil {
-		coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
-	}
-
-	detail, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
-		Context:       conn.ContextName(),
-		Profile:       obj,
-		Summaries:     sumRead.Items,
-		SummariesRead: sumRead.ScopeRead,
-		Relationships: rels,
-		PinnedTarget:  pinnedTarget,
-		Offset:        offset,
-		Limit:         limit,
-		Query:         q.Get("q"),
-		StateFilter:   stateFilter,
-		Coverage:      coverage,
-		ByteBudget:    sveltosProfileDetailByteBudget,
-	})
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	detail, changed, err := ReadSveltosProfileDetailWithOptions(
+		r.Context(),
+		s.sveltosReadAuth(r),
+		conn,
+		started,
+		startedDynamic,
+		obj,
+		rels,
+		pinnedTarget,
+		limit,
+		resourceapi.RESTSetLimit,
+		nil,
+		SveltosProfileDetailOptions{
+			RequestedNamespaces: requestedNS,
+			IncludeEvidence:     includeEvidence,
+			IncludePlanOverview: includePlanOverview,
+			Offset:              offset,
+			Query:               q.Get("q"),
+			StateFilter:         stateFilter,
+		},
+	)
+	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
 	}
@@ -446,8 +485,9 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
-	if strings.TrimSpace(q.Get("include")) != "" {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "unsupported include token")
+	includeApplied, err := parseSveltosClusterInclude(q.Get("include"))
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 
@@ -490,7 +530,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	detail, changed, buildErr := ReadSveltosClusterDetail(
+	detail, changed, buildErr := ReadSveltosClusterDetailWithOptions(
 		r.Context(),
 		readAuth,
 		conn,
@@ -500,6 +540,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		regRead,
 		resourceapi.RESTSetLimit,
 		nil,
+		SveltosClusterDetailOptions{IncludeApplied: includeApplied},
 	)
 	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, resourceName, errReadHandlesChanged)
@@ -665,23 +706,24 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var sumRead, cpRead, pRead sveltosKindRead
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var wg errgroup.Group
+	wg.Go(func() error {
 		sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, targetNS)
+		return sumRead.errIfChanged()
 	})
 	if needCP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+			return cpRead.errIfChanged()
 		})
 	}
 	if needP {
-		wg.Go(func() {
+		wg.Go(func() error {
 			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, targetNS)
+			return pRead.errIfChanged()
 		})
 	}
-	wg.Wait()
-
-	if sumRead.Changed || cpRead.Changed || pRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if wg.Wait() != nil || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -759,6 +801,42 @@ func parseSveltosOverviewInclude(raw string) (profiles, registrations, destinati
 		}
 	}
 	return profiles, registrations, destinations, nil
+}
+
+func parseSveltosProfileInclude(raw string) (evidence, planOverview bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, false, nil
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.TrimSpace(part)
+		switch tok {
+		case "evidence":
+			evidence = true
+		case "plan-overview":
+			planOverview = true
+		default:
+			return false, false, fmt.Errorf("unknown include token %q", tok)
+		}
+	}
+	return evidence, planOverview, nil
+}
+
+func parseSveltosClusterInclude(raw string) (applied bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, nil
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.TrimSpace(part)
+		switch tok {
+		case "applied":
+			applied = true
+		default:
+			return false, fmt.Errorf("unknown include token %q", tok)
+		}
+	}
+	return applied, nil
 }
 
 func parseSveltosTargetsFilter(q url.Values) (map[sveltos.TargetKey]bool, error) {

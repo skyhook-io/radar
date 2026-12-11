@@ -162,8 +162,11 @@ async function renderCluster({
   pendingReads = 0,
   sveltosDelivery = true,
   sveltosClusters = true,
+  sveltosEvidence = true,
+  capabilitiesPending = false,
   tooLarge = false,
   detailOverride,
+  appliedOverride,
 }: {
   name?: string
   capi?: boolean
@@ -171,8 +174,11 @@ async function renderCluster({
   pendingReads?: number
   sveltosDelivery?: boolean
   sveltosClusters?: boolean
+  sveltosEvidence?: boolean
+  capabilitiesPending?: boolean
   tooLarge?: boolean
   detailOverride?: Partial<SveltosClusterDetail>
+  appliedOverride?: Partial<SveltosClusterDetail>
 } = {}) {
   const baseDetail = makeClusterDetail({ name, capi, denyProfiles })
   const detail: SveltosClusterDetail = {
@@ -189,6 +195,13 @@ async function renderCluster({
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === `/api/sveltos/clusters/${clusterType}/fleet/${name}`) {
+      if (url.searchParams.get('include') === 'applied') {
+        return Response.json({
+          ...detail,
+          ...appliedOverride,
+          coverage: { ...detail.coverage, ...appliedOverride?.coverage },
+        })
+      }
       if (pendingReads > 0) {
         pendingReads--
         return Response.json({ error: 'Syncing', error_code: 'kind_sync_pending' }, { status: 503 })
@@ -209,8 +222,10 @@ async function renderCluster({
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosClusters } })
-  client.setQueryData(['version-check', '/api'], { currentVersion: sveltosClusters ? 'dev' : 'v1.22.0' })
+  if (!capabilitiesPending) {
+    client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosClusters, sveltosEvidence } })
+    client.setQueryData(['version-check', '/api'], { currentVersion: sveltosClusters ? 'dev' : 'v1.22.0' })
+  }
   const onOpenResource = vi.fn()
   const host = document.createElement('div')
   document.body.append(host)
@@ -331,7 +346,7 @@ it('shows unknown connection and capi target links for a CAPI cluster without ca
 it('shows the upgrade note on a sveltosDelivery-only Radar without sveltosClusters and handles list_too_large cleanly', async () => {
   const older = await renderCluster({ sveltosDelivery: true, sveltosClusters: false })
   try {
-    await older.contains('Sveltos cluster details need a newer Radar')
+    await older.contains('Sveltos managed clusters need a newer Radar')
     expect(older.fetch).not.toHaveBeenCalled()
   } finally {
     await older.cleanup()
@@ -426,5 +441,96 @@ it('renders paused unevaluated profiles count instead of claiming no profiles ta
     expect(page.host.textContent).not.toContain('No profiles target this cluster.')
   } finally {
     await page.cleanup()
+  }
+})
+
+it('says nothing was applied for a recorded empty group, names an unreadable group and counts omitted groups', async () => {
+  const page = await renderCluster({
+    appliedOverride: {
+      applied: [
+        { kind: 'ClusterProfile', name: 'preview', state: 'recorded' },
+        { kind: 'ClusterProfile', name: 'other-owner', state: 'ownerMismatch', unavailable: 'The record belongs to a different profile with this name.' },
+      ],
+      appliedOmittedGroups: 2,
+      coverage: {
+        clusterconfigurations: complete(fleetScope),
+      },
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    await page.click('Applied')
+    await page.contains('Nothing applied.')
+    expect(page.host.textContent).toContain('The record belongs to a different profile with this name.')
+    expect(page.host.textContent).toContain("2 more profiles applied objects here but didn't fit the response size limit.")
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('fetches applied objects lazily on the Applied tab, links only Local objects, and shows upgrade note when sveltosEvidence is unsupported', async () => {
+  const page = await renderCluster({
+    appliedOverride: {
+      applied: [
+        {
+          kind: 'ClusterProfile',
+          name: 'apps',
+          charts: [{ releaseName: 'web', releaseNamespace: 'apps', chartVersion: '1.2.3' }],
+          resources: [
+            { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cm', deploymentType: 'Local' },
+            { group: 'apps', kind: 'Deployment', namespace: 'apps', name: 'remote-dep', deploymentType: 'Remote' },
+          ],
+        },
+      ],
+      coverage: {
+        clusterconfigurations: complete(fleetScope),
+      },
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    // No include=applied fetch before clicking the Applied tab.
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
+
+    await page.click('Applied')
+    await page.contains('Helm release apps/web')
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(true)
+    expect(page.host.textContent).toContain('on the management cluster')
+    expect(page.host.textContent).toContain('apps/remote-dep')
+
+    // Local resource is a clickable button wired to onOpenResource; remote resource is plain text.
+    const localBtn = [...page.host.querySelectorAll('button')].find(el => el.textContent === 'fleet/local-cm')
+    expect(localBtn).toBeDefined()
+    expect([...page.host.querySelectorAll('button')].find(el => el.textContent === 'apps/remote-dep')).toBeUndefined()
+    await act(async () => localBtn!.click())
+    expect(page.onOpenResource).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'configmaps',
+      namespace: 'fleet',
+      name: 'local-cm',
+    }))
+  } finally {
+    await page.cleanup()
+  }
+
+  const older = await renderCluster({ sveltosEvidence: false })
+  try {
+    await older.contains('In conflict')
+    await older.click('Applied')
+    await older.contains('Sveltos dry-run plans and applied objects need a newer Radar')
+    expect(older.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
+  } finally {
+    await older.cleanup()
+  }
+
+  const pending = await renderCluster({ capabilitiesPending: true })
+  try {
+    await pending.contains('In conflict')
+    await pending.click('Applied')
+    await act(async () => {})
+    expect(pending.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
+    expect(pending.host.textContent).not.toContain('Sveltos dry-run plans and applied objects need a newer Radar')
+    expect(pending.host.textContent).not.toContain('No ClusterConfiguration found')
+  } finally {
+    await pending.cleanup()
   }
 })

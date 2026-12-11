@@ -89,6 +89,7 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
 	order := make([]string, 0, len(rawFeatures)+3)
 	byID := make(map[string]EffectiveFeature, len(rawFeatures)+3)
+	driftByID := make(map[string]*FeatureDrift, len(rawFeatures))
 
 	for _, item := range rawFeatures {
 		fm, ok := item.(map[string]any)
@@ -100,6 +101,11 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			order = append(order, ef.FeatureID)
 		}
 		byID[ef.FeatureID] = ef
+		if drift := extractFeatureDrift(fm); drift != nil {
+			driftByID[ef.FeatureID] = drift
+		} else {
+			delete(driftByID, ef.FeatureID)
+		}
 	}
 
 	for _, id := range configuredFeatureIDs(spec) {
@@ -127,9 +133,77 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
+			Drift:               driftByID[id],
 		})
 	}
 	return effective, details
+}
+
+func extractFeatureDrift(f map[string]any) *FeatureDrift {
+	history := nestedMap(f, "driftHistory")
+	if history == nil {
+		return nil
+	}
+	lastDetected := nestedString(history, "lastDetectedTime")
+	if lastDetected == "" {
+		return nil
+	}
+	rawStatus := nestedString(f, "status")
+	lastApplied := nestedString(f, "lastAppliedTime")
+	lastDetectedTime, ldOK := parseTimestamp(lastDetected)
+	lastAppliedTime, laOK := parseTimestamp(lastApplied)
+	reconciled := rawStatus == "Provisioned" && ldOK && laOK && !lastAppliedTime.Before(lastDetectedTime)
+
+	truncated, _ := nestedBool(history, "truncated")
+	rawResources := nestedSlice(history, "resources")
+	var latest, other []DriftResourceRef
+	allEarlier := true
+	for i, item := range rawResources {
+		if i >= MaxSpecSummaryItems {
+			truncated = true
+			break
+		}
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		dtStr := nestedString(m, "detectedTime")
+		ref := DriftResourceRef{
+			Group:        nestedString(m, "group"),
+			Kind:         nestedString(m, "kind"),
+			Namespace:    nestedString(m, "namespace"),
+			Name:         nestedString(m, "name"),
+			DetectedTime: dtStr,
+		}
+		dt, dtOK := parseTimestamp(dtStr)
+		isLatest := (ldOK && dtOK && dt.Equal(lastDetectedTime)) || (!ldOK && dtStr == lastDetected)
+		if isLatest {
+			latest = append(latest, ref)
+		} else {
+			if !ldOK || !dtOK || !dt.Before(lastDetectedTime) {
+				allEarlier = false
+			}
+			other = append(other, ref)
+		}
+	}
+
+	otherLabel := ""
+	if len(other) > 0 {
+		if allEarlier {
+			otherLabel = "Earlier"
+		} else {
+			otherLabel = "Other detections"
+		}
+	}
+
+	return &FeatureDrift{
+		LastDetected: lastDetected,
+		Reconciled:   reconciled,
+		Truncated:    truncated,
+		Latest:       latest,
+		Other:        other,
+		OtherLabel:   otherLabel,
+	}
 }
 
 func isSummaryCleaning(summary *unstructured.Unstructured) bool {
@@ -336,6 +410,15 @@ func meaningfulDependencies(raw string) string {
 		return ""
 	}
 	return trimmed
+}
+
+func summaryDependsOn(summary *unstructured.Unstructured, fallback []string) []string {
+	if summary != nil {
+		if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil {
+			return nestedStringSlice(specCopy, "dependsOn")
+		}
+	}
+	return fallback
 }
 
 func dependencyBlockers(dependencies string, dependsOn []string) []string {

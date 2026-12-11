@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -384,8 +386,8 @@ func TestSveltosProfileDiff_SpecBackstopAndInlineSanitization(t *testing.T) {
 	}
 
 	// Release identity, added/removed values, map-typed kustomizationRefs values
-	// with multi-path disambiguation and targeted patches.
-	t.Run("identities_and_lifecycle", func(t *testing.T) {
+	// with multi-path disambiguation, targeted patches, and ClusterSummary prepare.
+	t.Run("identities_lifecycle_and_clusterSummary_prepare", func(t *testing.T) {
 		oldP := sveltosProfile("ClusterProfile", "", "multi-inline", func(obj map[string]any) {
 			spec := obj["spec"].(map[string]any)
 			spec["helmCharts"] = []any{
@@ -430,6 +432,35 @@ func TestSveltosProfileDiff_SpecBackstopAndInlineSanitization(t *testing.T) {
 		for _, leaked := range []string{"replicaCount", "old-b", "new-b", "replicas: 1", sveltosInlineFingerprintPrefix} {
 			if diffContainsString(d, leaked) {
 				t.Fatalf("leaked %q in diff: %+v", leaked, d)
+			}
+		}
+
+		// prepareSveltosInlineConfig fingerprints ClusterSummary clusterProfileSpec inline blobs
+		// with stable irreversible hashes and drops last-applied-configuration.
+		sum := sveltosSummary("edge-sveltos-spoke-a", "Continuous", func(obj map[string]any) {
+			obj["metadata"].(map[string]any)["annotations"] = map[string]any{
+				"kubectl.kubernetes.io/last-applied-configuration": `{"secret":"drop-me"}`,
+			}
+			cps := obj["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
+			cps["helmCharts"] = []any{map[string]any{"releaseNamespace": "edge", "releaseName": "edge", "values": "token: sum-helm-secret"}}
+			cps["kustomizationRefs"] = []any{map[string]any{"name": "repo", "values": map[string]any{"pw": "sum-kust-secret"}}}
+			cps["patches"] = []any{map[string]any{"patch": "secret: sum-patch-secret"}}
+		})
+		prepA := prepareSveltosInlineConfig(sum.DeepCopy())
+		prepB := prepareSveltosInlineConfig(sum.DeepCopy())
+		cpsA := prepA.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
+		cpsB := prepB.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
+		for _, pair := range [][2]string{{"helmCharts", "values"}, {"kustomizationRefs", "values"}, {"patches", "patch"}} {
+			fpA, _ := cpsA[pair[0]].([]any)[0].(map[string]any)[pair[1]].(string)
+			fpB, _ := cpsB[pair[0]].([]any)[0].(map[string]any)[pair[1]].(string)
+			if !strings.HasPrefix(fpA, sveltosInlineFingerprintPrefix) || fpA != fpB {
+				t.Fatalf("ClusterSummary %s.%s fingerprint = %q / %q", pair[0], pair[1], fpA, fpB)
+			}
+		}
+		rawPrep, _ := json.Marshal(prepA.Object)
+		for _, leaked := range []string{"drop-me", "sum-helm-secret", "sum-kust-secret", "sum-patch-secret"} {
+			if strings.Contains(string(rawPrep), leaked) {
+				t.Fatalf("prepared ClusterSummary leaked %q: %s", leaked, rawPrep)
 			}
 		}
 	})
@@ -1925,4 +1956,107 @@ func TestSveltosDeliveryChangeNeedsSSE(t *testing.T) {
 			t.Fatal("CAPI label/pause change with timeline enabled must set NotifySSE")
 		}
 	}
+}
+
+func TestSveltosBlockedObserverBoundsAndPurge(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+	t1 := t0.Add(2 * time.Minute)
+	t2 := t0.Add(6 * time.Minute)
+
+	mkSummary := func(uid types.UID, status string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltosV1Beta1,
+			"kind":       "ClusterSummary",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "s-" + string(uid), "uid": string(uid)},
+			"status": map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Resources", "status": status},
+				},
+			},
+		}}
+	}
+
+	t.Run("delete purges tracked entry", func(t *testing.T) {
+		rc := &ResourceCache{sveltosBlocked: newArgoDriftTracker()}
+		uid := types.UID("sum-del")
+		if got := rc.ObserveSveltosBlocked(uid, true, t0); !got.Equal(t0) {
+			t.Fatalf("initial onset = %v, want %v", got, t0)
+		}
+		handleSveltosSummaryBlockedChange(rc, ResourceChange{
+			Group:     sveltos.ConfigGroup,
+			Kind:      "ClusterSummary",
+			UID:       string(uid),
+			Operation: "delete",
+		}, nil)
+		if len(rc.sveltosBlocked.entries) != 0 {
+			t.Fatalf("expected delete to purge entry, got %+v", rc.sveltosBlocked.entries)
+		}
+		if got := rc.ObserveSveltosBlocked(uid, true, t2); !got.Equal(t2) {
+			t.Fatalf("onset after delete = %v, want fresh %v", got, t2)
+		}
+	})
+
+	t.Run("recover between scans then re-block starts fresh onset", func(t *testing.T) {
+		rc := &ResourceCache{sveltosBlocked: newArgoDriftTracker()}
+		uid := types.UID("sum-recover")
+		if got := rc.ObserveSveltosBlocked(uid, true, t0); !got.Equal(t0) {
+			t.Fatalf("initial onset = %v, want %v", got, t0)
+		}
+		// Summary recovers between Issues scans; informer update clears tracker.
+		handleSveltosSummaryBlockedChange(rc, ResourceChange{
+			Group:     sveltos.ConfigGroup,
+			Kind:      "ClusterSummary",
+			UID:       string(uid),
+			Operation: "update",
+		}, mkSummary(uid, "Provisioned"))
+		if len(rc.sveltosBlocked.entries) != 0 {
+			t.Fatalf("expected recovery update to clear entry, got %+v", rc.sveltosBlocked.entries)
+		}
+		// Later re-block starts a new onset rather than inheriting t0.
+		if got := rc.ObserveSveltosBlocked(uid, true, t2); !got.Equal(t2) {
+			t.Fatalf("onset after recover+reblock = %v, want fresh %v (not old %v)", got, t2, t0)
+		}
+	})
+
+	t.Run("cap evicts oldest entry", func(t *testing.T) {
+		tr := &argoDriftTracker{
+			entries:    map[types.UID]argoDriftEntry{},
+			maxEntries: 3,
+		}
+		tr.observe("u1", true, t0)
+		tr.observe("u2", true, t0.Add(time.Second))
+		tr.observe("u3", true, t0.Add(2*time.Second))
+		// Refresh u1 so u2 becomes the oldest lastObserved.
+		tr.observe("u1", true, t1)
+		tr.observe("u4", true, t1.Add(time.Second))
+		if len(tr.entries) != 3 {
+			t.Fatalf("entries len = %d, want 3", len(tr.entries))
+		}
+		if _, exists := tr.entries["u2"]; exists {
+			t.Fatalf("expected oldest u2 to be evicted, got %+v", tr.entries)
+		}
+		for _, want := range []types.UID{"u1", "u3", "u4"} {
+			if _, exists := tr.entries[want]; !exists {
+				t.Fatalf("expected %s to remain, got %+v", want, tr.entries)
+			}
+		}
+	})
+
+	t.Run("DetectGitOpsProblems cluster-wide pass purges stale sveltosBlocked entries", func(t *testing.T) {
+		rc := &ResourceCache{
+			argoDrift:      newArgoDriftTracker(),
+			sveltosBlocked: newArgoDriftTracker(),
+		}
+		stale := time.Now().Add(-argoDriftRetain - time.Minute)
+		rc.ObserveSveltosBlocked("stale-uid", true, stale)
+		rc.ObserveSveltosBlocked("fresh-uid", true, time.Now())
+
+		DetectGitOpsProblems(rc, &DynamicResourceCache{}, &ResourceDiscovery{}, "")
+		if _, exists := rc.sveltosBlocked.entries["stale-uid"]; exists {
+			t.Fatalf("expected stale-uid to be purged by DetectGitOpsProblems")
+		}
+		if _, exists := rc.sveltosBlocked.entries["fresh-uid"]; !exists {
+			t.Fatalf("expected fresh-uid to remain after DetectGitOpsProblems")
+		}
+	})
 }

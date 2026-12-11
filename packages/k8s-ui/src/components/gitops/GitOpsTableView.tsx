@@ -173,6 +173,8 @@ export interface GitOpsRow {
   sveltosRolloutHalted?: boolean
   /** Count of targets with unreconciled drift reported on a Sveltos profile. */
   sveltosDriftTargets?: number
+  /** Why a Sveltos row has its state on one target, shown as one truncated line. */
+  sveltosReason?: string
   health: string
   suspended: boolean
   /**
@@ -1496,10 +1498,17 @@ function GitOpsTable({
               <TableCell>
                 {row.tool === 'sveltos'
                   ? (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
-                      {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
-                      {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+                        {row.sveltosRolloutHalted && <Badge severity="alert" size="sm">Rollout halted</Badge>}
+                        {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+                      </div>
+                      {row.sveltosReason && (
+                        <span className="block max-w-[16rem] truncate text-[11px] text-theme-text-tertiary" title={row.sveltosReason}>
+                          {row.sveltosReason}
+                        </span>
+                      )}
                     </div>
                   )
                   : row.terminating
@@ -1742,11 +1751,18 @@ function GitOpsTile({
         </div>
         <div className="flex flex-wrap gap-1.5">
           {row.tool === 'sveltos' ? (
-            <>
-              <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
-              {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
-              {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
-            </>
+            <div className="w-full space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+                {row.sveltosRolloutHalted && <Badge severity="alert" size="sm">Rollout halted</Badge>}
+                {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+              </div>
+              {row.sveltosReason && (
+                <span className="block truncate text-[11px] text-theme-text-tertiary" title={row.sveltosReason}>
+                  {row.sveltosReason}
+                </span>
+              )}
+            </div>
           ) : row.terminating ? (
             <span className="badge border border-orange-500/40 bg-orange-500/15 text-orange-400" title="Pending deletion — finalizers still running">
               <Trash2 className="h-3 w-3" />
@@ -2168,6 +2184,7 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): Git
     sveltosState: scoped ? scoped.boardState : profile.boardState,
     sveltosRolloutHalted: Boolean(profile.rolloutHaltedBy?.length),
     sveltosDriftTargets: profile.driftTargets ?? 0,
+    sveltosReason: scoped?.reason ? scoped.reason.split('\n').find(line => line.trim())?.trim() : undefined,
     health: '',
     suspended: profile.paused,
     repository: profile.source.label || profile.source.repositoryURL || '',

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -92,13 +93,15 @@ func prepareSveltosInlineConfig(u *unstructured.Unstructured) *unstructured.Unst
 	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration")
 	switch u.GetKind() {
 	case "ClusterProfile", "Profile":
-		fingerprintSveltosInlineSpec(u.Object)
+		fingerprintSveltosInlineSpec(u.Object, "spec")
+	case "ClusterSummary":
+		fingerprintSveltosInlineSpec(u.Object, "spec", "clusterProfileSpec")
 	}
 	return u
 }
 
-func fingerprintSveltosInlineSpec(obj map[string]any) {
-	rawSpec, found, _ := unstructured.NestedFieldNoCopy(obj, "spec")
+func fingerprintSveltosInlineSpec(obj map[string]any, specPath ...string) {
+	rawSpec, found, _ := unstructured.NestedFieldNoCopy(obj, specPath...)
 	spec, ok := rawSpec.(map[string]any)
 	if !found || !ok || spec == nil {
 		return
@@ -178,7 +181,7 @@ func prepareSveltosClusterReport(u *unstructured.Unstructured) *unstructured.Uns
 	if u == nil {
 		return nil
 	}
-	k8score.RedactSveltosUnstructured(u)
+	k8score.RedactSveltosClusterReportWith(u.Object, aicontext.RedactSecrets)
 	return u
 }
 

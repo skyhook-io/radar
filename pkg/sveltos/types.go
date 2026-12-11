@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
@@ -39,6 +40,23 @@ const (
 	MaxEnvelopeAnnotations = 50
 	// MaxEnvelopeLabels caps the number of labels included in ProfileDetail.
 	MaxEnvelopeLabels = 50
+	// MaxAutoEvidenceTargets is the largest target count for which include=evidence
+	// without an explicit target auto-attaches per-target applied/plan evidence.
+	MaxAutoEvidenceTargets = 10
+	// MaxAppliedResourcesPerTarget caps applied resources per target on ProfileDetail.
+	MaxAppliedResourcesPerTarget = 500
+	// MaxAppliedChartsPerTarget caps applied Helm charts per target on ProfileDetail.
+	MaxAppliedChartsPerTarget = 200
+	// MaxClusterAppliedResources caps total applied resources across groups on ClusterDetail.
+	MaxClusterAppliedResources = 2000
+	// MaxClusterAppliedCharts caps total applied Helm charts across groups on ClusterDetail.
+	MaxClusterAppliedCharts = 500
+	// MaxPlanEntriesPerTarget caps dry-run plan entries per target or plan group.
+	MaxPlanEntriesPerTarget = 500
+	// MaxPlanDiffBytes caps each individual unified diff string in a dry-run plan (8 KiB).
+	MaxPlanDiffBytes = 8 << 10
+	// MaxPlanTotalDiffBytes caps total unified diff bytes across a response (256 KiB).
+	MaxPlanTotalDiffBytes = 256 << 10
 )
 
 // ErrDetailTooLarge is returned by BuildOverview, BuildProfileDetail, and
@@ -130,10 +148,36 @@ type ScopeRead struct {
 	// Covers reports whether namespace ns was verified read. Nil means no
 	// namespace is verified read (unknown).
 	Covers func(ns string) bool
+	// GapCode, when non-nil, returns the uncapped readreason.Code explaining why
+	// namespace ns was not covered, before wire coverage NameSet capping.
+	GapCode func(ns string) readreason.Code
 }
 
 func (s ScopeRead) coversNamespace(ns string) bool {
 	return ns != "" && s.Covers != nil && s.Covers(ns)
+}
+
+func (s ScopeRead) gapCodeFor(ns string, cov *resourceapi.Coverage) readreason.Code {
+	if s.GapCode != nil {
+		if code := s.GapCode(ns); code != "" {
+			return code
+		}
+	}
+	if cov != nil {
+		if ns != "" {
+			for _, g := range cov.Gaps {
+				if g.Code != "" && g.Namespaces != nil && slices.Contains(g.Namespaces.Names, ns) {
+					return g.Code
+				}
+			}
+		}
+		for _, g := range cov.Gaps {
+			if g.Code != "" {
+				return g.Code
+			}
+		}
+	}
+	return readreason.ReadError
 }
 
 // ScopeReadFromCoverage derives a conservative ScopeRead from
@@ -478,6 +522,9 @@ type ClusterDetailInput struct {
 	ClusterProfilesRead ScopeRead
 	ProfilesRead        ScopeRead
 	SummariesRead       ScopeRead
+	IncludeApplied      bool
+	Configuration       *unstructured.Unstructured
+	ConfigurationRead   ScopeRead
 	Coverage            map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ClusterDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
@@ -489,48 +536,59 @@ type ClusterDetailInput struct {
 // ClusterProfileTargeting describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
 type ClusterProfileTargeting struct {
-	Kind        string      `json:"kind"`
-	Namespace   string      `json:"namespace"`
-	Name        string      `json:"name"`
-	UID         string      `json:"uid,omitempty"`
-	SyncMode    string      `json:"syncMode,omitempty"`
-	Paused      bool        `json:"paused,omitempty"`
-	State       TargetState `json:"state"`
-	Cleaning    bool        `json:"cleaning,omitempty"`
-	Reason      string      `json:"reason,omitempty"`
-	LastApplied string      `json:"lastApplied,omitempty"`
-	SummaryRef  *ObjectRef  `json:"summaryRef,omitempty"`
+	Kind            string          `json:"kind"`
+	Namespace       string          `json:"namespace"`
+	Name            string          `json:"name"`
+	UID             string          `json:"uid,omitempty"`
+	SyncMode        string          `json:"syncMode,omitempty"`
+	Paused          bool            `json:"paused,omitempty"`
+	State           TargetState     `json:"state"`
+	Cleaning        bool            `json:"cleaning,omitempty"`
+	RolloutPosition RolloutPosition `json:"rolloutPosition,omitempty"`
+	HasDrift        bool            `json:"hasDrift,omitempty"`
+	DriftReconciled bool            `json:"driftReconciled,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
+	LastApplied     string          `json:"lastApplied,omitempty"`
+	SummaryRef      *ObjectRef      `json:"summaryRef,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
 type ClusterDetail struct {
-	Context           string                           `json:"context"`
-	Registration      RegistrationOverview             `json:"registration"`
-	Profiles          []ClusterProfileTargeting        `json:"profiles"`
-	ProfilesTotal     int                              `json:"profilesTotal"`
-	ProfilesTruncated bool                             `json:"profilesTruncated,omitempty"`
-	EnvelopeTruncated []string                         `json:"envelopeTruncated,omitempty"`
-	Partial           bool                             `json:"partial,omitempty"`
-	Coverage          map[string]*resourceapi.Coverage `json:"coverage"`
+	Context                string                           `json:"context"`
+	Registration           RegistrationOverview             `json:"registration"`
+	Profiles               []ClusterProfileTargeting        `json:"profiles"`
+	ProfilesTotal          int                              `json:"profilesTotal"`
+	ProfilesTruncated      bool                             `json:"profilesTruncated,omitempty"`
+	Applied                []AppliedGroup                   `json:"applied,omitzero"`
+	AppliedOmittedGroups   int                              `json:"appliedOmittedGroups,omitempty"`
+	AppliedState           AppliedState                     `json:"appliedState,omitempty"`
+	AppliedUnavailableCode readreason.Code                  `json:"appliedUnavailableCode,omitempty"`
+	AppliedTruncated       bool                             `json:"appliedTruncated,omitempty"`
+	EnvelopeTruncated      []string                         `json:"envelopeTruncated,omitempty"`
+	Partial                bool                             `json:"partial,omitempty"`
+	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
-	Context              string
-	Installed            bool
-	ClusterProfiles      []*unstructured.Unstructured
-	Profiles             []*unstructured.Unstructured
-	Summaries            []*unstructured.Unstructured
-	SveltosClusters      []*unstructured.Unstructured
-	ClusterProfilesRead  ScopeRead
-	ProfilesRead         ScopeRead
-	SummariesRead        ScopeRead
-	SveltosClustersRead  ScopeRead
-	IncludeProfiles      bool
-	IncludeRegistrations bool
-	IncludeDestinations  bool
-	DestinationsDisabled bool
-	Destinations         map[TargetKey]DestinationIdentity
+	Context                 string
+	Installed               bool
+	ClusterProfiles         []*unstructured.Unstructured
+	Profiles                []*unstructured.Unstructured
+	Summaries               []*unstructured.Unstructured
+	SveltosClusters         []*unstructured.Unstructured
+	CAPIClusters            []*unstructured.Unstructured
+	RolloutRegistrations    []*unstructured.Unstructured
+	HasRolloutRegistrations bool
+	ClusterProfilesRead     ScopeRead
+	ProfilesRead            ScopeRead
+	SummariesRead           ScopeRead
+	SveltosClustersRead     ScopeRead
+	IncludeProfiles         bool
+	IncludeRegistrations    bool
+	IncludeDestinations     bool
+	DestinationsDisabled    bool
+	Destinations            map[TargetKey]DestinationIdentity
 	// ResolveDestinations, when set and destination resolution is enabled,
 	// supplies the destinations for visible registrations before byte-budget
 	// truncation. Its result takes precedence over Destinations.
@@ -574,22 +632,37 @@ type Overview struct {
 
 // ProfileDetailInput feeds BuildProfileDetail.
 type ProfileDetailInput struct {
-	Context       string
-	Profile       *unstructured.Unstructured
-	Summaries     []*unstructured.Unstructured
-	SummariesRead ScopeRead
-	Relationships *topology.Relationships
-	PinnedTarget  *TargetKey
-	Offset        int
-	Limit         int
-	Query         string
-	StateFilter   TargetState
-	Coverage      map[string]*resourceapi.Coverage
+	Context             string
+	Profile             *unstructured.Unstructured
+	Summaries           []*unstructured.Unstructured
+	SummariesRead       ScopeRead
+	SveltosClusters     []*unstructured.Unstructured
+	CAPIClusters        []*unstructured.Unstructured
+	Relationships       *topology.Relationships
+	PinnedTarget        *TargetKey
+	Offset              int
+	Limit               int
+	Query               string
+	StateFilter         TargetState
+	IncludeEvidence     bool
+	IncludePlanOverview bool
+	Configurations      []*unstructured.Unstructured
+	ConfigurationsRead  ScopeRead
+	Reports             []*unstructured.Unstructured
+	ReportsRead         ScopeRead
+	// ReportsFullRead names the namespaces where the caller has exact
+	// clusterreports access and may receive non-Secret diffs and secret-redacted
+	// report messages. Namespaces covered only by ReportsRead receive structure-only plans.
+	ReportsFullRead ScopeRead
+	Coverage        map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
 	ByteBudget int
 	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
 	Redact func(string) string
+	// PlanRedact, when non-nil, scrubs dry-run plan diffs and messages even when
+	// Redact is nil. Falls back to Redact when nil.
+	PlanRedact func(string) string
 }
 
 // LabelSelectorRequirement mirrors a Kubernetes label selector match expression.
@@ -691,6 +764,8 @@ type TargetDetail struct {
 	DependencyBlockers     []string            `json:"dependencyBlockers,omitempty"`
 	Features               []FeatureDetail     `json:"features"`
 	HelmReleases           []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	Applied                *AppliedEvidence    `json:"applied,omitempty"`
+	Plan                   *PlanEvidence       `json:"plan,omitempty"`
 	Truncated              bool                `json:"truncated,omitempty"`
 }
 
@@ -710,26 +785,168 @@ type CleanupRecord struct {
 type ProfileDetail struct {
 	Context string `json:"context"`
 	ProfileOverview
-	HasClusterPausedTarget bool                             `json:"hasClusterPausedTarget,omitempty"`
-	HasNonRetriableFailure bool                             `json:"hasNonRetriableFailure,omitempty"`
-	Annotations            map[string]string                `json:"annotations,omitempty"`
-	OwnerReferences        []OwnerRef                       `json:"ownerReferences,omitempty"`
-	Relationships          *topology.Relationships          `json:"relationships,omitempty"`
-	SpecSummary            SpecSummary                      `json:"specSummary"`
-	EnvelopeTruncated      []string                         `json:"envelopeTruncated,omitempty"`
-	Targets                []TargetDetail                   `json:"targets"`
-	TargetsTotal           int                              `json:"targetsTotal"`
-	Offset                 int                              `json:"offset"`
-	Limit                  int                              `json:"limit"`
-	NextOffset             *int                             `json:"nextOffset,omitempty"`
-	HasMore                bool                             `json:"hasMore"`
-	PinnedTarget           *TargetDetail                    `json:"pinnedTarget,omitempty"`
-	PinnedTargetMissing    bool                             `json:"pinnedTargetMissing,omitempty"`
-	Cleanup                []CleanupRecord                  `json:"cleanup"`
-	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
-	CleanupTruncated       bool                             `json:"cleanupTruncated,omitempty"`
-	PinnedCleanup          *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
-	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
+	HasClusterPausedTarget    bool                             `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure    bool                             `json:"hasNonRetriableFailure,omitempty"`
+	Annotations               map[string]string                `json:"annotations,omitempty"`
+	OwnerReferences           []OwnerRef                       `json:"ownerReferences,omitempty"`
+	Relationships             *topology.Relationships          `json:"relationships,omitempty"`
+	SpecSummary               SpecSummary                      `json:"specSummary"`
+	EnvelopeTruncated         []string                         `json:"envelopeTruncated,omitempty"`
+	Targets                   []TargetDetail                   `json:"targets"`
+	TargetsTotal              int                              `json:"targetsTotal"`
+	Offset                    int                              `json:"offset"`
+	Limit                     int                              `json:"limit"`
+	NextOffset                *int                             `json:"nextOffset,omitempty"`
+	HasMore                   bool                             `json:"hasMore"`
+	PinnedTarget              *TargetDetail                    `json:"pinnedTarget,omitempty"`
+	PinnedTargetMissing       bool                             `json:"pinnedTargetMissing,omitempty"`
+	Cleanup                   []CleanupRecord                  `json:"cleanup"`
+	CleanupTotal              int                              `json:"cleanupTotal,omitempty"`
+	CleanupTruncated          bool                             `json:"cleanupTruncated,omitempty"`
+	PinnedCleanup             *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
+	PlanOverview              []PlanGroup                      `json:"planOverview,omitzero"`
+	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
+	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
+	PlanUnavailableCount      int                              `json:"planUnavailableCount,omitempty"`
+	EvidenceTruncated         bool                             `json:"evidenceTruncated,omitempty"`
+	Coverage                  map[string]*resourceapi.Coverage `json:"coverage"`
+}
+
+// AppliedState distinguishes why an applied-objects view is populated, empty,
+// or withheld instead of collapsing distinct absence cases into {}.
+type AppliedState string
+
+const (
+	// AppliedStateRecorded means a matching profile group was present in the
+	// ClusterConfiguration (it may legitimately contain zero resources/charts).
+	AppliedStateRecorded AppliedState = "recorded"
+	// AppliedStateNoConfiguration means ClusterConfigurations were verified read
+	// and no ClusterConfiguration object exists for this target cluster.
+	AppliedStateNoConfiguration AppliedState = "noConfiguration"
+	// AppliedStateNoProfileGroup means the cluster's ClusterConfiguration exists
+	// but contains no group entry for this profile.
+	AppliedStateNoProfileGroup AppliedState = "noProfileGroup"
+	// AppliedStateOwnerMismatch means a group with the profile's kind/name exists
+	// in the ClusterConfiguration, but its recorded owner UID differs from the
+	// profile's UID (e.g. a recreated profile before Sveltos reconciled).
+	AppliedStateOwnerMismatch AppliedState = "ownerMismatch"
+	// AppliedStateUnavailable means ClusterConfigurations could not be read
+	// (denied, permission check failed, unsynced, or read error).
+	AppliedStateUnavailable AppliedState = "unavailable"
+)
+
+// AppliedResource describes one Kubernetes resource recorded in a ClusterConfiguration.
+// Group is always serialized explicitly ("" means the core API group).
+// DeploymentType is "Local" or "Remote" when Sveltos recorded it, and empty
+// (unknown) when Sveltos did not record a deployment type.
+type AppliedResource struct {
+	Group           string `json:"group"`
+	Kind            string `json:"kind"`
+	Namespace       string `json:"namespace,omitempty"`
+	Name            string `json:"name"`
+	LastAppliedTime string `json:"lastAppliedTime,omitempty"`
+	DeploymentType  string `json:"deploymentType,omitempty"`
+}
+
+// AppliedChart describes one Helm release recorded in a ClusterConfiguration.
+type AppliedChart struct {
+	ReleaseName      string `json:"releaseName"`
+	ReleaseNamespace string `json:"releaseNamespace,omitempty"`
+	ChartVersion     string `json:"chartVersion,omitempty"`
+	RepoURL          string `json:"repoURL,omitempty"`
+	LastAppliedTime  string `json:"lastAppliedTime,omitempty"`
+}
+
+// AppliedGroup holds the objects and Helm charts one profile applied to a cluster.
+type AppliedGroup struct {
+	State           AppliedState      `json:"state,omitempty"`
+	Kind            string            `json:"kind"`
+	Namespace       string            `json:"namespace,omitempty"`
+	Name            string            `json:"name"`
+	UID             string            `json:"uid,omitempty"`
+	Resources       []AppliedResource `json:"resources,omitempty"`
+	Charts          []AppliedChart    `json:"charts,omitempty"`
+	ResourcesTotal  int               `json:"resourcesTotal,omitempty"`
+	ChartsTotal     int               `json:"chartsTotal,omitempty"`
+	Truncated       bool              `json:"truncated,omitempty"`
+	Unavailable     string            `json:"unavailable,omitempty"`
+	UnavailableCode readreason.Code   `json:"unavailableCode,omitempty"`
+}
+
+// AppliedEvidence holds bounded applied-object evidence for one target on ProfileDetail.
+type AppliedEvidence struct {
+	State           AppliedState      `json:"state"`
+	UID             string            `json:"uid,omitempty"`
+	Resources       []AppliedResource `json:"resources,omitempty"`
+	Charts          []AppliedChart    `json:"charts,omitempty"`
+	ResourcesTotal  int               `json:"resourcesTotal,omitempty"`
+	ChartsTotal     int               `json:"chartsTotal,omitempty"`
+	Truncated       bool              `json:"truncated,omitempty"`
+	Unavailable     string            `json:"unavailable,omitempty"`
+	UnavailableCode readreason.Code   `json:"unavailableCode,omitempty"`
+}
+
+// PlanEntry describes one previewed resource or Helm release action from a ClusterReport.
+type PlanEntry struct {
+	Source        string `json:"source"`
+	Action        string `json:"action"`
+	Group         string `json:"group,omitempty"`
+	Kind          string `json:"kind"`
+	Namespace     string `json:"namespace,omitempty"`
+	Name          string `json:"name"`
+	Version       string `json:"version,omitempty"`
+	Diff          string `json:"diff,omitempty"`
+	DiffTruncated bool   `json:"diffTruncated,omitempty"`
+	Note          string `json:"note,omitempty"`
+	Withheld      string `json:"withheld,omitempty"`
+}
+
+// PlanDetailLevel states how much of a dry-run ClusterReport the caller was
+// authorized to see: structure-only (entry identity + action) or full (diffs
+// and secret-redacted messages, with Secret and Helm-values diffs still withheld).
+type PlanDetailLevel string
+
+const (
+	PlanDetailStructure PlanDetailLevel = "structure"
+	PlanDetailFull      PlanDetailLevel = "full"
+)
+
+// Plan is the evaluated dry-run plan for one target cluster derived from its
+// redacted ClusterReport, profile spec, and optional ClusterSummary. Hash is
+// computed over the full untruncated content visible to the caller before any
+// entry or diff cap.
+type Plan struct {
+	Detail            PlanDetailLevel `json:"detail,omitempty"`
+	Hash              string          `json:"hash,omitempty"`
+	Summary           string          `json:"summary"`
+	Pending           []string        `json:"pending,omitempty"`
+	Entries           []PlanEntry     `json:"entries,omitempty"`
+	EntriesTotal      int             `json:"entriesTotal,omitempty"`
+	Changes           int             `json:"changes,omitempty"`
+	Previous          bool            `json:"previous,omitempty"`
+	MayPredateProfile bool            `json:"mayPredateProfile,omitempty"`
+	Failed            []string        `json:"failed,omitempty"`
+	HasWithheld       bool            `json:"hasWithheld,omitempty"`
+	Truncated         bool            `json:"truncated,omitempty"`
+}
+
+// PlanEvidence is the bounded dry-run plan attached to a TargetDetail.
+type PlanEvidence struct {
+	Plan
+	Unavailable string `json:"unavailable,omitempty"`
+}
+
+// TargetPlan pairs a target cluster reference with its evaluated Plan for GroupPlans.
+type TargetPlan struct {
+	Target ClusterRef
+	Plan   Plan
+}
+
+// PlanGroup groups targets whose pre-truncation full-content plan hashes match.
+type PlanGroup struct {
+	Plan
+	Targets      []ClusterRef `json:"targets"`
+	TargetsTotal int          `json:"targetsTotal,omitempty"`
 }
 
 // DriftResourceRef identifies one drifted resource recorded in feature driftHistory.

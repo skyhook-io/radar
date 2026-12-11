@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -111,5 +113,92 @@ func TestSearch_FilterAgainstDynamicCRD(t *testing.T) {
 	}
 	if len(res.Hits) != 1 {
 		t.Fatalf("expected 1 CRD hit, got %+v", res.Hits)
+	}
+}
+
+func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+	const (
+		secretDiff    = "c3VwZXItc2VjcmV0"
+		inlineSecret  = "sk-liveSecretToken1234567890abcd"
+		visibleChange = "replicas-from-60"
+	)
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata":   map[string]any{"name": "prof--sveltos--spoke-a", "namespace": "fleet"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Update",
+					"resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "creds"},
+					"message":  "--- deployed\n+++ proposed\n- token: " + secretDiff + "\n",
+				},
+				map[string]any{
+					"action":   "Update",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "limits"},
+					"message":  "--- deployed\n+++ proposed\n- cpu: " + visibleChange + "\n- key: " + inlineSecret + "\n",
+				},
+			},
+		},
+	}}
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {rep}},
+		kinds:   map[schema.GroupVersionResource]string{gvr: "ClusterReport"},
+	}
+
+	// Local / no-auth: visible non-secret diff is searchable, while Secret diff and inline secret are redacted before matching, CEL, and raw hits.
+	res, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{Include: IncludeRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("expected 1 ClusterReport hit on visible diff, got %+v", res.Hits)
+	}
+	wire, _ := json.Marshal(res.Hits[0])
+	if strings.Contains(string(wire), secretDiff) || strings.Contains(string(wire), inlineSecret) {
+		t.Fatalf("ClusterReport search hit leaked redacted secret: %s", wire)
+	}
+
+	for _, secretTerm := range []string{secretDiff, inlineSecret} {
+		secRes, err := Search(context.Background(), p, Parse("kind:ClusterReport "+secretTerm), Options{Include: IncludeRaw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(secRes.Hits) != 0 {
+			t.Fatalf("token search matched redacted ClusterReport secret %q: %+v", secretTerm, secRes.Hits)
+		}
+		f, err := filter.CompileObjectFilter(`status.resourceReports.exists(r, r.message.contains("` + secretTerm + `"))`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		celRes, err := Search(context.Background(), p, Parse("kind:ClusterReport"), Options{Include: IncludeRaw, Filter: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(celRes.Hits) != 0 {
+			t.Fatalf("CEL filter matched redacted ClusterReport secret %q: %+v", secretTerm, celRes.Hits)
+		}
+	}
+
+	// Auth-enabled mode with exact list clusterreports denied returns 0 hits for both token and CEL queries.
+	deniedAccess := &DynamicKindAccess{
+		ClusterWide:  func(string, string) (bool, bool) { return false, true },
+		InNamespaces: func(string, string, []string) ([]string, []string) { return nil, nil },
+	}
+	fVisible, err := filter.CompileObjectFilter(`status.resourceReports.exists(r, r.message.contains("` + visibleChange + `"))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedRes, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{
+		Include:           IncludeRaw,
+		Filter:            fVisible,
+		DynamicKindAccess: deniedAccess,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deniedRes.Hits) != 0 {
+		t.Fatalf("denied DynamicKindAccess returned ClusterReport hits: %+v", deniedRes.Hits)
 	}
 }

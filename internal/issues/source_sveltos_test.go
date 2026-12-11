@@ -6,10 +6,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
+
+type sveltosSyncTestProvider struct {
+	*fakeProvider
+	unsynced map[string]bool
+	observed map[types.UID]time.Time
+}
+
+func (p *sveltosSyncTestProvider) DynamicNamespaceSynced(gvr schema.GroupVersionResource, ns string) bool {
+	if p.unsynced == nil {
+		return true
+	}
+	return !p.unsynced[gvr.Resource+"/"+ns]
+}
+
+func (p *sveltosSyncTestProvider) ObserveSveltosBlocked(uid types.UID, blocked bool, now time.Time) time.Time {
+	if p.observed == nil {
+		p.observed = map[types.UID]time.Time{}
+	}
+	if !blocked {
+		delete(p.observed, uid)
+		return time.Time{}
+	}
+	if ts, ok := p.observed[uid]; ok {
+		return ts
+	}
+	p.observed[uid] = now
+	return now
+}
 
 func TestSveltosSummaryIssuesSuppressGenericCondition(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
@@ -306,5 +336,445 @@ func TestSveltosIssuesRedactSecrets(t *testing.T) {
 	got := Compose(p, Filters{})
 	if len(got) != 1 || strings.Contains(got[0].Message, "example-password") || !strings.Contains(got[0].Message, "[REDACTED]") {
 		t.Fatalf("sveltos issue did not redact secret: %+v", got)
+	}
+}
+
+func TestSveltosRolloutHaltedIssueAndRequiredReads(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	scGVR := schema.GroupVersionResource{Group: "lib.projectsveltos.io", Version: "v1beta1", Resource: "sveltosclusters"}
+
+	mkSC := func(ns, name string, ready, paused bool) *unstructured.Unstructured {
+		status := map[string]any{"ready": ready, "connectionStatus": "Healthy"}
+		if !ready {
+			status["connectionStatus"] = "Down"
+		}
+		spec := map[string]any{}
+		if paused {
+			spec["paused"] = true
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": ns, "name": name, "uid": "u-" + name},
+			"spec":     spec,
+			"status":   status,
+		}}
+	}
+
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "canary-config", "uid": "cp-canary"},
+		"spec": map[string]any{
+			"syncMode":   "Continuous",
+			"maxUpdate":  int64(1),
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "default", "name": "v2"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-a"},
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-waiting", "name": "spoke-b", "uid": "u-b"},
+			},
+			"updatingClusters": map[string]any{
+				"clusters": []any{
+					map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-a"},
+				},
+			},
+		},
+	}}
+	sumA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "canary-config-sveltos-spoke-a", "namespace": "ns-updating",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "canary-config", "uid": "cp-canary",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "ns-updating", "clusterName": "spoke-a", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "Continuous",
+				"maxUpdate":  int64(1),
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "default", "name": "v2"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "health check failed"},
+			},
+		},
+	}}
+
+	makeProvider := func(scB *unstructured.Unstructured, unsynced map[string]bool) *sveltosSyncTestProvider {
+		return &sveltosSyncTestProvider{
+			fakeProvider: &fakeProvider{
+				dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+					cpGVR:  {cp},
+					sumGVR: {sumA},
+					scGVR:  {mkSC("ns-updating", "spoke-a", true, false), scB},
+				},
+				kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary", scGVR: "SveltosCluster"},
+				namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true, scGVR: true},
+			},
+			unsynced: unsynced,
+		}
+	}
+
+	p := makeProvider(mkSC("ns-waiting", "spoke-b", true, false), nil)
+
+	// Authorized for both updating and waiting namespaces -> SveltosRolloutHalted emitted immediately.
+	all := Compose(p, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }})
+	var halted *Issue
+	for i := range all {
+		if all[i].Reason == "SveltosRolloutHalted" {
+			halted = &all[i]
+			break
+		}
+	}
+	if halted == nil {
+		t.Fatalf("expected SveltosRolloutHalted, got %+v", all)
+	}
+	if halted.Category != "gitops_operation_failed" || !strings.Contains(halted.Message, "spoke-a") || !strings.Contains(halted.Message, "1 cluster is waiting") {
+		t.Fatalf("unexpected halted issue: %+v", halted)
+	}
+
+	// Caller denied ClusterSummaries in the updating namespace -> withheld.
+	deniedUpdating := Compose(p, Filters{
+		CanReadEvidence: func(r EvidenceRead) bool {
+			return !(r.Resource == "clustersummaries" && r.Namespace == "ns-updating")
+		},
+	})
+	for _, iss := range deniedUpdating {
+		if iss.Reason == "SveltosRolloutHalted" {
+			t.Fatalf("SveltosRolloutHalted leaked without updating namespace read: %+v", iss)
+		}
+	}
+
+	// Caller denied ClusterSummaries in the waiting namespace -> withheld.
+	deniedWaiting := Compose(p, Filters{
+		CanReadEvidence: func(r EvidenceRead) bool {
+			return !(r.Resource == "clustersummaries" && r.Namespace == "ns-waiting")
+		},
+	})
+	for _, iss := range deniedWaiting {
+		if iss.Reason == "SveltosRolloutHalted" {
+			t.Fatalf("SveltosRolloutHalted leaked without waiting namespace read: %+v", iss)
+		}
+	}
+
+	// Caller allowed ClusterSummaries in both namespaces, but DENIED SveltosCluster registration in ns-waiting -> withheld.
+	deniedWaitingReg := Compose(p, Filters{
+		CanReadEvidence: func(r EvidenceRead) bool {
+			return !(r.Group == sveltos.ClusterGroup && r.Resource == "sveltosclusters" && r.Namespace == "ns-waiting")
+		},
+	})
+	for _, iss := range deniedWaitingReg {
+		if iss.Reason == "SveltosRolloutHalted" {
+			t.Fatalf("SveltosRolloutHalted leaked without waiting registration read: %+v", iss)
+		}
+	}
+
+	// CAPI Cluster waiting target adds cluster.x-k8s.io/clusters to RequiredReads.
+	t.Run("CAPI waiting target requires clusters read", func(t *testing.T) {
+		capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta2", Resource: "clusters"}
+		capiCP := cp.DeepCopy()
+		_ = unstructured.SetNestedSlice(capiCP.Object, []any{
+			map[string]any{"apiVersion": sveltos.CAPIGroup + "/v1beta2", "kind": "Cluster", "namespace": "ns-updating", "name": "capi-a"},
+			map[string]any{"apiVersion": sveltos.CAPIGroup + "/v1beta2", "kind": "Cluster", "namespace": "ns-waiting", "name": "capi-b"},
+		}, "status", "matchingClusters")
+		_ = unstructured.SetNestedSlice(capiCP.Object, []any{
+			map[string]any{"apiVersion": sveltos.CAPIGroup + "/v1beta2", "kind": "Cluster", "namespace": "ns-updating", "name": "capi-a"},
+		}, "status", "updatingClusters", "clusters")
+		capiSumA := sumA.DeepCopy()
+		_ = unstructured.SetNestedField(capiSumA.Object, "capi-a", "spec", "clusterName")
+		_ = unstructured.SetNestedField(capiSumA.Object, "Capi", "spec", "clusterType")
+		mkCAPI := func(ns, name string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.CAPIGroup + "/v1beta2", "kind": "Cluster",
+				"metadata": map[string]any{"namespace": ns, "name": name},
+				"status":   map[string]any{"initialization": map[string]any{"controlPlaneInitialized": true}},
+			}}
+		}
+		pc := &sveltosSyncTestProvider{
+			fakeProvider: &fakeProvider{
+				dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+					cpGVR:   {capiCP},
+					sumGVR:  {capiSumA},
+					capiGVR: {mkCAPI("ns-updating", "capi-a"), mkCAPI("ns-waiting", "capi-b")},
+				},
+				kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary", capiGVR: "Cluster"},
+				namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true, capiGVR: true},
+			},
+		}
+		gotAll := Compose(pc, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }})
+		found := false
+		for _, iss := range gotAll {
+			if iss.Reason == "SveltosRolloutHalted" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected SveltosRolloutHalted for CAPI waiting target, got %+v", gotAll)
+		}
+		deniedCAPIReg := Compose(pc, Filters{
+			CanReadEvidence: func(r EvidenceRead) bool {
+				return !(r.Group == sveltos.CAPIGroup && r.Resource == "clusters" && r.Namespace == "ns-waiting")
+			},
+		})
+		for _, iss := range deniedCAPIReg {
+			if iss.Reason == "SveltosRolloutHalted" {
+				t.Fatalf("SveltosRolloutHalted leaked without CAPI cluster registration read: %+v", iss)
+			}
+		}
+	})
+
+	// Unsynced waiting summary namespace must NOT emit SveltosRolloutHalted even when caller has permission.
+	pUnsynced := makeProvider(mkSC("ns-waiting", "spoke-b", true, false), map[string]bool{"clustersummaries/ns-waiting": true})
+	for _, iss := range Compose(pUnsynced, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+		if iss.Reason == "SveltosRolloutHalted" {
+			t.Fatalf("unsynced waiting namespace emitted false SveltosRolloutHalted: %+v", iss)
+		}
+	}
+
+	// Paused or unready candidate cluster must NOT emit SveltosRolloutHalted.
+	for _, tc := range []struct {
+		name string
+		scB  *unstructured.Unstructured
+	}{
+		{"paused candidate", mkSC("ns-waiting", "spoke-b", true, true)},
+		{"unready candidate", mkSC("ns-waiting", "spoke-b", false, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pIneligible := makeProvider(tc.scB, nil)
+			for _, iss := range Compose(pIneligible, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+				if iss.Reason == "SveltosRolloutHalted" {
+					t.Fatalf("%s emitted false SveltosRolloutHalted: %+v", tc.name, iss)
+				}
+			}
+		})
+	}
+}
+
+func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	now := time.Now().UTC()
+
+	depCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "base", "uid": "cp-base"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "u-a"},
+			},
+		},
+	}}
+	appCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-app"},
+		"spec":     map[string]any{"dependsOn": []any{"base"}},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "u-a"},
+			},
+		},
+	}}
+	mkBlockedSummary := func(uid string, createdAge time.Duration, blockedAge time.Duration, withCond bool, embeddedDeps []any) *unstructured.Unstructured {
+		status := map[string]any{
+			"dependencies":     "waiting on ClusterProfile base",
+			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
+		}
+		if withCond {
+			status["conditions"] = []any{
+				map[string]any{
+					"type":               "Dependencies",
+					"status":             "False",
+					"reason":             "Blocked",
+					"lastTransitionTime": now.Add(-blockedAge).Format(time.RFC3339),
+				},
+			}
+		}
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"name": "app-sveltos-spoke-a", "namespace": "fleet", "uid": uid,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-app",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+				"clusterProfileSpec": map[string]any{"dependsOn": embeddedDeps},
+			},
+			"status": status,
+		}}
+		u.SetCreationTimestamp(metav1.NewTime(now.Add(-createdAge)))
+		return u
+	}
+	mkDepSummary := func(failed bool) *unstructured.Unstructured {
+		status := "Provisioning"
+		if failed {
+			status = "Failed"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"name": "base-sveltos-spoke-a", "namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "base", "uid": "cp-base",
+				}},
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": status}},
+			},
+		}}
+	}
+
+	// 1. Week-old summary with a newly added dependency (no condition timestamp, first observed now) -> suppressed during 5m grace.
+	pOldSummaryFreshBlock := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {depCP, appCP},
+				sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-old", 7*24*time.Hour, 0, false, []any{"base"})},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+		},
+	}
+	for _, iss := range Compose(pOldSummaryFreshBlock, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+		if iss.Reason == "SveltosTargetBlocked" {
+			t.Fatalf("week-old summary freshly observed blocked should stay silent within grace: %+v", iss)
+		}
+	}
+
+	// 2. Dependency still provisioning, blocked condition past 5m -> subject-only issue without RequiredReads.
+	pPastGrace := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR:  {depCP, appCP},
+			sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-past", 6*time.Minute, 6*time.Minute, true, []any{"base"})},
+		},
+		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+	}
+	gotPast := Compose(pPastGrace, Filters{CanReadEvidence: func(EvidenceRead) bool { return false }})
+	if len(gotPast) != 1 || gotPast[0].Reason != "SveltosTargetBlocked" || gotPast[0].Category != "gitops_sync_failed" {
+		t.Fatalf("past-grace subject-only blocked issue = %+v", gotPast)
+	}
+
+	// 3. Dependency failed, blocked younger than 5m -> immediate issue for authorized caller, withheld for unauthorized caller.
+	pDepFailedYoung := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR:  {depCP, appCP},
+			sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-young", 10*time.Second, 10*time.Second, true, []any{"base"})},
+		},
+		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+	}
+	var gotImmediate *Issue
+	for _, iss := range Compose(pDepFailedYoung, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+		if iss.Reason == "SveltosTargetBlocked" {
+			cpIss := iss
+			gotImmediate = &cpIss
+		}
+	}
+	if gotImmediate == nil || !strings.Contains(gotImmediate.Message, "dependency ClusterProfile base is failed") {
+		t.Fatalf("expected immediate dependency-failed SveltosTargetBlocked, got %+v", gotImmediate)
+	}
+	for _, iss := range Compose(pDepFailedYoung, Filters{CanReadEvidence: func(r EvidenceRead) bool { return r.Resource != "clusterprofiles" }}) {
+		if iss.Reason == "SveltosTargetBlocked" {
+			t.Fatalf("young dependency-failed issue leaked without clusterprofiles read: %+v", iss)
+		}
+	}
+
+	// 4. Dependency failed, blocked past 5m -> degrades to subject-only for caller lacking clusterprofiles read.
+	pDepFailedOld := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR:  {depCP, appCP},
+			sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-old-fail", 6*time.Minute, 6*time.Minute, true, []any{"base"})},
+		},
+		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+	}
+	var gotDegraded *Issue
+	for _, iss := range Compose(pDepFailedOld, Filters{CanReadEvidence: func(r EvidenceRead) bool { return r.Resource != "clusterprofiles" }}) {
+		if iss.Reason == "SveltosTargetBlocked" {
+			cpIss := iss
+			gotDegraded = &cpIss
+		}
+	}
+	if gotDegraded == nil || strings.Contains(gotDegraded.Message, "is failed") {
+		t.Fatalf("past-grace denied caller should get degraded subject-only message, got %+v", gotDegraded)
+	}
+
+	// 5. Staged update: current profile depends on failing base-v2 while summary still embeds base-v1 (provisioning) -> no immediate blame of base-v2.
+	baseV1CP := depCP.DeepCopy()
+	baseV1CP.SetName("base-v1")
+	baseV1CP.SetUID("cp-base-v1")
+	baseV2CP := depCP.DeepCopy()
+	baseV2CP.SetName("base-v2")
+	baseV2CP.SetUID("cp-base-v2")
+	appStagedCP := appCP.DeepCopy()
+	_ = unstructured.SetNestedStringSlice(appStagedCP.Object, []string{"base-v2"}, "spec", "dependsOn")
+
+	sumV1 := mkDepSummary(false)
+	sumV1.SetName("base-v1-sveltos-spoke-a")
+	sumV1.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "config.projectsveltos.io/v1beta1", Kind: "ClusterProfile", Name: "base-v1", UID: "cp-base-v1"}})
+	sumV2 := mkDepSummary(true)
+	sumV2.SetName("base-v2-sveltos-spoke-a")
+	sumV2.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "config.projectsveltos.io/v1beta1", Kind: "ClusterProfile", Name: "base-v2", UID: "cp-base-v2"}})
+	sumStaged := mkBlockedSummary("sum-staged", 24*time.Hour, 30*time.Second, true, []any{"base-v1"})
+	_ = unstructured.SetNestedField(sumStaged.Object, "waiting on ClusterProfile base-v1", "status", "dependencies")
+
+	pStaged := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR:  {baseV1CP, baseV2CP, appStagedCP},
+			sumGVR: {sumV1, sumV2, sumStaged},
+		},
+		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+	}
+	for _, iss := range Compose(pStaged, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+		if iss.Reason == "SveltosTargetBlocked" {
+			t.Fatalf("staged update wrongly fired or blamed current profile dep base-v2: %+v", iss)
+		}
+	}
+}
+
+func TestSveltosDriftDetectedIssueViaCompose(t *testing.T) {
+	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	now := time.Now().UTC()
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "apps-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "apps", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{
+					"featureID":       "Resources",
+					"status":          "Provisioned",
+					"lastAppliedTime": now.Add(-15 * time.Minute).Format(time.RFC3339),
+					"driftHistory": map[string]any{
+						"lastDetectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339),
+						"resources": []any{
+							map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg", "detectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339)},
+						},
+					},
+				},
+			},
+		},
+	}}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{sumGVR: {u}},
+		kinds:      map[schema.GroupVersionResource]string{sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{sumGVR: true},
+	}
+	got := Compose(p, Filters{})
+	if len(got) != 1 || got[0].Reason != "SveltosDriftDetected" || got[0].Category != "gitops_sync_failed" {
+		t.Fatalf("drift issue = %+v, want SveltosDriftDetected (gitops_sync_failed)", got)
 	}
 }

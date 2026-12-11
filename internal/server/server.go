@@ -70,6 +70,7 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
@@ -82,6 +83,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
@@ -1699,6 +1701,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GitOpsWriteEvidence:          true,
 		SveltosDelivery:              true,
 		SveltosClusters:              true,
+		SveltosEvidence:              true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,
@@ -2074,6 +2077,14 @@ func (s *Server) canRead(r *http.Request, group, resource, namespace, verb strin
 }
 
 func (s *Server) canReadDecision(r *http.Request, group, resource, namespace, verb string) (bool, bool) {
+	return s.canReadDecisionMode(r, group, resource, namespace, verb, true)
+}
+
+func (s *Server) canReadExactDecision(r *http.Request, group, resource, namespace, verb string) (bool, bool) {
+	return s.canReadDecisionMode(r, group, resource, namespace, verb, false)
+}
+
+func (s *Server) canReadDecisionMode(r *http.Request, group, resource, namespace, verb string, remap bool) (bool, bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
 		return true, true
@@ -2084,7 +2095,7 @@ func (s *Server) canReadDecision(r *http.Request, group, resource, namespace, ve
 		// this; if it hasn't run yet, canReadUser falls through to a fresh SAR.
 		_ = s.getUserNamespaces(r, []string{})
 	}
-	return s.canReadUserDecision(r.Context(), user, group, resource, namespace, verb)
+	return s.canReadUserDecisionMode(r.Context(), user, group, resource, namespace, verb, remap)
 }
 
 // canReadUser is the request-free core of canRead: it authorizes a single
@@ -2104,6 +2115,10 @@ func (s *Server) canReadUser(ctx context.Context, user *auth.User, group, resour
 }
 
 func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (bool, bool) {
+	return s.canReadUserDecisionMode(ctx, user, group, resource, namespace, verb, true)
+}
+
+func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, group, resource, namespace, verb string, remap bool) (bool, bool) {
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
@@ -2113,6 +2128,9 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
+	if remap {
+		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
+	}
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	return s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
@@ -2121,6 +2139,47 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 		defer cancel()
 		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
 	})
+}
+
+func (s *Server) projectSveltosReport(r *http.Request, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
+	if !k8score.IsSveltosClusterReport(u) {
+		return u
+	}
+	if allowed, _ := s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", u.GetNamespace(), verb); allowed {
+		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+	}
+	return k8score.ProjectSveltosReportStructureCopy(u)
+}
+
+func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
+	if len(items) == 0 {
+		return items
+	}
+	var out []*unstructured.Unstructured
+	allowedByNS := make(map[string]bool)
+	for i, u := range items {
+		if !k8score.IsSveltosClusterReport(u) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(items)
+		}
+		ns := u.GetNamespace()
+		allowed, seen := allowedByNS[ns]
+		if !seen {
+			allowed, _ = s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", ns, "list")
+			allowedByNS[ns] = allowed
+		}
+		if allowed {
+			out[i] = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+		} else {
+			out[i] = k8score.ProjectSveltosReportStructureCopy(u)
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return items
 }
 
 // canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's
@@ -2625,7 +2684,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = list.rows
+		var result any = s.projectSveltosReportList(r, list.rows)
 		if includeSummary {
 			result = applySummaryStrip(result)
 		}
@@ -3296,7 +3355,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// "unknown resource kind: deployments (group: apps)". Cluster-scoped gating
 	// is already done at the top of this handler via conn.Discovery().ClassifyKindScope.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
-		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
+		var dynObj *unstructured.Unstructured
+		dynObj, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
 			if errors.Is(err, k8s.ErrUnknownDynamicKind) {
 				s.writeErrorCode(w, http.StatusBadRequest, string(readreason.KindUnknown), err.Error())
@@ -3310,7 +3370,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		resource = k8s.WithTypeMeta(resource)
+		resource = s.projectSveltosReport(r, k8s.WithTypeMeta(dynObj), "get")
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3530,7 +3590,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Fall back to dynamic cache for CRDs and other unknown resources
 		// Use group to disambiguate when multiple API groups have similar resource names
-		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
+		var dynObj *unstructured.Unstructured
+		dynObj, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
 			if errors.Is(err, k8s.ErrUnknownDynamicKind) {
 				s.writeErrorCode(w, http.StatusBadRequest, string(readreason.KindUnknown), err.Error())
@@ -3543,6 +3604,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
+		resource = s.projectSveltosReport(r, k8s.WithTypeMeta(dynObj), "get")
 	}
 
 	if err != nil {
@@ -5994,6 +6056,7 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 	base := func(group, resource, namespace, verb string) (bool, bool) {
 		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
 		defer cancel()
+		group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
 		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
 	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)

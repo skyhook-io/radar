@@ -17,9 +17,9 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre>{code}</pre>,
 }))
 
-function createTestClient(sveltosDelivery = true) {
+function createTestClient(sveltosDelivery = true, sveltosEvidence = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosEvidence } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   return client
 }
@@ -503,6 +503,176 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
       limit: 50,
       hasMore: false,
     })))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('fetches target evidence on expand, links only Local applied resources, and loads DryRun plan-overview when sveltosEvidence is supported', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const requests: string[] = []
+  const dryDetail = makeDetail({
+    name: 'team-quotas',
+    syncMode: 'DryRun',
+    deliveryLabel: '2 dry run',
+    counts: { total: 2, dryRun: 2 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      {
+        ref: targetRef,
+        state: 'dry-run',
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
+        features: [{ featureID: 'Resources', status: 'Dry run' }],
+      },
+      {
+        ref: { ...targetRef, name: 'spoke-b' },
+        state: 'dry-run',
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
+        features: [{ featureID: 'Resources', status: 'Dry run' }],
+      },
+    ],
+  })
+  const dryOverview: SveltosProfileDetail = {
+    ...dryDetail,
+    planOverview: [
+      {
+        hash: 'h-1',
+        summary: '1 update',
+        entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }],
+        targets: [targetRef, { ...targetRef, name: 'spoke-b' }],
+      },
+    ],
+    planUnavailableCount: 0,
+  }
+  // Real server response when spoke-a is already on the returned page:
+  // pinnedTarget is OMITTED and evidence lives on targets[0].plan.
+  const dryTargetEvidence: SveltosProfileDetail = {
+    ...dryDetail,
+    targets: [
+      {
+        ...dryDetail.targets[0],
+        plan: {
+          detail: 'full',
+          hash: 'h-1',
+          summary: '1 update',
+          entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas', diff: '--- a\n+++ b\n' }],
+          entriesTotal: 1,
+        },
+      },
+      dryDetail.targets[1],
+    ],
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    const inc = url.searchParams.get('include')
+    if (inc === 'plan-overview') return Response.json(dryOverview)
+    if (inc === 'evidence') return Response.json(dryTargetEvidence)
+    return Response.json(dryDetail)
+  }))
+
+  const client = createTestClient(true, true)
+  const onOpenResource = vi.fn()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={onOpenResource} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Same reported plan on all 2 clusters')
+    })
+    // Before expanding a target row, no per-target include=evidence fetch happens.
+    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+
+    const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
+    await act(async () => expandSpokeA.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Dry-run plan: 1 update')
+    })
+    expect(requests.some(u => u.includes('target=sveltos%2Ffleet%2Fspoke-a&include=evidence'))).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('does not send include=plan-overview or include=evidence while capabilities are unknown', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const requests: string[] = []
+  const dryDetail = makeDetail({
+    name: 'team-quotas',
+    syncMode: 'DryRun',
+    deliveryLabel: 'Dry run · nothing applied',
+    counts: { total: 2, dryRun: 2 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      {
+        ref: targetRef,
+        state: 'dry-run',
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
+        features: [{ featureID: 'Resources', status: 'Dry run' }],
+      },
+      {
+        ref: { ...targetRef, name: 'spoke-b' },
+        state: 'dry-run',
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
+        features: [{ featureID: 'Resources', status: 'Dry run' }],
+      },
+    ],
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    if (url.pathname === '/api/capabilities') {
+      // Keep capabilities pending so support stays 'unknown'.
+      return new Promise<Response>(() => {})
+    }
+    return Response.json(dryDetail)
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/team-quotas?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Dry run · nothing applied')
+    })
+    const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
+    await act(async () => expandSpokeA.click())
+    await act(async () => {})
+
+    expect(requests.some(u => u.includes('include=plan-overview'))).toBe(false)
+    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+    expect(host.textContent).not.toContain('Reading dry-run plans')
+    expect(host.textContent).not.toContain('Reading the dry-run plan')
   } finally {
     await act(async () => root.unmount())
     host.remove()

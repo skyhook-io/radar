@@ -165,7 +165,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
         namespace: decodePathPart(ns),
         name: decodePathPart(rawName),
       }
-      return <SveltosClusterDetail key={sveltosClusterKey(target)} target={target} />
+      return <SveltosClusterDetail key={sveltosClusterKey(target)} target={target} onOpenResource={onOpenResource} />
     }
     if (kind && isSveltosProfileKind(kind, group ?? undefined)) {
       const namespace = ns === '_' ? '' : decodePathPart(ns ?? '')
