@@ -43,6 +43,10 @@ resolve_options() {
     echo "This cluster runs the 24h history scenario, which cannot be turned off in place: run down, then up." >&2
     exit 1
   fi
+  if [ "$HISTORY" = 1 ] && ! kctl get node "${CLUSTER_NAME}-worker7" >/dev/null 2>&1; then
+    echo "The 24h history scenario needs two more workers, which kind adds only when it creates the cluster: run down, then GPU_DEMO_HISTORY=1 up." >&2
+    exit 1
+  fi
 }
 
 fake_gpu_nodes() { # nodes.json
@@ -99,12 +103,17 @@ regen() {
   fi
   kctl -n monitoring create configmap dcgm-fixture --from-file="$out/dcgm-v4.prom" --from-file="$out/dcgm-legacy.prom" \
     --from-file="$out/dcgm-advisory.prom" --from-file="$out/opencost.prom" --dry-run=client -o yaml | kctl apply -f - >/dev/null
+  if [ "$HISTORY" = 1 ]; then
+    # A fresh store (emptyDir), so the day written below replaces the last one
+    # instead of overlapping it, and series of recreated Pods' old UIDs go.
+    kctl -n monitoring rollout restart deployment/prometheus >/dev/null
+    kctl -n monitoring rollout status deployment/prometheus --timeout=180s >/dev/null
+  fi
   kctl -n monitoring rollout restart deployment/dcgm-fixture >/dev/null
   kctl -n monitoring rollout status deployment/dcgm-fixture --timeout=120s >/dev/null
   echo "Exposition regenerated: train-uid's pod_uid is the live UID; the stale GPU's samples are stamped ${STALE_AGE_SECONDS}s ago."
   [ "$PRICES" = 1 ] && echo "Serving the SYNTHETIC OpenCost prices."
-  [ "$HISTORY" = 1 ] && backfill "$out"
-  return 0
+  if [ "$HISTORY" = 1 ]; then backfill "$out"; fi
 }
 
 # The advisory refuses a Pod created inside its 24h window, and the API server
@@ -126,7 +135,7 @@ backdate_pods() { # unix seconds
 
 # Writes 24h of SYNTHETIC history, one sample a minute, for the Pods in
 # HISTORY_PROFILES straight into Prometheus's TSDB, ending now, and backdates
-# those Pods to before it. Rerunning only adds the same samples again.
+# those Pods to before it. Call it only on a store regen has just reset.
 backfill() { # dir with the filled expositions
   local end start q n i
   end=$(( $(date +%s) / 60 * 60 ))
@@ -144,6 +153,7 @@ backfill() { # dir with the filled expositions
     [ "$n" -ge 1440 ] && break
     sleep 5
   done
+  if [ "$n" -lt 1440 ]; then echo "Prometheus did not load the backfilled history (quiet-uid has $n samples in the last 24h)." >&2; exit 1; fi
   echo "Backfilled 24h of SYNTHETIC DCGM history (quiet-uid has $n samples in the last 24h); history Pods created no later than $(jq -rn --argjson t $(( start - 60 )) '$t | todate')."
 }
 
@@ -165,13 +175,7 @@ up() {
   fi
   resolve_options
   fake_gpu_nodes "$FIXTURES/nodes.json"
-  if [ "$HISTORY" = 1 ]; then
-    if ! kctl get node "${CLUSTER_NAME}-worker7" >/dev/null 2>&1; then
-      echo "The 24h history scenario needs two more workers, which kind adds only when it creates the cluster: run down, then GPU_DEMO_HISTORY=1 up." >&2
-      exit 1
-    fi
-    fake_gpu_nodes "$DEMO_DIR/advisory/nodes.json"
-  fi
+  [ "$HISTORY" = 1 ] && fake_gpu_nodes "$DEMO_DIR/advisory/nodes.json"
   kctl apply -f "$DEMO_DIR/infra.yaml" >/dev/null
   kctl apply -f "$FIXTURES/pods.yaml" >/dev/null
   [ "$HISTORY" = 1 ] && kctl apply -f "$DEMO_DIR/advisory/pods.yaml" >/dev/null

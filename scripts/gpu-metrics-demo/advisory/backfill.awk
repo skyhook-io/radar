@@ -7,8 +7,7 @@
 #     -f backfill.awk job=dcgm-v4 v4.prom job=dcgm-legacy legacy.prom ...
 #
 # Profiles shape only compute metrics (GR_ENGINE*, GPU_UTIL*); framebuffer
-# readings keep the live value. Values are a function of the minute, so a rerun
-# writes the same samples where the windows overlap (bursty excepted).
+# readings keep the live value.
 #   steady  the live value all day
 #   busy    the live value, -0..10%
 #   quiet   the live value, +0..1 point, and a 4-minute burst to 30% every 4h:
