@@ -69,7 +69,7 @@ type clusterProfileEntry struct {
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
 func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
 	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
-	return buildRegistrationRows(in, evaluated, true)
+	return buildRegistrationRows(in, evaluated, true, nil)
 }
 
 func evaluateProfiles(
@@ -155,11 +155,16 @@ func registrationFromCAPICluster(target ClusterRef, capiObj *unstructured.Unstru
 	return reg
 }
 
-func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, withRollups bool) []RegistrationOverview {
+func buildRegistrationRows(
+	in ClusterRowsInput,
+	evaluated []evaluatedProfile,
+	withRollups bool,
+	resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity,
+) []RegistrationOverview {
 	byKey := make(map[TargetKey]RegistrationOverview)
-	normDests := make(map[TargetKey]DestinationIdentity, len(in.Destinations))
-	for k, v := range in.Destinations {
-		normDests[normalizeTargetKey(k)] = v
+	var targets map[TargetKey]DestinationTarget
+	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
+		targets = make(map[TargetKey]DestinationTarget)
 	}
 
 	for _, sc := range in.SveltosClusters {
@@ -175,7 +180,16 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 			continue
 		}
 		reg := registrationFromSveltosCluster(sc, in.Redact)
-		byKey[reg.Ref.Key()] = reg
+		key := reg.Ref.Key()
+		byKey[key] = reg
+		if targets != nil {
+			targets[key] = DestinationTarget{
+				PullMode:   reg.PullMode,
+				Endpoint:   nestedString(sc.Object, "spec", "workloadIdentity", "endpoint"),
+				SecretName: cmp.Or(reg.KubeconfigSecret, name+"-sveltos-kubeconfig"),
+				SecretKey:  nestedString(sc.Object, "spec", "kubeconfigKeyName"),
+			}
+		}
 	}
 
 	for _, cc := range in.CAPIClusters {
@@ -271,6 +285,20 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 				}
 			}
 		}
+	}
+
+	destinations := in.Destinations
+	if targets != nil {
+		for key := range byKey {
+			if key.Group == CAPIGroup && key.Kind == "Cluster" {
+				targets[key] = DestinationTarget{SecretName: key.Name + "-kubeconfig", SecretKey: "value"}
+			}
+		}
+		destinations = resolve(targets)
+	}
+	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
+	for key, dest := range destinations {
+		normDests[normalizeTargetKey(key)] = dest
 	}
 
 	var globalUnevaluated int

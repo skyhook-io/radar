@@ -63,7 +63,7 @@ func (a SveltosReadAuth) namespaceSelection(ctx context.Context, conn *k8s.Conne
 		return a.selectNamespaces(cache, requested)
 	}
 	ceiling, failed := a.userNamespacesStatus(ctx)
-	return selectSveltosNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, sveltosNamespacePin(conn))
+	return selectSveltosNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, sveltosNamespacePin(conn), !failed && ceiling == nil)
 }
 
 func sveltosNamespacePin(conn *k8s.Connection) *string {
@@ -74,9 +74,10 @@ func sveltosNamespacePin(conn *k8s.Connection) *string {
 	return &pin
 }
 
-func selectSveltosNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string) (readscope.Selection, readreason.Code) {
+func selectSveltosNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string, canSeeAllNamespaces bool) (readscope.Selection, readreason.Code) {
 	var missing []string
-	if access.Checked && access.Namespaces == nil && requested != nil {
+	// A cluster-wide kind grant does not establish visibility of every namespace.
+	if canSeeAllNamespaces && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
 	return readscope.ResolveNamespaces(requested, access, pin, missing)

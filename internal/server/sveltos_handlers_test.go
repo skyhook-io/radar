@@ -215,7 +215,7 @@ users:
 			registration := cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "fleet", "spoke-a", map[string]any{
 				"kubeconfigKeyName": tc.key, "pullMode": tc.pull, "workloadIdentity": map[string]any{"endpoint": tc.endpoint},
 			}, nil)
-			overview := sveltos.BuildOverviewWithDestinations(sveltos.OverviewInput{
+			overview, err := sveltos.BuildOverviewWithDestinations(sveltos.OverviewInput{
 				SveltosClusters: []*unstructured.Unstructured{registration}, IncludeDestinations: true,
 			}, func(targets map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity {
 				key := sveltos.TargetKey{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
@@ -233,6 +233,9 @@ users:
 				}, key, target)
 				return map[sveltos.TargetKey]sveltos.DestinationIdentity{key: identity}
 			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(overview.Registrations) != 1 || overview.Registrations[0].Destination == nil {
 				t.Fatalf("registrations = %+v, want a destination", overview.Registrations)
 			}
@@ -2040,6 +2043,21 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 			t.Fatalf("spoke-b registration = %+v", ov.Registrations[1])
 		}
 
+		wCombined := serveSveltosGet(handler, "/api/sveltos/overview?include=registrations,destinations", "", "", "same-origin")
+		var combined sveltos.Overview
+		if wCombined.Code != http.StatusOK || json.Unmarshal(wCombined.Body.Bytes(), &combined) != nil {
+			t.Fatalf("overview?include=registrations,destinations = %d %s", wCombined.Code, wCombined.Body.String())
+		}
+		if len(combined.Registrations) != len(ov.Registrations) {
+			t.Fatalf("combined registration rows = %d, want %d", len(combined.Registrations), len(ov.Registrations))
+		}
+		for i, row := range combined.Registrations {
+			want := ov.Registrations[i]
+			if row.Ref != want.Ref || row.DeliveryLabel != want.DeliveryLabel || row.Destination == nil {
+				t.Fatalf("combined registration = %+v, want destination and rollup for %+v", row, want)
+			}
+		}
+
 		// Cluster detail: case-insensitive type=Sveltos returns registration + worst-first profiles.
 		wA := serveSveltosGet(handler, "/api/sveltos/clusters/Sveltos/fleet/spoke-a", "", "", "same-origin")
 		if wA.Code != http.StatusOK {
@@ -2356,22 +2374,26 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		srv := New(Config{ListenAddress: "127.0.0.1"})
 		t.Cleanup(srv.Stop)
 
-		prevBudget := sveltosOverviewByteBudget
-		sveltosOverviewByteBudget = 64
-		t.Cleanup(func() { sveltosOverviewByteBudget = prevBudget })
+		budget := 64
+		prevBuild := buildSveltosOverview
+		buildSveltosOverview = func(in sveltos.OverviewInput, resolve func(map[sveltos.TargetKey]sveltos.DestinationTarget) map[sveltos.TargetKey]sveltos.DestinationIdentity) (sveltos.Overview, error) {
+			in.ByteBudget = budget
+			return prevBuild(in, resolve)
+		}
+		t.Cleanup(func() { buildSveltosOverview = prevBuild })
 
 		wTooLarge := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
 		if wTooLarge.Code != readStatusFor(readreason.ListTooLarge) || !strings.Contains(wTooLarge.Body.String(), string(readreason.ListTooLarge)) {
 			t.Fatalf("oversized overview envelope = %d %s, want %d %q", wTooLarge.Code, wTooLarge.Body.String(), readStatusFor(readreason.ListTooLarge), readreason.ListTooLarge)
 		}
 
-		sveltosOverviewByteBudget = 2048
+		budget = 2048
 		wFit := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
 		if wFit.Code != http.StatusOK {
 			t.Fatalf("overview within budget = %d %s", wFit.Code, wFit.Body.String())
 		}
-		if len(wFit.Body.Bytes()) > sveltosOverviewByteBudget {
-			t.Fatalf("written overview HTTP body (with newline) = %d bytes, exceeds budget %d", len(wFit.Body.Bytes()), sveltosOverviewByteBudget)
+		if wFit.Body.Len() > budget {
+			t.Fatalf("written overview HTTP body (with newline) = %d bytes, exceeds budget %d", wFit.Body.Len(), budget)
 		}
 	})
 
