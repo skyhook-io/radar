@@ -60,7 +60,7 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
   const hasManagers = (data.summary.managers?.length ?? 0) > 0
   const allocCertainty = data.summary.clusterScheduling?.allocatable?.certainty
   const accelStat = hasAccelerators ? formatAcceleratorStat(accelerators, allocCertainty) : null
-  const stats: { label: string; value: string }[] = karpenterless
+  const stats: { label: string; value: string; title?: string }[] = karpenterless
     ? [
         { label: 'Node groups', value: `${data.groups.length}` },
         pendingStat,
@@ -94,7 +94,7 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
         <div className="flex-1 min-h-0 px-5 py-3">
           <div className="grid grid-cols-2 gap-x-4 gap-y-3">
             {stats.map((stat) => (
-              <div key={stat.label}>
+              <div key={stat.label} title={stat.title}>
                 <div className="text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</div>
                 <div className="text-[11px] text-theme-text-tertiary">{stat.label}</div>
               </div>
@@ -134,20 +134,35 @@ function actionSeverityTone(severity: string | undefined): StatusTone {
 
 // ClusterScheduling.allocatable sums extended resources across every node,
 // where a single key like nvidia.com/gpu may span exclusive cards, single-mode
-// MIG slices, or time-sliced shares. Surface an honest presence indicator
-// instead of printing a potentially mixed-unit sum.
+// MIG slices, or time-sliced shares; only node labels (the GPUs workspace)
+// can tell them apart. So the card names what kind of accelerator is there
+// and never prints a unit sum. The resource keys are on hover.
 function formatAcceleratorStat(
   entries: AcceleratorResourceEntry[],
   certainty: string | undefined,
-): { label: string; value: string } {
+): { label: string; value: string; title: string } {
   const allGpu = entries.every((e) => e.isGpu)
   const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
   const label = allGpu ? 'GPUs' : 'Accelerators'
+  const names = [...new Set(entries.map((e) => acceleratorTypeName(e.key)))]
   const value =
-    entries.length === 1
-      ? 'Present'
-      : `${prefix}${entries.length} keys`
-  return { label, value }
+    names.length === 1 ? names[0] : `${prefix}${names.length} ${allGpu ? 'GPU types' : 'types'}`
+  return { label, value, title: entries.map((e) => e.key).join('\n') }
+}
+
+// Reads as a prefix of the stat label: "NVIDIA GPUs", "MIG GPUs", "TPU Accelerators".
+function acceleratorTypeName(key: string): string {
+  if (key.endsWith('.shared')) return 'Shared'
+  if (key.startsWith('nvidia.com/mig-')) return 'MIG'
+  if (key === 'nvidia.com/vgpu') return 'Virtual'
+  if (key.startsWith('aws.amazon.com/neuron')) return 'AWS Neuron'
+  if (key === 'google.com/tpu') return 'TPU'
+  if (key === 'habana.ai/gaudi') return 'Gaudi'
+  const domain = key.split('/')[0]
+  if (domain === 'nvidia.com') return 'NVIDIA'
+  if (domain === 'amd.com') return 'AMD'
+  if (domain === 'gpu.intel.com') return 'Intel'
+  return domain
 }
 
 function absentAsDash(value: number | undefined, prefix = ''): string {
