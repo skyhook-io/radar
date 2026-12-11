@@ -162,8 +162,9 @@ func TestGPUPricesRefuseToJoinTwoClusters(t *testing.T) {
 // countingPriceStore answers every price query with gpu-a's prices and
 // counts the price queries.
 type countingPriceStore struct {
-	mu     sync.Mutex
-	prices int
+	mu      sync.Mutex
+	prices  int
+	onPrice func()
 }
 
 func (s *countingPriceStore) serve(t *testing.T) *httptest.Server {
@@ -174,7 +175,11 @@ func (s *countingPriceStore) serve(t *testing.T) *httptest.Server {
 		if isPriceQuery(q) {
 			s.mu.Lock()
 			s.prices++
+			hook := s.onPrice
 			s.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"node":"gpu-a"},"value":[1700000000,"2.5"]}]}}`))
 			return
 		}
@@ -271,5 +276,22 @@ func TestManagerGPUPricesLanes(t *testing.T) {
 	failing := &Manager{metrics: testMetricsSource(testMetrics(t, unreachable.URL)), config: ManagerConfig{Source: SourcePrometheus}}
 	if got := failing.GPUPrices(ctx, "USD"); got.Withheld != pkgopencost.IdleGPUCostUnavailable {
 		t.Errorf("unreachable metrics = %+v", got)
+	}
+}
+
+// Prices that finish arriving after the metrics connection moved belong to
+// a backend no longer in use and are not returned.
+func TestGPUPricesFromARetiredConnectionAreWithheld(t *testing.T) {
+	useFakeResolver(t, modeUnlabeled)
+	store := &countingPriceStore{}
+	url := store.serve(t).URL
+	client := testMetrics(t, url)
+	if _, _, err := client.EnsureConnected(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	store.onPrice = func() { once.Do(func() { client.Configure(url+"/", nil) }) }
+	if got := NewPromCost(client).GPUPrices(context.Background(), "USD"); got.Withheld != pkgopencost.IdleGPUCostUnavailable || got.Nodes != nil {
+		t.Fatalf("table = %+v, want cost_unavailable", got)
 	}
 }

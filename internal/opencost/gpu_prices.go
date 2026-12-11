@@ -76,7 +76,11 @@ func (p PromCost) GPUPrices(ctx context.Context, currency string) pkgopencost.GP
 		table.ClusterScope = wireCostScope(scope)
 		return table
 	}
-	return pkgopencost.ComputeGPUPrices(ctx, p.Store, pkgopencost.StoreScope{Filter: scope.Filter, Strict: true, ClusterScope: wireCostScope(scope)}, currency)
+	table := pkgopencost.ComputeGPUPrices(ctx, p.Store, pkgopencost.StoreScope{Filter: scope.Filter, Strict: true, ClusterScope: wireCostScope(scope)}, currency)
+	if !p.storeCurrent() {
+		return unavailable
+	}
+	return table
 }
 
 type gpuPriceKey struct {
