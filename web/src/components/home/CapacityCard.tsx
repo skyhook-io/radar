@@ -150,7 +150,8 @@ function formatAcceleratorStat(
   const names = [...new Set(entries.map((e) => acceleratorTypeName(e.key)))]
   const value =
     names.length === 1 ? names[0] : `${prefix}${names.length} ${allGpu ? 'GPU types' : 'types'}`
-  return { label, value, hint: entries.map((e) => e.key).join(', ') }
+  const keys = entries.map((e) => e.key).join(', ')
+  return { label, value, hint: prefix ? `${keys}. Some Nodes could not be read, so there may be other types.` : keys }
 }
 
 // Reads as a prefix of the stat label: "NVIDIA GPUs", "MIG GPUs", "TPU Accelerators".

@@ -281,13 +281,13 @@ describe("CapacityCard", () => {
       expect(html).not.toContain("13");
     });
 
-    it("shows the resource names on hover", () => {
+    function hoverText(resources: Record<string, string>, valueText: string, certainty: "exact" | "lower_bound" = "exact") {
       vi.useFakeTimers();
       const host = document.createElement("div");
       document.body.appendChild(host);
       const root = createRoot(host);
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      client.setQueryData(["capacity", "overview"], gpuOverview({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" }));
+      client.setQueryData(["capacity", "overview"], gpuOverview(resources, certainty));
       try {
         act(() => {
           root.render(
@@ -296,21 +296,31 @@ describe("CapacityCard", () => {
             </QueryClientProvider>,
           );
         });
-        const value = [...host.querySelectorAll("div")].find((el) => el.textContent === "2 GPU types")!;
+        const value = [...host.querySelectorAll("div")].find((el) => el.textContent === valueText)!;
         act(() => {
           value.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
         });
         act(() => {
           vi.advanceTimersByTime(400);
         });
-        expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-          "nvidia.com/mig-1g.5gb, nvidia.com/gpu",
-        );
+        return document.querySelector('[role="tooltip"]')?.textContent;
       } finally {
         act(() => root.unmount());
         host.remove();
         vi.useRealTimers();
       }
+    }
+
+    it("shows the resource names on hover", () => {
+      expect(hoverText({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" }, "2 GPU types")).toBe(
+        "nvidia.com/mig-1g.5gb, nvidia.com/gpu",
+      );
+    });
+
+    it("says on hover that other types may exist when allocatable is a lower bound", () => {
+      expect(hoverText({ "nvidia.com/gpu": "6" }, "NVIDIA", "lower_bound")).toBe(
+        "nvidia.com/gpu. Some Nodes could not be read, so there may be other types.",
+      );
     });
 
     it("names the vendor for a single whole-GPU key without printing its unit sum", () => {
