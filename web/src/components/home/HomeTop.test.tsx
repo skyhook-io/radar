@@ -638,7 +638,7 @@ describe('HomeTop layout', () => {
     expect(cls('@[1150px]:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]')).toHaveLength(1)
     const workloads = cls('grid-cols-[max-content_minmax(40px,0.7fr)_auto_minmax(6rem,1.6fr)]')
     expect(workloads).toHaveLength(1)
-    expect(workloads[0]).toContain('@[1150px]:grid-cols-[max-content_minmax(40px,1fr)_auto_minmax(6rem,max-content)]')
+    expect(workloads[0]).toContain('@[1150px]:grid-cols-[max-content_minmax(40px,36rem)_auto_minmax(6rem,max-content)]')
   })
 })
 

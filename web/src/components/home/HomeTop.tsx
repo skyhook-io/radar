@@ -492,13 +492,15 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
         <Panel
           title="Workloads"
           onTitle={() => onNavigateToView('resources')}
+          className="flex flex-col"
         >
           {workloadsDenied && <p className="py-1 text-xs text-theme-text-tertiary">{workloadsUnchecked ? 'Access to workloads and pods couldn’t be checked here, so their health isn’t shown.' : 'Workloads and pods can’t be listed here, so their health isn’t shown.'}</p>}
           {shownRows.length === 0 ? (
             !workloadsDenied && <p className="py-1 text-xs text-theme-text-tertiary">No workloads in this scope.</p>
           ) : (
           // One grid for every row, so bars, counts and notes line up down the panel.
-          <div className="grid grid-cols-[max-content_minmax(40px,0.7fr)_auto_minmax(6rem,1.6fr)] @[1150px]:grid-cols-[max-content_minmax(40px,1fr)_auto_minmax(6rem,max-content)] gap-y-0.5">
+          // Beside Capacity the rows spread down its height; alone in the row, the bars stop at a readable length.
+          <div className="grid flex-1 content-evenly justify-start grid-cols-[max-content_minmax(40px,0.7fr)_auto_minmax(6rem,1.6fr)] @[1150px]:grid-cols-[max-content_minmax(40px,36rem)_auto_minmax(6rem,max-content)] gap-y-1">
             {shownRows.map((row) => (
               // The kind's name is the row's one control and its hit area stretches over the row,
               // so the filtered links inside stay separate controls rather than nested ones.
@@ -513,8 +515,8 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
                 >
                   {row.label}
                 </button>
-                <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
-                <span className="num whitespace-nowrap text-right text-[13px] tabular-nums text-theme-text-primary">{row.restricted ? <span className="text-theme-text-tertiary">—</span> : row.floorNote ? boundedCountLabel(row.total, true) : row.bad + row.warn > 0 ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
+                <SplitBar className="h-2.5" parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
+                <span className="num whitespace-nowrap text-right text-sm font-medium tabular-nums text-theme-text-primary">{row.restricted ? <span className="text-theme-text-tertiary">—</span> : row.floorNote ? boundedCountLabel(row.total, true) : row.bad + row.warn > 0 ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
                 {row.restricted ? (
                   <span className="line-clamp-2 min-w-0 text-xs leading-4 text-theme-text-tertiary">{row.unknownNote ?? 'can’t list'}</span>
                 ) : row.links?.length ? (
