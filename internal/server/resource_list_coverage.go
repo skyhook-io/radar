@@ -7,6 +7,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -90,11 +91,15 @@ func (s *Server) requestListTarget(r *http.Request, cache *k8s.ResourceCache) li
 // code, if any.
 func (s *Server) namespaceListTarget(r *http.Request, cache *k8s.ResourceCache, requested []string) (listTarget, readreason.Code) {
 	selection, code := s.requestNamespaceSelection(r, cache, requested)
+	return listTargetFromSelection(selection), code
+}
+
+func listTargetFromSelection(selection readscope.Selection) listTarget {
 	t := listTarget{namespaces: selection.Namespaces, named: selection.Named, explicit: selection.Named != nil, narrowedBy: selection.NarrowedBy}
 	for _, gap := range selection.Gaps {
 		t.gaps = append(t.gaps, gapOf(gap.Code, gap.Namespaces))
 	}
-	return t, code
+	return t
 }
 
 // readCache is the typed cache a read would use on conn. A handler captures it
@@ -375,16 +380,25 @@ func boundCountCoverageDetails(coverage map[string]resourceapi.Coverage) {
 	}
 	limit := min(resourceapi.RESTSetLimit, resourceCountsNamespaceBudget/sets)
 	for kind, value := range coverage {
-		value.Scope.Namespaces = value.Scope.Namespaces.Capped(limit)
-		if value.Read != nil {
-			read := *value.Read
-			read.Namespaces = read.Namespaces.Capped(limit)
-			value.Read = &read
-		}
-		value.Gaps = slices.Clone(value.Gaps)
-		for i := range value.Gaps {
-			value.Gaps[i].Namespaces = value.Gaps[i].Namespaces.Capped(limit)
-		}
-		coverage[kind] = value
+		coverage[kind] = capCoverage(value, limit, false)
 	}
+}
+
+func capCoverage(cov resourceapi.Coverage, limit int, capAllSets bool) resourceapi.Coverage {
+	cov.Scope.Namespaces = cov.Scope.Namespaces.Capped(limit)
+	if cov.Read != nil {
+		read := *cov.Read
+		read.Namespaces = read.Namespaces.Capped(limit)
+		cov.Read = &read
+	}
+	cov.Gaps = slices.Clone(cov.Gaps)
+	for i := range cov.Gaps {
+		gap := &cov.Gaps[i]
+		gap.Namespaces = gap.Namespaces.Capped(limit)
+		if capAllSets {
+			gap.Kinds = gap.Kinds.Capped(limit)
+			gap.Objects = gap.Objects.Capped(limit)
+		}
+	}
+	return cov
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/version"
 )
@@ -164,6 +165,19 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 // profiles and registrations are packed in worst-first order within the budget
 // and Truncated is set if any items are omitted.
 func BuildOverview(in OverviewInput) Overview {
+	return BuildOverviewWithDestinations(in, nil)
+}
+
+type DestinationTarget struct {
+	PullMode   bool
+	Endpoint   string
+	SecretName string
+	SecretKey  string
+}
+
+// BuildOverviewWithDestinations resolves destinations only for visible
+// registrations, before applying the overview's byte budget.
+func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) Overview {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -238,7 +252,7 @@ func BuildOverview(in OverviewInput) Overview {
 
 	var allRegs []RegistrationOverview
 	if in.IncludeRegistrations || in.IncludeDestinations {
-		allRegs = buildRegistrationOverviews(in)
+		allRegs = buildRegistrationOverviews(in, resolve)
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 	}
@@ -346,11 +360,11 @@ func compareProfileOverview(a, b ProfileOverview) int {
 	)
 }
 
-func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
+func buildRegistrationOverviews(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationOverview {
 	byKey := make(map[TargetKey]RegistrationOverview)
-	normDests := make(map[TargetKey]DestinationIdentity, len(in.Destinations))
-	for k, v := range in.Destinations {
-		normDests[normalizeTargetKey(k)] = v
+	var targets map[TargetKey]DestinationTarget
+	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
+		targets = make(map[TargetKey]DestinationTarget)
 	}
 
 	for _, sc := range in.SveltosClusters {
@@ -396,6 +410,18 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 			KubeconfigSecret:    facts.KubeconfigSecret,
 		}
 		byKey[ref.Key()] = reg
+		if targets != nil {
+			secretName := facts.KubeconfigSecret
+			if secretName == "" {
+				secretName = name + "-sveltos-kubeconfig"
+			}
+			targets[ref.Key()] = DestinationTarget{
+				PullMode:   facts.PullMode,
+				Endpoint:   nestedString(sc.Object, "spec", "workloadIdentity", "endpoint"),
+				SecretName: secretName,
+				SecretKey:  nestedString(sc.Object, "spec", "kubeconfigKeyName"),
+			}
+		}
 	}
 
 	// Discover CAPI Cluster targets referenced by readable profiles.
@@ -429,7 +455,19 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 				Ref:        ref,
 				APIVersion: apiVersion,
 			}
+			if targets != nil {
+				targets[key] = DestinationTarget{SecretName: ref.Name + "-kubeconfig", SecretKey: "value"}
+			}
 		}
+	}
+
+	destinations := in.Destinations
+	if targets != nil {
+		destinations = resolve(targets)
+	}
+	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
+	for key, dest := range destinations {
+		normDests[normalizeTargetKey(key)] = dest
 	}
 
 	regs := make([]RegistrationOverview, 0, len(byKey))
@@ -501,13 +539,9 @@ func compareAPIVersion(a, b string) int {
 	if a == b {
 		return 0
 	}
-	verOf := func(av string) string {
-		if _, v, ok := strings.Cut(av, "/"); ok {
-			return v
-		}
-		return av
-	}
-	if c := version.CompareKubeAwareVersionStrings(verOf(a), verOf(b)); c != 0 {
+	_, aVersion := resourceid.SplitAPIVersion(a)
+	_, bVersion := resourceid.SplitAPIVersion(b)
+	if c := version.CompareKubeAwareVersionStrings(aVersion, bVersion); c != 0 {
 		return c
 	}
 	return cmp.Compare(a, b)

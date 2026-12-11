@@ -279,26 +279,30 @@ func helmFeatureRepeatsReleaseFailure(helmFailure, releaseNamespace, releaseName
 
 func helmFailureNamesRelease(prefix, releaseNamespace, releaseName string) bool {
 	if strings.Contains(prefix, "releaseName=") || strings.Contains(prefix, "releaseNamespace=") {
-		if !containsBoundedToken(prefix, "releaseName="+releaseName) {
+		if !containsBoundedToken(prefix, "releaseName="+releaseName, true) {
 			return false
 		}
 		if releaseNamespace == "" {
-			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=")
+			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=", true)
 		}
-		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace)
+		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace, true)
 	}
 	if releaseNamespace == "" {
 		return false
 	}
-	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName)
+	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName, true)
+}
+
+func isReleaseNameByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '-' || b == '_' || b == '.'
 }
 
 func isIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-		b == '-' || b == '_' || b == '.' || b == '/'
+	return isReleaseNameByte(b) || b == '/'
 }
 
-func containsBoundedToken(s, token string) bool {
+func containsBoundedToken(s, token string, wholeIdentifier bool) bool {
 	if token == "" {
 		return false
 	}
@@ -309,12 +313,17 @@ func containsBoundedToken(s, token string) bool {
 		}
 		start := offset + idx
 		end := start + len(token)
-		leftOK := start == 0 || !isIdentChar(s[start-1])
-		rightOK := end == len(s) || !isIdentChar(s[end])
-		if leftOK && rightOK {
+		if wholeIdentifier {
+			if (start == 0 || !isIdentChar(s[start-1])) && (end == len(s) || !isIdentChar(s[end])) {
+				return true
+			}
+			offset = start + 1
+			continue
+		}
+		if end == len(s) || !isReleaseNameByte(s[end]) {
 			return true
 		}
-		offset = start + 1
+		offset = end
 	}
 	return false
 }

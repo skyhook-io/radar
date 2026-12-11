@@ -45,6 +45,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   parseArgoRollbackID,
   radarUpgradeNoteText,
+  RadarUpgradeNote,
   toggleSet,
   type APIResource,
   type ArgoActionHandlers,
@@ -456,11 +457,15 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     <>
       {sveltosUnsupported && (
         <div className="px-4 pt-3">
-          <AlertBanner
-            variant="info"
-            title="Sveltos profiles need a newer Radar"
-            message={sveltosOverview.upgrade ? radarUpgradeNoteText(sveltosOverview.upgrade) : 'Upgrade Radar on this cluster to view Sveltos delivery profiles.'}
-          />
+          {sveltosOverview.upgrade ? (
+            <RadarUpgradeNote requirement={sveltosOverview.upgrade} />
+          ) : (
+            <AlertBanner
+              variant="info"
+              title="Sveltos profiles need a newer Radar"
+              message="Upgrade Radar on this cluster to view Sveltos delivery profiles."
+            />
+          )}
         </div>
       )}
       {fluxReportsServed && <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} />}
