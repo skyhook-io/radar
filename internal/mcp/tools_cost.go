@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/opencost"
+	"github.com/skyhook-io/radar/internal/server"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,6 +59,7 @@ const (
 	// their access is restricted.
 	costPinnedViewFmt               = "Totals cover only namespace %s, which radar is pinned to with --namespace-scope — not the whole cluster, and not a limit on this identity's permissions."
 	costWasteExplainer              = "unallocatedHourlyCost is node compute capacity no workload requested or used; unusedRequestHourlyCost is capacity requested but not used. The two do not overlap, and neither is money saved until nodes are actually removed. unusedRequestHourlyCost covers CPU and memory requests only, so idle GPUs are not in it."
+	costIdleGPUExplainer            = "idleGpus counts GPUs the efficiency advisory found compute-quiet (one Pod alone on a whole GPU, activity p95 under 5% for 24h) and prices each at its node's OpenCost per-GPU rate (node_gpu_hourly_cost, never divided by the GPU count). It is separate from unallocatedHourlyCost and unusedRequestHourlyCost and in no total. pricedHourlySubtotal covers pricedGpus of quietGpus only, so it is not a complete total while any are withheld; withheldByReason says why, and it is null when none is priced. An hourly price, not money saved."
 	costWorkloadNotFoundRemediation = "The cost source answered for this namespace but reported no allocation for the requested workload. Check the kind and name, or call view=workloads without kind/name to see what the namespace does have."
 	costTrendSeriesExplainer        = "Series values are hourly rates at each point, not cumulative spend. Each series and trendTotal carry startHourlyCost, endHourlyCost and changePercent for net change, plus minHourlyCost, peakHourlyCost and peakAt for observed excursions. A small net change does not mean the interval was flat; use include_points=true to inspect its shape. These extrema describe returned samples, not spikes between samples. changePercent spans the trendTotal's from..to, which is shorter than range when the source retains less history."
 	// The cost source caps the series and sums the remainder into one named
@@ -232,7 +234,11 @@ type costResponse struct {
 	// UsageClusterScope says why efficiency and unused-request cost are null
 	// when only the usage metrics could not be kept to this cluster.
 	UsageClusterScope *pkgopencost.ClusterScope `json:"usageClusterScope,omitempty"`
-	Guidance          []string                  `json:"guidance,omitempty"`
+	// IdleGPUs is view=summary's compute-quiet GPUs and their prices, the
+	// same block GET /api/gpus/advisories carries; absent while the GPU
+	// advisory is off.
+	IdleGPUs *server.IdleGPUs `json:"idleGpus,omitempty"`
+	Guidance []string         `json:"guidance,omitempty"`
 }
 
 func handleGetCost(ctx context.Context, _ *mcp.CallToolRequest, input getCostInput) (*mcp.CallToolResult, any, error) {
@@ -319,7 +325,14 @@ func costResponseForDeadline(ctx context.Context, resp costResponse, view string
 func costView(ctx context.Context, set connectionruntime.Set, input getCostInput, view string, limit int) (costResponse, error) {
 	switch view {
 	case "summary":
-		return costSummaryView(ctx, set, input, limit)
+		resp, err := costSummaryView(ctx, set, input, limit)
+		if err == nil {
+			if idle := server.IdleGPUsForCaller(ctx, input.Namespace); idle != nil {
+				resp.IdleGPUs = idle
+				resp.Guidance = append(resp.Guidance, costIdleGPUExplainer)
+			}
+		}
+		return resp, err
 	case "workloads":
 		return costWorkloadsView(ctx, set, input, limit)
 	case "nodes":

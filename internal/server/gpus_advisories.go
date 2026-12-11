@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/gpus"
+	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
@@ -472,4 +473,32 @@ func gpuDecisionOutcome(d prometheuspkg.GPUAdvisoryDevice) string {
 		return "fire"
 	}
 	return string(d.Reason)
+}
+
+type gpuAdvisoriesServerKey struct{}
+
+// IdleGPUsForCaller is MCP get_cost's idleGpus block for the caller in ctx,
+// from the same projection GET /api/gpus/advisories serves; namespace narrows
+// it like ?namespaces=. nil when the advisory is off, the cluster is not
+// connected, the namespace is outside Radar's scope, the read failed, or ctx
+// did not come through Radar's HTTP server.
+func IdleGPUsForCaller(ctx context.Context, namespace string) *IdleGPUs {
+	s, _ := ctx.Value(gpuAdvisoriesServerKey{}).(*Server)
+	mode := prometheuspkg.GPUAdvisoryModeFromEnv()
+	if s == nil || mode == prometheuspkg.GPUAdvisoryOff || !k8s.IsConnected() {
+		return nil
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/gpus/advisories", nil)
+	if err != nil {
+		return nil
+	}
+	var requested []string
+	if namespace = strings.TrimSpace(namespace); namespace != "" {
+		requested = []string{namespace}
+	}
+	resp, status, _ := s.gpuAdvisories(r, requested, mode)
+	if status != http.StatusOK {
+		return nil
+	}
+	return &resp.IdleGPUs
 }
