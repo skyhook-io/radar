@@ -132,6 +132,7 @@ export const RADAR_FEATURES = {
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

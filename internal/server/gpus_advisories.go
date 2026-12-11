@@ -1,0 +1,375 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/gpus"
+	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+)
+
+// gpuAdvisoriesMaxRows bounds the workload rows of one response; rowsTotal
+// says how many there were.
+const gpuAdvisoriesMaxRows = 200
+
+// Reasons a requested GPU was not judged beyond pkg/gpuadvisory's own and the
+// telemetry states of the node read.
+const (
+	gpuAdvisoryNotEvaluated  = "not_evaluated"
+	gpuAdvisoryNoReading     = "no_reading"
+	gpuAdvisoryFleetNoPromQL = "prometheus_unavailable"
+)
+
+// GPUAdvisoriesResponse is GET /api/gpus/advisories: the efficiency advisory
+// over every GPU the caller can see, projected per request from the shared
+// fleet read. Nothing in it describes a namespace the caller cannot list
+// Pods in: rows, counts, coverage and times all come from the caller's Pods.
+type GPUAdvisoriesResponse struct {
+	Context     string    `json:"context"`
+	GeneratedAt time.Time `json:"generatedAt"`
+	// Status is available, pod_cache_scoped (Radar watches Pods in some
+	// namespaces only, so no GPU can be proven unshared) or
+	// prometheus_unavailable. Every requested GPU is still counted, as not
+	// judged, when it is not available.
+	Status string `json:"status"`
+	// Mode is the RADAR_GPU_ADVISORY level: on or validation. Validation also
+	// lists every judged GPU that did not fire in rows.
+	Mode                   string  `json:"mode"`
+	WindowSeconds          int64   `json:"windowSeconds"`
+	ThresholdPercent       float64 `json:"thresholdPercent"`
+	RefreshIntervalSeconds int64   `json:"refreshIntervalSeconds"`
+	// ComputeQuietGPUs counts the caller's GPUs whose advisory fired.
+	ComputeQuietGPUs int64 `json:"computeQuietGpus"`
+	// LowerBound is set when the caller's Pod read is partial for the
+	// selected namespaces, so every count is at least its value.
+	LowerBound bool                `json:"lowerBound"`
+	Coverage   GPUAdvisoryCoverage `json:"coverage"`
+	// ClassSplit is available, or needs_node_access when the caller cannot
+	// list Nodes: without them no request is a proven exclusive GPU, so
+	// classes is empty and coverage.total is null.
+	ClassSplit         string                  `json:"classSplit"`
+	Classes            []GPUAdvisoryClassSplit `json:"classes"`
+	Rows               []GPUAdvisoryRow        `json:"rows"`
+	RowsTotal          int                     `json:"rowsTotal"`
+	SelectedNamespaces []string                `json:"selectedNamespaces"`
+	ForcedNamespace    string                  `json:"forcedNamespace,omitempty"`
+}
+
+// GPUAdvisoryCoverage is how much of the caller's exclusive GPU requests the
+// advisory judged (active or compute-quiet), and the oldest node read behind
+// the caller's GPUs, in Unix seconds.
+type GPUAdvisoryCoverage struct {
+	Judged            int64  `json:"judged"`
+	Total             *int64 `json:"total"`
+	OldestEvaluatedAt *int64 `json:"oldestEvaluatedAt,omitempty"`
+}
+
+// GPUAdvisoryClassSplit splits one exclusive whole-GPU class's Requested:
+// requested = active + computeQuiet + notJudged. Active means only activity
+// above the threshold; serving, shared, unattributed or unmeasured GPUs are
+// not judged.
+type GPUAdvisoryClassSplit struct {
+	ClassID           string           `json:"classId"`
+	Requested         int64            `json:"requested"`
+	Active            int64            `json:"active"`
+	ComputeQuiet      int64            `json:"computeQuiet"`
+	NotJudged         int64            `json:"notJudged"`
+	NotJudgedByReason map[string]int64 `json:"notJudgedByReason"`
+	LowerBound        bool             `json:"lowerBound"`
+}
+
+// GPUAdvisoryRow is one workload's GPUs, keyed like /api/gpus/workloads rows.
+type GPUAdvisoryRow struct {
+	WorkloadID       string              `json:"workloadId"`
+	Workload         GPUWorkloadRef      `json:"workload"`
+	ComputeQuietGPUs int                 `json:"computeQuietGpus"`
+	GPUs             []GPUAdvisoryRowGPU `json:"gpus"`
+}
+
+// GPUAdvisoryRowGPU is one GPU's decision, as the node advisory reports it,
+// with the time its node was read.
+type GPUAdvisoryRowGPU struct {
+	prometheuspkg.GPUAdvisoryDevice
+	EvaluatedAt int64 `json:"evaluatedAt"`
+}
+
+// gpuFleetRead is the fleet read a request projects: its status and the
+// retained node reads.
+type gpuFleetRead struct {
+	status   string
+	nodes    map[string]prometheuspkg.GPUFleetNode
+	settings prometheuspkg.GPUFleetSettings
+}
+
+// handleGPUsAdvisories serves GET /api/gpus/advisories?namespaces=. 404 while
+// RADAR_GPU_ADVISORY is off. The denominator is the caller's /gpus Pods (list
+// scope and coverage, as the Workloads tab reads them); decisions come from
+// the connection's one background fleet read, shared by every caller and
+// joined to the caller's Pods by UID.
+func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
+	mode := prometheuspkg.GPUAdvisoryModeFromEnv()
+	if mode == prometheuspkg.GPUAdvisoryOff {
+		s.writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
+		return
+	}
+	if !s.requireConnected(w) {
+		return
+	}
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true, skipIssues: true, skipAttention: true})
+	if !ok {
+		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
+		return
+	}
+	if !coherent {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
+	selected, refused := clampViewNamespaces(parseNamespaces(r.URL.Query()), snap.forcedNamespace)
+	if refused {
+		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
+		return
+	}
+	fleet := gpuFleetRead{status: string(prometheuspkg.GPUFleetAvailable), settings: prometheuspkg.GPUFleetSettingsFromEnv()}
+	// A cluster without GPUs never starts the background read.
+	if snap.model.Discovered {
+		var err error
+		if fleet, err = s.readGPUFleet(r.Context()); err != nil {
+			s.writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+	}
+	resp := projectGPUAdvisories(snap, fleet, selected, mode == prometheuspkg.GPUAdvisoryValidation)
+	resp.Mode = string(mode)
+	if !snap.stillCurrent(r.Context()) {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
+	read := s.gpuFleetSnapshot
+	if read == nil {
+		read = func(ctx context.Context) (prometheuspkg.GPUFleetSnapshot, error) {
+			client, err := connectionruntime.Capture(ctx).MetricsClient()
+			if err != nil {
+				return prometheuspkg.GPUFleetSnapshot{}, errors.Join(prometheuspkg.ErrPrometheusUnavailable, err)
+			}
+			return client.GPUFleetAdvisories()
+		}
+	}
+	snap, err := read(ctx)
+	if errors.Is(err, prometheuspkg.ErrPrometheusUnavailable) {
+		return gpuFleetRead{status: gpuAdvisoryFleetNoPromQL, settings: prometheuspkg.GPUFleetSettingsFromEnv()}, nil
+	}
+	if err != nil {
+		return gpuFleetRead{}, err
+	}
+	return gpuFleetRead{status: string(snap.Status), nodes: snap.Nodes, settings: snap.Settings}, nil
+}
+
+// projectGPUAdvisories builds one caller's answer from their snapshot and the
+// shared fleet read. Each bound Pod's exclusive whole-GPU requests are its
+// units; a retained decision counts for a Pod only when its Pod UID is the
+// live Pod's. Decisions without a UID (the exporter sends none) are joined
+// by name for their reason only, and never fire.
+func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool) GPUAdvisoriesResponse {
+	nodesReadable, observedNodes := observedNodeSet(snap)
+	classByID := make(map[string]gpus.AcceleratorClass, len(snap.model.Classes))
+	for _, c := range snap.model.Classes {
+		classByID[c.ID] = c
+	}
+	lowerBound := !scopedSourceComplete(snap.podsState, snap.coverage["pods"], selected, false)
+	resp := GPUAdvisoriesResponse{
+		Context:                snap.clusterContext,
+		GeneratedAt:            time.Now().UTC(),
+		Status:                 fleet.status,
+		WindowSeconds:          int64(gpuadvisory.Window / time.Second),
+		ThresholdPercent:       gpuadvisory.ActivityThresholdPercent,
+		RefreshIntervalSeconds: int64(fleet.settings.RefreshInterval / time.Second),
+		LowerBound:             lowerBound,
+		ClassSplit:             "available",
+		Classes:                []GPUAdvisoryClassSplit{},
+		Rows:                   []GPUAdvisoryRow{},
+		SelectedNamespaces:     nonNilStrings(selected),
+		ForcedNamespace:        snap.forcedNamespace,
+	}
+	if !nodesReadable {
+		resp.ClassSplit = "needs_node_access"
+	}
+
+	classes := map[string]*GPUAdvisoryClassSplit{}
+	rows := map[string]*GPUAdvisoryRow{}
+	var total int64
+	var oldest time.Time
+	for _, pod := range snap.pods {
+		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if len(selected) > 0 && !slices.Contains(selected, pod.Namespace) {
+			continue
+		}
+		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
+		entries, hasGPU := classifyPodAcceleratorEntries(pod, reqs, gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers), snap, classByID, nodesReadable, observedNodes, true)
+		var units []podAcceleratorEntry
+		for _, e := range entries {
+			if e.Classified.ConfirmedExclusive && e.ClassID != "" && e.Quantity > 0 {
+				units = append(units, e)
+			}
+		}
+		if !hasGPU || (nodesReadable && len(units) == 0) {
+			continue
+		}
+		node, read := fleet.nodes[pod.Spec.NodeName]
+		if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
+			oldest = node.EvaluatedAt
+		}
+		missing := fleet.status
+		switch {
+		case fleet.status != string(prometheuspkg.GPUFleetAvailable):
+		case !read:
+			missing = gpuAdvisoryNotEvaluated
+		case node.Status != prometheuspkg.GPUTelemetryAvailable:
+			missing = string(node.Status)
+		default:
+			missing = gpuAdvisoryNoReading
+		}
+		decisions := podGPUDecisions(node.Devices, pod)
+		if nodesReadable {
+			var capacity int64
+			for _, u := range units {
+				capacity += u.Quantity
+			}
+			total += capacity
+			decisions = decisions[:min(int64(len(decisions)), capacity)]
+			next := 0
+			sort.Slice(units, func(i, j int) bool { return units[i].ClassID < units[j].ClassID })
+			for _, u := range units {
+				c := classes[u.ClassID]
+				if c == nil {
+					c = &GPUAdvisoryClassSplit{ClassID: u.ClassID, NotJudgedByReason: map[string]int64{}, LowerBound: lowerBound}
+					classes[u.ClassID] = c
+				}
+				c.Requested += u.Quantity
+				for range u.Quantity {
+					reason := missing
+					if next < len(decisions) {
+						reason = gpuDecisionOutcome(decisions[next])
+						next++
+					}
+					switch reason {
+					case "fire":
+						c.ComputeQuiet++
+					case string(gpuadvisory.ReasonActive):
+						c.Active++
+					default:
+						c.NotJudged++
+						c.NotJudgedByReason[reason]++
+					}
+				}
+			}
+		}
+		for _, d := range decisions {
+			switch gpuDecisionOutcome(d) {
+			case "fire":
+				resp.ComputeQuietGPUs++
+				resp.Coverage.Judged++
+			case string(gpuadvisory.ReasonActive):
+				resp.Coverage.Judged++
+			}
+			if !d.Fire && !validation {
+				continue
+			}
+			root, ok := snap.resolvedRoots[pod.Namespace+"/"+pod.Name]
+			if !ok {
+				root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, uid: pod.UID}
+			}
+			id := gpus.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
+			row := rows[id]
+			if row == nil {
+				row = &GPUAdvisoryRow{WorkloadID: id, Workload: root}
+				rows[id] = row
+			}
+			if d.Fire {
+				row.ComputeQuietGPUs++
+			}
+			row.GPUs = append(row.GPUs, GPUAdvisoryRowGPU{GPUAdvisoryDevice: d, EvaluatedAt: node.EvaluatedAt.Unix()})
+		}
+	}
+
+	if nodesReadable {
+		resp.Coverage.Total = &total
+		for _, c := range snap.model.Classes {
+			if split := classes[c.ID]; split != nil {
+				resp.Classes = append(resp.Classes, *split)
+			}
+		}
+	}
+	if !oldest.IsZero() {
+		at := oldest.Unix()
+		resp.Coverage.OldestEvaluatedAt = &at
+	}
+	for _, row := range rows {
+		resp.Rows = append(resp.Rows, *row)
+	}
+	sort.Slice(resp.Rows, func(i, j int) bool {
+		if resp.Rows[i].ComputeQuietGPUs != resp.Rows[j].ComputeQuietGPUs {
+			return resp.Rows[i].ComputeQuietGPUs > resp.Rows[j].ComputeQuietGPUs
+		}
+		return resp.Rows[i].WorkloadID < resp.Rows[j].WorkloadID
+	})
+	resp.RowsTotal = len(resp.Rows)
+	resp.Rows = resp.Rows[:min(len(resp.Rows), gpuAdvisoriesMaxRows)]
+	return resp
+}
+
+// podGPUDecisions are the node read's decisions for this Pod: by UID, or by
+// name for a decision whose readings carry no Pod UID. A decision for another
+// incarnation of the Pod is dropped. Not-judged decisions come first, then
+// active, then compute-quiet, so a Pod with more decisions than requested
+// GPUs is never counted quieter than its evidence.
+func podGPUDecisions(devices []prometheuspkg.GPUAdvisoryDevice, pod *corev1.Pod) []prometheuspkg.GPUAdvisoryDevice {
+	var out []prometheuspkg.GPUAdvisoryDevice
+	for _, d := range devices {
+		if d.Pod == nil || d.Pod.Namespace != pod.Namespace || d.Pod.Name != pod.Name {
+			continue
+		}
+		if d.Pod.UID != string(pod.UID) && (d.Pod.UID != "" || d.Fire) {
+			continue
+		}
+		out = append(out, d)
+	}
+	rank := func(d prometheuspkg.GPUAdvisoryDevice) int {
+		switch gpuDecisionOutcome(d) {
+		case "fire":
+			return 2
+		case string(gpuadvisory.ReasonActive):
+			return 1
+		}
+		return 0
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if rank(out[i]) != rank(out[j]) {
+			return rank(out[i]) < rank(out[j])
+		}
+		return strings.Compare(out[i].UUID, out[j].UUID) < 0
+	})
+	return out
+}
+
+func gpuDecisionOutcome(d prometheuspkg.GPUAdvisoryDevice) string {
+	if d.Fire {
+		return "fire"
+	}
+	return string(d.Reason)
+}
