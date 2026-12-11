@@ -6,6 +6,7 @@ import { useCapacityOverview } from '../../api/client'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
+import { Tooltip } from '../ui/Tooltip'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
@@ -60,7 +61,7 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
   const hasManagers = (data.summary.managers?.length ?? 0) > 0
   const allocCertainty = data.summary.clusterScheduling?.allocatable?.certainty
   const accelStat = hasAccelerators ? formatAcceleratorStat(accelerators, allocCertainty) : null
-  const stats: { label: string; value: string; title?: string }[] = karpenterless
+  const stats: { label: string; value: string; hint?: string }[] = karpenterless
     ? [
         { label: 'Node groups', value: `${data.groups.length}` },
         pendingStat,
@@ -94,8 +95,10 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
         <div className="flex-1 min-h-0 px-5 py-3">
           <div className="grid grid-cols-2 gap-x-4 gap-y-3">
             {stats.map((stat) => (
-              <div key={stat.label} title={stat.title}>
-                <div className="text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</div>
+              <div key={stat.label}>
+                <Tooltip content={stat.hint}>
+                  <div className="text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</div>
+                </Tooltip>
                 <div className="text-[11px] text-theme-text-tertiary">{stat.label}</div>
               </div>
             ))}
@@ -140,14 +143,14 @@ function actionSeverityTone(severity: string | undefined): StatusTone {
 function formatAcceleratorStat(
   entries: AcceleratorResourceEntry[],
   certainty: string | undefined,
-): { label: string; value: string; title: string } {
+): { label: string; value: string; hint: string } {
   const allGpu = entries.every((e) => e.isGpu)
   const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
   const label = allGpu ? 'GPUs' : 'Accelerators'
   const names = [...new Set(entries.map((e) => acceleratorTypeName(e.key)))]
   const value =
     names.length === 1 ? names[0] : `${prefix}${names.length} ${allGpu ? 'GPU types' : 'types'}`
-  return { label, value, title: entries.map((e) => e.key).join('\n') }
+  return { label, value, hint: entries.map((e) => e.key).join(', ') }
 }
 
 // Reads as a prefix of the stat label: "NVIDIA GPUs", "MIG GPUs", "TPU Accelerators".

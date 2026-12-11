@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
@@ -208,7 +211,6 @@ describe("CapacityCard", () => {
     });
     expect(html).toContain("Accelerators");
     expect(html).toContain(">2 types<");
-    expect(html).toContain("google.com/tpu");
     expect(html).not.toContain("keys");
     expect(html).not.toContain(">GPUs<");
   });
@@ -243,8 +245,15 @@ describe("CapacityCard", () => {
       resources: Record<string, string>,
       certainty: "exact" | "lower_bound" = "exact",
     ): string {
+      return renderCard(gpuOverview(resources, certainty));
+    }
+
+    function gpuOverview(
+      resources: Record<string, string>,
+      certainty: "exact" | "lower_bound" = "exact",
+    ): CapacityOverviewResponse {
       mockKarpenterState = "not_detected";
-      return renderCard({
+      return {
         ...overview({
           poolCount: undefined,
           claimCount: undefined,
@@ -262,16 +271,46 @@ describe("CapacityCard", () => {
           },
         }),
         state: "not_detected",
-      });
+      };
     }
 
     it("names how many GPU types exist for whole GPUs mixed with MIG slices, with the resource names on hover", () => {
       const html = gpuCard({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" });
       expect(html).toContain(">2 GPU types<");
-      expect(html).toContain("nvidia.com/gpu");
-      expect(html).toContain("nvidia.com/mig-1g.5gb");
       expect(html).not.toContain("keys");
       expect(html).not.toContain("13");
+    });
+
+    it("shows the resource names on hover", () => {
+      vi.useFakeTimers();
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(["capacity", "overview"], gpuOverview({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" }));
+      try {
+        act(() => {
+          root.render(
+            <QueryClientProvider client={client}>
+              <CapacityCard onNavigate={() => {}} />
+            </QueryClientProvider>,
+          );
+        });
+        const value = [...host.querySelectorAll("div")].find((el) => el.textContent === "2 GPU types")!;
+        act(() => {
+          value.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+        });
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+          "nvidia.com/mig-1g.5gb, nvidia.com/gpu",
+        );
+      } finally {
+        act(() => root.unmount());
+        host.remove();
+        vi.useRealTimers();
+      }
     });
 
     it("names the vendor for a single whole-GPU key without printing its unit sum", () => {
