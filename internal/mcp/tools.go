@@ -2929,6 +2929,7 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		TypedKindAccess: kindRBAC,
 		Limit:           input.Limit,
 		Include:         include,
+		RedactSnippets:  true,
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},

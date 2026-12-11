@@ -48,6 +48,14 @@ const (
 // Minify converts a typed K8s resource at the requested verbosity level.
 // Summary returns *ResourceSummary, Detail and Compact return map[string]any.
 func Minify(obj runtime.Object, level VerbosityLevel) (any, error) {
+	// An unstructured object marshals like a typed one but needs the
+	// unstructured redaction pass, which the typed path never runs.
+	if u, ok := obj.(*unstructured.Unstructured); ok && u != nil {
+		if level != LevelSummary && level != LevelDetail && level != LevelCompact {
+			return nil, fmt.Errorf("unknown verbosity level: %d", level)
+		}
+		return MinifyUnstructured(u, level), nil
+	}
 	switch level {
 	case LevelSummary:
 		return summarize(obj)
@@ -66,12 +74,55 @@ func MinifyUnstructured(obj *unstructured.Unstructured, level VerbosityLevel) an
 	case LevelSummary:
 		return summarizeUnstructured(obj)
 	case LevelDetail:
+		if secret, ok := coreSecretFromUnstructured(obj); ok {
+			return minifySecretDetail(secret)
+		}
 		return minifyDetailUnstructured(obj.DeepCopy().Object)
-	case LevelCompact:
-		return minifyCompactUnstructured(obj.DeepCopy().Object)
 	default:
+		if secret, ok := coreSecretFromUnstructured(obj); ok {
+			return minifySecretCompact(secret)
+		}
 		return minifyCompactUnstructured(obj.DeepCopy().Object)
 	}
+}
+
+// IsCoreSecret reports whether obj is a core v1 Secret.
+func IsCoreSecret(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	gvk := obj.GroupVersionKind()
+	return gvk.Group == "" && gvk.Kind == "Secret"
+}
+
+// coreSecretFromUnstructured rebuilds a core v1 Secret from an unstructured
+// object so it takes the typed Secret path. Only key names are copied; the
+// values are never read.
+func coreSecretFromUnstructured(obj *unstructured.Unstructured) (*corev1.Secret, bool) {
+	if !IsCoreSecret(obj) {
+		return nil, false
+	}
+	secret := &corev1.Secret{}
+	secret.Name = obj.GetName()
+	secret.Namespace = obj.GetNamespace()
+	secret.Labels = obj.GetLabels()
+	secret.Annotations = obj.GetAnnotations()
+	if secretType, ok := obj.Object["type"].(string); ok {
+		secret.Type = corev1.SecretType(secretType)
+	}
+	if data, ok := obj.Object["data"].(map[string]any); ok {
+		secret.Data = make(map[string][]byte, len(data))
+		for key := range data {
+			secret.Data[key] = nil
+		}
+	}
+	if stringData, ok := obj.Object["stringData"].(map[string]any); ok {
+		secret.StringData = make(map[string]string, len(stringData))
+		for key := range stringData {
+			secret.StringData[key] = ""
+		}
+	}
+	return secret, true
 }
 
 // MinifyList minifies a slice of resources at the requested level.
