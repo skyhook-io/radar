@@ -13,9 +13,8 @@ export const GPU_ADVISORY_DOCS_URL = 'https://github.com/skyhook-io/radar/blob/m
 
 /**
  * The Cost tab's idle-GPU figure: GPUs the efficiency advisory found
- * compute-quiet and their hourly price. A card of its own, never part of the
- * allocated, unallocated or unused-request figures: its GPUs are allocated
- * to a Pod, so their cost is already in those.
+ * compute-quiet and their hourly price. A card of its own, never added to or
+ * netted against the allocated, unallocated or unused-request figures.
  */
 export function IdleGPUCostCard() {
   const gpusDisabled = useIsFeatureDisabled('gpus')
@@ -94,9 +93,12 @@ function IdleGPUFigure({
   const quiet = advisory.computeQuietGpus
   const lb = advisory.lowerBound
   if (quiet === 0) {
+    const { judged, total } = advisory.coverage
     return (
       <p data-idle-gpus="none" className="text-xs text-theme-text-tertiary">
-        No GPUs compute-quiet for {window}.
+        {judged === 0
+          ? 'No GPU has been judged yet. GPUs shows why.'
+          : `None of ${lb ? '≥' : ''}${judged.toLocaleString()} judged GPUs${total != null ? ` (of ${lb ? '≥' : ''}${total.toLocaleString()})` : ''} was compute-quiet for ${window}.`}
       </p>
     )
   }
@@ -126,8 +128,8 @@ function IdleGPUFigure({
       )}
       {idle && (
         <p className="text-[11px] text-theme-text-tertiary">
-          Each GPU is priced once at its node's OpenCost per-GPU rate. These GPUs are allocated, so their cost is already in the workload
-          figures; this is not part of unallocated or unused-request cost, and it is an hourly price, not savings.
+          Each GPU is priced once at its node's OpenCost per-GPU rate. Separate from the other figures here and in no total; an hourly
+          price, not savings.
         </p>
       )}
     </div>

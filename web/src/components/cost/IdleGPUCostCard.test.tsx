@@ -109,10 +109,20 @@ it('tells a Radar without pricing apart from withheld prices', async () => {
   }
 })
 
-it('says when nothing was compute-quiet', async () => {
+it('says none was compute-quiet only among the GPUs it judged', async () => {
   const m = await mount({ advisory: advisoryFixture({ computeQuietGpus: 0, rows: [], idleGpus: idleGPUsFixture({ quietGpus: 0, pricedGpus: 0, pricedHourlySubtotal: null }) }) })
   try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('No GPUs compute-quiet for 24h.'))
+    await vi.waitFor(() => expect(m.host.textContent).toContain('None of 3 judged GPUs (of 7) was compute-quiet for 24h.'))
+  } finally {
+    m.unmount()
+  }
+})
+
+it('does not read zero as none quiet when nothing was judged yet', async () => {
+  const m = await mount({ advisory: advisoryFixture({ computeQuietGpus: 0, rows: [], coverage: { judged: 0, total: 7 } }) })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('No GPU has been judged yet.'))
+    expect(m.host.textContent).not.toContain('None of')
   } finally {
     m.unmount()
   }

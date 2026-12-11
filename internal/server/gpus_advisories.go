@@ -226,7 +226,7 @@ func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
 // units; a retained decision counts for a Pod only when its Pod UID is the
 // live Pod's. Decisions without a UID (the exporter sends none) are joined
 // by name for their reason only, and never fire.
-// prices is read only when a GPU fired and the caller may see prices.
+// prices is read only when a GPU fired and the caller may list Nodes.
 func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool, prices func() pkgopencost.GPUPriceTable, currency func() string) GPUAdvisoriesResponse {
 	nodesReadable, observedNodes := observedNodeSet(snap)
 	classByID := make(map[string]gpus.AcceleratorClass, len(snap.model.Classes))
@@ -378,7 +378,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 	switch {
 	case len(quietInputs) == 0:
 		table = pkgopencost.GPUPriceTable{Currency: currency()}
-	case !nodesReadable:
+	case snap.nodesState == gpus.SourceDenied:
 		table = pkgopencost.GPUPriceTable{Currency: currency()}.ForCaller(false)
 	default:
 		table = prices()

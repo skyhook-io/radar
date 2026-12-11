@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/gpus"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 )
 
@@ -148,5 +149,27 @@ func TestGPUIdleCostReadsNoPricesWithoutAQuietGPU(t *testing.T) {
 	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=nobody", nil))
 	if *calls != 0 || resp.IdleGPUs.QuietGPUs != 0 || resp.IdleGPUs.PricedHourlySubtotal != nil || resp.IdleGPUs.WithheldByReason == nil {
 		t.Fatalf("prices read %d times; idleGpus = %s", *calls, body)
+	}
+}
+
+// A caller who may list Nodes while the Node cache is not ready is not
+// denied prices: without the Node, the count check withholds them instead.
+func TestGPUIdleCostNodeCacheNotReadyIsNotAccessDenied(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)
+	snap, coherent, ok := s.loadGPUClusterSnapshot(req, gpuSnapshotOptions{resolveRoots: true, skipIssues: true, skipAttention: true})
+	if !ok || !coherent {
+		t.Fatal("snapshot")
+	}
+	snap.nodes, snap.nodesState = nil, gpus.SourceSyncing
+	fixture := gpuAdvisoryFleetFixture()
+	fleet := gpuFleetRead{status: string(fixture.Status), nodes: fixture.Nodes, settings: fixture.Settings}
+	reads := 0
+	prices := func() pkgopencost.GPUPriceTable { reads++; return gpuPriceFixture("gpu-1", "gpu-2") }
+	resp := projectGPUAdvisories(snap, fleet, nil, false, prices, func() string { return "USD" })
+	if reads != 1 || resp.IdleGPUs.WithheldByReason[pkgopencost.IdleGPUPriceAccessDenied] != 0 || resp.IdleGPUs.WithheldByReason[pkgopencost.IdleGPUCountMismatch] != resp.IdleGPUs.QuietGPUs || resp.IdleGPUs.QuietGPUs == 0 {
+		t.Fatalf("price reads %d, idleGpus %+v", reads, resp.IdleGPUs)
 	}
 }
