@@ -82,6 +82,27 @@ func TestAgentSearchFindsButNeverQuotesRedactedValues(t *testing.T) {
 	}
 }
 
+func TestAgentSearchKeepsExternalSecretsGeneratorValuesHidden(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "generators.external-secrets.io", Version: "v1alpha1", Resource: "fakes"}
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {{Object: map[string]any{
+			"apiVersion": "generators.external-secrets.io/v1alpha1",
+			"kind":       "Fake",
+			"metadata":   map[string]any{"name": "example", "namespace": "prod"},
+			"spec":       map[string]any{"data": map[string]any{"ordinary": "short-private-value"}},
+		}}}},
+		kinds: map[schema.GroupVersionResource]string{gvr: "Fake"},
+	}
+	res, err := Search(context.Background(), p, Parse("short-private"), Options{Include: IncludeRaw, RedactSnippets: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("matching should be unchanged, got %+v", res.Hits)
+	}
+	assertNotQuoted(t, res, "short-private-value")
+}
+
 func TestAgentSearchNeverQuotesValuesInsideCollapsedFields(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "helm.cattle.io", Version: "v1", Resource: "helmcharts"}
 	p := &fakeProvider{

@@ -9,8 +9,7 @@ import (
 )
 
 func typedDetailView(obj runtime.Object) any {
-	obj = obj.DeepCopyObject()
-	k8s.SetTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	view, err := aicontext.Minify(obj, aicontext.LevelDetail)
 	if err != nil {
 		return nil

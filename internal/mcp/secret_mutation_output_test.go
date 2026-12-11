@@ -32,6 +32,47 @@ var secretTestValues = []string{
 
 var secretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
+func TestMutationPreviewKeepsNewCredentialRedactions(t *testing.T) {
+	cases := []struct {
+		name       string
+		apiVersion string
+		kind       string
+		spec       map[string]any
+	}{
+		{"external secrets", "generators.external-secrets.io/v1alpha1", "Fake", map[string]any{"data": map[string]any{"ordinary": "short-private-value"}}},
+		{"logging output", "logging.banzaicloud.io/v1beta1", "Output", map[string]any{"http": map[string]any{"ordinary": map[string]any{"value": "short-private-value"}}}},
+		{"kagent headers", "api.kagent.dev/v1alpha2", "RemoteMCPServer", map[string]any{"headersFrom": []any{map[string]any{"name": "X-Custom", "value": "short-private-value"}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			after := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": tc.apiVersion,
+				"kind":       tc.kind,
+				"metadata":   map[string]any{"name": "example"},
+				"spec":       tc.spec,
+			}}
+			beforeJSON, err := json.Marshal(after.Object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := &unstructured.Unstructured{}
+			if err := json.Unmarshal(bytes.ReplaceAll(beforeJSON, []byte("short-private-value"), []byte("old-private-value")), &before.Object); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(beforeAfterPreviewDiff(before, after))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(body), "short-private-value") || strings.Contains(string(body), "old-private-value") {
+				t.Fatalf("preview exposed a credential: %s", body)
+			}
+			if !strings.Contains(string(body), "REDACTED") {
+				t.Fatalf("preview lost the redacted change: %s", body)
+			}
+		})
+	}
+}
+
 func secretWithLastApplied(password string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
