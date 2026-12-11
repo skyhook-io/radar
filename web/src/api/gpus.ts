@@ -518,8 +518,29 @@ export interface GPUAdvisoryClassSplit {
   lowerBound: boolean
 }
 
-export interface GPUAdvisoryRowGPU extends GPUAdvisoryDevice {
+/** Mirrors pkg/opencost IdleGPURate: on firing GPUs from a Radar that advertises gpuIdleCost. */
+export interface GPUIdleRate {
+  /** Per GPU, never divided by the node's GPU count; null when withheld. */
+  idleGpuHourlyRate: number | null
+  idleGpuHourlyRateWithheld?: string
+  basis: string
+  currency: string
+}
+
+export interface GPUAdvisoryRowGPU extends GPUAdvisoryDevice, Partial<GPUIdleRate> {
   evaluatedAt: number
+}
+
+/** Mirrors IdleGPUs in internal/server/gpus_advisories.go; MCP get_cost carries the same block. */
+export interface GPUIdleGPUs {
+  quietGpus: number
+  pricedGpus: number
+  /** Covers pricedGpus of quietGpus only; null when none is priced. */
+  pricedHourlySubtotal: number | null
+  currency: string
+  withheldByReason: Record<string, number>
+  basis: string
+  coverage: { status: string; lowerBound: boolean; judged: number; total: number | null; oldestEvaluatedAt?: number }
 }
 
 export interface GPUAdvisoryRow {
@@ -562,6 +583,8 @@ export interface GPUAdvisoriesResponse {
   rowsTotal: number
   selectedNamespaces: string[]
   forcedNamespace?: string
+  /** Sent by Radars that advertise gpuIdleCost. */
+  idleGpus?: GPUIdleGPUs
 }
 
 // The fleet advisory: read only while this Radar's operator turned the
@@ -574,6 +597,9 @@ export function useGPUAdvisories(options?: { enabled?: boolean }) {
   const gpusDisabled = useIsFeatureDisabled('gpus')
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
+  // Whether this Radar prices compute-quiet GPUs at all, so a missing price
+  // reads "needs a newer Radar" rather than withheld.
+  const pricing = useRadarFeature('gpuIdleCost').support === 'supported'
   const base = getApiBase()
   const on = !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
   const enabled = on && (options?.enabled ?? true)
@@ -586,5 +612,5 @@ export function useGPUAdvisories(options?: { enabled?: boolean }) {
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, on, current: enabled && !query.isRefetchError ? query.data : undefined }
+  return { ...query, on, supported: support === 'supported', pricing, current: enabled && !query.isRefetchError ? query.data : undefined }
 }

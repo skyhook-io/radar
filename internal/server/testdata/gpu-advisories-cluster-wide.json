@@ -31,6 +31,23 @@
     "nodesWaiting": 3
   },
   "generatedAt": "\u003cgeneratedAt\u003e",
+  "idleGpus": {
+    "basis": "opencost_node_gpu_hourly_cost",
+    "coverage": {
+      "judged": 3,
+      "lowerBound": false,
+      "oldestEvaluatedAt": 1700085860,
+      "status": "available",
+      "total": 7
+    },
+    "currency": "USD",
+    "pricedGpus": 1,
+    "pricedHourlySubtotal": 2.5,
+    "quietGpus": 2,
+    "withheldByReason": {
+      "no_price": 1
+    }
+  },
   "lowerBound": false,
   "mode": "on",
   "refreshIntervalSeconds": 600,
@@ -39,10 +56,14 @@
       "computeQuietGpus": 1,
       "gpus": [
         {
+          "basis": "opencost_node_gpu_hourly_cost",
           "computeMetricFamily": "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+          "currency": "USD",
           "evaluatedAt": 1700085860,
           "fire": true,
           "gpu": "0",
+          "idleGpuHourlyRate": null,
+          "idleGpuHourlyRateWithheld": "no_price",
           "modelName": "NVIDIA L4",
           "node": "gpu-2",
           "p50Percent": 0,
@@ -69,10 +90,13 @@
       "computeQuietGpus": 1,
       "gpus": [
         {
+          "basis": "opencost_node_gpu_hourly_cost",
           "computeMetricFamily": "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+          "currency": "USD",
           "evaluatedAt": 1700086280,
           "fire": true,
           "gpu": "0",
+          "idleGpuHourlyRate": 2.5,
           "modelName": "NVIDIA L4",
           "node": "gpu-1",
           "p50Percent": 0,

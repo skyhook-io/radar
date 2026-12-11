@@ -143,6 +143,7 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 	seedGPUAdvisoryCluster(t)
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	withPrices(s, gpuPriceFixture("gpu-1"))
 	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
 
 	if resp.Status != "available" || resp.Mode != "on" || resp.ClassSplit != "available" || resp.LowerBound {
@@ -215,6 +216,7 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	s.seedUserPerms("alice", nil, mlScopedPerms(true))
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
 	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "alice"}))
 
 	for _, hidden := range []string{"secret", "hidden-0", "gpu-2", "GPU-f", "1700085860"} {

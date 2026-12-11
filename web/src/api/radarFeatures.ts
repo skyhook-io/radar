@@ -133,6 +133,9 @@ export const RADAR_FEATURES = {
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  // Never blocks a control: tells the UI the fleet advisory carries prices, so
+  // a Radar without it reads "needs a newer Radar" rather than "withheld".
+  gpuIdleCost: { label: 'Hourly prices of compute-quiet GPUs', flag: 'gpuIdleCost', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

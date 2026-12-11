@@ -1,6 +1,7 @@
 import type { GPUAdvisoriesResponse, GPUAdvisoryClassSplit, GPUAdvisoryRow } from '../../api/gpus'
 import { BUILTIN_WORKLOAD_GROUPS } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { relatedResourcePath } from '../../utils/navigation'
+import { formatCostPerHour } from '../cost/format'
 
 export function advisoryWindowLabel(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds'>): string {
   return `${Math.round(advisory.windowSeconds / 3600)}h`
@@ -129,4 +130,62 @@ export function advisoryRowPath(row: GPUAdvisoryRow): string {
   const pod = (row.gpus.find((g) => g.fire) ?? row.gpus[0])?.pod
   if (!pod) return workloadPath
   return relatedResourcePath({ kind: 'Pod', namespace: pod.namespace, name: pod.name, tab: 'metrics' })
+}
+
+const IDLE_RATE_WITHHELD_LABELS: Record<string, string> = {
+  not_firing: 'not compute-quiet',
+  shared: 'shared GPU',
+  attribution_incomplete: 'Pod not verified',
+  no_price: 'no OpenCost GPU price for its node',
+  no_gpu_count: 'no OpenCost GPU count for its node',
+  count_mismatch: "OpenCost's GPU count differs from the node's",
+  no_node_total: 'no OpenCost node price to check against',
+  price_exceeds_node: 'GPU price above the node price',
+  price_scope_unprovable: "prices not proven to be this cluster's",
+  cost_source_unsupported: 'priced from OpenCost metrics only, not Kubecost',
+  cost_unavailable: 'cost source unavailable',
+  price_access_denied: 'prices need permission to list Nodes',
+}
+
+export function idleRateWithheldLabel(reason: string | undefined): string {
+  if (!reason) return 'price withheld'
+  return IDLE_RATE_WITHHELD_LABELS[reason] ?? reason.replace(/_/g, ' ')
+}
+
+/** Withheld reasons as one clause, e.g. "1 no OpenCost GPU price for its node"; the count is left out when every GPU shares one reason. */
+export function formatWithheldReasons(byReason: Record<string, number>): string {
+  const entries = Object.entries(byReason).filter(([, n]) => n > 0)
+  if (entries.length === 1) return idleRateWithheldLabel(entries[0][0])
+  return entries
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([reason, n]) => `${n.toLocaleString()} ${idleRateWithheldLabel(reason)}`)
+    .join(', ')
+}
+
+/**
+ * A row's hourly price of its compute-quiet GPUs: "$2.50/hr per GPU · $5.00/hr",
+ * "2 at $2.50/hr, 1 at $3.00/hr · $8.00/hr",
+ * "$2.50/hr for 1 of 2 GPUs · withheld: …" or "price withheld: …". null when
+ * the row has no priced or withheld GPU (an older Radar sends neither).
+ */
+export function formatRowIdleCost(row: GPUAdvisoryRow): string | null {
+  const firing = row.gpus.filter((g) => g.fire && g.idleGpuHourlyRate !== undefined)
+  if (firing.length === 0) return null
+  const rates = firing.map((g) => g.idleGpuHourlyRate).filter((v): v is number => v != null)
+  const withheld: Record<string, number> = {}
+  for (const g of firing) {
+    if (g.idleGpuHourlyRate == null) withheld[g.idleGpuHourlyRateWithheld ?? ''] = (withheld[g.idleGpuHourlyRateWithheld ?? ''] ?? 0) + 1
+  }
+  const currency = firing[0].currency
+  if (rates.length === 0) return `price withheld: ${formatWithheldReasons(withheld)}`
+  const sum = rates.reduce((a, b) => a + b, 0)
+  if (rates.length < firing.length) {
+    return `${formatCostPerHour(sum, currency)} for ${rates.length} of ${firing.length} GPUs · withheld: ${formatWithheldReasons(withheld)}`
+  }
+  if (rates.length === 1) return formatCostPerHour(sum, currency)
+  if (rates.every((r) => r === rates[0])) return `${formatCostPerHour(rates[0], currency)} per GPU · ${formatCostPerHour(sum, currency)}`
+  const counts = new Map<number, number>()
+  for (const r of rates) counts.set(r, (counts.get(r) ?? 0) + 1)
+  const each = [...counts].sort((a, b) => a[0] - b[0]).map(([r, n]) => `${n} at ${formatCostPerHour(r, currency)}`).join(', ')
+  return `${each} · ${formatCostPerHour(sum, currency)}`
 }

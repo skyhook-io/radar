@@ -74,6 +74,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -90,7 +91,10 @@ type Server struct {
 	contextSwitch k8s.ContextSwitchTracker
 	// gpuFleetSnapshot, when set, replaces the bound connection's fleet GPU
 	// advisory read (tests).
-	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
+	gpuFleetSnapshot func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
+	// gpuPrices, when set, replaces the cost source's per-node GPU prices
+	// (tests).
+	gpuPrices               func(context.Context) pkgopencost.GPUPriceTable
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
@@ -1727,6 +1731,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
+		GPUIdleCost:                  true,
 	}
 }
 

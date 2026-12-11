@@ -40,6 +40,7 @@ func (s *Server) wrapMCPHandler(h http.Handler) http.Handler {
 			AuthEnabled:    s.authConfig.Enabled(),
 			SharedListener: s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()),
 		})
+		ctx = context.WithValue(ctx, gpuAdvisoriesServerKey{}, s)
 		wrapped.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
