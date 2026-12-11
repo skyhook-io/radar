@@ -140,6 +140,29 @@ func TestGPUIdleCostKubecostLaneWithholdsEveryPrice(t *testing.T) {
 	}
 }
 
+// Without any cost source the quiet GPUs still count and list; only their
+// price is withheld.
+func TestGPUIdleCostWithoutACostSourceKeepsTheFigures(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newTestServer(t)
+	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	withPrices(s, pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostUnavailable, "USD"))
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if idle := resp.IdleGPUs; idle.QuietGPUs != 2 || idle.PricedGPUs != 0 || idle.PricedHourlySubtotal != nil || idle.WithheldByReason[pkgopencost.IdleGPUCostUnavailable] != 2 || idle.Coverage.Judged != 3 {
+		t.Fatalf("idleGpus = %s", body)
+	}
+	rates := firingRates(resp)
+	if resp.ComputeQuietGPUs != 2 || len(rates) != 2 {
+		t.Fatalf("quiet GPUs = %d, firing rows = %d: %s", resp.ComputeQuietGPUs, len(rates), body)
+	}
+	for uuid, r := range rates {
+		if r == nil || r.HourlyRate != nil || r.Withheld != pkgopencost.IdleGPUCostUnavailable {
+			t.Fatalf("%s rate = %+v", uuid, r)
+		}
+	}
+}
+
 func TestGPUIdleCostReadsNoPricesWithoutAQuietGPU(t *testing.T) {
 	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)

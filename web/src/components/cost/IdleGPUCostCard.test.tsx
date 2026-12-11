@@ -83,6 +83,20 @@ it('names the withheld reason when no GPU is priced', async () => {
   }
 })
 
+it('keeps the count and judged GPUs when the cluster has no cost source, withholding only the price', async () => {
+  const m = await mount({ advisory: advisoryFixture({ idleGpus: idleGPUsFixture({ pricedGpus: 0, pricedHourlySubtotal: null, withheldByReason: { cost_unavailable: 2 } }) }) })
+  try {
+    await vi.waitFor(() => expect(m.host.querySelector('[data-idle-gpus="withheld"]')).not.toBeNull())
+    const t = m.host.textContent ?? ''
+    expect(t).toContain('2 GPUs')
+    expect(t).toContain('Price withheld: cost source unavailable')
+    expect(t).toContain('Judged 3 of 7 GPUs')
+    expect(t).not.toContain('$')
+  } finally {
+    m.unmount()
+  }
+})
+
 it('shows the line with a hint to turn on the advisory while it is off, without reading it', async () => {
   const m = await mount({ gpuAdvisory: false })
   try {
