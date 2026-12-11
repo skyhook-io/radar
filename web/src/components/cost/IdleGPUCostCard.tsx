@@ -123,6 +123,11 @@ function IdleGPUFigure({
           </span>
         )}
       </div>
+      <p className="text-xs text-theme-text-tertiary tabular-nums">
+        Judged {lb ? '≥' : ''}
+        {advisory.coverage.judged.toLocaleString()}
+        {advisory.coverage.total != null && <> of {lb ? '≥' : ''}{advisory.coverage.total.toLocaleString()}</>} GPUs.
+      </p>
       {idle && idle.pricedHourlySubtotal != null && idle.pricedGpus < idle.quietGpus && (
         <p className="text-xs text-theme-text-tertiary">Withheld: {withheld}</p>
       )}

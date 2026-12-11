@@ -53,6 +53,7 @@ it('shows the count and priced total of compute-quiet GPUs with its basis', asyn
     expect(t).toContain('Idle GPUs (compute-quiet 24h)')
     expect(t).toContain('2 GPUs')
     expect(t).toContain('$5.00/hr for 2 of 2 GPUs')
+    expect(t).toContain('Judged 3 of 7 GPUs')
     expect(t).toContain("node's OpenCost per-GPU rate")
     expect(t).toContain('not savings')
     expect(t).toContain('View GPUs')
