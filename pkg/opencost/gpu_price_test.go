@@ -234,8 +234,10 @@ func TestComputeGPUPricesWithholdsOnFailedOrPartialAnswers(t *testing.T) {
 	partial := scriptedProm(t, []scriptedCase{
 		{contains: "node_gpu_hourly_cost", body: `{"status":"success","isPartial":true,"data":{"resultType":"vector","result":[]}}`},
 	})
-	if got := ComputeGPUPrices(context.Background(), partial, StoreScope{Strict: true}, "USD"); got.Withheld != IdleGPUCostUnavailable {
-		t.Errorf("partial answer under a strict scope: %+v", got)
+	for name, scope := range map[string]StoreScope{"strict": {Strict: true}, "zero": {}} {
+		if got := ComputeGPUPrices(context.Background(), partial, scope, "USD"); got.Withheld != IdleGPUCostUnavailable {
+			t.Errorf("partial answer under a %s scope: %+v", name, got)
+		}
 	}
 	if got := ComputeGPUPrices(context.Background(), nil, StoreScope{}, "USD"); got.Withheld != IdleGPUCostUnavailable {
 		t.Errorf("no client: %+v", got)

@@ -205,8 +205,9 @@ func PriceIdleGPUs(gpus []IdleGPU, prices GPUPriceTable) ([]IdleGPURate, IdleGPU
 }
 
 // ComputeGPUPrices reads each node's per-GPU price, GPU count and total price
-// from OpenCost's metrics, kept to this cluster by scope. A failed or, under
-// a strict scope, partial answer withholds every price (cost_unavailable).
+// from OpenCost's metrics, kept to this cluster by scope. A failed or partial
+// answer withholds every price (cost_unavailable), strict scope or not: a
+// missing series could hide the one that disagrees.
 // All reads evaluate at one instant. Each gauge is read as its maximum and
 // minimum per node: series that disagree leave that figure unknown, so
 // figures from different records never combine into a row no exporter
@@ -243,7 +244,7 @@ func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope
 			nodes[node] = p
 		}
 	}
-	if scope.partial(q) {
+	if q.incomplete {
 		return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
 	}
 	return GPUPriceTable{Currency: currency, Nodes: nodes, ClusterScope: scope.ClusterScope}
