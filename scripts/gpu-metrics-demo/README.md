@@ -148,8 +148,8 @@ created less than 24 hours ago. History mode makes that possible in minutes:
 | `idle-zero` | `worker` GPU 2 | 0–1%, the same bursts | `no_pod_uid`: quiet, but the exporter sends no `pod_uid` |
 | `ts-a`, `ts-b` | `worker2` GPU 0 | the live 61% | `time_sliced`: a shared GPU is never judged |
 
-The window slides: `bursty-uid` fires once its busy stretch is more than 24h old
-(about 21 hours after `regen`). With history on, `regen` restarts Prometheus
+The window slides: `bursty-uid` starts firing once less than 5% of the window is
+busy, about 20 hours after `regen`. With history on, `regen` restarts Prometheus
 (its storage is an `emptyDir`) and writes a fresh day into the empty store, so
 rerun it to reset the scenario, after recreating any history Pod (the old
 history carries the old UID), or after anything else restarted Prometheus.
