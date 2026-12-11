@@ -181,6 +181,12 @@ type gpuFleet struct {
 	lastRequest time.Time
 	// failures counts failed passes in a row; it sets the backoff.
 	failures int
+	// refreshStart is when the current full refresh (every Node due when it
+	// began, read once) started; zero between refreshes.
+	refreshStart time.Time
+	// setup is cluster scope and DCGM presence, resolved once per full
+	// refresh rather than per pass.
+	setup *gpuPassSetup
 }
 
 func (c *Client) newGPUFleet() *gpuFleet {
@@ -246,8 +252,15 @@ func (f *gpuFleet) resetIfChangedLocked() bool {
 	}
 	f.owner = id
 	f.unreachable = false
+	f.refreshStart, f.setup = time.Time{}, nil
 	clear(f.nodes)
 	return true
+}
+
+// finishRefreshLocked ends the current full refresh: the next one resolves
+// scope and presence again.
+func (f *gpuFleet) finishRefreshLocked() {
+	f.refreshStart, f.setup = time.Time{}, nil
 }
 
 func (f *gpuFleet) loop() {
@@ -309,8 +322,8 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 }
 
 // runPass reads every due Node, oldest first, until PassDeadline. Scope and
-// DCGM presence are resolved once for the pass, under the same query limiter
-// as the Node reads, so a pass never runs more than
+// DCGM presence are resolved once per full refresh, under the same query
+// limiter as the Node reads, so a pass never runs more than
 // gpuAdvisoryQueryConcurrency queries at once. A setup that cannot reach
 // Prometheus, or gpuFleetMaxNodeTimeouts Node reads timing out in a row, fail
 // the pass so the loop backs off.
@@ -329,22 +342,34 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 		}
 	}
 	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
-	f.mu.Unlock()
 	if len(due) == 0 {
+		f.finishRefreshLocked()
+		f.mu.Unlock()
 		return gpuFleetPassDone
 	}
+	if f.refreshStart.IsZero() {
+		f.refreshStart = now
+	}
+	setup := f.setup
+	f.mu.Unlock()
 
 	passCtx, cancel := context.WithTimeout(ctx, f.settings.PassDeadline)
 	defer cancel()
 	deps := f.deps(passCtx)
 	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
-	setup, status, err := readGPUFleetPassSetup(passCtx, deps, limit, now)
+	var status GPUTelemetryState
+	if setup == nil {
+		setup, status, err = readGPUFleetPassSetup(passCtx, deps, limit, now)
+	} else if status, err = gpuFleetConnState(passCtx, deps); status != "" {
+		setup = nil
+	}
 	if err != nil {
 		return gpuFleetPassRetry
 	}
 	f.mu.Lock()
 	if f.owner == owner {
 		f.unreachable = status == GPUTelemetryPrometheusUnavailable
+		f.setup = setup
 	}
 	f.mu.Unlock()
 	if setup == nil {
@@ -360,6 +385,7 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 		if !f.publish(owner, due, result) {
 			return gpuFleetPassRetry
 		}
+		f.finishRefresh(owner)
 		return gpuFleetPassDone
 	}
 	var published, timeouts atomic.Int64
@@ -409,9 +435,18 @@ feed:
 	case sick.Load():
 		return gpuFleetPassFailed
 	case published.Load() == int64(len(due)):
+		f.finishRefresh(owner)
 		return gpuFleetPassDone
 	}
 	return gpuFleetPassRetry
+}
+
+func (f *gpuFleet) finishRefresh(owner gpuFleetIdentity) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owner == owner {
+		f.finishRefreshLocked()
+	}
 }
 
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
@@ -449,22 +484,37 @@ func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFle
 	return true
 }
 
-// readGPUFleetPassSetup resolves cluster scope and DCGM presence over the
-// advisory window once for a pass. A nil setup with a status means no Node
-// can be read this pass; an error means the pass must stop.
-func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{}, now time.Time) (*gpuPassSetup, GPUTelemetryState, error) {
-	stop := func(err error) bool {
-		return ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded)
-	}
+func gpuFleetPassStops(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded)
+}
+
+// gpuFleetConnState is prometheus_unavailable when the pass has no metrics
+// backend to query; an error means the pass must stop.
+func gpuFleetConnState(ctx context.Context, deps gpuDeps) (GPUTelemetryState, error) {
 	if deps.connectErr != nil {
-		if stop(deps.connectErr) {
-			return nil, "", deps.connectErr
+		if gpuFleetPassStops(ctx, deps.connectErr) {
+			return "", deps.connectErr
 		}
 		sanitizeGPUConnectError(deps.connectErr)
-		return nil, GPUTelemetryPrometheusUnavailable, nil
+		return GPUTelemetryPrometheusUnavailable, nil
 	}
 	if deps.q == nil || deps.resolve == nil {
-		return nil, GPUTelemetryPrometheusUnavailable, nil
+		return GPUTelemetryPrometheusUnavailable, nil
+	}
+	return "", nil
+}
+
+// gpuFleetPresenceSpecs are the curated families the advisory reads: every
+// one but framebuffer free, which its rules never use.
+var gpuFleetPresenceSpecs = slices.DeleteFunc(slices.Clone(dcgmMetrics), func(s dcgmMetricSpec) bool { return s.kind == dcgmKindFBFree })
+
+// readGPUFleetPassSetup resolves cluster scope and DCGM presence over the
+// advisory window once for a full refresh. A nil setup with a status means no
+// Node can be read; an error means the pass must stop.
+func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{}, now time.Time) (*gpuPassSetup, GPUTelemetryState, error) {
+	stop := func(err error) bool { return gpuFleetPassStops(ctx, err) }
+	if status, err := gpuFleetConnState(ctx, deps); status != "" || err != nil {
+		return nil, status, err
 	}
 	select {
 	case limit <- struct{}{}:
@@ -488,7 +538,7 @@ func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{
 	if view.Withheld {
 		return nil, GPUTelemetryScopeUnprovable, nil
 	}
-	present, anyDCGM, err := detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	present, anyDCGM, err := detectPresentDCGMMetricsOf(ctx, deps.q, view, opts, gpuFleetPresenceSpecs)
 	switch {
 	case err != nil:
 		if stop(err) {

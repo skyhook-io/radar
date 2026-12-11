@@ -781,7 +781,12 @@ func wildcardDCGMScopeFilter(view ViewScope) string {
 }
 
 func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions) (present []dcgmMetricSpec, anyDCGM bool, err error) {
-	parts := make([]string, 0, len(dcgmMetrics))
+	return detectPresentDCGMMetricsOf(ctx, q, view, opts, dcgmMetrics)
+}
+
+// detectPresentDCGMMetricsOf is detectPresentDCGMMetrics over specs only.
+func detectPresentDCGMMetricsOf(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions, specs []dcgmMetricSpec) (present []dcgmMetricSpec, anyDCGM bool, err error) {
+	parts := make([]string, 0, len(specs))
 	window := ""
 	wildcardWindow := ""
 	if opts.useRange {
@@ -789,7 +794,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 		window = promSeconds(fullSpan)
 		wildcardWindow = promSeconds(min(fullSpan, gpuWildcardPresenceMaxWindow))
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		sel := vectorSelector(spec.name, view.Filter(spec.name))
 		expr := "count(" + sel + ")"
 		if window != "" {
@@ -807,7 +812,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 			found[name] = true
 		}
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		if found[spec.name] {
 			present = append(present, spec)
 		}

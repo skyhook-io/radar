@@ -255,6 +255,80 @@ func TestGPUFleet_PassDeadlineDoesNotStarveNodes(t *testing.T) {
 	}
 }
 
+func TestGPUFleet_SetupIsResolvedOncePerFullRefresh(t *testing.T) {
+	cache := fleetCluster(t, 3)
+	var presence []string
+	var presenceMu sync.Mutex
+	q := &ctxQuerier{fakeGPUQuerier: &fakeGPUQuerier{
+		onInstant: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, dcgmPresenceTagLabel) {
+				presenceMu.Lock()
+				presence = append(presence, query)
+				presenceMu.Unlock()
+			}
+			return allDCGMPresent(query)
+		},
+		onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+			if isComputeQuery(query) {
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(fleetNodeOf(query))}}, nil
+			}
+			return &prom.QueryResult{ResultType: "matrix"}, nil
+		},
+	}}
+	q.block.Store(true)
+	settings := longFleetSettings
+	settings.PassDeadline = 150 * time.Millisecond
+	f := newTestFleet(t, cache, q, settings)
+	clock := &fleetClock{t: advisoryNow}
+	f.now = clock.now
+
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassRetry {
+		t.Fatalf("a pass cut by its deadline = %v, want retry", outcome)
+	}
+	q.block.Store(false)
+	clock.add(10 * time.Second)
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("the pass finishing the refresh = %v, want done", outcome)
+	}
+	if len(presence) != 1 || f.resolves.Load() != 1 {
+		t.Fatalf("%d presence probes and %d scope resolutions over one refresh of two passes, want 1 each", len(presence), f.resolves.Load())
+	}
+	for _, spec := range dcgmMetrics {
+		if spec.kind == dcgmKindFBFree && strings.Contains(presence[0], spec.name) {
+			t.Fatalf("the fleet presence probe asks for %s, which the advisory never reads: %s", spec.name, presence[0])
+		}
+	}
+
+	clock.add(longFleetSettings.RefreshInterval)
+	f.runPass(context.Background())
+	if len(presence) != 2 || f.resolves.Load() != 2 {
+		t.Fatalf("the next refresh reused the previous refresh's setup: %d probes, %d resolutions", len(presence), f.resolves.Load())
+	}
+}
+
+func TestGPUFleet_UnreachableBackendDropsTheCachedSetup(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"), fleetSeries("n2"))}
+	q.block.Store(true)
+	settings := longFleetSettings
+	settings.PassDeadline = 150 * time.Millisecond
+	f := newTestFleet(t, cache, q, settings)
+	f.runPass(context.Background())
+	f.mu.Lock()
+	cached := f.setup != nil
+	f.mu.Unlock()
+	if !cached {
+		t.Fatal("a refresh left unfinished dropped its setup")
+	}
+	f.deps = func(context.Context) gpuDeps { return gpuDeps{cache: cache, connectErr: ErrPrometheusNotFound} }
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassFailed {
+		t.Fatalf("a pass without a backend = %v, want failed", outcome)
+	}
+	if s := f.snapshot(); s.Status != GPUFleetPrometheusUnavailable {
+		t.Fatalf("status = %q with a cached setup and no backend", s.Status)
+	}
+}
+
 // ctxQuerier holds n1's range queries until their context ends while block
 // is set, as a slow Prometheus would.
 type ctxQuerier struct {
