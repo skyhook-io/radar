@@ -516,7 +516,8 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
                   {row.label}
                 </button>
                 <SplitBar className="h-2.5" parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
-                <span className="num whitespace-nowrap text-right text-sm font-medium tabular-nums text-theme-text-primary">{row.restricted ? <span className="text-theme-text-tertiary">—</span> : row.floorNote ? boundedCountLabel(row.total, true) : row.bad + row.warn > 0 ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
+                {/* Ready out of total on every row that has a readiness, healthy or not; Jobs have none. */}
+                <span className="num whitespace-nowrap text-right text-sm font-medium tabular-nums text-theme-text-primary">{row.restricted ? <span className="text-theme-text-tertiary">—</span> : row.floorNote ? boundedCountLabel(row.total, true) : row.kind !== 'jobs' ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
                 {row.restricted ? (
                   <span className="line-clamp-2 min-w-0 text-xs leading-4 text-theme-text-tertiary">{row.unknownNote ?? 'can’t list'}</span>
                 ) : row.links?.length ? (

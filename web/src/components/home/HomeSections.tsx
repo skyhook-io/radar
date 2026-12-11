@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { clsx } from 'clsx'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { categorizeResources, pluralize } from '@skyhook-io/k8s-ui'
+import { Tooltip } from '@skyhook-io/k8s-ui/components/ui/Tooltip'
 import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
@@ -9,7 +10,7 @@ import { useApplications, type DashboardHelmSummary, type DashboardResponse } fr
 import type { APIResource } from '../../types'
 import type { ExtendedMainView } from '../../types'
 import { trafficSourceName } from '../traffic/sourceName'
-import { HomeCard, Figure, formatCount, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
+import { HomeCard, Figure, formatCount, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { withZeros } from './HomeTop'
 import { cardGridLayout } from './cardGrid'
 import { UnreadAreasLine, UnreadAreasProvider } from './homeUnread'
@@ -234,7 +235,7 @@ export function ApplicationsCard({ namespaces, onNavigate }: { namespaces: strin
       title="Applications"
       art="applications"
       tone={tally.crit ? 'crit' : bad ? 'warn' : 'info'}
-      status={data ? `${pluralize(apps.length, 'app')}${bad ? ` · ${bad} need attention` : ''}` : tooOld ? 'Needs a newer Radar' : failed ? 'Couldn’t load' : undefined}
+      status={data ? `${pluralize(apps.length, 'app')}${bad ? ` · ${needAttention(bad)}` : ''}` : tooOld ? 'Needs a newer Radar' : failed ? 'Couldn’t load' : undefined}
       partial={stale ? 'the applications didn’t refresh' : undefined}
       onNavigate={onNavigate}
     >
@@ -298,6 +299,7 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   // counted kind has no total.
   const forbidden = new Set(counts?.forbidden ?? [])
   const sum = (rs: APIResource[]) => ({
+    denied: rs.length > 0 && rs.every((r) => forbidden.has(key(r))),
     objects: rs.some((r) => count(r) !== undefined) ? rs.reduce((n, r) => n + (count(r) ?? 0), 0) : undefined,
     floor: rs.some((r) => partial(r) || forbidden.has(key(r))),
   })
@@ -314,7 +316,18 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
           <div key={row.name} className="flex items-baseline gap-2 text-xs">
             <span className="truncate text-theme-text-secondary">{row.name}</span>
             <span className="min-w-4 flex-1 border-b border-dotted border-theme-border" />
-            <span className="num shrink-0 tabular-nums text-theme-text-primary">{counts && row.objects !== undefined ? boundedCountLabel(row.objects, row.floor) : '–'}</span>
+            <span className="num shrink-0 tabular-nums text-theme-text-primary">
+              {(() => {
+                const label = counts && row.objects !== undefined ? boundedCountLabel(row.objects, row.floor) : '–'
+                if (label !== '–') return label
+                // A dash is several different answers; hovering says which.
+                const why = !counts ? 'Counting…'
+                  : row.objects === 0 ? 'None found in what you can read, but some of these kinds can’t be listed here.'
+                  : row.denied ? 'You can’t list these kinds here, so they aren’t counted.'
+                  : 'Radar hasn’t counted these kinds yet.'
+                return <Tooltip content={why}><span className="cursor-default text-theme-text-tertiary">–</span></Tooltip>
+              })()}
+            </span>
           </div>
         ))}
         {uncounted && <p className="pt-1 text-[11px] text-theme-text-tertiary">Kinds Radar hasn’t loaded yet, or can’t read everywhere, aren’t fully counted.</p>}
