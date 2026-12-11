@@ -15,6 +15,7 @@
 @import "@skyhook-io/k8s-ui/topology.css";
 @import "@fontsource-variable/dm-sans";
 @import "@fontsource/dm-mono";
+@import "./components/drawings/drawings.css";
 
 @container investigation (min-width: 1000px) {
   .investigation-split-enabled .investigation-evidence-jump { display: none; }
@@ -50,6 +51,29 @@
   .investigation-next-steps {
     background: var(--color-investigation-next-steps);
     border-color: var(--color-investigation-next-steps-border);
+  }
+
+  /* Primary nav rail items (PrimaryNavRail.tsx): the colours of the resting,
+     hover and current states, set here only. The item marks the current page
+     with aria-current="page"; layout stays in the component. */
+  .nav-rail-item:not([aria-current="page"]) {
+    @apply text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary;
+  }
+  .nav-rail-item[aria-current="page"] {
+    @apply bg-skyhook-600/10 text-skyhook-700 dark:bg-skyhook-500/15 dark:text-skyhook-300;
+  }
+  /* The left-edge bar: shown on the current item, so it reads even when the row tint is soft. */
+  .nav-rail-item-bar {
+    @apply bg-skyhook-600 opacity-0 dark:bg-skyhook-400;
+  }
+  .nav-rail-item[aria-current="page"] .nav-rail-item-bar {
+    @apply opacity-100;
+  }
+  .nav-rail-item-icon {
+    @apply text-theme-text-tertiary group-hover/item:text-theme-text-secondary;
+  }
+  .nav-rail-item[aria-current="page"] .nav-rail-item-icon {
+    @apply text-skyhook-700 dark:text-skyhook-300;
   }
 }
 
@@ -188,14 +212,14 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
 
 /* React Flow Controls */
 .react-flow__controls {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: 1px solid var(--border-default);
   border-radius: 8px;
   box-shadow: var(--shadow-md);
 }
 
 .react-flow__controls-button {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: none;
   border-bottom: 1px solid var(--border-default);
   color: var(--text-tertiary);
@@ -219,7 +243,7 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
 
 /* React Flow MiniMap */
 .react-flow__minimap {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: 1px solid var(--border-default);
   border-radius: 8px;
 }
@@ -521,6 +545,53 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
   .launch-border::after,
   .animate-launch-rocket {
     animation: none;
+  }
+}
+
+/* Still loading: one soft light travels the border, the launch card's ring
+   without its glow. It marks a state that clears on its own; nothing else on
+   the card moves. Browsers without @property show the light standing still. */
+@property --loading-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes loading-border-spin {
+  to {
+    --loading-angle: 360deg;
+  }
+}
+.loading-border {
+  --loading-light: 217, 119, 6;
+}
+.dark .loading-border {
+  --loading-light: 251, 191, 36;
+}
+.loading-border::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--loading-angle),
+    transparent 0deg,
+    rgba(var(--loading-light), 0) 20deg,
+    rgba(var(--loading-light), 0.6) 70deg,
+    rgba(var(--loading-light), 0) 120deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: loading-border-spin 4s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-border::before {
+    animation: none;
+    opacity: 0;
   }
 }
 

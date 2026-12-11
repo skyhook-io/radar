@@ -531,7 +531,7 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 // veleroDownloadPolicy is the destination check every Velero download dials
 // through: loopback only for a local Radar on a private listener.
 func (s *Server) veleroDownloadPolicy() func(net.IP) bool {
-	allowLoopback := !k8s.IsInCluster() && !s.sharedListener()
+	allowLoopback := !k8s.RunsAsServer() && !s.sharedListener()
 	return func(ip net.IP) bool { return veleroDownloadAddressAllowed(ip, allowLoopback) }
 }
 

@@ -385,6 +385,13 @@ type ScaleParams struct {
 	Replicas int32 `json:"replicas"`
 }
 
+// DrainParams are the closed parameters for Node drain. Omitted fields are
+// false, the same defaults as the drain plan.
+type DrainParams struct {
+	Force              bool `json:"force"`
+	DeleteEmptyDirData bool `json:"deleteEmptyDirData"`
+}
+
 // RollbackParams are the closed parameters for Deployment rollback.
 type RollbackParams struct {
 	Revision int64 `json:"revision"`

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react'
+import { useCollapseToDrawer } from '../workspace/useCollapseToDrawer'
 import { useQueryClient } from '@tanstack/react-query'
 import { refetchCNPGDetail } from './refresh'
 import { useLocation, useSearchParams } from 'react-router-dom'
@@ -48,6 +49,7 @@ export function CNPGDetailPage({
 }) {
   const location = useLocation()
   const navigate = useCNPGNavigate()
+  const collapseToDrawer = useCollapseToDrawer()
   const [searchParams, setSearchParams] = useSearchParams()
   const { connection } = useConnection()
   const queryClient = useQueryClient()
@@ -215,8 +217,9 @@ export function CNPGDetailPage({
           expanded
           onBack={() => (returnLabel ? navigate(-1) : navigate(home.path))}
           hideBackButton
+          onCollapseToDrawer={collapseToDrawer}
           titlePrefix={titlePrefix}
-          inlineBadges
+          workspaceHeader
           namespaceNote={namespaceNote}
           hideKindBadge={cnpgViewNamedForKind(target.plural)}
           onNavigateToResource={openRelated}

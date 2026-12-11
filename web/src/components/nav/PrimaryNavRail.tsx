@@ -11,6 +11,7 @@ import {
   Boxes,
   Activity,
   Coins,
+  Cpu,
   Gauge,
   ShieldCheck,
   Settings,
@@ -42,6 +43,7 @@ type NavRailView =
   | "applications"
   | "cost"
   | "capacity"
+  | "gpus"
   | "checks";
 
 // Primary left nav rail for standalone (non-embedded) Radar.
@@ -67,11 +69,11 @@ interface NavItemDef {
 // The full standalone view set, flat (no group dividers). Order descends by
 // day-to-day frequency: Home, then the Resources/Issues/Topology core ("what's
 // running / what's wrong / how's it wired"), then app + temporal views,
-// delivery, and finally the posture tail (Checks, Capacity, Cost). Capacity
-// sits there — next to Cost, its spend-lever sibling. It renders on every
-// cluster (like Issues/Topology): the view itself reads the cluster's capacity
-// posture across all node managers, not just Karpenter. The rail's vertical
-// room lets us surface every supported standalone destination.
+// delivery, and finally the posture tail (Checks, Capacity, GPUs, Cost).
+// Capacity renders on every cluster (like Issues/Topology): the view reads the
+// cluster's capacity posture across all node managers, not just Karpenter.
+// GPUs sits right next to Capacity and Cost as core compute hardware, and is
+// rendered conditionally only when real GPU evidence is discovered.
 const NAV_ITEMS: NavItemDef[] = [
   { view: "home", icon: Home, label: "Home" },
   { view: "resources", icon: List, label: "Resources" },
@@ -84,6 +86,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { view: "gitops", icon: GitBranch, label: "GitOps" },
   { view: "checks", icon: ShieldCheck, label: "Checks" },
   { view: "capacity", icon: Gauge, label: "Capacity" },
+  { view: "gpus", icon: Cpu, label: "GPUs" },
   { view: "cost", icon: Coins, label: "Cost" },
 ];
 
@@ -96,6 +99,9 @@ interface PrimaryNavRailProps {
   onNavigate: (view: NavRailView) => void;
   pinned: boolean;
   onTogglePinned: () => void;
+  // Conditional top-level GPUs item — rendered only when GPU evidence exists
+  // on the connected cluster (hidden on CPU-only clusters).
+  showGPUs?: boolean;
   // Hidden on narrow windows where the rail is responsively forced slim — an
   // expand control there would just re-breach the content floor.
   showPinToggle?: boolean;
@@ -116,6 +122,7 @@ export function PrimaryNavRail({
   onNavigate,
   pinned,
   onTogglePinned,
+  showGPUs = false,
   showPinToggle = true,
   onOpenSettings,
   accountSlot,
@@ -126,12 +133,15 @@ export function PrimaryNavRail({
   const asideRef = useRef<HTMLElement>(null);
   const communityRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const visibleItems = showGPUs
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.view !== "gpus");
   const communityFits = useSlimRailRoomFor(
     asideRef,
     communityRef,
     navRef,
     !pinned && !!communityUrl,
-    [showPinToggle],
+    [showPinToggle, showGPUs],
   );
   return (
     <aside
@@ -166,7 +176,7 @@ export function PrimaryNavRail({
           pinned && "flex-1 min-h-0 overflow-y-auto",
         )}
       >
-        {NAV_ITEMS.map((item) => (
+        {visibleItems.map((item) => (
           <NavRailItem
             key={item.view}
             item={item}
@@ -392,33 +402,20 @@ function NavRailItem({
         type="button"
         onClick={() => onNavigate(view)}
         aria-current={active ? "page" : undefined}
+        // State colours (resting, hover, current) are the .nav-rail-item* classes in index.css.
         className={clsx(
-          "relative flex h-9 w-full items-center rounded-md text-sm font-medium transition-colors",
+          "nav-rail-item relative flex h-9 w-full items-center rounded-md text-sm font-medium transition-colors",
           // Slim mode: clip the hit area to the icon column so the (opacity-0)
           // label can't capture clicks meant for content to the right.
           !pinned && "max-w-10 overflow-hidden",
-          active
-            ? "bg-skyhook-600/10 dark:bg-skyhook-500/15 text-skyhook-700 dark:text-skyhook-300"
-            : "text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary",
         )}
       >
-        {/* Left-edge accent bar on active — reads even when the row tint is soft. */}
         <span
           aria-hidden
-          className={clsx(
-            "absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-skyhook-600 dark:bg-skyhook-400 transition-opacity",
-            active ? "opacity-100" : "opacity-0",
-          )}
+          className="nav-rail-item-bar absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full transition-opacity"
         />
         <span className="flex w-10 shrink-0 items-center justify-center">
-          <Icon
-            className={clsx(
-              "w-[18px] h-[18px]",
-              active
-                ? "text-skyhook-700 dark:text-skyhook-300"
-                : "text-theme-text-tertiary group-hover/item:text-theme-text-secondary",
-            )}
-          />
+          <Icon className="nav-rail-item-icon w-[18px] h-[18px]" />
         </span>
         <span className={clsx("pr-3 truncate", !pinned && "opacity-0")}>
           {label}

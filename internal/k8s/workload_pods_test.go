@@ -677,3 +677,28 @@ func TestWorkloadTemplateContainersReadsOnlyTheDeclaredTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestCurrentWorkloadPodsExcludeHistoryBeforeCandidateLimit(t *testing.T) {
+	controller := true
+	owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "shop", UID: "root", Controller: &controller}
+	for _, extra := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded, corev1.PodPending, corev1.PodRunning} {
+		t.Run(string(extra), func(t *testing.T) {
+			current := ownedPod("test", "live", &owner, nil)
+			current.Status.Phase = corev1.PodRunning
+			other := ownedPod("test", "other", &owner, nil)
+			other.Status.Phase = extra
+			cache := newOwnershipCache(t, map[string]bool{k8score.Pods: true}, current, other)
+			pods, truncated, err := WorkloadPodsWithOptions(cache, "StatefulSet", "test", "shop", WorkloadPodOptions{OwnerGroup: "apps", OwnerUID: "root", MaxCandidates: 1, ExcludeTerminal: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if extra == corev1.PodPending || extra == corev1.PodRunning {
+				if !truncated || len(pods) != 0 {
+					t.Fatal("extra live candidate must prevent a positive check")
+				}
+			} else if truncated || len(pods) != 1 || pods[0].Name != "live" {
+				t.Fatal("terminal history hid the current replica")
+			}
+		})
+	}
+}

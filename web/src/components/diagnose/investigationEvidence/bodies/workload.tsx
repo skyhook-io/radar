@@ -302,7 +302,7 @@ function GitOpsStatusBody({
     ["Ready", status.ready],
   ] as const;
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base/40 p-2.5">
+    <div className="rounded-md border border-theme-border bg-theme-well/40 p-2.5">
       <div className="mb-2 flex flex-wrap items-center gap-1.5">
         <span className="text-xs font-semibold uppercase tracking-wide text-theme-text-tertiary">
           GitOps controller status

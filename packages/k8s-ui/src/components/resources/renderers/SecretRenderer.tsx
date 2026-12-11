@@ -219,7 +219,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
                       }}
                       autoCorrect="off"
                       autoCapitalize="off"
-                      className="w-full bg-theme-base rounded p-2 text-xs text-theme-text-secondary font-mono border border-blue-500/50 focus:border-blue-500 focus:outline-none resize-none overflow-hidden whitespace-pre-wrap"
+                      className="w-full bg-theme-field rounded p-2 text-xs text-theme-text-secondary font-mono border border-blue-500/50 focus:border-blue-500 focus:outline-none resize-none overflow-hidden whitespace-pre-wrap"
                       style={{ minHeight: '60px' }}
                       disabled={isSaving}
                     />
@@ -252,7 +252,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
                     </div>
                   </div>
                 ) : revealed.has(key) ? (
-                  <pre className="mt-2 bg-theme-base rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-40 whitespace-pre-wrap">
+                  <pre className="mt-2 bg-theme-well rounded p-2 text-xs text-theme-text-secondary overflow-x-auto max-h-40 whitespace-pre-wrap">
                     {decoded ?? '[binary data]'}
                   </pre>
                 ) : null}

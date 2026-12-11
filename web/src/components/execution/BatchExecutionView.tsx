@@ -128,10 +128,17 @@ interface BatchExecutionProps {
 
 export function BatchExecutionFullscreen(props: BatchExecutionProps) {
   const { resource, namespace, name, onNavigateToResource } = props
-  if (resource.apiVersion !== 'batch/v1' || resource.kind !== 'Job') return <BatchExecutionContent {...props} />
-  return <JobSetAdmission resource={resource} namespace={namespace} name={name} onNavigate={onNavigateToResource}>
-    {(admissionContent, kueueManaged) => <BatchExecutionContent {...props} admissionContent={admissionContent} kueueManaged={kueueManaged} />}
-  </JobSetAdmission>
+  return (
+    <div className="@container/batch-fs h-full min-h-0">
+      {resource.apiVersion === 'batch/v1' && resource.kind === 'Job' ? (
+        <JobSetAdmission resource={resource} namespace={namespace} name={name} onNavigate={onNavigateToResource}>
+          {(admissionContent, kueueManaged) => <BatchExecutionContent {...props} admissionContent={admissionContent} kueueManaged={kueueManaged} />}
+        </JobSetAdmission>
+      ) : (
+        <BatchExecutionContent {...props} />
+      )}
+    </div>
+  )
 }
 
 function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, resource, selectedRunKey = '', canViewLogs = false, onSelectRun, onSwitchToLogs, onSwitchToTimeline, onNavigateToResource, viewNamespaces, admissionContent, kueueManaged = false }: BatchExecutionProps & { admissionContent?: ReactNode; kueueManaged?: boolean }) {
@@ -302,9 +309,9 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
   }
 
   return (
-    <div className="flex h-full min-h-0 bg-theme-base">
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-theme-base @[860px]/batch-fs:flex-row @[860px]/batch-fs:overflow-hidden">
       {scheduled && !memberShell && (
-        <aside className="flex w-72 shrink-0 flex-col border-r border-theme-border bg-theme-surface">
+        <aside className="flex max-h-72 w-full shrink-0 flex-col overflow-y-auto border-b border-theme-border bg-theme-surface @[860px]/batch-fs:max-h-none @[860px]/batch-fs:w-72 @[860px]/batch-fs:overflow-hidden @[860px]/batch-fs:border-b-0 @[860px]/batch-fs:border-r">
           <div className="border-b border-theme-border px-3 py-3">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -337,7 +344,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="p-2 @[860px]/batch-fs:min-h-0 @[860px]/batch-fs:flex-1 @[860px]/batch-fs:overflow-y-auto">
             {runs.length === 0 ? (
               <div className="p-2">
                 <EmptyState
@@ -371,7 +378,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
         </aside>
       )}
 
-      <main className="min-w-0 flex-1 overflow-auto">
+      <main className="@container/batch-main min-w-0 shrink-0 @[860px]/batch-fs:flex-1 @[860px]/batch-fs:overflow-auto">
         <div className="space-y-4 p-4">
           {leadContent && <div className="space-y-4">{leadContent}</div>}
           {jobSetRoot && (
@@ -404,7 +411,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
               }
             />
           )}
-          <div className={clsx('grid items-start gap-4', jobSetRoot ? '2xl:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.9fr)]' : 'lg:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.9fr)]')}>
+          <div className={clsx('grid grid-cols-1 items-start gap-4', jobSetRoot ? '@[960px]/batch-main:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.9fr)]' : '@[860px]/batch-main:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.9fr)]')}>
             <section className="min-w-0 space-y-4">
               {memberShell && runsQuery.isLoading ? (
                 <FetchResult loading className="min-h-40 rounded-lg border border-theme-border bg-theme-surface" />
@@ -837,7 +844,7 @@ export function CommandFact({ command }: { command: string }) {
         </button>
       </div>
       {/* Padding sits on the wrapper: inside the clamped box it would expose the top of the next line. */}
-      <div className="mt-1 rounded bg-theme-base px-2 py-1.5">
+      <div className="mt-1 rounded bg-theme-well px-2 py-1.5">
         <code
           ref={ref}
           data-testid="definition-command"
@@ -952,7 +959,7 @@ function RunDetailList({ run, resource, workflowExecution, scheduledParent, memb
     ] as Array<[string, string]>),
   ]
   return (
-    <div><div className="grid gap-x-8 gap-y-2 p-4 xl:grid-cols-2">
+    <div className="@container/run-details"><div className="grid grid-cols-1 gap-x-8 gap-y-2 p-4 @[520px]/run-details:grid-cols-2">
       {rows.map(([label, value]) => (
         <div key={label} className="flex items-start justify-between gap-3 text-sm">
           <span className="text-theme-text-tertiary">{label}</span>

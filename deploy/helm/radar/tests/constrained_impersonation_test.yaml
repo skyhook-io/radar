@@ -305,6 +305,13 @@ tests:
             resources: ["clusters", "clusters/status", "scheduledbackups", "poolers"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
       - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["kueue.x-k8s.io"]
+            resources: ["workloads"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
         notMatchRegex:
           path: rules[*].resources[*]
           pattern: "^secrets$|^\\*$|/exec$|^persistentvolumeclaims$"
@@ -316,11 +323,12 @@ tests:
       rbac.crdGroups.flux: false
       rbac.crdGroups.velero: false
       rbac.crdGroups.cloudnativePg: false
+      rbac.crdGroups.kueue: false
     asserts:
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].apiGroups[*]
-          pattern: "argoproj|fluxcd|velero|cnpg"
+          pattern: "argoproj|fluxcd|velero|cnpg|kueue"
 
   - it: edit is operate plus every write verb on the catalogue and the collected CRD groups
     template: templates/clusterrole-impersonation.yaml

@@ -115,6 +115,9 @@ func TestDynamicResourceObservationTracksOnDemandSyncAndExactGVR(t *testing.T) {
 	if syncing.Scope != DynamicObservationScopeCluster || syncing.ReasonCode != "initial_sync" {
 		t.Fatalf("syncing scope/reason = %+v", syncing)
 	}
+	if !cache.FirstSyncPending() {
+		t.Fatal("a watch on its first list is not reported as pending")
+	}
 	if got := cache.Observation(colliding); got.State != DynamicObservationUnwatched {
 		t.Fatalf("same-named GVR inherited observation from another group: %+v", got)
 	}
@@ -133,6 +136,9 @@ func TestDynamicResourceObservationTracksOnDemandSyncAndExactGVR(t *testing.T) {
 	close(releaseSync)
 	if !cache.WaitForSync(observed, 3*time.Second) {
 		t.Fatal("on-demand informer did not sync")
+	}
+	if cache.FirstSyncPending() {
+		t.Fatal("a synced watch is still reported as pending")
 	}
 	watched := cache.Observation(observed)
 	if watched.State != DynamicObservationSynced || watched.ReasonCode != "informer_synced" {
@@ -792,5 +798,41 @@ func TestDynamicReadableObjectAnswersOnlyFromSyncedServingInformers(t *testing.T
 	}
 	if _, found, ok := d.ReadableObject(gvr, "alpha", "present"); found || ok {
 		t.Fatalf("after the replacement: found=%v ok=%v; want the unloaded cluster-wide informer to prove nothing", found, ok)
+	}
+}
+
+// A watch past the stall threshold reads as not loaded, so it no longer counts
+// as a first sync in progress.
+func TestFirstSyncPendingSkipsStalledWatches(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "widgets"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"})
+	release := make(chan struct{})
+	defer close(release)
+	dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		<-release
+		return false, nil, nil
+	})
+	d, err := NewDynamicResourceCache(DynamicCacheConfig{DynamicClient: dyn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Stop)
+	if d.FirstSyncPending() {
+		t.Fatal("no watch, yet a first sync is pending")
+	}
+	if err := d.startWatching(gvr, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !d.FirstSyncPending() {
+		t.Fatal("a fresh watch is not reported as pending")
+	}
+	d.mu.Lock()
+	d.informers[informerKey{gvr: gvr}].startedAt = time.Now().Add(-time.Minute)
+	d.mu.Unlock()
+	if d.FirstSyncPending() {
+		t.Fatal("a stalled watch is still reported as pending")
+	}
+	if (*DynamicResourceCache)(nil).FirstSyncPending() {
+		t.Fatal("nil cache reports a pending sync")
 	}
 }

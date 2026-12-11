@@ -30,17 +30,18 @@ import { GraphExportButton } from './GraphExportButton'
 import { describeTopologyNode } from './topology-export'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 
-import { K8sResourceNode } from './K8sResourceNode'
+import { baseSubtitle, K8sResourceNode } from './K8sResourceNode'
 import { GroupNode } from './GroupNode'
 import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { buildHierarchicalElkGraph, applyHierarchicalLayout, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel, type EdgeRoute } from './layout'
+import { buildHierarchicalElkGraph, applyHierarchicalLayout, computeGroupHealth, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel, type EdgeRoute } from './layout'
 import { ElkRoutedEdge } from './ElkRoutedEdge'
 import { placementOverlaps, pickEdgeRoutes } from './layout-continuity'
 import type { Topology, TopologyNode, TopologyEdge, ViewMode, GroupingMode, HealthStatus } from '../../types'
 import { pluralize } from '../../utils/pluralize'
 import { foldHash } from '../../utils/structure-hash'
+import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 import { recordLayoutDuration, recordLayoutSkipped, recordStructureKeyDuration } from '../../perf'
 
 // Edge colors by type
@@ -129,14 +130,84 @@ function reachEdgeStyle(o: string): React.CSSProperties {
   }
 }
 
+// What an ownership edge's motion depends on, kept on the edge so a change in
+// what its source's controller is doing restyles it in place, without a layout.
+type ManagesEdgeMotion = {
+  managesMotion: true
+  // The resources the edge stands for: one, or several when a collapsed group
+  // folds their edges into one.
+  sourceIds: string[]
+  animations: boolean
+  isTrafficView: boolean
+  isRolloutTrafficEdge: boolean
+  carriesChange: boolean
+} & Record<string, unknown>
+
+function managesEdgeLook(m: ManagesEdgeMotion, carriesChange: boolean): Pick<Edge, 'animated' | 'style'> {
+  const animated = m.animations && (m.isRolloutTrafficEdge || carriesChange)
+  // A changing ownership edge dashes like a rollout traffic edge.
+  return { animated, style: getEdgeStyle('manages', m.isTrafficView, false, animated, false, m.isRolloutTrafficEdge || carriesChange) }
+}
+
+// activitySignature is everything about a node's activity that its card, its
+// group's counts or its edges show, clock included: two payloads that differ
+// only in a renewed request's deadline or a pass's start differ here.
+function activitySignature(data: unknown, now: number): string {
+  const d = data as Record<string, unknown> | undefined
+  const activity = nodeActivity(d, now)
+  return activity ? JSON.stringify([activity.kind, d?.rollout, d?.awaiting, d?.inFlight]) : ''
+}
+
 // Threshold for disabling edge animations (performance optimization)
 const EDGE_ANIMATION_THRESHOLD = 200
 
 // Auto-collapse all namespace groups when cluster has more than this many namespaces
 const LARGE_CLUSTER_NS_THRESHOLD = 5
 
+// refreshManagesEdges restyles the ownership edges whose resources started or
+// stopped carrying a change; the same array when none did.
+export function refreshManagesEdges(edges: Edge[], changingIds: Set<string>): Edge[] {
+  let changed = false
+  const next = edges.map(edge => {
+    const motion = edge.data as ManagesEdgeMotion | undefined
+    if (!motion?.managesMotion) return edge
+    const carriesChange = motion.sourceIds.some(id => changingIds.has(id))
+    if (carriesChange === motion.carriesChange) return edge
+    changed = true
+    return { ...edge, ...managesEdgeLook(motion, carriesChange), data: { ...motion, carriesChange } }
+  })
+  return changed ? next : edges
+}
+
+// refreshGroupActivity updates collapsed groups' health and their in-progress
+// and waiting counts (a rollout that stops moving because it failed must not
+// leave its group reading idle and healthy), and the cards whose payload
+// changed; the same array when nothing did.
+export function refreshGroupActivity(nodes: Node[], byId: Map<string, TopologyNode>, groupMap: Map<string, string[]>, groupPrefix: string): Node[] {
+  let changed = false
+  const next = nodes.map(node => {
+    if (node.type === 'group' && node.id.startsWith(groupPrefix)) {
+      const members = groupMap.get(node.id.slice(groupPrefix.length))
+      if (!members) return node
+      const health = computeGroupHealth(members, byId)
+      const data = node.data as Partial<typeof health>
+      if (data.changingCount === health.changingCount && data.awaitingCount === health.awaitingCount && data.blockedCount === health.blockedCount &&
+        data.worstStatus === health.worstStatus && data.unhealthyCount === health.unhealthyCount) return node
+      changed = true
+      return { ...node, data: { ...node.data, ...health } }
+    }
+    // The whole payload, not only its activity: a layout that lands late can
+    // have painted an older one over a newer status.
+    const wn = byId.get(node.id)
+    if (!wn || (node.data?.nodeData === wn.data && node.data?.status === wn.status)) return node
+    changed = true
+    return { ...node, data: { ...node.data, status: wn.status, nodeData: wn.data } }
+  })
+  return changed ? next : nodes
+}
+
 // Build edges, handling collapsed groups
-function buildEdges(
+export function buildEdges(
   topologyEdges: TopologyEdge[],
   collapsedGroups: Set<string>,
   groupMap: Map<string, string[]>,
@@ -151,6 +222,7 @@ function buildEdges(
 ): Edge[] {
   const edges: Edge[] = []
   const seenEdgeIds = new Set<string>() // O(1) duplicate detection
+  const managesEdgeById = new Map<string, Edge>()
 
   // Disable animations for large graphs (performance optimization)
   const enableAnimations = (nodeCount ?? 0) < EDGE_ANIMATION_THRESHOLD
@@ -172,12 +244,18 @@ function buildEdges(
   // Service all the way down to the pods actually serving that role, not stop
   // at the Rollout.
   const nodeTrafficRoleById = new Map<string, string>()
+  // Nodes whose controller is changing them now: their ownership edges carry
+  // the change (a rollout through its ReplicaSets and Pods, a GitOps pass to
+  // what it applies).
+  const changingIds = new Set<string>()
+  const now = Date.now()
   if (nodes) {
     for (const n of nodes) {
       const role = (n.data as Record<string, unknown> | undefined)?.trafficRole
       if (typeof role === 'string' && role) {
         nodeTrafficRoleById.set(n.id, role)
       }
+      if (nodeChanging(n.data as Record<string, unknown> | undefined, now)) changingIds.add(n.id)
     }
   }
 
@@ -207,7 +285,19 @@ function buildEdges(
     // with different outcomes (one verified, one unreachable) are DISTINCT routes -
     // collapsing them would drop the failing route from the diagram.
     const edgeId = `${source}-${target}-${edge.type}${edge.partial ? '-partial' : ''}${edge.reachOutcome ? `-${edge.reachOutcome}` : ''}${edge.label ? `-${edge.label}` : ''}`
-    if (seenEdgeIds.has(edgeId)) continue
+    if (seenEdgeIds.has(edgeId)) {
+      // A folded ownership edge carries a change if any resource behind it does.
+      const folded = managesEdgeById.get(edgeId)
+      const motion = folded?.data as ManagesEdgeMotion | undefined
+      if (folded && motion && edge.type === 'manages') {
+        motion.sourceIds.push(edge.source)
+        if (!motion.carriesChange && changingIds.has(edge.source)) {
+          motion.carriesChange = true
+          Object.assign(folded, managesEdgeLook(motion, true))
+        }
+      }
+      continue
+    }
     seenEdgeIds.add(edgeId)
 
     const reach = edge.reachOutcome
@@ -226,9 +316,13 @@ function buildEdges(
     // Rollout canary/stable/active/preview edges animate regardless of view mode —
     // they only exist in the resources-view topology, so gating on isTrafficView
     // (the separate Network Flow view) would mean they never animate at all.
+    const carriesChange = edge.type === 'manages' && changingIds.has(edge.source)
     const animated = enableAnimations && !reach && !edge.partial && (
-      (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge
+      (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge || carriesChange
     )
+    const managesMotion: ManagesEdgeMotion | undefined = edge.type === 'manages' && !reach && !edge.partial
+      ? { managesMotion: true, sourceIds: [edge.source], animations: enableAnimations, isTrafficView, isRolloutTrafficEdge, carriesChange }
+      : undefined
 
     // An edge between two drawn nodes follows the route laid out around the
     // nodes; one redirected to a collapsed group has none and keeps the step
@@ -240,7 +334,7 @@ function buildEdges(
       source,
       target,
       type: route ? 'elkRouted' : 'smoothstep',
-      ...(route ? { data: { route } } : {}),
+      ...(route || managesMotion ? { data: { ...managesMotion, ...(route ? { route } : {}) } } : {}),
       animated,
       // labelTitle (declared route when the label shows an overridden tested
       // path) renders as a native SVG <title> tooltip inside React Flow's edge
@@ -254,8 +348,9 @@ function buildEdges(
         width: 12,
         height: 12,
       },
-      style: reach ? reachEdgeStyle(reach) : getEdgeStyle(edge.type, isTrafficView, isTrafficEdge, animated, edge.partial === true, isRolloutTrafficEdge),
+      style: reach ? reachEdgeStyle(reach) : managesMotion ? managesEdgeLook(managesMotion, carriesChange).style : getEdgeStyle(edge.type, isTrafficView, isTrafficEdge, animated, edge.partial === true, isRolloutTrafficEdge),
     })
+    if (managesMotion) managesEdgeById.set(edgeId, edges[edges.length - 1])
   }
 
   return edges
@@ -852,7 +947,9 @@ export function TopologyGraph({
         )
         setEdges(builtEdges)
       }
-      if (groupingMode === 'none') setLayoutEpoch(e => e + 1)
+      // Every landed layout bumps the epoch: the syncs below re-apply anything
+      // that changed while it ran (the reachability restyle only in 'none').
+      setLayoutEpoch(e => e + 1)
     }).catch((err) => {
       console.error('[TopologyGraph] Layout post-processing error:', err)
       setLayoutError(err instanceof Error ? err.message : String(err))
@@ -908,6 +1005,29 @@ export function TopologyGraph({
     // a stale layout closure can't leave the canvas painted with pre-probe styles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visualKey, layoutEpoch])
+
+  // Activity sync - no relayout. What a controller is doing (utils/node-activity)
+  // changes without the graph's structure changing: a sync starts or finishes,
+  // a rollout reaches a pause that waits for approval, or stops because it
+  // failed. In every grouping mode, refresh the cards whose activity or
+  // subtitle changed (a rollout's "3/4 ready" moves while its status stays),
+  // the collapsed groups' health and counts, and which ownership edges carry a
+  // change, in place.
+  const activityKey = useMemo(() => {
+    const now = Date.now()
+    return foldHash(workingNodes, n => `${n.id}:${n.status}:${baseSubtitle(n.kind, n.data)}:${activitySignature(n.data, now)}`)
+  }, [workingNodes])
+
+  useEffect(() => {
+    if (prevStructureRef.current === '') return
+    const now = Date.now()
+    const byId = new Map(workingNodes.map(n => [n.id, n]))
+    setNodes(prev => refreshGroupActivity(prev, byId, groupMapRef.current, `group-${groupingMode}-`))
+    const changingIds = new Set(workingNodes.filter(n => nodeChanging(n.data as Record<string, unknown> | undefined, now)).map(n => n.id))
+    setEdges(prev => refreshManagesEdges(prev, changingIds))
+    // layoutEpoch: re-apply after a layout lands with older data.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activityKey, layoutEpoch])
 
   // Handle node click
   const handleNodeClick = useCallback(
@@ -1252,7 +1372,7 @@ export function TopologyGraph({
           {!isTrafficView && (
             <>
               {showLegend && (
-                <div className="rounded-md border border-theme-border bg-theme-surface/95 px-3 py-2 shadow-theme-md backdrop-blur">
+                <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
                   <div className="flex flex-col gap-1">
                     {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (

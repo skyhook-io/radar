@@ -11,6 +11,7 @@ const gapPhrases: [string, (where: string) => string][] = [
   ['kind_sync_pending', where => `some ${where} are still loading`],
   ['user_permission_check_failed', where => `access to some ${where} could not be verified`],
   ['user_forbidden', where => `your permissions exclude some ${where}`],
+  ['user_no_namespace_access', () => 'you have no access to namespaces on this cluster'],
   ['user_namespace_not_visible', where => `some ${where} aren't visible to you`],
   ['outside_namespace_pin', () => 'Radar is pinned to another namespace'],
   ['radar_ceiling', where => `Radar isn't enabled on this cluster to read some ${where}`],
@@ -18,7 +19,15 @@ const gapPhrases: [string, (where: string) => string][] = [
   ['radar_forbidden', where => `Radar's collector could not read some ${where}`],
   ['kind_sync_timed_out', where => `some ${where} haven't finished loading`],
   ['radar_namespace_not_collected', where => `Radar doesn't collect this kind in some ${where}`],
+  ['radar_kind_not_collected', () => "Radar doesn't collect this kind on this cluster"],
 ]
+
+/** Returns the highest-priority gap code from a coverage object, using the canonical actionability order. */
+export function primaryCoverageGapCode(coverage: ResourceCoverage | undefined): string | undefined {
+  if (!coverage || coverage.status === 'unknown' || !coverage.gaps.length) return undefined
+  const codes = new Set(coverage.gaps.map(gap => gap.code))
+  return gapPhrases.find(([code]) => codes.has(code))?.[0] ?? coverage.gaps[0]?.code
+}
 
 /** The first few names of a set and how many more there are; empty when the set is too large to name. */
 function namespacePreview({ names, count }: ReadNameSet): string {

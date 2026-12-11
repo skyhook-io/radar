@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import {
@@ -9,6 +9,7 @@ import {
   type CapacityDemandResponse,
   type CapacityDemandState,
   type CapacityEvaluationEvidence,
+  type CapacityKueueAdmissionDemandSummary,
   type CapacityPoolEvaluation,
   type CapacitySchedulingSignature,
 } from "@skyhook-io/k8s-ui";
@@ -17,10 +18,13 @@ import { FilterPill } from "@skyhook-io/k8s-ui";
 import {
   isCapacityCursorInvalidError,
   isNotFoundError,
+  useCapabilities,
   useCapacityDemand,
 } from "../../api/client";
+import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
+import { kueueCoverageCertainty } from "./KueueAdmissionSection";
 import { CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
@@ -95,6 +99,10 @@ export function CapacityDemand({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { data: capabilities } = useCapabilities();
+  const kueueCapabilityEnabled =
+    radarFeatureSupport("capacityKueueAdmission", capabilities, undefined) !==
+    "unsupported";
   const search = new URLSearchParams(location.search);
   const stateValue = search.get("state");
   const stateFilter =
@@ -175,7 +183,25 @@ export function CapacityDemand({
     query.isLoading,
     "Loading pending capacity demand…",
   );
-  if (blocked) return blocked;
+  const kueueDemandAdmission = kueueCapabilityEnabled
+    ? responseData?.kueueAdmission
+    : undefined;
+  const kueueNotice = renderKueueDemandNotice(
+    kueueDemandAdmission,
+    subjectScoped,
+    onNavigate,
+  );
+  if (blocked) {
+    if (responseData?.state === "not_detected" && kueueNotice) {
+      return (
+        <ScrollableContent>
+          {kueueNotice}
+          {blocked}
+        </ScrollableContent>
+      );
+    }
+    return blocked;
+  }
   const response = responseData as CapacityDemandResponse;
 
   const changeFilter = (next: CapacityDemandState | undefined) =>
@@ -263,6 +289,8 @@ export function CapacityDemand({
           />
         </div>
       </div>
+
+      {kueueNotice}
 
       {recoveredCursor && (
         <Notice>Capacity data changed; showing the latest results.</Notice>
@@ -560,7 +588,7 @@ function DemandGroupCard({
 
           {group.issues.length > 0 && (
             <div className="px-4 pt-3">
-              <div className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-3">
+              <div className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-3">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
                   Capacity diagnosis
                 </h3>
@@ -701,7 +729,7 @@ function DemandGroupCard({
                     {group.schedulerReasons.map((reason) => (
                       <div
                         key={`${reason.source}-${reason.code}`}
-                        className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-2"
+                        className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-xs font-medium text-theme-text-primary">
@@ -810,7 +838,7 @@ function PoolEvaluationCard({
   const predicateCount =
     evaluation.evidence.length + evaluation.unknownPredicates.length;
   return (
-    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-base/40">
+    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-well/40">
       <button
         type="button"
         aria-expanded={expanded}
@@ -902,6 +930,74 @@ function PoolEvaluationCard({
       </Collapse>
     </div>
   );
+}
+
+function renderKueueDemandNotice(
+  kueueDemandAdmission: CapacityKueueAdmissionDemandSummary | undefined,
+  subjectScoped: boolean,
+  onNavigate: (path: string) => void,
+): ReactNode {
+  if (!kueueDemandAdmission) return null;
+  if (kueueDemandAdmission.workloadsError) {
+    return (
+      <Notice>
+        Kueue Workloads awaiting admission could not be read (
+        {kueueDemandAdmission.workloadsError.error}). Suspended Kueue Workloads
+        (Jobs, JobSets, etc.) create no Pods until admitted and do not appear in
+        Pending pods; Pod-based Kueue Workloads appear under &ldquo;Held by
+        scheduling gate&rdquo;.
+      </Notice>
+    );
+  }
+  const certainty =
+    kueueDemandAdmission.certainty ??
+    kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage);
+  if (
+    kueueDemandAdmission.awaitingCount !== undefined &&
+    kueueDemandAdmission.awaitingCount > 0
+  ) {
+    return (
+      <Notice>
+        <span>
+          {subjectScoped ? "Cluster-wide: " : ""}
+          {certainty === "lower_bound"
+            ? subjectScoped
+              ? "at least "
+              : "At least "
+            : ""}
+          {kueueDemandAdmission.awaitingCount}{" "}
+          {kueueDemandAdmission.awaitingCount === 1
+            ? "Workload is"
+            : "Workloads are"}{" "}
+          awaiting Kueue admission (suspended Workloads create no Pods until
+          admitted; Pod-based Kueue Workloads appear here under &ldquo;Held by
+          scheduling gate&rdquo;).{" "}
+        </span>
+        <LinkButton onClick={() => onNavigate("/capacity")}>
+          Inspect Kueue admission on Capacity overview →
+        </LinkButton>
+      </Notice>
+    );
+  }
+  if (
+    kueueDemandAdmission.awaitingCount === 0 &&
+    certainty === "lower_bound"
+  ) {
+    return (
+      <Notice>
+        <span>
+          {subjectScoped ? "Cluster-wide: " : ""}
+          No Kueue Workloads awaiting admission observed in readable namespaces
+          — Workloads in unread namespaces are not visible here and do not
+          appear in Pending pods.{" "}
+        </span>
+        <LinkButton onClick={() => onNavigate("/capacity")}>
+          Inspect Kueue admission on Capacity overview →
+        </LinkButton>
+      </Notice>
+    );
+  }
+  return null;
 }
 
 function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {

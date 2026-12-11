@@ -10,22 +10,16 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 )
 
 func detectCronJobScheduleEvents(cache *ResourceCache, namespace string, cronjobs []*batchv1.CronJob, now time.Time) cronJobSchedulingAssessment {
-	lister := cache.Events()
-	if lister == nil || len(cronjobs) == 0 {
+	if cache.Events() == nil || len(cronjobs) == 0 {
 		return cronJobSchedulingAssessment{}
 	}
-	var events []*corev1.Event
-	var err error
-	if namespace == "" {
-		events, err = lister.List(labels.Everything())
-	} else {
-		events, err = lister.Events(namespace).List(labels.Everything())
-	}
+	events, err := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		return ev.InvolvedKind() == "CronJob"
+	})
 	if err != nil {
 		return cronJobSchedulingAssessment{}
 	}

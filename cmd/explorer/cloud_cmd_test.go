@@ -126,6 +126,39 @@ func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	}
 }
 
+func TestPreparedInstallPlanSaysHowSecretsAreRead(t *testing.T) {
+	var out bytes.Buffer
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
+	if got := out.String(); !strings.Contains(got, "Secrets: read wherever the chart's RBAC grants it") || !strings.Contains(got, "rbac.secretAccess none or manual limits") {
+		t.Fatalf("fresh install plan does not say how Secrets are read or limited:\n%s", got)
+	}
+	for access, want := range map[string]string{
+		"":       "cluster-wide by default",
+		"auto":   "cluster-wide by default",
+		"none":   "none collected (the release sets rbac.secretAccess: none)",
+		"manual": "the release sets rbac.secretAccess: manual",
+	} {
+		if got := secretsPlan(access); !strings.Contains(got, want) {
+			t.Errorf("secretsPlan(%q) = %q, want it to contain %q", access, got, want)
+		}
+	}
+}
+
+func TestPreparedInstallPlanNamesARetainedExecGrant(t *testing.T) {
+	if got := retainedExecPlan(false); got != "" {
+		t.Fatalf("no retained rule = %q, want no line", got)
+	}
+	got := retainedExecPlan(true)
+	for _, want := range []string{"rbac.podExec: true is kept", "set rbac.podExec=false"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("retained exec line %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "Radar Cloud") {
+		t.Errorf("retained exec line hard-codes the hosted product name: %q", got)
+	}
+}
+
 func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
 	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
 		t.Fatalf("default off = %q, want it to name the release setting", got)

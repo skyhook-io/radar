@@ -1,0 +1,131 @@
+suite: Helm add-on roles for the Radar Cloud tiers
+templates:
+  - cloud-rbac-helm.yaml
+set:
+  cloud.enabled: true
+  cloud.token: dummy
+  cloud.url: "wss://cloud.example"
+  cloud.clusterName: test-cluster
+  rbac.helm: true
+tests:
+  - it: binds radar-helm to owner and member, and radar-helm-admin to owner, by default
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-helm
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: RELEASE-NAME-radar-helm
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-helm-admin
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: RELEASE-NAME-radar-helm-admin
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member-helm
+        documentIndex: 2
+      - equal:
+          path: subjects
+          value:
+            - kind: Group
+              name: radar:member
+              apiGroup: rbac.authorization.k8s.io
+            - kind: Group
+              name: cloud:member
+              apiGroup: rbac.authorization.k8s.io
+        documentIndex: 2
+
+  - it: keeps every binding for a values file from a chart without cloud.defaultRbac.helm
+    set:
+      cloud.defaultRbac.helm: null
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: keeps a toggle cleared with null at its default
+    set:
+      cloud.defaultRbac.helm:
+        ownerAdmin: null
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: drops only the owner's admin binding with ownerAdmin off
+    set:
+      cloud.defaultRbac.helm.ownerAdmin: false
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-helm
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member-helm
+        documentIndex: 1
+
+  - it: removes every Helm binding from owners with owner off, ownerAdmin included
+    set:
+      cloud.defaultRbac.helm.owner: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member-helm
+        documentIndex: 0
+
+  - it: binds nothing with every toggle off
+    set:
+      cloud.defaultRbac.helm:
+        owner: false
+        member: false
+        ownerAdmin: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: binds nothing to a tier that is turned off, whatever its Helm toggles say
+    set:
+      cloud.defaultRbac.owner: false
+      cloud.defaultRbac.member: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rejects a string toggle at install time
+    set:
+      cloud.defaultRbac.helm.ownerAdmin: "true"
+    asserts:
+      - failedTemplate: {}
+
+  - it: binds nothing while Helm writes are off
+    set:
+      disableHelmWrite: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders RoleBindings in each listed namespace under rbac.namespaces
+    set:
+      rbac.namespaces: [app, billing]
+      cloud.defaultRbac.helm.ownerAdmin: false
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: RoleBinding
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: billing
+        documentIndex: 1

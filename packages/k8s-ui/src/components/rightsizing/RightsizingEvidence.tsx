@@ -68,7 +68,7 @@ export function RightsizingEvidence({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="@container/rightsizing space-y-4">
       {managerEvidence}
       {data.reason && <p className="text-sm text-theme-text-secondary">{data.reason}</p>}
       {(data.scaledToZero || data.ownerCoverage === 'current_pods') && (
@@ -88,7 +88,7 @@ export function RightsizingEvidence({
       {Array.from(byContainer.entries()).map(([container, rows]) => (
         <div key={container}>
           <h4 className="mb-2 text-xs font-semibold text-theme-text-secondary">{container}</h4>
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 @[680px]/rightsizing:grid-cols-2">
             {rows.map((row) => (
               <FitCard
                 key={row.resource}
@@ -122,7 +122,7 @@ function FitCard({
       (!row.recommendationReason || reason !== 'recommendation_withheld'),
   )
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base/60 p-3">
+    <div className="rounded-md border border-theme-border bg-theme-well/60 p-3">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wide text-theme-text-tertiary">
           {row.resource}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { useCollapseToDrawer } from '../workspace/useCollapseToDrawer'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Archive, CalendarClock, FileText, HardDrive, History, List, Unplug } from 'lucide-react'
@@ -30,14 +31,14 @@ interface ReturnState {
  * `ctx` pins the Kubernetes context; when the active context is another one,
  * the page says so rather than loading a same-named object.
  */
-export function VeleroDetailPage({ target, onOpenResource, navigation, compactHeaderActions }: {
+export function VeleroDetailPage({ target, onOpenResource, navigation }: {
   target: VeleroDetailTarget
   onOpenResource: (resource: SelectedResource) => void
   navigation: ReactNode
-  compactHeaderActions: boolean
 }) {
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
+  const collapseToDrawer = useCollapseToDrawer()
   const [searchParams, setSearchParams] = useSearchParams()
   const { connection } = useConnection()
   const activeContext = connection.context
@@ -126,9 +127,9 @@ export function VeleroDetailPage({ target, onOpenResource, navigation, compactHe
         expanded
         onBack={() => (returnLabel ? navigate(-1) : navigate(spec.listPath))}
         hideBackButton
+        onCollapseToDrawer={collapseToDrawer}
         titlePrefix={titlePrefix}
-        utilityActionsInTabs={compactHeaderActions}
-        inlineBadges
+        workspaceHeader
         // The crumb names the kind.
         hideKindBadge
         onNavigateToResource={openRelated}

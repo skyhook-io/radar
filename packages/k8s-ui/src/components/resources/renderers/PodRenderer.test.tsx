@@ -6,6 +6,7 @@ import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
 import type { PodEnvironmentResponse } from '../../../types'
+import type { Issue } from '../../issues/types'
 
 const pod = {
   metadata: { name: 'api', namespace: 'default' },
@@ -401,6 +402,39 @@ describe('PodRenderer issues banner', () => {
 
     expect(html).toContain('ImagePullBackOff')
     expect(html).toContain('min-w-0 break-words')
+  })
+})
+
+describe('PodRenderer node fault banner', () => {
+  const scheduled = { ...pod, spec: { ...pod.spec, nodeName: 'gpu-node-1' } }
+  const fault = (severity: 'critical' | 'warning', reason: string, message: string): Issue => ({
+    id: reason, severity, source: 'problem', category: 'node_fault', category_group: 'node', grouping_scope: 'node',
+    kind: 'Node', name: 'gpu-node-1', reason, message, first_seen: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  })
+  const render = (nodeFaults?: Issue[], expanded = false) => renderToString(
+    <PodRenderer data={scheduled} nodeFaults={nodeFaults} expanded={expanded} onCopy={() => undefined} copied={null} />,
+  )
+
+  it('names the node, the monitor report and how long it has held', () => {
+    const faults = [fault('critical', 'GpuMemWatch', 'NVSentinel reports GpuMemWatch=True (GpuMemWatchIsNotHealthy): GPU:0')]
+    for (const html of [render(faults), render(faults, true)]) {
+      expect(html).toContain('reports <!-- -->a fault')
+      expect(html).toContain('gpu-node-1')
+      expect(html).toContain('NVSentinel reports GpuMemWatch=True')
+      expect(html).toContain('since <!-- -->2h ago')
+      expect(html).toContain('text-red-')
+    }
+  })
+
+  it('uses the warning tone when no fault is critical', () => {
+    const html = render([fault('warning', 'NVLinkDown', 'AKS GPU health monitoring reports NVLinkDown=True')])
+    expect(html).toContain('NVLinkDown=True')
+    expect(html).not.toContain('text-red-')
+  })
+
+  it('shows nothing when the node has no fault or the host passed none', () => {
+    expect(render([])).not.toContain("This Pod&#x27;s node")
+    expect(render(undefined)).not.toContain("This Pod&#x27;s node")
   })
 })
 

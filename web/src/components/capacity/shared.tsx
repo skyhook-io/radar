@@ -26,6 +26,7 @@ import {
   WithTooltip,
   certaintyValueLabel,
   CertaintyGlyph,
+  type CapacityActionReasonCount,
   type CapacityActivityEpisode,
   type CapacityCertainty,
   type CapacityClaimStage,
@@ -51,7 +52,7 @@ import {
   type StatusTone,
 } from "@skyhook-io/k8s-ui";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
-import { isGpuCountKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
+import { isWholeOrMigGpuKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
 import {
   formatCPUString,
   formatMemoryString,
@@ -110,7 +111,7 @@ export function CapacityIssueEvidence({
   );
 
   return (
-    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-base/50 px-3 py-2">
+    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-well/50 px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-theme-text-secondary">
           {total} affected {total === 1 ? "resource" : "resources"}
@@ -309,7 +310,7 @@ function labeledQuantity(resource: string, value: string): string {
   const quantity = formatQuantity(resource, value);
   if (resource === "cpu" || resource === "memory") return quantity;
   if (resource === "pods") return `${quantity} ${quantity === "1" ? "pod" : "pods"}`;
-  if (isGpuCountKey(resource)) return `gpu ${quantity}`;
+  if (isWholeOrMigGpuKey(resource)) return `gpu ${quantity}`;
   return `${resource} ${quantity}`;
 }
 
@@ -475,6 +476,19 @@ export function humanizeCode(code: string): string {
     .replaceAll("Nodeclass", "NodeClass")
     .replaceAll("Node Class", "NodeClass")
     .replaceAll("Node Pool", "NodePool");
+}
+
+export function formatActionReasons(
+  reasons?: CapacityActionReasonCount[],
+  maxReasons = 2,
+): string {
+  if (!reasons || reasons.length === 0) return "";
+  const shown = maxReasons > 0 ? reasons.slice(0, maxReasons) : reasons;
+  const parts = shown.map((r) => (r.count > 1 ? `${r.reason} ×${r.count}` : r.reason));
+  if (reasons.length > shown.length) {
+    parts.push(`+${reasons.length - shown.length} more`);
+  }
+  return parts.join(" · ");
 }
 
 export function conditionSummary(
@@ -1126,7 +1140,7 @@ export function KpiTile({
 
 export function MiniCount({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base/50 px-2.5 py-2">
+    <div className="rounded-lg border border-theme-border bg-theme-well/50 px-2.5 py-2">
       <div className="font-mono text-base font-semibold tabular-nums text-theme-text-primary">
         {value}
       </div>

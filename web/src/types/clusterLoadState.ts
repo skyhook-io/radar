@@ -18,7 +18,10 @@ export function dashboardClusterLoadState(data?: {
   if (pendingKinds.length > 0) {
     return {
       loading: true,
-      message: `Still loading: ${pendingKinds.join(', ')}`,
+      message:
+        pendingKinds.length === 1 && pendingKinds[0] === 'custom resources'
+          ? 'Loading custom resources…'
+          : `Still loading: ${pendingKinds.join(', ')}`,
       pendingKinds,
     }
   }

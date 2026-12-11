@@ -497,6 +497,21 @@ func SetTestLocalMode() func() {
 	}
 }
 
+// SetTestRemoteMode makes Radar report remote cluster mode and returns a restore func.
+func SetTestRemoteMode() func() {
+	restoreLocal := SetTestLocalMode()
+	clientMu.Lock()
+	previous := remoteCluster
+	remoteCluster = true
+	clientMu.Unlock()
+	return func() {
+		clientMu.Lock()
+		remoteCluster = previous
+		clientMu.Unlock()
+		restoreLocal()
+	}
+}
+
 // SetTestRegistryEntry is a test-only helper that registers one context in the
 // isolated-load registry, so callers can exercise resolution against a
 // multi-kubeconfig layout. Returns a restore func.
@@ -654,6 +669,12 @@ func ReconnectTestClient(c *kubernetes.Clientset) func() {
 //
 // This is intended for integration tests only.
 func SetTestConfig(c *rest.Config) *rest.Config {
+	// Production configs raise client-go's default 5 QPS / 10 burst (see
+	// client.go); without the same, clients built from a test config throttle
+	// and tests sit in the rate limiter.
+	if c != nil && c.QPS == 0 && c.Burst == 0 && c.RateLimiter == nil {
+		c.QPS, c.Burst = 50, 100
+	}
 	clientMu.Lock()
 	prev := installedConn.Load().Config()
 	next := copyTestConnectionLocked()
@@ -815,6 +836,8 @@ func ResetTestState() {
 	activeSourceName = ""
 	activeSourceConfig = nil
 	initializationStarted = false
+	remoteCluster = false
+	remoteServer = ""
 	kubeconfigDirectoryFileCount = 0
 	kubeconfigDirectoryPaths = nil
 	kubeconfigEnvWasIgnored = false

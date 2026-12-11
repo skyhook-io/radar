@@ -182,7 +182,14 @@ import {
 } from './printer-columns'
 import { SEVERITY_BADGE, SEVERITY_TEXT, healthToSeverity, EVENT_TYPE_COLORS } from '../../utils/badge-colors'
 import { englishPlural, isEnglishPlural, pluralize } from '../../utils/pluralize'
-import { getPodGpuCount, getNodeGpuCount } from '../../utils/extended-resources'
+import {
+  getPodGpuCount,
+  getNodeGpuCount,
+  getPodSharedGpuLabel,
+  getNodeSharedGpuLabel,
+  hasPodGpuPresence,
+  hasNodeGpuPresence,
+} from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
@@ -258,7 +265,7 @@ import type { ResourceActionClientAdapter } from '../../types/resource-actions'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 
 // Pod problem filter options (special multi-select, not a single column value)
-const POD_PROBLEMS = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
+const POD_PROBLEMS = ['Failing', 'Degraded', 'CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
 const WORKLOAD_PROBLEMS = ['Unavailable', 'Rollout Stuck', 'Rollout In Progress'] as const
 const WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets'])
 const BULK_RESTART_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'rollouts'])
@@ -783,7 +790,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request)' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
-    { key: 'gpu', label: 'GPU', width: 'w-20', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
+    { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
     { key: 'node', label: 'Node', width: 'w-44', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -863,7 +870,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
-    { key: 'gpu', label: 'GPUs', width: 'w-20', tooltip: 'Allocatable GPUs', defaultVisible: false },
+    { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
@@ -5689,8 +5696,8 @@ export function ResourcesView({
   const gpuInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    if (kindLower === 'pods') return rows.some(r => getPodGpuCount(r) > 0)
-    if (kindLower === 'nodes') return rows.some(r => getNodeGpuCount(r) > 0)
+    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
+    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
 
@@ -6081,8 +6088,8 @@ export function ResourcesView({
         return 0
       }
       case 'gpu': {
-        if (kindLower === 'pods') return getPodGpuCount(resource)
-        if (kindLower === 'nodes') return getNodeGpuCount(resource)
+        if (kindLower === 'pods') return getPodGpuCount(resource) || (getPodSharedGpuLabel(resource) ? 0.5 : 0)
+        if (kindLower === 'nodes') return getNodeGpuCount(resource) || (getNodeSharedGpuLabel(resource) ? 0.5 : 0)
         return 0
       }
       case 'artifacts':
@@ -6097,7 +6104,7 @@ export function ResourcesView({
     if (filters.length === 0) return true
     const problems = getPodProblems(pod)
     const restarts = getPodRestarts(pod)
-    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter))
+    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter, pod))
   }, [])
 
 
@@ -6884,7 +6891,7 @@ export function ResourcesView({
         const podProblems = getPodProblems(pod)
         const restarts = getPodRestarts(pod)
         for (const category of POD_PROBLEMS) {
-          if (podMatchesProblemCategory(podProblems, restarts, category)) {
+          if (podMatchesProblemCategory(podProblems, restarts, category, pod)) {
             problemCounts[category]++
           }
         }
@@ -7203,7 +7210,7 @@ export function ResourcesView({
                 )}
               </button>
               {showProblemsDropdown && (
-                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                   {problemFilters.length > 0 && (
                     <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                       <span className="text-xs font-medium text-theme-text-secondary">Problems</span>
@@ -7258,7 +7265,7 @@ export function ResourcesView({
                   ? labels.filter(l => l.value.toLowerCase().includes(labelSearch.toLowerCase()))
                   : labels
                 return (
-                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                     <div className="flex items-center gap-2 p-2 border-b border-theme-border">
                       <div className="relative flex-1">
                         <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-theme-text-tertiary" />
@@ -7370,7 +7377,7 @@ export function ResourcesView({
             </button>
             </Tooltip>
             {showColumnPicker && createPortal(
-              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
+              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
                 <div className="shrink-0 px-3 py-2 border-b border-theme-border flex items-center justify-between">
                   <span className="text-xs font-medium text-theme-text-secondary uppercase">Columns</span>
                   <span className="flex-1" />
@@ -7444,7 +7451,7 @@ export function ResourcesView({
                       value={customColumnDraft.path}
                       onChange={e => setCustomColumnDraft(d => ({ ...d, path: e.target.value }))}
                       placeholder={`Add ${customColumnDraft.source} key…`}
-                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-base border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
                     />
                     <datalist id={customColKeysListId}>
                       {customColumnKeySuggestions[customColumnDraft.source].map(k => (
@@ -7891,7 +7898,7 @@ export function ResourcesView({
                             <div
                               ref={columnFilterDropdownRef}
                               className={clsx(
-                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50',
+                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50',
                                 isLastCol ? 'right-0' : 'left-0'
                               )}
                               onClick={(e) => e.stopPropagation()}
@@ -8098,7 +8105,7 @@ export function ResourcesView({
           type="checkbox"
           checked={bulkForceDelete}
           onChange={(e) => setBulkForceDelete(e.target.checked)}
-          className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"
+          className="w-4 h-4 rounded border-theme-border bg-theme-field text-red-600 focus:ring-red-500 focus:ring-offset-0"
         />
         <span>Force delete (strips finalizers and bypasses grace period)</span>
       </label>
@@ -9463,11 +9470,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
         </Tooltip>
       )
     }
-    case 'gpu': {
-      const count = getPodGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getPodGpuCount(resource)} shared={getPodSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
@@ -10294,14 +10298,24 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       const pct = (podCount / max) * 100
       return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
     }
-    case 'gpu': {
-      const count = getNodeGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
+}
+
+function GpuResourceCell({ count, shared }: { count: number; shared: string | undefined }) {
+  if (count && shared) {
+    return (
+      <TruncatedText text={`${count} + ${shared}`} className="text-sm text-theme-text-secondary font-mono">
+        {count} <span className="font-sans text-xs">+ {shared}</span>
+      </TruncatedText>
+    )
+  }
+  if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+  if (shared) return <TruncatedText text={shared} className="text-xs text-theme-text-secondary" />
+  return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
 function PVCCell({ resource, column }: { resource: any; column: string }) {

@@ -1301,6 +1301,16 @@ func unavailableKinds(input *Input, current, target *utilversion.Version) []stri
 
 var targetMinorPattern = regexp.MustCompile(`^v?\d{1,4}\.\d{1,4}$`)
 
+// EventRelevant reports whether any upgrade-readiness check can inspect an
+// Event with the given reason and message. Callers reading a compact Event
+// cache use this as a pre-filter so unrelated Events are never materialized.
+func EventRelevant(reason, message string) bool {
+	if reason == "SELinuxLabelConflict" || reason == "SELinuxChangePolicyConflict" || reason == "MultipleSELinuxLabels" {
+		return true
+	}
+	return execProbeTimeoutEvent.MatchString(message)
+}
+
 // ValidateTarget validates the requested version before evidence collection begins.
 func ValidateTarget(currentVersion, targetVersion string) error {
 	_, _, err := validateUpgradeVersions(currentVersion, targetVersion)

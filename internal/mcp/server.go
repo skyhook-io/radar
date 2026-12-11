@@ -15,6 +15,11 @@ import (
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
 
+// sharedSchemaCache shares compiled JSON schemas across all MCP server
+// instances (full local, full remote, read-only, apply, investigation) instead
+// of reflecting and resolving identical tool schemas per server.
+var sharedSchemaCache = mcpsdk.NewSchemaCache()
+
 // newServer builds a Radar MCP server. instructions is the server-instructions
 // text sent in the initialize result and, on protocol 2026-07-28, the
 // server/discover result; empty sends none.
@@ -28,6 +33,7 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 		&mcpsdk.ServerOptions{
 			Instructions: instructions,
 			SetCacheable: privateCacheScope,
+			SchemaCache:  sharedSchemaCache,
 		},
 	)
 

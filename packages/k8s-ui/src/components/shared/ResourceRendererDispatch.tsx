@@ -1109,7 +1109,7 @@ export function ResourceRendererDispatch({
     <div className={useFullscreenCards ? 'w-full @[960px]/fs-overview:flex @[960px]/fs-overview:items-start @[960px]/fs-overview:gap-4 p-4' : renderSidebar ? 'lg:flex' : ''}>
       <div className={clsx(
         useFullscreenCards
-          ? clsx('space-y-4 @[960px]/fs-overview:flex-1 @[960px]/fs-overview:min-w-0', !isCardNativeRenderer && 'rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm')
+          ? clsx('min-w-0 space-y-4 @[960px]/fs-overview:flex-1', !isCardNativeRenderer && 'rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm')
           : clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')
       )}>
         {/* Kind-specific content - delegates to modular renderers */}

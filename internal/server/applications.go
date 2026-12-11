@@ -680,10 +680,16 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		}
 		if read.cacheable() {
 			applicationsCacheMu.Lock()
+			now := time.Now()
+			for k, e := range applicationsCache {
+				if now.Sub(e.at) >= applicationsCacheTTL {
+					delete(applicationsCache, k)
+				}
+			}
 			if len(applicationsCache) >= applicationsCacheMaxEntries {
 				evictOldestApplicationsCacheEntry()
 			}
-			applicationsCache[cacheKey] = applicationsCacheEntry{at: time.Now(), rows: rows, claims: claims}
+			applicationsCache[cacheKey] = applicationsCacheEntry{at: now, rows: rows, claims: claims}
 			applicationsCacheMu.Unlock()
 		}
 		return &applicationsResponse{Applications: rows, ArgoClaims: claims}, nil
@@ -1203,29 +1209,14 @@ func applicationRevisionTargets(ctx context.Context, cache *k8s.ResourceCache, n
 }
 
 func attributeApplicationRolloutFailure(activity *health.WorkloadRolloutActivity, pods []*corev1.Pod, target workloadRevisionTarget) *health.WorkloadRolloutActivity {
-	if activity == nil || (!activity.Active && activity.Phase != health.RolloutStalled) || activity.Phase == health.RolloutApplying || target.label == "" || target.value == "" {
+	if activity == nil {
+		return nil
+	}
+	result := health.UpdatedRevisionFailure(*activity, pods, target.label, target.value, true, time.Now())
+	if result == *activity {
 		return activity
 	}
-	now := time.Now()
-	var failed *corev1.Pod
-	for _, pod := range pods {
-		if pod.Labels[target.label] != target.value || health.Pod(pod, now).Level != health.LevelUnhealthy {
-			continue
-		}
-		if failed == nil || pod.Name < failed.Name {
-			failed = pod
-		}
-	}
-	if failed == nil {
-		return activity
-	}
-	copy := *activity
-	copy.Phase = health.RolloutStalled
-	copy.Active = false
-	copy.Manual = false
-	copy.Label = "New revision cannot start"
-	copy.Detail = fmt.Sprintf("%s · Pod %s", health.PodProblemReason(failed, now), failed.Name)
-	return &copy
+	return &result
 }
 
 func appDesiredReplicas(replicas *int32) int {
@@ -2620,21 +2611,14 @@ func indexPodsByNamespace(cache *k8s.ResourceCache, namespaces []string) map[str
 // instead of re-scanning the whole namespace event stream.
 func indexWarningEventsByObject(cache *k8s.ResourceCache, namespaces []string, resolve func(kind, ns, name string) (string, bool)) map[string]map[string][]*corev1.Event {
 	out := map[string]map[string][]*corev1.Event{}
-	lister := cache.Events()
-	if lister == nil {
+	if cache.Events() == nil {
 		return out
 	}
 	add := func(ns string) {
-		var evs []*corev1.Event
-		if ns == "" {
-			evs, _ = lister.List(labels.Everything())
-		} else {
-			evs, _ = lister.Events(ns).List(labels.Everything())
-		}
+		evs, _ := cache.FilterEvents(ns, func(ev k8score.EventView) bool {
+			return ev.Type() == "Warning"
+		})
 		for _, e := range evs {
-			if e.Type != "Warning" {
-				continue
-			}
 			m := out[e.Namespace]
 			if m == nil {
 				m = map[string][]*corev1.Event{}

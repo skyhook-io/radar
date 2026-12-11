@@ -43,7 +43,7 @@ import {
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
 import { getBackupExpiry } from './resource-utils-velero'
 import { getCrossplanePauseState, isComposite, isManagedResource } from './resource-utils-crossplane'
-import { getPodGpuCount } from '../../utils/extended-resources'
+import { getPodGpuCount, getPodSharedGpuLabel, getNodeGpuCount, getNodeSharedGpuLabel } from '../../utils/extended-resources'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getMachineNodeRef } from './resource-utils-capi'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -316,6 +316,14 @@ const workloadReady = (kind: string): CellWidth => (r, measure) =>
   measure(`${Math.min(r.status?.readyReplicas || 0, r.spec?.replicas ?? 1)}/${r.spec?.replicas ?? 1}`, 'medium')
   + (getWorkloadProblems(r, kind).length > 0 ? READY_PROBLEM_ICON_PX : 0)
 const podStatusBadge = badge(p => getPodStatus(p).text)
+const gpuCellWidth = (getCount: (r: any) => number, getShared: (r: any) => string | undefined): CellWidth =>
+  (r, measure) => {
+    const count = getCount(r)
+    const shared = getShared(r)
+    if (count && shared) return measure(`${count} + ${shared}`, 'body')
+    if (count) return measure(String(count), 'monoSm')
+    return shared ? measure(shared, 'body') : measure('-', 'body')
+  }
 const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
   '*:age': age,
   'pods:status': (r, measure, limit) => podStatusBadge(r, measure, limit) + (getPodProblems(r).length > 1 ? PROBLEM_ICON_PX : 0),
@@ -323,10 +331,8 @@ const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
     const restarts = getPodRestarts(r)
     return measure(String(restarts), restarts > 5 ? 'medium' : 'body')
   },
-  'pods:gpu': (r, measure) => {
-    const count = getPodGpuCount(r)
-    return count ? measure(String(count), 'monoSm') : measure('-', 'body')
-  },
+  'pods:gpu': gpuCellWidth(getPodGpuCount, getPodSharedGpuLabel),
+  'nodes:gpu': gpuCellWidth(getNodeGpuCount, getNodeSharedGpuLabel),
   'events:type': badge(r => r.type || 'Normal'),
   'events:count': (r, measure) => {
     const count = r.count || 1

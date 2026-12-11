@@ -7,12 +7,13 @@ import { useRBACSubject } from '../../../api/rbac'
 import { usePolicyResource } from '../../../api/policy'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { kindToPlural, kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
+import { canPatchWorkloadKind } from '@skyhook-io/k8s-ui/utils/bulk-workload-actions'
+import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
+import { apiVersionToGroup, kindToPlural, kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import type { Relationships, ResourceRef, ResourceWithRelationships, WorkloadPodInfo } from '../../../types'
 import type { ScalerDiagnosis } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { WorkloadVulnerabilitiesSection } from '../../vulnerabilities/WorkloadVulnerabilitiesSection'
-import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
-import { radarCapabilityCopy } from '@skyhook-io/k8s-ui/utils/access-reason'
+import { offeredWorkloadWrites, radarCapabilityCopy } from '@skyhook-io/k8s-ui/utils/access-reason'
 
 // Map plural lowercase kind to singular PascalCase for ownerReferences matching
 function getOwnerKind(kind: string): string {
@@ -59,6 +60,11 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
   const saName = data?.spec?.template?.spec?.serviceAccountName || 'default'
   const namespace = metadata.namespace ?? ''
   const nsCaps = useNamespacedCapabilities(namespace)
+  // Scale patches the workload, the verb workloadWrites checks. A write the
+  // Radar ceiling refuses stays offered, so Scale shows disabled with the
+  // reason instead of hiding like the user's own denial.
+  const canScale = !nsCaps.workloadWritesPending &&
+    canPatchWorkloadKind({ name: kind, group: apiVersionToGroup(data?.apiVersion) }, offeredWorkloadWrites(nsCaps.workloadWrites, nsCaps))
   // Until the namespace answer arrives, the cluster-wide reasons would wrongly
   // disable a Scale the namespace allows.
   const scaleDeniedReason = nsCaps.workloadWritesPending || !SCALE_WRITE_KEYS[kind]
@@ -128,14 +134,14 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
       scaleBlockedBy={scaleBlockedBy}
       workloadPods={workloadPods}
       scalerDiagnostics={scalerDiagnostics}
-      onScale={async (replicas) => {
+      onScale={canScale ? async (replicas) => {
         await scaleMutation.mutateAsync({
           kind,
           namespace: metadata.namespace,
           name: metadata.name,
           replicas,
         })
-      }}
+      } : undefined}
       isScalePending={scaleMutation.isPending}
       scaleDeniedReason={scaleDeniedReason}
       resourceActionAdapter={resourceActionAdapter}

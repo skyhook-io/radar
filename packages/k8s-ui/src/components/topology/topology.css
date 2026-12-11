@@ -19,6 +19,16 @@
 }
 
 /*
+ * Waiting for approval: nothing changes on this card until it's approved. An
+ * outline because the card's box-shadow above would override a ring. amber-500,
+ * hardcoded like the rest of this file's palette.
+ */
+.topology-node-awaiting {
+  outline: 1px solid rgba(245, 158, 11, 0.7);
+  outline-offset: 1px;
+}
+
+/*
  * Selected node (its drawer/detail is open). An outline (not box-shadow) draws
  * the crisp "outside border" with a gap and isn't clipped by the card's
  * overflow-hidden; the box-shadow keeps the base elevation and adds a soft
@@ -26,14 +36,13 @@
  * on the theme token instead of a hardcoded rgba.
  */
 .topology-node-selected {
-  /* skyhook-400 (#6A9FE0) — hardcoded like the rest of this file's palette
-     because @theme inline doesn't expose the brand vars at runtime. */
-  outline: 3px solid #6a9fe0;
+  /* Brand 400 in both themes: the canvas is dark-leaning either way. */
+  outline: 3px solid var(--brand-400);
   outline-offset: 2px;
   box-shadow:
     var(--topology-node-shadow),
-    0 0 0 1px rgba(106, 159, 224, 0.85),
-    0 0 28px 5px rgba(106, 159, 224, 0.7);
+    0 0 0 1px color-mix(in srgb, var(--brand-400) 85%, transparent),
+    0 0 28px 5px color-mix(in srgb, var(--brand-400) 70%, transparent);
 }
 
 /* Status bar via pseudo-element (saves one DOM element per node) */

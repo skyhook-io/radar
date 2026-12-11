@@ -127,7 +127,9 @@ func nodeCertificateReports(cache *ResourceCache, scope *DetectScope, now time.T
 		if cache.Events() == nil || !cache.IsKindReady(k8score.Events) {
 			history.unavailable = true
 		} else {
-			live, err = cache.Events().Events(metav1.NamespaceDefault).List(labels.Everything())
+			live, err = cache.FilterEvents(metav1.NamespaceDefault, func(ev k8score.EventView) bool {
+				return ev.InvolvedKind() == "Node"
+			})
 			liveComplete = err == nil && cache.KindCoversNamespace(k8score.Events, metav1.NamespaceDefault)
 			if !liveComplete {
 				history.unavailable = true

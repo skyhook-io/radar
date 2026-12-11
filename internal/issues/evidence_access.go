@@ -3,6 +3,7 @@ package issues
 import (
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -78,16 +79,37 @@ func degradeIssue(issue Issue) Issue {
 	}
 	d := issue.Degraded
 	issue.Message, issue.Cause, issue.Action = d.Message, d.Cause, d.Action
-	if issue.RawMessage != "" {
+	if d.ClearRawMessage {
+		issue.RawMessage = ""
+	} else if issue.RawMessage != "" {
 		issue.RawMessage = d.Message
 	}
 	issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
 	issue.Hazard = ""
+	if issue.DiagnosticContext != nil {
+		kept := make([]issuesapi.DiagnosticFact, 0, len(issue.DiagnosticContext.Facts))
+		for _, fact := range issue.DiagnosticContext.Facts {
+			if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
+				continue
+			}
+			kept = append(kept, fact)
+		}
+		if len(kept) == 0 {
+			issue.DiagnosticContext = nil
+		} else {
+			copyCtx := *issue.DiagnosticContext
+			copyCtx.Facts = kept
+			issue.DiagnosticContext = &copyCtx
+		}
+	}
 	if !d.KeepSubjectOnset {
 		issue.FirstSeen, issue.OnsetUnknown, issue.OnsetCoverage = time.Time{}, true, nil
 		issue.IssueTiming, issue.IssueTimingBasis = "", ""
 	}
 	issue.RequiredReads, issue.Degraded = nil, nil
+	issue.SuppressSchedulingBlockerWhenVerified = false
+	issue.KarpenterSchedulingKey = ""
+	issue.MixedSchedulingGroup = false
 	return issue
 }
 
@@ -111,6 +133,9 @@ func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 		issue.SchedulingBlocker = nil
 	}
 	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
+	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified && !(canRead == nil && allowUnfiltered) {
+		issue.SchedulingBlocker = nil
+	}
 	if view == EvidenceDegraded {
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false

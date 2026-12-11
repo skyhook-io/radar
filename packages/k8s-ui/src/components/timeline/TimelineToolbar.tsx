@@ -721,7 +721,7 @@ function KindsMenu({ kindFilter, onKindFilterChange, kindOptions }: KindsMenuPro
         <Boxes className="w-4 h-4" />
         <span>Kinds</span>
         {activeCount > 0 && (
-          <span className="inline-flex min-w-[1.25rem] justify-center rounded-full bg-accent px-1.5 text-xs font-medium text-white tabular-nums">
+          <span className="inline-flex min-w-[1.25rem] justify-center rounded-full bg-accent px-1.5 text-xs font-medium text-on-brand tabular-nums">
             {activeCount}
           </span>
         )}
@@ -741,7 +741,7 @@ function KindsMenu({ kindFilter, onKindFilterChange, kindOptions }: KindsMenuPro
             ...overlayTransitionStyle(isOpen, 'menu'),
           }}
           className={clsx(
-            'z-50 overflow-y-auto rounded-md border border-theme-border bg-theme-surface shadow-theme-lg',
+            'z-50 overflow-y-auto rounded-md border border-theme-border bg-theme-raised shadow-theme-lg',
             anchor.flipUp ? 'origin-bottom-left' : 'origin-top-left',
             TRANSITION_MENU,
             isOpen

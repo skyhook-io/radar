@@ -624,7 +624,7 @@ func TestResourceDynamicPendingEmptyDoesNotBecomeAbsence(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList", "metadata": map[string]any{"resourceVersion": "1"}, "items": items})
 	}))
 	t.Cleanup(api.Close)
-	dyn, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+	dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +738,7 @@ func TestDirectResourceListFollowsSmallPagesWithinBudget(t *testing.T) {
 				})
 			}))
 			t.Cleanup(api.Close)
-			dyn, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+			dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -104,15 +104,24 @@ else fail "pod template carries an RBAC checksum — got: $DEFAULT_CHECKSUM"; fi
 rbac_checksum "checksum/rbac — Secrets reads enabled" --set rbac.secrets=true
 SECRETS_CHECKSUM=$CHECKSUM
 assert_differs "$SECRETS_CHECKSUM" "$DEFAULT_CHECKSUM" "enabling Secrets and VictoriaMetrics reads rolls the pod"
-ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "api.kagent.dev" and .resources[0] == "remotemcpservers") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
-assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]},{"apiGroups":["api.kagent.dev"],"resources":["remotemcpservers","modelconfigs","harnesses","sandboxtemplates"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, MetalLB BGPPeer, kagent credential-bearing kinds and VictoriaMetrics read rules"
-REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "api.kagent.dev" or .resources[0] != "remotemcpservers") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
+ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "api.kagent.dev" and .resources[0] == "remotemcpservers") or (.apiGroups[0] == "generators.external-secrets.io" and .resources[0] == "fakes") or (.apiGroups[0] == "logging.banzaicloud.io" and .resources[0] == "outputs") or (.apiGroups[0] == "clickhouse.altinity.com" and .resources[0] == "clickhouseinstallations") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
+assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]},{"apiGroups":["api.kagent.dev"],"resources":["remotemcpservers","modelconfigs","harnesses","sandboxtemplates"],"verbs":["get","list","watch"]},{"apiGroups":["generators.external-secrets.io"],"resources":["fakes","generatorstates","clustergenerators","webhooks"],"verbs":["get","list","watch"]},{"apiGroups":["logging.banzaicloud.io"],"resources":["outputs","clusteroutputs","syslogngoutputs","syslogngclusteroutputs"],"verbs":["get","list","watch"]},{"apiGroups":["clickhouse.altinity.com"],"resources":["clickhouseinstallations","clickhouseinstallationtemplates","clickhouseoperatorconfigurations"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, VictoriaMetrics and credential-bearing CRD read rules"
+REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "api.kagent.dev" or .resources[0] != "remotemcpservers") and (.apiGroups[0] != "generators.external-secrets.io" or .resources[0] != "fakes") and (.apiGroups[0] != "logging.banzaicloud.io" or .resources[0] != "outputs") and (.apiGroups[0] != "clickhouse.altinity.com" or .resources[0] != "clickhouseinstallations") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
 assert_same "$REMAINING_RULES" "$DEFAULT_RULES" "enabling Secrets leaves every other collector rule unchanged"
 rbac_checksum "checksum/rbac — Secrets reads turned back off" --set rbac.secrets=false
 assert_differs "$CHECKSUM" "$SECRETS_CHECKSUM"         "disabling Secrets and VictoriaMetrics reads rolls the pod"
 assert_same "$CHECKSUM" "$DEFAULT_CHECKSUM"           "explicit false matches the default checksum"
 DISABLED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules' <<< "$OUT")
 assert_same "$DISABLED_RULES" "$DEFAULT_RULES"         "explicit false matches all default collector rules"
+
+# Radar Cloud's install commands leave rbac.secrets unset because cloud mode
+# already grants what it grants. Everything but the pod's checksum must match.
+CLOUD_SETS=(--set cloud.enabled=true --set cloud.url=wss://cloud.example --set cloud.clusterName=c1 --set cloud.existingSecret=radar-cloud-config --set auth.mode=proxy --set rbac.helm=true --set rbac.podExec=true --set rbac.portForward=true --set rbac.selfUpgrade=true)
+render "Radar Cloud install values without rbac.secrets" "${CLOUD_SETS[@]}"
+CLOUD_WITHOUT=$(grep -v 'checksum/rbac' <<< "$OUT")
+render "Radar Cloud install values with rbac.secrets" "${CLOUD_SETS[@]}" --set rbac.secrets=true
+CLOUD_WITH=$(grep -v 'checksum/rbac' <<< "$OUT")
+assert_same "$CLOUD_WITH" "$CLOUD_WITHOUT"             "rbac.secrets changes nothing in cloud mode but the RBAC checksum"
 rbac_checksum "checksum/rbac — unrelated values" \
   --set image.tag=v0.0.0-test \
   --set resources.limits.memory=2Gi \
@@ -446,6 +455,58 @@ render "string 'false' via schema bypass must NOT enable node-ops" $CLOUD   --se
 assert_not_contains 'name: radar-node-ops$'                     "string-false stays off"
 echo
 
+render "string 'false' for an rbac.helm tier toggle must NOT bind it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm.ownerAdmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "string-false ownerAdmin stays off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "other Helm bindings unaffected"
+echo
+
+render "malformed cloud.defaultRbac.helm binds no Helm role" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.helm=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "malformed block binds nothing"
+echo
+
+render "misspelled Helm toggle binds no Helm role" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.owneradmin=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "a misspelled opt-out fails closed"
+echo
+
+render "string 'false' tier switch must NOT bind Helm roles to it" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.member=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-member-helm$'            "string-false member tier gets no Helm binding"
+echo
+
+render "string 'false' outer gates must NOT bind Helm roles" $CLOUD --set rbac.helm=true --set-string cloud.defaultRbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-cloud-(owner|member)-helm(-admin)?$' "string-false defaultRbac.create binds nothing"
+echo
+
+render "string 'false' rbac.create must NOT render Helm roles" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.create=false --set-string rbac.create=false --skip-schema-validation
+assert_not_contains 'name: radar-helm(-admin)?$'                "string-false rbac.create renders no Helm role"
+echo
+
+render "string 'false' rbac.helm must NOT grant the no-auth wildcard write" --set-string rbac.helm=false --skip-schema-validation
+assert_not_contains 'apiGroups: \["\*"\]$'                    "no wildcard write rule"
+assert_not_contains 'name: radar-helm$'                         "no Helm add-on role"
+echo
+
+# helm upgrade --reuse-values renders the new templates with the previous
+# chart's defaults, which have no cloud.defaultRbac.helm keys. Setting one
+# toggle there must not turn the other two off.
+OLD_DEFAULTS_DIR=$(mktemp -d)
+trap 'rm -rf -- "$OLD_DEFAULTS_DIR"' EXIT
+cp -R "$CHART_DIR" "$OLD_DEFAULTS_DIR/radar"
+awk '/^    helm:$/{skip=1; next} skip && /^      (owner|member|ownerAdmin): /{next} {skip=0; print}' \
+  "$CHART_DIR/values.yaml" > "$OLD_DEFAULTS_DIR/radar/values.yaml"
+if grep -q 'ownerAdmin: true' "$OLD_DEFAULTS_DIR/radar/values.yaml"; then
+  fail "could not strip cloud.defaultRbac.helm from the copied defaults"
+fi
+OLD_CHART_DIR="$CHART_DIR"; CHART_DIR="$OLD_DEFAULTS_DIR/radar"
+render "reuse-values from an older chart: one Helm toggle off keeps the others" $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.ownerAdmin=false
+assert_not_contains 'name: radar-cloud-owner-helm-admin$'       "ownerAdmin off"
+assert_contains 'name: radar-cloud-owner-helm$'                 "owner keeps radar-helm"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+render "reuse-values from an older chart: no Helm toggles keeps all three" $CLOUD --set rbac.helm=true
+assert_contains 'name: radar-cloud-owner-helm-admin$'           "owner keeps radar-helm-admin"
+assert_contains 'name: radar-cloud-member-helm$'                "member keeps radar-helm"
+CHART_DIR="$OLD_CHART_DIR"
+echo
+
 render "OSS mode (cloud disabled): no cloud RBAC at all"
 assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read outside cloud mode"
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"
@@ -520,24 +581,47 @@ echo
 # to Radar's role but not to the table leaves edit unable to change its kinds.
 # Read-only groups Radar reads but nobody edits through Radar are listed here.
 echo "  Case: constrained edit covers every CRD group Radar reads"
-CRD_SETS=()
+CRD_KEYS=()
 while IFS= read -r key; do
-  [[ "$key" == "all" ]] || CRD_SETS+=(--set "rbac.crdGroups.$key=true")
+  [[ "$key" == "all" ]] || CRD_KEYS+=("$key")
 done < <(yq '.rbac.crdGroups | keys | .[]' "$CHART_DIR/values.yaml")
-OUT=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "${CRD_SETS[@]}")
 BUILTIN=$(yq '.builtinGroups[]' "$CHART_DIR/files/impersonation-ceiling.yaml")
 READ_ONLY_GROUPS="metrics.k8s.io visibility.kueue.x-k8s.io operator.victoriametrics.com"
-ROLE_GROUPS=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$OUT" | sort -u)
-EDIT_GROUPS=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$OUT" | sort -u)
-MISSING=""
-while IFS= read -r group; do
-  [[ -z "$group" || "$group" == "*" ]] && continue
-  grep -qxF -- "$group" <<< "$BUILTIN" && continue
-  [[ " $READ_ONLY_GROUPS " == *" $group "* ]] && continue
-  grep -qxF -- "$group" <<< "$EDIT_GROUPS" || MISSING+=" $group"
-done <<< "$ROLE_GROUPS"
+# Prints the CRD groups in Radar's role that edit lacks, for a constrained
+# render with the given --set flags.
+groups_missing_from_edit() {
+  local out role_groups edit_groups group
+  out=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "$@")
+  role_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  edit_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  while IFS= read -r group; do
+    [[ -z "$group" || "$group" == "*" ]] && continue
+    grep -qxF -- "$group" <<< "$BUILTIN" && continue
+    [[ " $READ_ONLY_GROUPS " == *" $group "* ]] && continue
+    grep -qxF -- "$group" <<< "$edit_groups" || printf ' %s' "$group"
+  done <<< "$role_groups"
+}
+CRD_ON=()
+CRD_OFF=()
+for key in "${CRD_KEYS[@]}"; do
+  CRD_ON+=(--set "rbac.crdGroups.$key=true")
+  CRD_OFF+=(--set "rbac.crdGroups.$key=false")
+done
+MISSING=$(groups_missing_from_edit "${CRD_ON[@]}")
 if [[ -z "$MISSING" ]]; then pass "every CRD group in Radar's role is in edit"
 else fail "add to collections in files/impersonation-ceiling.yaml (or READ_ONLY_GROUPS):$MISSING"; fi
+echo
+
+# With every collection on, a group listed under the wrong collection still
+# reaches edit. With one collection on, it does not.
+echo "  Case: each collection on alone puts its CRD groups in edit"
+MISSING=""
+for key in "${CRD_KEYS[@]}"; do
+  GROUPS_MISSING=$(groups_missing_from_edit "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
+  [[ -z "$GROUPS_MISSING" ]] || MISSING+=" $key:$GROUPS_MISSING"
+done
+if [[ -z "$MISSING" ]]; then pass "each collection's CRD groups are in edit when it is the only one on"
+else fail "list under the right collection in files/impersonation-ceiling.yaml:$MISSING"; fi
 echo
 
 if [[ $FAIL -eq 0 ]]; then

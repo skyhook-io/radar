@@ -47,6 +47,40 @@ func TestRequiresExactNamespaceAccess(t *testing.T) {
 	}
 }
 
+func TestIsCredentialBearingDynamicGVR(t *testing.T) {
+	for _, tc := range []struct {
+		group, version, resource string
+		want                     bool
+	}{
+		{"api.kagent.dev", "v1alpha3", "remotemcpservers", true},
+		{"api.kagent.dev", "v1alpha3", "modelconfigs", true},
+		{"api.kagent.dev", "v1alpha3", "harnesses", true},
+		{"api.kagent.dev", "v1alpha3", "sandboxtemplates", true},
+		{"api.kagent.dev", "v1alpha3", "agents", false},
+		{"generators.external-secrets.io", "v1alpha1", "fakes", true},
+		{"generators.external-secrets.io", "v1alpha1", "generatorstates", true},
+		{"generators.external-secrets.io", "v1alpha1", "clustergenerators", true},
+		{"generators.external-secrets.io", "v1alpha1", "webhooks", true},
+		{"generators.external-secrets.io", "v1alpha1", "passwords", false},
+		{"metallb.io", "v1beta2", "bgppeers", true},
+		{"logging.banzaicloud.io", "v1beta1", "outputs", true},
+		{"logging.banzaicloud.io", "v1beta1", "clusteroutputs", true},
+		{"clickhouse.altinity.com", "v1", "clickhouseinstallations", true},
+		{"clickhouse.altinity.com", "v1", "clickhouseoperatorconfigurations", true},
+		{"aquasecurity.github.io", "v1alpha1", "exposedsecretreports", true},
+		{"aquasecurity.github.io", "v1alpha1", "clusterexposedsecretreports", true},
+		{"aquasecurity.github.io", "v1alpha1", "vulnerabilityreports", false},
+		{"aquasecurity.github.io", "v1alpha1", "configauditreports", false},
+		{"aquasecurity.github.io", "v1alpha1", "rbacassessmentreports", false},
+		{"example.io", "v1", "widgets", false},
+	} {
+		gvr := schema.GroupVersionResource{Group: tc.group, Version: tc.version, Resource: tc.resource}
+		if got := IsCredentialBearingDynamicGVR(gvr); got != tc.want {
+			t.Errorf("IsCredentialBearingDynamicGVR(%s) = %t, want %t", gvr, got, tc.want)
+		}
+	}
+}
+
 func TestExactNamespaceAccessResource(t *testing.T) {
 	for _, tc := range []struct{ kind, group, wantGroup, wantResource string }{
 		{"secrets", "", "", "secrets"},
@@ -94,6 +128,13 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 		{"extensions.agents.x-k8s.io/v1alpha1", "SandboxTemplate", "", "", "", true},
 		{"extensions.agents.x-k8s.io/v1alpha1", "SandboxTemplate", "sandboxtemplates", "", "", true},
 		{"api.kagent.dev/v1alpha3", "Agent", "", "", "", true},
+		{"generators.external-secrets.io/v1alpha1", "GeneratorState", "", "", "", false},
+		{"generators.external-secrets.io/v1alpha1", "Webhook", "", "", "", false},
+		{"generators.external-secrets.io/v1alpha1", "Password", "", "", "", true},
+		{"logging.banzaicloud.io/v1beta1", "SyslogNGClusterOutput", "", "", "", false},
+		{"logging.banzaicloud.io/v1beta1", "ClusterOutput", "clusteroutputs", "logging.banzaicloud.io", "clusteroutputs", true},
+		{"logging.banzaicloud.io/v1beta1", "Flow", "", "", "", true},
+		{"clickhouse.altinity.com/v1", "ClickHouseOperatorConfiguration", "", "", "", false},
 		{"v1", "ConfigMap", "", "", "", true},
 		{"example.com/v1", "Role", "", "", "", true},
 		{"rbac.authorization.k8s.io/v1", "ClusterRole", "", "", "", true},

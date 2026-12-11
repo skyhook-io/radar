@@ -31,6 +31,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"golang.org/x/sync/singleflight"
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -185,6 +186,7 @@ type Server struct {
 	gitopsIssuesMemo *gitopsIssuesMemo
 
 	capacityIssueMemo *capacityIssueMemo
+	gpuIssueMemo      *capacityIssueMemo
 
 	workloadRevisionMu    sync.Mutex
 	workloadRevisionCache map[string]workloadRevisionTargetCacheEntry
@@ -305,6 +307,7 @@ func New(cfg Config) *Server {
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
 		rbacMemo:                rbac.NewMemoizer(5 * time.Second),
 		capacityIssueMemo:       newCapacityIssueMemo(5 * time.Second),
+		gpuIssueMemo:            newCapacityIssueMemo(5 * time.Second),
 		yamlSchemaCache:         make(map[string][]byte),
 		yamlSchemaPathCache:     make(map[string]yamlSchemaPathCacheEntry),
 		yamlSchemaBundleCache:   make(map[string]yamlSchemaBundleCacheEntry),
@@ -341,8 +344,8 @@ func New(cfg Config) *Server {
 	s.cloudInstall = newCloudInstallManager(cfg.CloudConnect)
 	s.applicationEvidence = newApplicationEvidenceAPI()
 	s.cloudInstall.sharedListener = s.sharedListener
-	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
-	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
+	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
+	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
 
 	// Turn on AI investigations if an agent CLI is installed. Later installs are
 	// picked up by refreshAIEngine when a client asks for the agent list.
@@ -637,6 +640,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Post("/diagnose/runs", s.bindWrite(s.handleDiagnoseStart))
 			r.Get("/diagnose/runs", s.handleDiagnoseList)
 			r.Get("/diagnose/runs/{id}", s.handleDiagnoseGet)
+			r.Get("/diagnose/runs/{id}/original-issue", s.handleDiagnoseOriginalIssue)
 			r.Post("/diagnose/runs/{id}/turns", s.bindWrite(s.handleDiagnoseTurn))
 			r.Post("/diagnose/runs/{id}/stop", s.handleDiagnoseStop)
 			r.Post("/diagnose/history/clear", s.handleDiagnoseHistoryClear)
@@ -756,6 +760,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/devices", s.handleGPUsDevices)
+			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -858,11 +865,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
 			s.bindAction(r, http.MethodDelete, "/nodes/{name}/debug", resourceactions.ActionNodeDebugCleanup, s.bindWrite(s.handleNodeDebugCleanup))
 
-			// Node operations (cordon/uncordon) and the read-only drain plan.
+			// Node operations (cordon/uncordon), read-only drain plan, and scheduled resource allocation.
 			// The drain itself lives outside this timeout group, see above.
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/cordon", resourceactions.ActionNodeCordon, s.bindWrite(s.handleCordonNode))
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/uncordon", resourceactions.ActionNodeUncordon, s.bindWrite(s.handleUncordonNode))
 			r.Post("/nodes/{name}/drain-plan", s.handleDrainPlan)
+			r.Get("/nodes/{name}/allocated", s.handleNodeAllocated)
 
 			// Pod file browser
 			r.Get("/pods/{namespace}/{name}/files", s.handlePodFileList)
@@ -1449,7 +1457,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 		close(ready)
 	}
 
-	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
+	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(cloud.CurrentJoinStatus, s.cloudConnectCfg.frontendLookup(), s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
 }
 
 // listenPreferringPort binds port, or with fallback set and port taken, an
@@ -1699,6 +1707,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ReplicaSetLogs:               true,
 		PodSidecarMarks:              true,
 		KueueQueueWorkloads:          true,
+		CapacityKueueAdmission:       true,
 		PodFileUpload:                true,
 		Vulnerabilities:              true,
 		VulnerabilitiesExport:        true,
@@ -1714,6 +1723,10 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveLocalSetup:        true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
+		NodeAllocatedResources:       true,
+		GPUTelemetry:                 true,
+		GPUWorkspace:                 true,
+		GPUAdvisory:                  true,
 	}
 }
 
@@ -1751,6 +1764,9 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.OwnerAccessSetup = readOwnerAccessSetup()
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
+	gpuAdvisoryMode := prometheuspkg.GPUAdvisoryModeFromEnv()
+	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
+	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
@@ -1802,7 +1818,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	// regardless of RBAC. Force it off after the namespace merge so a clean
 	// per-namespace RBAC grant can't re-enable a capability the runtime can't
 	// honor. Mirrors LocalTerminal's runtime-mode gate.
-	if k8s.IsInCluster() {
+	if k8s.RunsAsServer() {
 		caps.PortForward = false
 	}
 
@@ -3140,12 +3156,6 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-// setTypeMeta sets the APIVersion and Kind fields on typed resources.
-// Delegates to k8s.SetTypeMeta.
-func setTypeMeta(resource any) {
-	k8s.SetTypeMeta(resource)
-}
-
 func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
@@ -3231,11 +3241,9 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			target = nil
 		}
 		if obj, found := cache.CachedObject(key, namespace, name); found {
-			readable = obj
-			if secret, ok := obj.(*corev1.Secret); ok {
-				if readable, ok = s.servedSecret(w, r, secret); !ok {
-					return
-				}
+			var ok bool
+			if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+				return
 			}
 		} else {
 			plan, err := typedReadCoverage(cache, key, target, clusterScoped, true)
@@ -3253,11 +3261,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 					s.writeErrorCode(w, http.StatusNotFound, string(readreason.ObjectNotFound), fmt.Sprintf("%s %q not found", key, name))
 					return
 				}
-				readable = obj
-				if secret, ok := obj.(*corev1.Secret); ok {
-					if readable, ok = s.servedSecret(w, r, secret); !ok {
-						return
-					}
+				if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+					return
 				}
 			}
 		}
@@ -3303,7 +3308,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		setTypeMeta(resource)
+		resource = k8s.WithTypeMeta(resource)
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3366,7 +3371,15 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			forbiddenGet("replicasets")
 			return
 		}
-		resource, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		var cached *appsv1.ReplicaSet
+		cached, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		if err == nil {
+			served, ok := s.servedHistoricalReplicaSet(w, r, cached)
+			if !ok {
+				return
+			}
+			resource = served
+		}
 	case "ingresses", "ingress":
 		if cache.Ingresses() == nil {
 			forbiddenGet("ingresses")
@@ -3544,7 +3557,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set APIVersion and Kind for typed resources (informers don't populate these)
-	setTypeMeta(resource)
+	resource = k8s.WithTypeMeta(resource)
 
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
@@ -3567,16 +3580,16 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 }
 
 // servedSecret returns a cached Secret as it may be served: without values
-// where the ceiling withholds them, otherwise as cached, except that the
-// cache holds digests in place of a Helm release Secret's values, so that one
-// is read live. False means the answer was already written.
+// where the ceiling withholds them, otherwise as cached. The cache holds
+// digests in place of Helm release values and large TLS private keys, so those
+// are read live. False means the answer was already written.
 func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *corev1.Secret) (any, bool) {
 	if s.secretValuesWithheldFor(r, cached.Namespace) != nil {
 		return withoutSecretValues(cached), true
 	}
 	// A HEAD lookup only asks whether the Secret exists, so it never needs
 	// the values the cache replaces with digests.
-	if !k8score.IsHelmReleaseSecret(cached) || r.Method == http.MethodHead {
+	if !k8score.HasDigestedSecretValues(cached) || r.Method == http.MethodHead {
 		return cached, true
 	}
 	live, status, err := s.getLiveSecret(r, cached.Namespace, cached.Name)
@@ -3592,6 +3605,64 @@ func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *co
 		return nil, false
 	}
 	return live, true
+}
+
+// servedCachedObject resolves any typed cached object whose informer transform
+// omits fields (digested Secrets, historical ReplicaSets) via a live API read.
+// Returns false when an error response has already been written.
+func (s *Server) servedCachedObject(w http.ResponseWriter, r *http.Request, obj any) (any, bool) {
+	switch typed := obj.(type) {
+	case *corev1.Secret:
+		return s.servedSecret(w, r, typed)
+	case *appsv1.ReplicaSet:
+		return s.servedHistoricalReplicaSet(w, r, typed)
+	default:
+		return obj, true
+	}
+}
+
+// servedHistoricalReplicaSet returns a cached ReplicaSet as it may be served.
+// Scaled-to-zero Deployment-owned ReplicaSets have their pod template trimmed
+// in the informer cache, so single-object reads fetch them live; false means
+// the error response was already written.
+func (s *Server) servedHistoricalReplicaSet(w http.ResponseWriter, r *http.Request, cached *appsv1.ReplicaSet) (any, bool) {
+	if !k8score.IsHistoricalReplicaSet(cached) || r.Method == http.MethodHead {
+		return cached, true
+	}
+	live, status, err := s.getLiveReplicaSet(r, cached.Namespace, cached.Name)
+	if err != nil {
+		s.writeError(w, status, err.Error())
+		return nil, false
+	}
+	if live.UID != cached.UID {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, "cluster_connecting",
+			fmt.Sprintf("ReplicaSet %s/%s changed while it was being read, please retry", cached.Namespace, cached.Name))
+		return nil, false
+	}
+	return live, true
+}
+
+// getLiveReplicaSet reads one ReplicaSet from the API server as the caller. It
+// returns the HTTP status to answer with when the read fails.
+func (s *Server) getLiveReplicaSet(r *http.Request, namespace, name string) (*appsv1.ReplicaSet, int, error) {
+	client := s.getClientForRequest(r)
+	if client == nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("cluster client not available")
+	}
+	rs, err := client.AppsV1().ReplicaSets(namespace).Get(r.Context(), name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		rs.ManagedFields = nil
+		delete(rs.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		return rs, http.StatusOK, nil
+	case apierrors.IsNotFound(err):
+		return nil, http.StatusNotFound, err
+	case apierrors.IsForbidden(err):
+		return nil, http.StatusForbidden, err
+	default:
+		log.Printf("[resources] Failed to read ReplicaSet %s/%s: %v", namespace, name, err)
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to read ReplicaSet %s/%s: %w", namespace, name, err)
+	}
 }
 
 // getLiveSecret reads one Secret from the API server as the caller. It
@@ -4194,6 +4265,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	limit, err := parseResourceListLimit(r, false)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	namespaces := s.parseNamespacesForUser(r)
 
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
@@ -4208,13 +4284,23 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var events any
-	var err error
-
 	if readscope.NoNamespaceAccess(namespaces) {
 		s.writeJSON(w, []any{})
 		return
-	} else if len(namespaces) == 1 {
+	}
+
+	if count := k8score.ListCountNamespaced(eventsLister, namespaces); count > limit {
+		s.writeReadFailure(w, "", &resourceReadFailure{
+			code:    readreason.ListTooLarge,
+			message: "Too many resources to load; select fewer namespaces",
+			count:   count,
+			limit:   limit,
+		}, nil)
+		return
+	}
+
+	var events any
+	if len(namespaces) == 1 {
 		events, err = eventsLister.Events(namespaces[0]).List(labels.Everything())
 	} else if len(namespaces) > 1 {
 		var merged []any
@@ -5023,9 +5109,12 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 	}
 	name = decodedName
 
-	// Check if we're in-cluster mode
 	if k8s.IsInCluster() {
 		s.writeError(w, http.StatusBadRequest, "cannot switch context when running in-cluster")
+		return
+	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot switch context: this Radar reads one remote cluster, set at startup")
 		return
 	}
 
@@ -5283,6 +5372,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	if k8s.IsInCluster() {
 		s.writeError(w, http.StatusBadRequest, "cannot connect to workload cluster when running in-cluster")
+		return
+	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot connect to a workload cluster: this Radar reads one remote cluster, set at startup")
 		return
 	}
 

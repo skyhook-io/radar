@@ -315,6 +315,12 @@ capabilities:
       resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
+    # Kueue Workload Stop and Resume, which patch spec.active
+    # (internal/resourceactions/scalar.go:245).
+    - groups: ["kueue.x-k8s.io"]
+      resources: ["workloads"]
+      verbs: [patch]
+      collection: kueue
     # Velero Back up now, schedule pause/resume, delete backup
     # (internal/server/velero_backup_now.go:163, internal/server/velero_schedule_pause.go,
     # internal/server/velero_delete.go:160).
@@ -444,18 +450,22 @@ collections:
   calico: ["projectcalico.org", "crd.projectcalico.org"]
   certManager: ["cert-manager.io", "acme.cert-manager.io"]
   cilium: ["cilium.io"]
+  clickhouse: ["clickhouse.altinity.com", "clickhouse-keeper.altinity.com"]
   cloudnativePg: ["postgresql.cnpg.io", "barmancloud.cnpg.io"]
-  clusterApi: ["cluster.x-k8s.io", "infrastructure.cluster.x-k8s.io", "controlplane.cluster.x-k8s.io", "bootstrap.cluster.x-k8s.io", "addons.cluster.x-k8s.io"]
+  clusterApi: ["cluster.x-k8s.io", "infrastructure.cluster.x-k8s.io", "controlplane.cluster.x-k8s.io", "bootstrap.cluster.x-k8s.io", "addons.cluster.x-k8s.io", "ipam.cluster.x-k8s.io", "runtime.cluster.x-k8s.io", "clusterctl.cluster.x-k8s.io", "operator.cluster.x-k8s.io"]
   contour: ["projectcontour.io"]
+  cosi: ["objectstorage.k8s.io"]
   crossplane: ["crossplane.io", "pkg.crossplane.io", "apiextensions.crossplane.io", "helm.crossplane.io", "kubernetes.crossplane.io"]
   descheduler: ["descheduler.alpha.kubernetes.io"]
+  envoyAiGateway: ["aigateway.envoyproxy.io"]
   envoyGateway: ["gateway.envoyproxy.io"]
   externalDns: ["externaldns.k8s.io"]
-  externalSecrets: ["external-secrets.io"]
+  externalSecrets: ["external-secrets.io", "generators.external-secrets.io"]
   flagger: ["flagger.app"]
   flux: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
   fluxOperator: ["fluxcd.controlplane.io"]
-  gatewayApi: ["gateway.networking.k8s.io"]
+  gatekeeper: ["templates.gatekeeper.sh", "constraints.gatekeeper.sh", "mutations.gatekeeper.sh", "config.gatekeeper.sh", "status.gatekeeper.sh", "expansion.gatekeeper.sh", "externaldata.gatekeeper.sh", "syncset.gatekeeper.sh", "connection.gatekeeper.sh"]
+  gatewayApi: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
   gcpMonitoring: ["monitoring.googleapis.com"]
   grafana: ["monitoring.grafana.com", "tempo.grafana.com", "loki.grafana.com", "grafana.integreatly.org"]
   inferenceGateway: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
@@ -476,6 +486,7 @@ collections:
   kueue: ["kueue.x-k8s.io", "autoscaling.x-k8s.io"]
   kured: ["kured.io"]
   kyverno: ["kyverno.io", "policies.kyverno.io", "wgpolicyk8s.io", "reports.kyverno.io", "openreports.io"]
+  loggingOperator: ["logging.banzaicloud.io", "logging-extensions.banzaicloud.io"]
   longhorn: ["longhorn.io"]
   lws: ["leaderworkerset.x-k8s.io"]
   mariadb: ["mariadb.mmontes.io"]
@@ -484,12 +495,15 @@ collections:
   networkPolicyApi: ["policy.networking.k8s.io"]
   nginx: ["nginx.org"]
   nimOperator: ["apps.nvidia.com"]
-  nvidia: ["nvidia.com"]
+  nodeFeatureDiscovery: ["nfd.k8s-sigs.io"]
+  nvidia: ["nvidia.com", "resource.nvidia.com"]
+  objectBucket: ["objectbucket.io"]
   openshift: ["observability.openshift.io"]
   opentelemetry: ["opentelemetry.io"]
   prometheus: ["monitoring.coreos.com"]
   reflector: ["reflector.v1.k8s.emberstack.com"]
   reloader: ["reloader.stakater.com"]
+  rook: ["ceph.rook.io"]
   sealedSecrets: ["bitnami.com"]
   secretsStoreCsi: ["secrets-store.csi.x-k8s.io"]
   strimzi: ["strimzi.io", "kafka.strimzi.io", "core.strimzi.io"]
@@ -500,7 +514,7 @@ collections:
   velero: ["velero.io"]
   verticalPodAutoscaler: ["autoscaling.k8s.io"]
   volcano: ["batch.volcano.sh", "scheduling.volcano.sh", "flow.volcano.sh", "bus.volcano.sh"]
-  volumeSnapshots: ["snapshot.storage.k8s.io"]
+  volumeSnapshots: ["snapshot.storage.k8s.io", "groupsnapshot.storage.k8s.io"]
 
 # Built-in groups, left out of edit's collection groups: built-in types come
 # from the catalogue, and these groups hold RBAC, Secrets, webhooks and CRDs.

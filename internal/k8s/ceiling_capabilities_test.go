@@ -106,6 +106,7 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"argo sync", authv1.ResourceAttributes{Verb: "patch", Group: "argoproj.io", Resource: "applications", Namespace: "argocd"}, "operate in argocd", true},
 		{"rollout promote", authv1.ResourceAttributes{Verb: "patch", Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Namespace: "shop"}, "operate in shop", true},
 		{"velero back up now", authv1.ResourceAttributes{Verb: "create", Group: "velero.io", Resource: "backups", Namespace: "velero"}, "operate in velero", true},
+		{"kueue stop", authv1.ResourceAttributes{Verb: "patch", Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "shop"}, "operate in shop", true},
 		{"pod evict", authv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "eviction", Namespace: "shop"}, "operate in shop", true},
 		{"probe", authv1.ResourceAttributes{Verb: "get", Resource: "services", Subresource: "proxy", Namespace: "shop"}, "operate in shop", true},
 		{"yaml apply", authv1.ResourceAttributes{Verb: "patch", Resource: "configmaps", Namespace: "shop"}, "edit in shop", true},
@@ -135,6 +136,30 @@ func TestCeilingNeedFor(t *testing.T) {
 				t.Fatalf("CeilingNeedFor = %q, %v; want %q, %v", need.String(), ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+// Reads Radar sends as the person outside any grant. Each must be in the read
+// list, or constrained mode refuses it.
+func TestCeilingReadListCoversLiveReads(t *testing.T) {
+	for _, tc := range []struct{ name, group, resource, verb string }{
+		{"issue recovery pod list", "", "pods", "list"},
+		{"issue recovery pod", "", "pods", "get"},
+		{"issue recovery Deployment", "apps", "deployments", "get"},
+		{"issue recovery StatefulSet", "apps", "statefulsets", "get"},
+		{"issue recovery DaemonSet", "apps", "daemonsets", "get"},
+		{"issue recovery PVC", "", "persistentvolumeclaims", "get"},
+		{"issue recovery Node", "", "nodes", "get"},
+		{"issue recovery Service", "", "services", "get"},
+		{"historical ReplicaSet detail", "apps", "replicasets", "get"},
+		{"drain plan Node", "", "nodes", "get"},
+		{"drain plan PodDisruptionBudgets", "policy", "poddisruptionbudgets", "list"},
+	} {
+		if !slices.ContainsFunc(ceilingCapabilityRules, func(r ceilingCapabilityRule) bool {
+			return r.capability == CapabilityRead && slices.Contains(r.groups, tc.group) && slices.Contains(r.resources, tc.resource) && slices.Contains(r.verbs, tc.verb)
+		}) {
+			t.Errorf("%s: %s %s.%s is not in the read list", tc.name, tc.verb, tc.resource, tc.group)
+		}
 	}
 }
 

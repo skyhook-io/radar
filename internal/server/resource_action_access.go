@@ -4,6 +4,7 @@ import (
 	"context"
 
 	authv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -121,6 +122,9 @@ func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, di
 	}
 
 	verdict, reason := evaluateAccessChecks(ctx, client, checks)
+	if verdict == pkgactions.AccessAllowed && def.ID == pkgactions.ActionNodeDrain {
+		return checkNodeDrainEvictionAccess(ctx, client, name)
+	}
 	if verdict != pkgactions.AccessAllowed || def.ID != pkgactions.ActionRolloutRestart {
 		return verdict, reason
 	}
@@ -200,4 +204,35 @@ func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks 
 		}
 	}
 	return verdict, ""
+}
+
+// checkNodeDrainEvictionAccess checks create pods/eviction in each namespace
+// holding a pod the drain could evict, rather than across all namespaces.
+// The reason follows checkResourceActionAccess.
+func checkNodeDrainEvictionAccess(ctx context.Context, client dynamic.Interface, nodeName string) (pkgactions.AccessVerdict, k8s.AccessReason) {
+	list, err := client.Resource(corev1.SchemeGroupVersion.WithResource("pods")).List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + nodeName})
+	if err != nil {
+		if reason := impersonationReason(k8s.AccessReasonForError(err)); reason != "" {
+			return pkgactions.AccessDenied, reason
+		}
+		if apierrors.IsForbidden(err) {
+			return pkgactions.AccessDenied, ""
+		}
+		return pkgactions.AccessUnknown, ""
+	}
+	pods := make([]corev1.Pod, len(list.Items))
+	for i := range list.Items {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &pods[i]); err != nil {
+			return pkgactions.AccessUnknown, ""
+		}
+	}
+	namespaces := resourceactions.NodeDrainEvictionNamespaces(pods)
+	if len(namespaces) == 0 {
+		return pkgactions.AccessAllowed, ""
+	}
+	checks := make([]authv1.ResourceAttributes, 0, len(namespaces))
+	for _, ns := range namespaces {
+		checks = append(checks, authv1.ResourceAttributes{Version: "v1", Resource: "pods", Subresource: "eviction", Verb: "create", Namespace: ns})
+	}
+	return evaluateAccessChecks(ctx, client, checks)
 }

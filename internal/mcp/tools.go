@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -779,7 +780,7 @@ type getResourceInput struct {
 	Group        string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. cluster.x-k8s.io for CAPI Cluster vs CNPG Cluster)"`
 	Namespace    string `json:"namespace,omitempty" jsonschema:"namespace for namespaced kinds. Leave empty for cluster-scoped kinds (Node, ClusterRole, ClusterRoleBinding, IngressClass, PriorityClass, StorageClass, etc.)."`
 	Name         string `json:"name" jsonschema:"resource name"`
-	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
+	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev), gpu (DCGM readings for GPU Pods/workloads/Nodes; check gpu.status), gpu-advisory (GPU compute-quiet, if on). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 }
@@ -1193,7 +1194,23 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		} else if err != nil {
 			return nil, nil, resourceGetError(ctx, err, kind, namespace, name)
 		} else {
-			k8s.SetTypeMeta(obj)
+			if rs, ok := obj.(*appsv1.ReplicaSet); ok && k8score.IsHistoricalReplicaSet(rs) {
+				client := k8s.ClientFromContext(ctx)
+				if client == nil {
+					return nil, nil, fmt.Errorf("failed to read ReplicaSet %s/%s: cluster client not available", rs.Namespace, rs.Name)
+				}
+				live, getErr := client.AppsV1().ReplicaSets(rs.Namespace).Get(ctx, rs.Name, metav1.GetOptions{})
+				if getErr != nil {
+					return nil, nil, resourceGetError(ctx, getErr, kind, namespace, name)
+				}
+				if live.UID != rs.UID {
+					return nil, nil, fmt.Errorf("ReplicaSet %s/%s changed while it was being read, please retry", rs.Namespace, rs.Name)
+				}
+				live.ManagedFields = nil
+				delete(live.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+				obj = live
+			}
+			obj = k8s.WithTypeMeta(obj)
 			minified, minErr := aicontext.Minify(obj, aicontext.LevelDetail)
 			if minErr != nil {
 				return nil, nil, fmt.Errorf("failed to minify: %w", minErr)
@@ -1518,14 +1535,10 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 	}
 	if includes["events"] {
-		if eventLister := cache.Events(); eventLister != nil {
-			var events []*corev1.Event
-			var listErr error
-			if namespace != "" {
-				events, listErr = eventLister.Events(namespace).List(labels.Everything())
-			} else {
-				events, listErr = eventLister.List(labels.Everything())
-			}
+		if cache.Events() != nil {
+			events, listErr := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+				return ev.Type() == corev1.EventTypeWarning && ev.InvolvedName() == name
+			})
 			if listErr != nil {
 				log.Printf("[mcp] Failed to list events for %s/%s/%s: %v", kind, namespace, name, listErr)
 				result["eventsError"] = listErr.Error()
@@ -1587,6 +1600,13 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 		attachWorkloadSource(ctx, cache, result, kind, group, namespace, name, uid)
 	}
 
+	if includes["gpu"] {
+		attachGPUTelemetry(ctx, result, kind, group, namespace, name)
+	}
+	if includes["gpu-advisory"] {
+		attachGPUAdvisory(ctx, result, kind, group, namespace, name)
+	}
+
 	// include=logs was dropped from get_resource (it was Pod-only and lacked
 	// container/previous/since/grep). Signal it explicitly rather than silently
 	// no-op'ing, so a client on a stale schema is redirected instead of seeing
@@ -1602,14 +1622,14 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source", "gpu", "gpu-advisory":
 		default:
 			unknown = append(unknown, tok)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, scheduling-blocker, drain-plan, identity, source)", strings.Join(unknown, ", "))
+		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, scheduling-blocker, drain-plan, identity, source, gpu, gpu-advisory)", strings.Join(unknown, ", "))
 	}
 
 }
@@ -2256,8 +2276,7 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return nil, nil, errNotConnected()
 	}
 
-	eventLister := cache.Events()
-	if eventLister == nil {
+	if cache.Events() == nil {
 		return nil, nil, fmt.Errorf("insufficient permissions to list events")
 	}
 
@@ -2278,26 +2297,9 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 		return toJSONResult(getEventsResponseMCP{Events: []aicontext.DeduplicatedEvent{}, AccessDenied: true})
 	}
 
-	var events []*corev1.Event
-	var err error
-	switch {
-	case input.Namespace != "":
-		events, err = eventLister.Events(input.Namespace).List(labels.Everything())
-	case allowed != nil:
-		// Namespace-restricted user, no explicit pick: aggregate across allowed.
-		for _, ns := range allowed {
-			items, listErr := eventLister.Events(ns).List(labels.Everything())
-			if listErr != nil {
-				err = listErr
-				break
-			}
-			events = append(events, items...)
-		}
-	default:
-		events, err = eventLister.List(labels.Everything())
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to list events: %w", err)
+	limit := 20
+	if input.Limit > 0 {
+		limit = min(input.Limit, 100)
 	}
 
 	// Filter by event type. Default keeps all types (empty eventType); dedup
@@ -2308,45 +2310,46 @@ func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input events
 	if err != nil {
 		return nil, nil, err
 	}
-	if eventType != "" {
-		filtered := events[:0]
-		for _, e := range events {
-			if e.Type == eventType {
-				filtered = append(filtered, e)
+
+	// Deduplicate directly from compact EventViews so even an unfiltered call
+	// across all namespaces never materializes *corev1.Event objects.
+	dedup := aicontext.NewEventDeduplicator(0, limit)
+	visit := func(ev k8score.EventView) bool {
+		if eventType != "" && ev.Type() != eventType {
+			return true
+		}
+		if input.Kind != "" && !strings.EqualFold(ev.InvolvedKind(), input.Kind) {
+			return true
+		}
+		if input.Name != "" && ev.InvolvedName() != input.Name {
+			return true
+		}
+		dedup.Add(ev.Type(), ev.Reason(), ev.Message(), ev.LastTimestamp(), ev.OccurrenceCount(), "", "", "", "", "")
+		return true
+	}
+
+	switch {
+	case input.Namespace != "":
+		err = cache.ForEachEvent(input.Namespace, visit)
+	case allowed != nil:
+		// Namespace-restricted user, no explicit pick: aggregate across allowed.
+		for _, ns := range allowed {
+			if listErr := cache.ForEachEvent(ns, visit); listErr != nil {
+				err = listErr
+				break
 			}
 		}
-		events = filtered
+	default:
+		err = cache.ForEachEvent("", visit)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to list events: %w", err)
 	}
 
-	// Filter by InvolvedObject kind/name if specified
-	if input.Kind != "" || input.Name != "" {
-		filtered := events[:0]
-		for _, e := range events {
-			if input.Kind != "" && !strings.EqualFold(e.InvolvedObject.Kind, input.Kind) {
-				continue
-			}
-			if input.Name != "" && e.InvolvedObject.Name != input.Name {
-				continue
-			}
-			filtered = append(filtered, e)
-		}
-		events = filtered
-	}
-
-	// Convert to non-pointer slice for DeduplicateEvents
-	eventValues := make([]corev1.Event, len(events))
-	for i, e := range events {
-		eventValues[i] = *e
-	}
-
-	limit := 20
-	if input.Limit > 0 {
-		limit = min(input.Limit, 100)
-	}
 	// The helper cap is the caller's limit, so the documented limit range is
 	// real (a fixed internal 20 used to make 21-100 silently unreachable),
 	// and the pre-cap total makes truncation visible instead of silent.
-	deduplicated, totalGroups := aicontext.DeduplicateEventsN(eventValues, limit)
+	deduplicated, totalGroups := dedup.FinishEvents()
 	if deduplicated == nil {
 		deduplicated = []aicontext.DeduplicatedEvent{} // "events":[], not null
 	}

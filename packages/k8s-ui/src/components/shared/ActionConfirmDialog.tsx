@@ -195,7 +195,7 @@ export function ActionConfirmContent({
                   <li key={i} className="list-decimal text-theme-text-secondary">
                     <div>{w.summary}</div>
                     {w.detail && (
-                      <pre className="mt-1 overflow-auto whitespace-pre-wrap rounded bg-theme-base/60 p-2 font-mono text-[11.5px] text-theme-text-primary">
+                      <pre className="mt-1 overflow-auto whitespace-pre-wrap rounded bg-theme-well/60 p-2 font-mono text-[11.5px] text-theme-text-primary">
                         {w.detail}
                       </pre>
                     )}
@@ -216,7 +216,7 @@ export function ActionConfirmContent({
               onChange={(e) => setTyped(e.target.value)}
               autoComplete="off"
               spellCheck={false}
-              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-base px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
+              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-field px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             />
           </label>
         )}

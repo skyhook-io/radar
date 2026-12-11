@@ -1,5 +1,5 @@
 import { useState, useEffect, useId, useRef, type ReactNode } from 'react'
-import { Server, ExternalLink, Scale, Minus, Plus, Shield } from 'lucide-react'
+import { Server, ExternalLink, Scale, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
@@ -7,6 +7,7 @@ import { Section, PropertyList, Property, ConditionsSection, PodTemplateSection,
 import { DialogPortal } from '../../ui/DialogPortal'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
+import { manualScaleBlockedReason } from '../../../utils/replica-scalers'
 import type { RBACSubjectResponse, RBACPolicyRule, ResourceRef, HPADiagnosis, WorkloadPodInfo } from '../../../types'
 import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
@@ -23,6 +24,7 @@ import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
+import { ReplicaStepper } from '../../shared/ReplicaStepper'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
 import { SEVERITY_TEXT } from '../../../utils/badge-colors'
@@ -119,11 +121,6 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
   return problems
 }
 
-function formatScalerLabel(ref: ResourceRef): string {
-  const prefix = ref.namespace ? `${ref.namespace}/` : ''
-  return `${ref.kind} ${prefix}${ref.name}`
-}
-
 function compactHPASummary(diagnosis: HPADiagnosis): string {
   if (diagnosis.state === 'limited_max') {
     return `Wants more; capped at maxReplicas=${diagnosis.bounds.max}`
@@ -157,9 +154,10 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
   const scaleMode = resolveReviewedActionMode(resourceActionAdapter, scaleActionId)
   const scaleUnknown = scaleMode === 'unknown'
-  const hasScaleAction = scaleMode !== 'legacy' || !!onScale
-  const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
-  const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
+  // onScale's presence is the permission signal in every mode, as for the
+  // actions bar's callbacks; a reviewed scale never calls it.
+  const hasScaleAction = !!onScale
+  const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
     : scaleDeniedReason ?? (scaleUnknown
@@ -257,47 +255,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   }
 
   const renderReplicaStepper = (disabled: boolean) => (
-    <>
-      <div className="flex items-center justify-center gap-4">
-        <button
-          type="button"
-          aria-label="Decrease replicas"
-          onClick={() => updateTargetReplicas(targetReplicas - 1)}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50"
-          disabled={disabled || targetReplicas <= 0}
-        >
-          <Minus className="w-5 h-5" />
-        </button>
-        <input
-          type="number"
-          min="0"
-          max="10000"
-          value={targetReplicas}
-          aria-label="Replicas"
-          disabled={disabled}
-          onChange={(e) => updateTargetReplicas(parseInt(e.target.value, 10) || 0)}
-          className="w-20 text-center text-2xl font-semibold bg-theme-elevated border border-theme-border rounded-lg py-2 text-theme-text-primary focus:outline-none focus:border-blue-500"
-          autoFocus
-        />
-        <button
-          type="button"
-          aria-label="Increase replicas"
-          onClick={() => updateTargetReplicas(targetReplicas + 1)}
-          disabled={disabled || targetReplicas >= 10000}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
-      </div>
-      <div className="text-xs text-theme-text-tertiary text-center">
-        Current: {currentReplicas} replicas
-        {targetReplicas !== currentReplicas && (
-          <span className="text-theme-text-secondary">
-            {' '}→ {targetReplicas}
-          </span>
-        )}
-      </div>
-    </>
+    <ReplicaStepper value={targetReplicas} current={currentReplicas} disabled={disabled} onChange={updateTargetReplicas} />
   )
 
   const suppressStalledNotice = operationalIssuesShown && displayedActivity.phase === 'stalled'
