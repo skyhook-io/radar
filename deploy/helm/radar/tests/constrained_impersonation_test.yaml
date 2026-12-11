@@ -1,0 +1,784 @@
+suite: constrained impersonation rendering
+templates:
+  - templates/clusterrole-impersonation.yaml
+  - templates/clusterrole.yaml
+  - templates/clusterrole-cluster.yaml
+  - templates/deployment.yaml
+  - templates/NOTES.txt
+release:
+  name: radar
+  namespace: radar
+set:
+  auth.mode: proxy
+  auth.impersonation.mode: constrained
+tests:
+  - it: drops plain impersonate from Radar's ClusterRole
+    template: templates/clusterrole.yaml
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["users", "groups"]
+            verbs: ["impersonate"]
+
+  - it: gives Radar's own ServiceAccount no kubelet access
+    template: templates/clusterrole.yaml
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^nodes/(proxy|metrics|configz)$"
+
+  - it: no rendered ceiling role grants nodes/proxy
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^nodes/proxy$"
+
+  - it: drops plain impersonate from the -cluster role under rbac.namespaces
+    template: templates/clusterrole-cluster.yaml
+    set:
+      rbac.namespaces: [shop]
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["users", "groups"]
+            verbs: ["impersonate"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["authorization.k8s.io"]
+            resources: ["subjectaccessreviews"]
+            verbs: ["create"]
+        documentIndex: 0
+
+  - it: keeps plain impersonate in legacy mode
+    template: templates/clusterrole.yaml
+    set:
+      auth.impersonation.mode: legacy
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["users", "groups"]
+            verbs: ["impersonate"]
+
+  - it: renders nothing extra in legacy mode
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.mode: legacy
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: grants the identity, discovery and startup-check rules cluster-wide
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["authentication.k8s.io"]
+            resources: ["users", "groups"]
+            verbs: ["impersonate:user-info"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            nonResourceURLs: ["/api", "/api/*", "/apis", "/apis/*", "/version", "/openapi/*"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["authentication.k8s.io"]
+            resources: ["selfsubjectreviews"]
+            verbs: ["impersonate-on:user-info:create"]
+      - documentIndex: 0
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^serviceaccounts/token$"
+
+  - it: grants the identity, discovery and startup-check rules cluster-wide (bindings)
+    template: templates/clusterrole-impersonation.yaml
+    documentSelector:
+      path: roleRef.name
+      value: radar-ceiling-cluster
+      matchMany: true
+    asserts:
+      - equal:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: subjects[0]
+          value: {kind: ServiceAccount, name: radar, namespace: radar}
+
+  # Document order without rbac.namespaces: 0 cluster role, 1 its binding,
+  # 2 read, 3 its binding, then one ClusterRole per capability: 4 operate,
+  # 5 edit, 6 shell, 7 secrets, 8 helm, 9 nodes, 10 node-debug.
+  - it: read lists logs but no Secrets, terminal, proxy or wildcard
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods/log"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["configmaps"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^secrets$|^\\*$|/exec$|/attach$|/portforward$|/proxy$"
+      - documentIndex: 0
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^secrets$"
+
+  - it: read includes Velero run detail but not DownloadRequests, which can fetch whole backups
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["backups", "restores", "deletebackuprequests"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^downloadrequests$"
+
+  - it: read includes the API server /metrics for upgrade checks
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            nonResourceURLs: ["/metrics"]
+            verbs: ["impersonate-on:user-info:get"]
+
+  - it: read writes nothing
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].verbs[*]
+          pattern: ":(patch|update|create|delete)$"
+
+  - it: binds read cluster-wide (bindings)
+    template: templates/clusterrole-impersonation.yaml
+    documentSelector:
+      path: roleRef.name
+      value: radar-ceiling-read
+      matchMany: true
+    asserts:
+      - equal:
+          path: kind
+          value: ClusterRoleBinding
+
+  - it: binds read in rbac.namespaces when set (bindings)
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.namespaces: [shop, payments]
+    documentSelector:
+      path: roleRef.name
+      value: radar-ceiling-read
+      matchMany: true
+    asserts:
+      - equal:
+          path: kind
+          value: RoleBinding
+      - matchRegex:
+          path: metadata.namespace
+          pattern: "^(shop|payments)$"
+
+  - it: leaves integration reads out when Radar doesn't collect them
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.velero: false
+    asserts:
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "^velero\\.io$"
+
+  - it: renders every capability role with a stable name, even with no grants
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - hasDocuments:
+          count: 11
+      - documentIndex: 4
+        equal: {path: metadata.name, value: radar-ceiling-operate}
+      - documentIndex: 5
+        equal: {path: metadata.name, value: radar-ceiling-edit}
+      - documentIndex: 6
+        equal: {path: metadata.name, value: radar-ceiling-shell}
+      - documentIndex: 7
+        equal: {path: metadata.name, value: radar-ceiling-secrets}
+      - documentIndex: 8
+        equal: {path: metadata.name, value: radar-ceiling-helm}
+      - documentIndex: 9
+        equal: {path: metadata.name, value: radar-ceiling-nodes}
+      - documentIndex: 10
+        equal: {path: metadata.name, value: radar-ceiling-node-debug}
+
+  - it: operate covers workload, GitOps, Velero, CloudNativePG actions and probes
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments", "statefulsets", "daemonsets"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["replicasets"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["podtemplates"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["argoproj.io"]
+            resources: ["applications"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["kustomize.toolkit.fluxcd.io"]
+            resources: ["kustomizations"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["services/proxy", "pods/proxy"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["backups"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["downloadrequests"]
+            verbs: ["impersonate-on:user-info:create", "impersonate-on:user-info:get", "impersonate-on:user-info:delete"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["postgresql.cnpg.io"]
+            resources: ["clusters", "clusters/status", "scheduledbackups", "poolers"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["kueue.x-k8s.io"]
+            resources: ["workloads"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^secrets$|^\\*$|/exec$|^persistentvolumeclaims$"
+
+  - it: operate leaves out the actions of integrations Radar doesn't collect
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.argo: false
+      rbac.crdGroups.flux: false
+      rbac.crdGroups.velero: false
+      rbac.crdGroups.cloudnativePg: false
+      rbac.crdGroups.kueue: false
+    asserts:
+      - documentIndex: 4
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "argoproj|fluxcd|velero|cnpg|kueue"
+
+  - it: edit is operate plus every write verb on the catalogue and the collected CRD groups
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 5
+        contains:
+          path: rules
+          content:
+            apiGroups: ["argoproj.io"]
+            resources: ["applications"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 5
+        contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments", "daemonsets", "replicasets", "statefulsets"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
+      - documentIndex: 5
+        matchRegex:
+          path: rules[-1:].apiGroups[*]
+          pattern: "\\."
+      - documentIndex: 5
+        contains:
+          path: rules[-1:].apiGroups
+          content: postgresql.cnpg.io
+      - documentIndex: 5
+        contains:
+          path: rules[-1:].apiGroups
+          content: velero.io
+      - documentIndex: 5
+        contains:
+          path: rules[-1:].apiGroups
+          content: api.kagent.dev
+      - documentIndex: 5
+        equal:
+          path: rules[-1:].resources
+          value: ["*"]
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^secrets$|^serviceaccounts$|^roles$|^rolebindings$|/exec$"
+
+  - it: edit leaves out built-in groups and collections that are off
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.flux: false
+    asserts:
+      - documentIndex: 5
+        notContains:
+          path: rules[-1:].apiGroups
+          content: resource.k8s.io
+      - documentIndex: 5
+        notContains:
+          path: rules[-1:].apiGroups
+          content: apiregistration.k8s.io
+      - documentIndex: 5
+        notContains:
+          path: rules[-1:].apiGroups
+          content: kustomize.toolkit.fluxcd.io
+
+  - it: shell, secrets, helm, nodes and node-debug hold only their own rules
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 6
+        equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: ["pods/exec"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]}
+            - {apiGroups: [""], resources: ["pods/ephemeralcontainers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:update"]}
+      - documentIndex: 7
+        equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+      - documentIndex: 8
+        equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+      - documentIndex: 9
+        equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: ["nodes"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]}
+            - {apiGroups: [""], resources: ["pods"], verbs: ["impersonate-on:user-info:list"]}
+            - {apiGroups: [""], resources: ["pods/eviction"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]}
+      - documentIndex: 10
+        equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: ["pods"], verbs: ["impersonate-on:user-info:create", "impersonate-on:user-info:get", "impersonate-on:user-info:delete"]}
+            - {apiGroups: [""], resources: ["pods/exec"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]}
+
+  # Use cases (one per row of the team's use-case table).
+
+  - it: "use case: look but don't touch binds nothing beyond read"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants: {}
+    asserts:
+      - hasDocuments:
+          count: 11
+      - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
+        not: true
+
+  - it: "use case: operations in production binds operate in shop and payments only"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
+    asserts:
+      - hasDocuments:
+          count: 13
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: payments, any: true}
+
+  - it: "use case: full editing in staging, operations only in production"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.staging: {allow: [edit, secrets], namespaces: [staging]}
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
+    asserts:
+      - hasDocuments:
+          count: 16
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-edit, namespace: staging, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: staging, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: staging, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: payments, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: shop, any: true}
+        not: true
+
+  - it: "use case: terminals only where debugging is allowed"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
+      auth.impersonation.grants.debug: {allow: [shell], namespaces: [shop]}
+    asserts:
+      - hasDocuments:
+          count: 14
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-shell, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-shell, namespace: payments, any: true}
+        not: true
+
+  - it: "use case: sync Argo CD apps, with no Secret values in argocd"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.gitops: {allow: [operate], namespaces: [argocd]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: argocd, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: argocd, any: true}
+        not: true
+
+  - it: "use case: teams run Helm in their own namespaces"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.team-a: {allow: [edit, secrets], namespaces: [team-a]}
+    asserts:
+      - hasDocuments:
+          count: 14
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-edit, namespace: team-a, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: team-a, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: team-a, any: true}
+
+  - it: "use case: trigger Velero backups and restores"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.backups: {allow: [operate], namespaces: [velero]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: velero, any: true}
+
+  - it: "use case: platform team drains and cordons nodes"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+        not: true
+
+  - it: "use case: node debug pods, root on the node, granted on their own"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+      - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
+        not: true
+
+  - it: "use case: Radar Cloud takes the same grants"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
+    asserts:
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: payments, any: true}
+
+  # Bindings.
+
+  - it: binds each capability once per namespace, however many grants list it
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [operate, shell], namespaces: [shop]}
+      auth.impersonation.grants.b: {allow: [operate], namespaces: [shop]}
+    asserts:
+      - hasDocuments:
+          count: 13
+
+  - it: binds edit alone where a namespace has both edit and operate
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [operate], namespaces: [shop]}
+      auth.impersonation.grants.b: {allow: [edit], namespaces: [shop]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-edit, namespace: shop, any: true}
+
+  - it: binds helm where edit and secrets meet, even from different grants
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [edit], namespaces: [shop, payments]}
+      auth.impersonation.grants.b: {allow: [secrets], namespaces: [shop, staging]}
+    asserts:
+      - hasDocuments:
+          count: 16
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: payments, any: true}
+        not: true
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: staging, any: true}
+        not: true
+
+  - it: binds capability roles to Radar's ServiceAccount (bindings)
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop]}
+    documentSelector:
+      path: kind
+      value: RoleBinding
+      matchMany: true
+    asserts:
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: radar, namespace: radar}]
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: radar-ceiling-operate}
+
+  - it: binds nodes cluster-wide when default is outside rbac.namespaces
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+        not: true
+
+  - it: binds node debug when default is inside rbac.namespaces
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.namespaces: [shop, default]
+      auth.impersonation.grants.platform: {allow: [node-debug]}
+    asserts:
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+
+  - it: clusterScoped entries go in the cluster role
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: namespaces
+          verbs: [delete]
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["namespaces"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:delete"]
+
+  - it: a clusterScoped write without get gets get on the same type
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: clusterissuers.cert-manager.io
+          verbs: [patch, delete]
+        - resource: storageclasses.storage.k8s.io
+          verbs: [list]
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["clusterissuers"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["storage.k8s.io"]
+            resources: ["storageclasses"]
+            verbs: ["impersonate-on:user-info:list"]
+
+  - it: extraRules go in the cluster role verbatim
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets"]
+          verbs: ["impersonate-on:user-info:get"]
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["example.com"]
+            resources: ["widgets"]
+            verbs: ["impersonate-on:user-info:get"]
+
+  - it: read can get and list namespaces, so a delete Radar may send can read its target first
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["namespaces"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+
+  - it: no rule anywhere grants plain impersonate, with every capability granted
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.all: {allow: [operate, edit, shell, secrets], namespaces: [shop]}
+      auth.impersonation.grants.platform: {allow: [nodes, node-debug]}
+    asserts:
+      - notMatchRegex:
+          path: rules[*].verbs[*]
+          pattern: "^impersonate$|\\*"
+
+  # The container and NOTES.
+
+  - it: sets only the mode on the container
+    template: templates/deployment.yaml
+    set:
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop]}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_IMPERSONATION_MODE, value: constrained}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_IMPERSONATION_PROFILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_IMPERSONATION_TIERS}
+          any: true
+
+  - it: sets no impersonation env in legacy, so legacy renders as before
+    template: templates/deployment.yaml
+    set:
+      auth.impersonation.mode: legacy
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_IMPERSONATION_MODE}
+          any: true
+
+  - it: sets no impersonation env without sign-in or cloud
+    template: templates/deployment.yaml
+    set:
+      auth.mode: none
+      auth.impersonation.mode: legacy
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_IMPERSONATION_MODE}
+          any: true
+
+  - it: works in cloud mode
+    template: templates/clusterrole.yaml
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["users", "groups"]
+            verbs: ["impersonate"]
+
+  - it: prints the grants and the self-check in NOTES
+    template: templates/NOTES.txt
+    set:
+      auth.impersonation.grants.prod: {allow: [operate, shell], namespaces: [shop, payments]}
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - matchRegexRaw:
+          pattern: "platform: nodes cluster-wide"
+      - matchRegexRaw:
+          pattern: "prod: operate, shell in shop, payments"
+      - matchRegexRaw:
+          pattern: "Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights\\. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:radar:radar"
+
+  - it: says when there are no grants in NOTES
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "nothing else \\(no grants\\)"
+
+  - it: operate, bound in Substrate's namespace, mints only the ate-client token
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.substrate: {allow: [operate], namespaces: [ate-system]}
+    asserts:
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["serviceaccounts/token"]
+            resourceNames: ["ate-client"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: ate-system, any: true}
+
+  - it: leaves out the Agent Substrate token without the collection
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.agentSubstrate: false
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^serviceaccounts/token$"

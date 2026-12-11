@@ -93,6 +93,16 @@ other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
 {{- end }}
+{{- if include "radar.constrainedImpersonation" . | eq "true" }}
+
+Constrained impersonation. Radar may read as each person, and also:
+{{- range $name, $grant := .Values.auth.impersonation.grants | default dict }}
+  {{ $name }}: {{ join ", " $grant.allow }} {{ if $grant.namespaces }}in {{ join ", " $grant.namespaces }}{{ else }}cluster-wide{{ end }}
+{{- else }}
+  nothing else (no grants).
+{{- end }}
+Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
+{{- end }}
 {{- if and .Values.rbac.create (or .Values.cloud.enabled (ne $mode "none")) (include "radar.secretAccessRestricted" . | eq "false") }}
 
 Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the namespaces in rbac.namespaces{{ else }}every namespace{{ end }}.

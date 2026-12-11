@@ -39,7 +39,21 @@ tests:
       rbac.secrets: false
       rbac.selfUpgrade: false
       rbac.helm: false
+      rbac.podExec: false
+      rbac.portForward: false
     asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods/exec]
+            verbs: ["create"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods/portforward]
+            verbs: ["create"]
       - notContains:
           path: rules
           content:

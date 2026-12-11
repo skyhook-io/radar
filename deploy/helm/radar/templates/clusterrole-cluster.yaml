@@ -18,7 +18,7 @@ rules:
     resources: ["selfsubjectaccessreviews"]
     verbs: ["create"]
   {{- if or (ne .Values.auth.mode "none") .Values.cloud.enabled }}
-  {{- if include "radar.userTokenMode" . | eq "false" }}
+  {{- if and (include "radar.userTokenMode" . | eq "false") (include "radar.constrainedImpersonation" . | eq "false") }}
   - apiGroups: [""]
     resources: ["users", "groups"]
     verbs: ["impersonate"]

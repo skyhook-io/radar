@@ -864,7 +864,7 @@ rules:
   {{- end }}
 
   {{- if or (ne .Values.auth.mode "none") .Values.cloud.enabled }}
-  {{- if include "radar.userTokenMode" . | eq "false" }}
+  {{- if and (include "radar.userTokenMode" . | eq "false") (include "radar.constrainedImpersonation" . | eq "false") }}
   # Auth: Impersonation permissions for user-scoped operations.
   # Required under cloud-mode too — the binary forces --auth-mode=proxy there
   # and impersonates Cloud-injected identities to the K8s API.

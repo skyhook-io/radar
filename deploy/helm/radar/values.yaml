@@ -472,6 +472,59 @@ auth:
   # API server must accept the tokens your identity provider issues to your
   # self-managed Radar Cloud control plane.
   kubernetesCredentials: impersonate
+  # How far Radar may go when it acts as a signed-in person
+  # (kubernetesCredentials=impersonate, with auth or cloud on).
+  impersonation:
+    # "legacy" (default): Radar may impersonate anyone and do anything that
+    # person can, up to cluster-admin.
+    # "constrained": Kubernetes also checks every request Radar sends as a
+    # person against the ceiling set below, so Radar can't go past it, even
+    # for admins. Needs Kubernetes 1.36+
+    # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
+    # 1.23.0 or later. Not with kubernetesCredentials=user-token.
+    # The ceiling only holds if nothing outside this chart grants Radar's
+    # ServiceAccount impersonation or admin rights. Radar's own reads (its
+    # cache, which holds every Secret when auth is on) are outside it.
+    mode: legacy
+    # What Radar may do as a person beyond reading (constrained only), as
+    # named grants. A map, so values files merge grant by grant. Each grant
+    # allows capabilities in namespaces; grants add up. Grant in the namespace
+    # where the object you click lives (argocd for Argo CD Applications,
+    # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
+    # upgrade checks) is always on.
+    #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
+    #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            Kueue Workload stop and resume, plus network-trace probes,
+    #            Velero backup details and Agent Substrate's API. Code runs in
+    #            those namespaces as any ServiceAccount there
+    #   edit     operate, plus YAML apply, edit and delete on built-in workload
+    #            types and the CRD groups of the rbac.crdGroups collections on
+    #   shell    pod terminals and debug containers
+    #   secrets  Secret values: the Secret page and YAML, pod environment
+    #            values, Helm values, status and history. Off unless granted.
+    #            Helm actions need edit and secrets in the same namespace
+    #   nodes    cordon, uncordon and drain. Cluster-wide: list no namespaces
+    #   node-debug  node debug pods (created in default), root on the node.
+    #            Cluster-wide: list no namespaces
+    # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
+    # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
+    # set. Example:
+    #   grants:
+    #     prod: {allow: [operate], namespaces: [shop, payments]}
+    #     staging: {allow: [edit, secrets], namespaces: [staging]}
+    #     platform: {allow: [nodes]}
+    grants: {}
+    # Cluster-level actions. Empty by default, so deleting a namespace is
+    # impossible unless named here. Each entry names a cluster-scoped type and
+    # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
+    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}. Built-in
+    # namespaced types are refused, but the chart can't tell a namespaced CRD
+    # apart: one named here would be allowed in every namespace.
+    clusterScoped: []
+    # Raw ceiling rules for experts, bound cluster-wide, in RBAC rule form
+    # with verbs written as impersonate-on:user-info:<verb>. The "impersonate"
+    # verb and any verb with "*" are refused.
+    extraRules: []
   # Proxy mode settings
   proxy:
     userHeader: "X-Forwarded-User"
