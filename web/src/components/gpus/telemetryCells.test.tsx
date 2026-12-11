@@ -92,7 +92,7 @@ const ready = (data: GPUFleetTelemetryResponse) => ({ data, isPending: false, er
 
 describe('deviceTelemetryCell', () => {
   it('shows the mean over reporting GPUs against the Node count', () => {
-    expect(text(deviceTelemetryCell(device(), ready(fleet())))).toBe('42%3 of 4 reporting|20.0 GiB / 240.0 GiB')
+    expect(text(deviceTelemetryCell(device(), ready(fleet())))).toBe('42%3 of 4 reporting|20.0 GiB / 240.0 GiB3 of 4 reporting')
   })
 
   it('matches a MIG row to the Node\'s MIG readings and names a missing metric', () => {
@@ -124,6 +124,8 @@ describe('deviceTelemetryCell', () => {
   it('leaves pool rows and non-GPU units unmeasured', () => {
     expect(deviceTelemetryCell(device({ nodeName: '', poolName: 'p' }), ready(fleet()))).toMatchObject({ state: 'missing', label: 'Not measured' })
     expect(deviceTelemetryCell(device({ family: 'other_accelerator', unit: 'neuron_core' }), ready(fleet()))).toMatchObject({ state: 'missing', label: 'Not measured' })
+    // DCGM readings on a mixed-vendor Node are NVIDIA's, never an AMD row's.
+    expect(deviceTelemetryCell(device({ vendor: 'AMD', resourceKey: 'amd.com/gpu' }), ready(fleet()))).toMatchObject({ state: 'missing', label: 'Not measured' })
   })
 })
 
@@ -133,12 +135,17 @@ describe('workloadTelemetryCell', () => {
   })
 
   it('marks readings matched by Pod name', () => {
-    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1.00 GiB / 2.00 GiB')
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1.00 GiB / 2.00 GiB2 GPUs · name-matched · 1 Pod without a reading')
   })
 
   it('says when devices of another unit are left out', () => {
     const data = fleet({ workloads: [{ id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', otherUnitDevices: 2, devices: 1, computeDevices: 1, computeMeanPercent: 5, memoryDevices: 0 }, scheduledPods: 2, readingPods: 2 }] })
     expect(text(workloadTelemetryCell(workload(), ready(data)))).toBe('5.0%1 GPU · +2 MIG devices not included|No reading')
+  })
+
+  it('counts GPUs the Pods request but that never reported', () => {
+    const data = fleet({ workloads: [{ id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent: 0, memoryDevices: 1, fbUsedBytes: 0, fbTotalBytes: 100 }, scheduledPods: 1, readingPods: 1, expectedDevices: 4 }] })
+    expect(text(workloadTelemetryCell(workload(), ready(data)))).toBe('0%1 of 4 GPUs|0 B / 100 B1 of 4 GPUs')
   })
 
   it('says when only some GPUs report compute', () => {

@@ -478,6 +478,8 @@ export interface GPUWorkloadTelemetry {
   /** Scheduled GPU Pods; those neither reading nor shared have no reading at all. */
   scheduledPods: number
   readingPods: number
+  /** Whole NVIDIA GPUs the reading Pods request; absent when unknown. */
+  expectedDevices?: number
 }
 
 export interface GPUFleetTelemetryResponse {

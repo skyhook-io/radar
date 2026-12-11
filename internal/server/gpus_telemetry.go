@@ -34,6 +34,9 @@ type GPUWorkloadTelemetry struct {
 	// ReadingPods nor SharedPods have no reading at all.
 	ScheduledPods int `json:"scheduledPods"`
 	ReadingPods   int `json:"readingPods"`
+	// ExpectedDevices is the whole NVIDIA GPUs the reading Pods request, so a
+	// Pod reporting one of its four GPUs reads as partial; absent when unknown.
+	ExpectedDevices int `json:"expectedDevices,omitempty"`
 }
 
 // GPUFleetTelemetryResponse is GET /api/gpus/telemetry.
@@ -140,6 +143,7 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		sharedPods  int
 		scheduled   int
 		readingPods int
+		expected    int64
 	}
 	byRoot := map[string]*agg{}
 	for _, pod := range snap.pods {
@@ -168,6 +172,7 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		a.attributed = append(a.attributed, attributed...)
 		if len(attributed) > 0 {
 			a.readingPods++
+			a.expected += accelerators.EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"]
 		} else if len(shared) > 0 {
 			a.sharedPods++
 			a.shared = append(a.shared, shared...)
@@ -181,6 +186,9 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 			SharedPods:    a.sharedPods,
 			ScheduledPods: a.scheduled,
 			ReadingPods:   a.readingPods,
+		}
+		if entry.Reading != nil && entry.Reading.Unit == prometheuspkg.GPUMeasurementUnitPhysicalGPU {
+			entry.ExpectedDevices = int(a.expected)
 		}
 		if deviceReadings {
 			entry.SharedDevices = prometheuspkg.SummarizeGPUDevices(a.shared)

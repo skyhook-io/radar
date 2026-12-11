@@ -244,7 +244,7 @@ function GPUWorkloadsList({
   const columns: TableColumn<GPUWorkloadRow>[] = [
     {
       header: 'Workload',
-      width: showTelemetry ? (singleNamespacePicked ? '30%' : '22%') : singleNamespacePicked ? '34%' : '26%',
+      width: showTelemetry ? (singleNamespacePicked ? '32%' : '20%') : singleNamespacePicked ? '34%' : '26%',
       cell: (row) => (
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -297,7 +297,7 @@ function GPUWorkloadsList({
     },
     {
       header: 'Pods',
-      width: showTelemetry ? '12%' : '16%',
+      width: showTelemetry ? '10%' : '16%',
       cell: (row) => (
         <div className="flex items-center gap-1.5 text-xs">
           <StatusDot tone={workloadStatusTone(row.status)} size="sm" />
@@ -318,7 +318,7 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Compute',
-            width: '10%',
+            width: '12%',
             cell: (row: GPUWorkloadRow) => <ComputeCell cell={workloadTelemetryCell(row, telemetry)} />,
           },
           {
@@ -330,7 +330,7 @@ function GPUWorkloadsList({
       : []),
     {
       header: 'Nodes',
-      width: showTelemetry ? '12%' : '20%',
+      width: showTelemetry ? '14%' : '20%',
       cell: (row) =>
         row.nodeCount === 0 ? (
           <span className="text-xs text-theme-text-tertiary">Unscheduled</span>

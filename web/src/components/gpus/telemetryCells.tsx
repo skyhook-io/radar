@@ -65,8 +65,8 @@ const PHYSICAL_UNITS = new Set<GPUDeviceRow['unit']>(['gpu', 'share', 'vgpu', 'd
 export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInput): TelemetryCell {
   // Single-mode MIG can be scheduled as shares, so the profile marks MIG rows.
   const isMIG = row.unit === 'mig_slice' || Boolean(row.migProfile)
-  if (row.family !== 'gpu' || !(isMIG || PHYSICAL_UNITS.has(row.unit))) {
-    return missing('Not measured', 'Radar reads NVIDIA DCGM Exporter telemetry, which covers GPUs only.')
+  if (row.family !== 'gpu' || row.vendor !== 'NVIDIA' || !(isMIG || PHYSICAL_UNITS.has(row.unit))) {
+    return missing('Not measured', 'Radar reads NVIDIA DCGM Exporter telemetry, which covers NVIDIA GPUs only.')
   }
   if (!row.nodeName) {
     return missing('Not measured', 'GPU readings are per Node, and this pool row names no Node.')
@@ -113,6 +113,7 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
       scope: 'workload',
       summary: entry.reading,
       unit: entry.reading.unit,
+      expected: entry.expectedDevices,
       nameMatched: entry.reading.provenance === 'pod_label_only',
       sharedPods: entry.sharedPods,
       otherUnitDevices: entry.reading.otherUnitDevices,
@@ -162,10 +163,10 @@ function SharedValue({ device }: { device?: GPUReadingSummary }) {
 }
 
 function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporting: number): string {
-  const { devices } = cell.summary
+  const total = Math.max(cell.summary.devices, cell.expected ?? 0)
   const count = cell.scope === 'workload'
-    ? reporting < devices
-      ? `${reporting} of ${devices} ${unitNoun(cell.unit, devices)}`
+    ? reporting < total
+      ? `${reporting} of ${total} ${unitNoun(cell.unit, total)}`
       : `${reporting} ${unitNoun(cell.unit, reporting)}`
     : cell.expected != null
       ? `${reporting} of ${cell.expected} reporting`
@@ -227,7 +228,9 @@ export function MemoryCell({ cell }: { cell: TelemetryCell }) {
         {formatMemoryBytes(fbUsedBytes)}
         <span className="text-theme-text-tertiary"> / {formatMemoryBytes(fbTotalBytes)}</span>
       </span>
-      {memoryDevices < devices && <Sub>{`${memoryDevices} of ${devices} reporting`}</Sub>}
+      {(memoryDevices < Math.max(devices, cell.expected ?? 0) || cell.nameMatched || cell.sharedPods || cell.silentPods || cell.otherUnitDevices) ? (
+        <ReadingNote cell={cell} reporting={memoryDevices} />
+      ) : null}
     </div>
   )
 }

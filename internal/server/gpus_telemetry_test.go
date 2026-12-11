@@ -126,7 +126,7 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 
 	trainer := byID["apps/Deployment/ml/trainer"]
 	if trainer.Reading == nil || *trainer.Reading.ComputeMeanPercent != 80 || trainer.Reading.Provenance != prometheuspkg.GPUProvenanceUIDVerified || trainer.SharedPods != 0 ||
-		trainer.ScheduledPods != 1 || trainer.ReadingPods != 1 {
+		trainer.ScheduledPods != 1 || trainer.ReadingPods != 1 || trainer.ExpectedDevices != 1 {
 		t.Errorf("trainer %+v", trainer)
 	}
 	notebook := byID["/Pod/research/notebook-0"]
