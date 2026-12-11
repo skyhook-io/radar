@@ -690,6 +690,7 @@ export function IssuesPane({
                   </button>
                 )}
                 <IssueDiagnoseButton
+                  issueId={issue.id}
                   kind={issue.kind}
                   group={issue.group}
                   namespace={issue.namespace ?? ""}

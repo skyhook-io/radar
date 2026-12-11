@@ -2542,6 +2542,7 @@ export interface CloudInstallPlanSummary {
   uncertainty?: string
   advisories?: string[]
   sharedListener?: boolean
+  retainedPodExec?: boolean
 }
 
 export interface CloudInstallConnected {

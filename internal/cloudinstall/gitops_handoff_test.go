@@ -133,7 +133,7 @@ func TestBuildGitOpsHandoffCanExplicitlyEnableFeatureRBAC(t *testing.T) {
 	}
 	rbac := values["rbac"].(map[string]any)
 	want := map[string]bool{
-		"helm": true, "podExec": true,
+		"helm":        true,
 		"portForward": true, "metrics": true, "selfUpgrade": false,
 	}
 	if len(rbac) != len(want) {
@@ -146,6 +146,9 @@ func TestBuildGitOpsHandoffCanExplicitlyEnableFeatureRBAC(t *testing.T) {
 	}
 	if !strings.Contains(handoff.Guidance, "connecting lets Radar read Secrets, cluster-wide by default, unless rbac.secretAccess is none or manual") {
 		t.Errorf("guidance does not say connecting grants Secret read:\n%s", handoff.Guidance)
+	}
+	if !strings.Contains(handoff.Guidance, "set it to false to drop the chart's exec rule") {
+		t.Fatalf("guidance does not say how to drop a retained rbac.podExec:\n%s", handoff.Guidance)
 	}
 	if !handoff.CloudFeaturesEnabled || !strings.Contains(handoff.Guidance, "explicitly enables the Cloud feature RBAC") {
 		t.Fatalf("handoff = %#v", handoff)

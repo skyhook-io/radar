@@ -7,11 +7,27 @@ set:
   cloud: {enabled: true, existingSecret: radar-cloud-config, url: "wss://cloud.example", clusterName: test-cluster}
   auth.mode: proxy
   rbac.helm: true
-  rbac.podExec: true
   rbac.portForward: true
   rbac.metrics: true
   rbac.selfUpgrade: true
 tests:
+  - it: grants the ServiceAccount no pod exec with the install values alone
+    templates:
+      - clusterrole.yaml
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods/exec"]
+            verbs: ["create"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["create", "update", "patch", "delete"]
+
   - it: renders the documented read-only recipe, granting no Secrets and no writes
     templates:
       - clusterrole.yaml

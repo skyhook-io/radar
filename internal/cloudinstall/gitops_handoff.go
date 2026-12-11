@@ -195,9 +195,10 @@ func renderGitOpsGuidance(handoff GitOpsHandoff) string {
 
 	rbacInstruction := "All other rbac.* keys are omitted so the installation's feature RBAC stays unchanged."
 	if handoff.CloudFeaturesEnabled {
-		rbacInstruction = "This fragment explicitly enables the Cloud feature RBAC for Helm, terminal, port-forward, and metrics."
+		rbacInstruction = "This fragment explicitly enables the Cloud feature RBAC for Helm, port-forward, and metrics."
 	}
 	rbacInstruction += " With the chart's own RBAC, connecting lets Radar read Secrets, cluster-wide by default, unless rbac.secretAccess is none or manual (chart 1.23.0 and later); each person still sees only the Secrets their own access allows. Plain manifests keep the roles and bindings they commit."
+	rbacInstruction += " Once connected, shells run as each signed-in person: if the source sets rbac.podExec: true, set it to false to drop the chart's exec rule for Radar's ServiceAccount."
 
 	return fmt.Sprintf(`Radar GitOps handoff
 

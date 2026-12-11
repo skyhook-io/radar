@@ -180,7 +180,6 @@ there removes it.
      mode: proxy
    rbac:
      helm: true
-     podExec: true
      portForward: true
      metrics: true
      selfUpgrade: true
@@ -764,7 +763,7 @@ Disabled by default for security:
 | Feature | Value | Description |
 |---------|-------|-------------|
 | Secrets | `rbac.secrets: true` | View secrets in resource list. Also granted by `rbac.helm` (Helm stores releases in Secrets), by auth (`auth.mode` other than `none`), and in cloud mode, where every Secret read is re-checked against the requesting user's own RBAC. The grant is cluster-wide `get/list/watch` on all Secrets; `rbac.secrets: false` does not remove it in those modes. `rbac.secretAccess: none` or `manual` does. |
-| Terminal | `rbac.podExec: true` | Shell access to pods |
+| Terminal | `rbac.podExec: true` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
 | Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal |
 | Port Forward | `rbac.portForward: true` | Port forwarding to pods. Also the fallback for traffic sources (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so in-cluster installs only need this when a NetworkPolicy or routing blocks Radar's namespace from reaching the service |
 | Logs | `rbac.podLogs: true` | View pod logs (**enabled by default**) |
@@ -1044,7 +1043,7 @@ rbac:
 
 ### Capability Detection
 
-Radar uses its ServiceAccount permissions to access the Kubernetes API. The UI automatically detects which features are available based on RBAC and hides unavailable features (e.g., the terminal button won't appear if `podExec` is disabled).
+Without auth, Radar uses its ServiceAccount permissions to access the Kubernetes API. The UI automatically detects which features are available based on RBAC and hides unavailable features (e.g., the terminal button won't appear unless the ServiceAccount can create `pods/exec`, from `rbac.podExec` or another grant such as `rbac.helm`; `disableExec: true` turns it off regardless). With auth or Radar Cloud on, it checks each signed-in person's own permissions instead.
 
 ## Uninstalling
 

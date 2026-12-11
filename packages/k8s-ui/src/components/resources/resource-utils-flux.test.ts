@@ -7,6 +7,7 @@ import {
   getExternalArtifactGenerator,
   getExternalArtifactRevision,
   getExternalArtifactStatus,
+  getFluxHelmReleaseStatus,
   isArtifactGeneratorPaused,
   shortArtifactRevision,
 } from './resource-utils-flux'
@@ -75,5 +76,13 @@ describe('ArtifactGenerator helpers', () => {
     expect(getArtifactGeneratorStatus(paused).text).toBe('Suspended')
     expect(isArtifactGeneratorPaused({ ...ag, metadata: { annotations: { 'source.extensions.fluxcd.io/reconcile': 'enabled' } } })).toBe(false)
     expect(getArtifactGeneratorStatus({ ...ag, status: ready('False') }).text).toBe('Not Ready')
+  })
+})
+
+describe('getFluxHelmReleaseStatus', () => {
+  it('reads an upgrade in flight as unknown, not the previous release', () => {
+    const upgrading = { status: { conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Progressing' }, { type: 'Released', status: 'True' }] } }
+    expect(getFluxHelmReleaseStatus(upgrading)).toMatchObject({ text: 'Progressing', level: 'unknown' })
+    expect(getFluxHelmReleaseStatus({ status: { conditions: [{ type: 'Released', status: 'True' }] } }).level).toBe('healthy')
   })
 })

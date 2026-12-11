@@ -172,7 +172,7 @@ func summarizePodRow(p *corev1.Pod) any {
 			ReadinessGates:  p.Spec.ReadinessGates,
 			SchedulingGates: p.Spec.SchedulingGates,
 			NodeName:        p.Spec.NodeName,
-			Containers:      summaryContainers(p.Spec.Containers, false, len(p.Spec.ReadinessGates) > 0),
+			Containers:      summaryContainers(p.Spec.Containers, false, len(p.Spec.ReadinessGates) > 0 || podNotReady(p) || podRecoveredFromOOM(p)),
 			InitContainers:  summaryContainers(p.Spec.InitContainers, true, false),
 			Resources:       p.Spec.Resources,
 		},
@@ -211,6 +211,29 @@ func summaryContainers(containers []corev1.Container, withRestartPolicy, keepRea
 	return out
 }
 
+// podNotReady: the Degraded count waits on how long a pod has been unready and
+// whether its unready container has a readiness probe, so a summarized row of
+// an unready pod keeps both, as the full object would.
+func podNotReady(p *corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if (c.Type == corev1.PodReady || c.Type == corev1.ContainersReady) && c.Status == corev1.ConditionFalse {
+			return true
+		}
+	}
+	return false
+}
+
+// podRecoveredFromOOM: a Ready container counts as recovered from an OOM kill
+// only when it has a readiness probe, so the row keeps the probe marker.
+func podRecoveredFromOOM(p *corev1.Pod) bool {
+	for _, cs := range p.Status.ContainerStatuses {
+		if t := cs.LastTerminationState.Terminated; t != nil && t.Reason == "OOMKilled" {
+			return true
+		}
+	}
+	return false
+}
+
 func summaryPodConditions(conditions []corev1.PodCondition, keepTransitionTime bool) []podRowCondition {
 	if conditions == nil {
 		return nil
@@ -218,7 +241,8 @@ func summaryPodConditions(conditions []corev1.PodCondition, keepTransitionTime b
 	out := make([]podRowCondition, 0, len(conditions))
 	for _, c := range conditions {
 		row := podRowCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message}
-		if keepTransitionTime && !c.LastTransitionTime.IsZero() {
+		unready := (c.Type == corev1.PodReady || c.Type == corev1.ContainersReady) && c.Status == corev1.ConditionFalse
+		if (keepTransitionTime || unready) && !c.LastTransitionTime.IsZero() {
 			row.LastTransitionTime = &c.LastTransitionTime
 		}
 		out = append(out, row)
