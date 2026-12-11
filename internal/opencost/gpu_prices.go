@@ -17,6 +17,14 @@ const gpuPriceMemoTTL = time.Minute
 // them as cost_unavailable. Answers are kept a minute per metrics connection,
 // backend and cost configuration.
 func (m *Manager) GPUPrices(ctx context.Context, currency string) pkgopencost.GPUPriceTable {
+	if m == nil {
+		return pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostUnavailable, currency)
+	}
+	// Read before selecting, so a reconfiguration during selection leaves the
+	// answer unremembered.
+	m.mu.RLock()
+	costConfig := m.generation
+	m.mu.RUnlock()
 	connection, err := m.Selected(ctx)
 	if err != nil {
 		return pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostUnavailable, currency)
@@ -32,12 +40,10 @@ func (m *Manager) GPUPrices(ctx context.Context, currency string) pkgopencost.GP
 		return pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostUnavailable, currency)
 	}
 	p := NewPromCost(client)
-	m.mu.RLock()
 	key := gpuPriceKey{
 		client: client, discovery: client.DiscoveryGeneration(), backend: client.BackendEpoch(),
-		costConfig: m.generation, currency: currency,
+		costConfig: costConfig, currency: currency,
 	}
-	m.mu.RUnlock()
 	now := time.Now()
 	if table, ok := m.gpuPrices.get(key, now, p.storeCurrent); ok {
 		return table

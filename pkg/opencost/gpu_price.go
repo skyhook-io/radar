@@ -50,7 +50,8 @@ type GPUNodePrice struct {
 }
 
 // GPUPriceTable is one cluster's per-node GPU prices. Withheld, when set,
-// applies to every node and Nodes is empty.
+// applies to every node and Nodes is empty. Tables are shared between
+// callers, so Nodes is read-only.
 type GPUPriceTable struct {
 	Withheld     IdleGPURateReason
 	Currency     string

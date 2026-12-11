@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -293,5 +294,24 @@ func TestGPUPricesFromARetiredConnectionAreWithheld(t *testing.T) {
 	store.onPrice = func() { once.Do(func() { client.Configure(url+"/", nil) }) }
 	if got := NewPromCost(client).GPUPrices(context.Background(), "USD"); got.Withheld != pkgopencost.IdleGPUCostUnavailable || got.Nodes != nil {
 		t.Fatalf("table = %+v, want cost_unavailable", got)
+	}
+}
+
+// A cost reconfiguration while the source is being selected must not leave
+// the answer remembered under the new configuration.
+func TestGPUPricesNotRememberedAcrossAReconfigurationDuringSelection(t *testing.T) {
+	useFakeResolver(t, modeUnlabeled)
+	store := &countingPriceStore{}
+	client := testMetrics(t, store.serve(t).URL)
+	m := &Manager{config: ManagerConfig{Source: SourcePrometheus}}
+	var once sync.Once
+	m.metrics = func() (*prometheuspkg.Client, error) {
+		once.Do(m.Reset)
+		return client, nil
+	}
+	m.GPUPrices(context.Background(), "USD")
+	m.GPUPrices(context.Background(), "USD")
+	if store.count() != 12 {
+		t.Fatalf("price queries = %d, want the second read to query again", store.count())
 	}
 }
