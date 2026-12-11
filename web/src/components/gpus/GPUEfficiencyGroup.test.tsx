@@ -65,6 +65,30 @@ describe('GPUEfficiencyGroup', () => {
     expect(t).toContain('GPU activity not found: no DCGM Exporter metrics')
   })
 
+  it('shows setup hints to a caller without Node access from the response-wide reason counts', () => {
+    const t = text(render(advisoryFixture({
+      classSplit: 'needs_node_access', classes: [], computeQuietGpus: 0, rows: [], rowsTotal: 0,
+      coverage: { judged: 0, total: null }, notJudgedByReason: { no_dcgm_series: 2, no_pod_uid: 1 },
+    })))
+    expect(t).toContain('GPU activity not found: no DCGM Exporter metrics')
+    expect(t).toContain('GPU efficiency advisories need Pod UIDs on GPU readings')
+  })
+
+  it('reads hints from the class split when the caller can list Nodes', () => {
+    // The class split is the answer for a caller with Node access; a stray
+    // response-wide count never adds a hint it does not carry.
+    const t = text(render(advisoryFixture({ notJudgedByReason: { no_dcgm_series: 2 } })))
+    expect(t).not.toContain('no DCGM Exporter metrics')
+  })
+
+  it('renders an older Radar that sends neither fleet health nor reason counts', () => {
+    const { fleet: _fleet, notJudgedByReason: _reasons, ...older } = advisoryFixture({ fleet: {}, notJudgedByReason: {} })
+    const noNodes = text(render({ ...older, classSplit: 'needs_node_access', classes: [], coverage: { judged: 2, total: null } }))
+    expect(noNodes).toContain('trainer')
+    expect(noNodes).not.toContain('DCGM Exporter')
+    expect(text(render(older))).toContain('Judged 3 of 7 GPUs')
+  })
+
   it('says why a namespace-scoped Radar cannot judge any GPU', () => {
     const t = text(render(advisoryFixture({
       status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 0, total: 2 },
