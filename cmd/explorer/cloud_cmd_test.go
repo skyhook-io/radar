@@ -126,6 +126,24 @@ func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	}
 }
 
+func TestPreparedInstallPlanSaysHowSecretsAreRead(t *testing.T) {
+	var out bytes.Buffer
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
+	if got := out.String(); !strings.Contains(got, "Secrets: read wherever the chart's RBAC grants it") || !strings.Contains(got, "rbac.secretAccess none or manual limits") {
+		t.Fatalf("fresh install plan does not say how Secrets are read or limited:\n%s", got)
+	}
+	for access, want := range map[string]string{
+		"":       "cluster-wide by default",
+		"auto":   "cluster-wide by default",
+		"none":   "none collected (the release sets rbac.secretAccess: none)",
+		"manual": "the release sets rbac.secretAccess: manual",
+	} {
+		if got := secretsPlan(access); !strings.Contains(got, want) {
+			t.Errorf("secretsPlan(%q) = %q, want it to contain %q", access, got, want)
+		}
+	}
+}
+
 func TestPreparedInstallPlanNamesARetainedExecGrant(t *testing.T) {
 	if got := retainedExecPlan(false); got != "" {
 		t.Fatalf("no retained rule = %q, want no line", got)

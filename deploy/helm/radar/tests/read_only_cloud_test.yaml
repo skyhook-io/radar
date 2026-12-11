@@ -7,7 +7,6 @@ set:
   cloud: {enabled: true, existingSecret: radar-cloud-config, url: "wss://cloud.example", clusterName: test-cluster}
   auth.mode: proxy
   rbac.helm: true
-  rbac.secrets: true
   rbac.portForward: true
   rbac.metrics: true
   rbac.selfUpgrade: true
@@ -72,10 +71,44 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: refuses the install command's rbac.secrets with no Secret access, as the recipe says
+  - it: takes no Secret access on top of the install command with traffic and self-upgrade off
     templates:
       - clusterrole.yaml
     set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+      rbac.selfUpgrade: false
+    asserts:
+      - notFailedTemplate: {}
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+
+  - it: takes manual Secret access on top of the install command with traffic off
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secretAccess: manual
+      rbac.traffic: false
+    asserts:
+      - notFailedTemplate: {}
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+
+  # Clusters connected by an earlier install command keep rbac.secrets=true in
+  # their release values, which is why the recipe still sets it to false.
+  - it: refuses an earlier install command's rbac.secrets with no Secret access, as the recipe says
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secrets: true
       rbac.secretAccess: none
       rbac.traffic: false
     asserts:

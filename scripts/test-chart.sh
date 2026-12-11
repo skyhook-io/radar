@@ -113,6 +113,15 @@ assert_differs "$CHECKSUM" "$SECRETS_CHECKSUM"         "disabling Secrets and Vi
 assert_same "$CHECKSUM" "$DEFAULT_CHECKSUM"           "explicit false matches the default checksum"
 DISABLED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules' <<< "$OUT")
 assert_same "$DISABLED_RULES" "$DEFAULT_RULES"         "explicit false matches all default collector rules"
+
+# Radar Cloud's install commands leave rbac.secrets unset because cloud mode
+# already grants what it grants. Everything but the pod's checksum must match.
+CLOUD_SETS=(--set cloud.enabled=true --set cloud.url=wss://cloud.example --set cloud.clusterName=c1 --set cloud.existingSecret=radar-cloud-config --set auth.mode=proxy --set rbac.helm=true --set rbac.podExec=true --set rbac.portForward=true --set rbac.selfUpgrade=true)
+render "Radar Cloud install values without rbac.secrets" "${CLOUD_SETS[@]}"
+CLOUD_WITHOUT=$(grep -v 'checksum/rbac' <<< "$OUT")
+render "Radar Cloud install values with rbac.secrets" "${CLOUD_SETS[@]}" --set rbac.secrets=true
+CLOUD_WITH=$(grep -v 'checksum/rbac' <<< "$OUT")
+assert_same "$CLOUD_WITH" "$CLOUD_WITHOUT"             "rbac.secrets changes nothing in cloud mode but the RBAC checksum"
 rbac_checksum "checksum/rbac — unrelated values" \
   --set image.tag=v0.0.0-test \
   --set resources.limits.memory=2Gi \

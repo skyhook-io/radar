@@ -105,7 +105,7 @@ Flags (install):
                    Pass both to select an exact target instead of auto-discovery
   --adopt-existing Confirm automation may connect a detected existing installation
   --enable-cloud-features
-                   During adoption, also enable Helm/Secrets/forward/metrics RBAC
+                   During adoption, also enable Helm/forward/metrics RBAC
   --no-self-upgrade
                    Do not install Radar's in-app self-upgrade Role/RoleBinding
                    (the default when adopting a release that sets

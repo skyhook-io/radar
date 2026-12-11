@@ -99,6 +99,8 @@ rbac:
   traffic: false
 ```
 
+On a cluster connected to Radar Cloud, also set `selfUpgrade: false`, and `secrets: false` if the cluster was connected by an install command that set it. The chart names any value it refuses.
+
 Signed-in people still browse Secrets. Their Secrets list and Secret pages (and `list_resources` / `get_resource` over MCP) go to Kubernetes as them on each request: impersonating them, or with their own token under `auth.kubernetesCredentials: user-token`. Radar keeps nothing it reads this way. A list reads at most 25,000 Secrets, or fewer with `maxItems`, and a namespace Kubernetes refuses is reported as a gap rather than dropped. The page doesn't refresh itself; use Refresh. The list's Expires column is read the same way. Search, counts, the change timeline and the Certificates page still come from what Radar collects, so they have no Secrets. Under `manual` nothing is read live: people see what Radar collected, filtered by their own access.
 
 ### Read-only for everyone in Radar Cloud
@@ -125,7 +127,7 @@ cloud:
       velero-download: {owner: false}
 ```
 
-Mapping the tiers to `view` alone leaves the owner integration-write grants in place. `secretAccess: none` keeps Radar from reading Secrets, and `view` keeps people from reading them; drop those two lines if Radar may keep reading them. `traffic: false` turns off live traffic from Hubble and Calico, which needs two Secrets. Radar Cloud's install command turns on `secrets`, `selfUpgrade` and `helm`, and the chart refuses them together with `secretAccess: none` and `disableHelmWrite`, so the recipe turns them off.
+Mapping the tiers to `view` alone leaves the owner integration-write grants in place. `secretAccess: none` keeps Radar from reading Secrets, and `view` keeps people from reading them. If Radar may keep reading Secrets, drop only the `secretAccess: none` line. `traffic: false` turns off live traffic from Hubble and Calico, which needs two Secrets. Radar Cloud's install command turns on `selfUpgrade` and `helm`, and earlier versions of it also turned on `secrets`. The chart refuses them together with `secretAccess: none` and `disableHelmWrite`, so the recipe turns them off. `secrets` grants nothing more in Radar Cloud, which reads Secrets whenever `secretAccess` is `auto`.
 
 Add these to the values the cluster already runs with, or the cluster loses its name and token and disconnects from Radar Cloud. You don't need the original install command:
 
