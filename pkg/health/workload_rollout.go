@@ -296,6 +296,34 @@ func argoAwaitedAction(r *unstructured.Unstructured) string {
 	return "Waiting for promotion"
 }
 
+// ArgoPromotionGate identifies the pause a Rollout waits for a person at, or
+// "" when it waits for no one (argoAwaitedAction). A surface that offers
+// Promote from a snapshot sends it back, so the promote lands only on the pause
+// the person saw: the same object, revision and step, paused at the same time
+// (a retry can pause again at the same step).
+func ArgoPromotionGate(r *unstructured.Unstructured) string {
+	switch argoAwaitedAction(r) {
+	case "":
+		return ""
+	// Promote only clears this pause: an experiment step completes only on a
+	// successful experiment, so the Rollout would stay where it is.
+	case "Experiment inconclusive":
+		return ""
+	}
+	started := ""
+	pauses, _, _ := unstructured.NestedSlice(r.Object, "status", "pauseConditions")
+	for _, raw := range pauses {
+		if pause, ok := raw.(map[string]any); ok {
+			if at, _ := pause["startTime"].(string); at > started {
+				started = at
+			}
+		}
+	}
+	hash, _, _ := unstructured.NestedString(r.Object, "status", "currentPodHash")
+	index, _, _ := unstructured.NestedInt64(r.Object, "status", "currentStepIndex")
+	return fmt.Sprintf("%s/%s/%d/%s", r.GetUID(), hash, index, started)
+}
+
 func argoFailureMessage(r *unstructured.Unstructured) (string, bool) {
 	conditions, _, _ := unstructured.NestedSlice(r.Object, "status", "conditions")
 	for _, raw := range conditions {

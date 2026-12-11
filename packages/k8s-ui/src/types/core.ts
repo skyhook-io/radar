@@ -252,6 +252,7 @@ export interface FeatureCapabilities {
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
   workloadRestartPreconditions?: boolean
+  rolloutPromoteGate?: boolean
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean

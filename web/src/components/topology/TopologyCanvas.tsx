@@ -9,6 +9,7 @@ import {
   type FreshnessConnection,
 } from '@skyhook-io/k8s-ui'
 import type { Topology, TopologyNode, GroupingMode, NodeKind, TopologyMode } from '../../types'
+import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
 
 export interface TopologyCanvasProps {
   isMobile: boolean
@@ -106,6 +107,7 @@ export function TopologyCanvas({
       </div>
 
       <div ref={setTopologyPane} className="flex-1 relative">
+        <RolloutPromoteHost>
         <TopologyGraph
           topology={topologyWithAudit}
           viewMode={topologyMode}
@@ -163,6 +165,7 @@ export function TopologyCanvas({
             />
           </div>
         </TopologyGraph>
+        </RolloutPromoteHost>
       </div>
     </div>
   )

@@ -101,6 +101,7 @@ import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
 
 const GITOPS_HEALTH_DOCS_URL = 'https://radarhq.io/docs/features/gitops#per-resource-health'
 import type { GitOpsHistoryItem } from '@skyhook-io/k8s-ui'
+import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
 
 
 type ArgoSyncDialogTarget =
@@ -994,6 +995,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               onToggleRole={(value) => toggleSet(graphRoles, setGraphRoles, value)}
             />
             <div className="min-h-0 min-w-0 border-l border-theme-border max-lg:border-l-0 max-lg:border-t">
+              <RolloutPromoteHost>
               <GitOpsTreeGraph
                 tree={tree}
                 loading={treeQ.isLoading}
@@ -1007,6 +1009,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 showToolbar={false}
                 issues={insightsQ.data?.issues}
               />
+              </RolloutPromoteHost>
             </div>
           </div>
         )

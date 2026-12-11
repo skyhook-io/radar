@@ -38,6 +38,9 @@ func TestAnnotateRolloutAwaitsOnlyAPromotion(t *testing.T) {
 	if awaiting["label"] != "Waiting for promotion" {
 		t.Fatalf("untimed pause: awaiting = %v", untimed["awaiting"])
 	}
+	if awaiting["gate"] != "//1/2026-11-18T10:00:00Z" {
+		t.Fatalf("untimed pause: gate = %v, want the pause it waits at", awaiting["gate"])
+	}
 	if rollout, _ := untimed["rollout"].(map[string]any); rollout["phase"] != "paused" || rollout["manual"] != true {
 		t.Fatalf("untimed pause: rollout = %v", untimed["rollout"])
 	}

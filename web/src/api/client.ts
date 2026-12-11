@@ -6535,22 +6535,40 @@ const ROLLOUT_ACTION_MESSAGES: Record<
 
 export function useRolloutAction(options?: { reportErrors?: boolean }) {
   const queryClient = useQueryClient();
+  const { guard: guardPromoteGate } = useRadarFeature("rolloutPromoteGate");
   return useMutation({
     mutationFn: async ({
       action,
       namespace,
       name,
+      gate,
     }: {
       action: RolloutAction;
       namespace: string;
       name: string;
+      // The pause a promote was confirmed for, from a graph card's snapshot.
+      // An older Radar would ignore it and promote whatever pause is live.
+      gate?: string;
     }) => {
-      const response = await apiFetch(
-        `${getApiBase()}/rollouts/${namespace}/${name}/${action}`,
-        { method: "POST" },
-      );
+      const url = `${getApiBase()}/rollouts/${namespace}/${name}/${action}`;
+      const response = gate
+        ? await guardPromoteGate(() =>
+            apiFetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ gate }),
+            }),
+          )
+        : await apiFetch(url, { method: "POST" });
       if (!response.ok) {
         const error = await readErrorBody(response);
+        if (error.error_code === "pause_changed") {
+          throw new ApiError(
+            "The rollout has moved on since this was shown. Nothing was changed.",
+            response.status,
+            error,
+          );
+        }
         // The code, not the status, says whether retrying can help: a lost cluster
         // connection answers 503 on this route too.
         throw new ApiError(
