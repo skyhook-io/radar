@@ -72,9 +72,10 @@ type GPUAdvisoriesResponse struct {
 	ForcedNamespace    string           `json:"forcedNamespace,omitempty"`
 }
 
-// GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The
-// refresh and pass figures are the whole read's; the Node counts cover only
-// the Nodes behind the caller's GPUs.
+// GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The Node
+// counts cover only the Nodes behind the caller's GPUs. The refresh and pass
+// figures are the whole read's, which hidden namespaces' Nodes move, so only
+// a caller who reads Pods in every namespace gets them.
 type GPUAdvisoryFleetHealth struct {
 	// LastRefreshAt (Unix seconds) and LastRefreshSeconds describe the last
 	// full refresh, every due Node read once; absent until one completes.
@@ -83,7 +84,7 @@ type GPUAdvisoryFleetHealth struct {
 	LastRefreshSeconds *int64 `json:"lastRefreshSeconds,omitempty"`
 	// FailedPasses counts passes in a row that could not reach Prometheus or
 	// kept timing out; retries back off meanwhile.
-	FailedPasses int `json:"failedPasses"`
+	FailedPasses *int `json:"failedPasses,omitempty"`
 	// NodesWaiting counts the caller's Nodes not read yet or due for a read;
 	// NodesFailing those whose latest read failed (a decision they hold is
 	// still counted until it expires).
@@ -240,10 +241,12 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 	if !nodesReadable {
 		resp.ClassSplit = "needs_node_access"
 	}
-	resp.Fleet.FailedPasses = fleet.failedPasses
-	if !fleet.lastRefreshAt.IsZero() {
-		at, took := fleet.lastRefreshAt.Unix(), int64(fleet.lastRefresh.Round(time.Second)/time.Second)
-		resp.Fleet.LastRefreshAt, resp.Fleet.LastRefreshSeconds = &at, &took
+	if snap.podsState == gpus.SourceFull {
+		resp.Fleet.FailedPasses = &fleet.failedPasses
+		if !fleet.lastRefreshAt.IsZero() {
+			at, took := fleet.lastRefreshAt.Unix(), int64(fleet.lastRefresh.Round(time.Second)/time.Second)
+			resp.Fleet.LastRefreshAt, resp.Fleet.LastRefreshSeconds = &at, &took
+		}
 	}
 
 	classes := map[string]*GPUAdvisoryClassSplit{}

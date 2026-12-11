@@ -200,7 +200,7 @@ func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
 	withFleet(s, fleet, nil)
 	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=ml", nil))
 	// gpu-1 was attempted a minute ago; gpu-3 was never read.
-	if f := resp.Fleet; f.NodesWaiting != 1 || f.NodesFailing != 0 || f.FailedPasses != 2 {
+	if f := resp.Fleet; f.NodesWaiting != 1 || f.NodesFailing != 0 || f.FailedPasses == nil || *f.FailedPasses != 2 {
 		t.Fatalf("fleet = %+v: %s", f, body)
 	}
 	withFleet(s, prometheuspkg.GPUFleetSnapshot{Status: prometheuspkg.GPUFleetPodCacheScoped}, nil)
@@ -235,8 +235,8 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	if resp.RowsTotal != 1 || resp.Rows[0].Workload.Name != "trainer" {
 		t.Fatalf("rows = %+v", resp.Rows)
 	}
-	if resp.Fleet.NodesFailing != 0 || resp.Fleet.NodesWaiting != 2 {
-		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted, never hidden gpu-2's failure", resp.Fleet)
+	if f := resp.Fleet; f.NodesFailing != 0 || f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshSeconds != nil {
+		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted and no whole-read figures, which hidden Nodes move", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-namespace-scoped.json", body)
 }

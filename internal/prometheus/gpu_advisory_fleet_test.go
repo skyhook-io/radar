@@ -420,6 +420,32 @@ func TestGPUFleet_AHealthyNodeDoesNotResetTheBackoffOfAFailedPass(t *testing.T) 
 	}
 }
 
+// hangingSetupQuerier holds every instant query until its context ends.
+type hangingSetupQuerier struct{ *fakeGPUQuerier }
+
+func (q *hangingSetupQuerier) QueryAtPost(ctx context.Context, _ string, _ time.Time) (*prom.QueryResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestGPUFleet_SetupHangingToThePassDeadlineFailsThePass(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	settings := longFleetSettings
+	settings.PassDeadline = 50 * time.Millisecond
+	f := newTestFleet(t, cache, &hangingSetupQuerier{advisoryQuerier()}, settings)
+	f.owner = f.identity()
+	f.nodes["n1"] = GPUFleetNode{EvaluatedAt: advisoryNow.Add(-2 * time.Hour), LastAttemptAt: advisoryNow.Add(-2 * time.Hour), Status: GPUTelemetryAvailable, Devices: []GPUAdvisoryDevice{{Node: "n1", Fire: true}}}
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassFailed {
+		t.Fatalf("a pass whose setup hung to the deadline = %v, want failed", outcome)
+	}
+	if n, _ := f.node("n1"); n.Status != GPUTelemetryAvailable || n.LastError != GPUTelemetryQueryFailed {
+		t.Fatalf("n1 = %+v, want its decision kept with the failure", n)
+	}
+	if n, _ := f.node("n2"); n.Status != GPUTelemetryQueryFailed {
+		t.Fatalf("never-judged n2 = %+v, want query_failed", n)
+	}
+}
+
 func TestGPUFleet_UnreachableBackendDropsTheCachedSetup(t *testing.T) {
 	cache := fleetCluster(t, 2)
 	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"), fleetSeries("n2"))}

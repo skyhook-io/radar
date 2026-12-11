@@ -9,9 +9,6 @@
     "total": null
   },
   "fleet": {
-    "failedPasses": 0,
-    "lastRefreshAt": 1700086280,
-    "lastRefreshSeconds": 95,
     "nodesFailing": 0,
     "nodesWaiting": 2
   },

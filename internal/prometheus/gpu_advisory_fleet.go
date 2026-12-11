@@ -416,6 +416,13 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 		setup = nil
 	}
 	if err != nil {
+		// A setup still waiting at the pass deadline is a Prometheus too
+		// slow to answer, not a cancelled pass.
+		if ctx.Err() == nil && errors.Is(passCtx.Err(), context.DeadlineExceeded) && !errors.Is(err, errDiscoverySuperseded) {
+			sanitizeGPUQueryError("fleet setup", err)
+			f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed})
+			return gpuFleetPassFailed
+		}
 		return gpuFleetPassRetry
 	}
 	f.mu.Lock()
