@@ -328,8 +328,20 @@ func TestConstrainedTransportUserDenialLeads(t *testing.T) {
 		t.Fatalf("both refuse sent %d reviews, want 2", got)
 	}
 	// Radar's log still says the ceiling refused, and what would allow it.
-	if got := logs.String(); !strings.Contains(got, "Ceiling refused delete deployments.apps") || !strings.Contains(got, "needs edit in other") {
-		t.Fatalf("both refuse logged %q, want the ceiling refusal and its grant", got)
+	if got := logs.String(); !strings.Contains(got, `Ceiling refused delete deployments.apps "web" in namespace "other"; needs edit in other; answered with the user's own denial`) {
+		t.Fatalf("both refuse logged %q, want the ceiling refusal, its grant and the answer", got)
+	}
+
+	// Both refuse a request Radar can name no grant for: it is logged too.
+	logs.Reset()
+	log.SetOutput(&logs)
+	_, err = client.CoreV1().Pods("other").Get(ctx, "web", metav1.GetOptions{})
+	log.SetOutput(previous)
+	if _, _, radars := RadarRefusal(err); !apierrors.IsForbidden(err) || radars {
+		t.Fatalf("both refuse without a grant: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, `Ceiling refused get pods "web" in namespace "other"; answered with the user's own denial`) {
+		t.Fatalf("both refuse without a grant logged %q", got)
 	}
 
 	// Only the ceiling refuses.

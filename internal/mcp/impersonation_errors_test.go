@@ -111,6 +111,10 @@ func TestImpersonationErrorCodesLeaveTheUsersOwnDenial(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = client.AppsV1().Deployments("shop").Delete(ctx, "web", metav1.DeleteOptions{})
+		// Radar recorded the denial as the user's own: a 403 with no code.
+		if refusal, found := k8s.ImpersonationRefusalInContext(ctx, err.Error()); !found || refusal.Code != "" || refusal.Status != http.StatusForbidden {
+			t.Errorf("recorded refusal = %+v (found %v), want the user's own 403", refusal, found)
+		}
 		return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "failed to delete deployment: " + err.Error()}}}, nil
 	})
 	result, err := handler(context.Background(), "tools/call", nil)

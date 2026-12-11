@@ -385,14 +385,17 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 		if n, ok := ceilingNeedForRequest(req.Context(), *spec.ResourceAttributes); ok {
 			message = RadarCeilingMessage + ": needs " + n.String() + "."
 			details, needed = ceilingNeedDetails(n), &n
-			if userDenied {
-				log.Printf("[auth] Ceiling refused %s; needs %s; answered with the user's own denial", SanitizeForLog(what), SanitizeForLog(n.String()))
-			} else {
+			if !userDenied {
 				log.Printf("[auth] Ceiling refused %s; needs %s", SanitizeForLog(what), SanitizeForLog(n.String()))
 			}
 		}
 	}
 	if userDenied {
+		grant := ""
+		if needed != nil {
+			grant = "; needs " + needed.String()
+		}
+		log.Printf("[auth] Ceiling refused %s%s; answered with the user's own denial", SanitizeForLog(what), SanitizeForLog(grant))
 		status := userForbiddenStatus(t.user.Username, spec)
 		recordRefusal(req.Context(), refusalRecord{message: status.Message})
 		return forbiddenResponse(req, status)
