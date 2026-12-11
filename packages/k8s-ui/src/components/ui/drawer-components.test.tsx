@@ -16,6 +16,21 @@ describe('GKE node condition polarity', () => {
   })
 })
 
+describe('node health monitor conditions', () => {
+  it('reads each listed condition by its fault status', () => {
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'True' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'NVLinkStatusInactive', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'AcceleratedHardwareReady', status: 'False' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('leaves unlisted conditions unchanged', () => {
+    expect(defaultConditionTone({ type: 'Ready', status: 'True' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'MemoryPressure', status: 'True' })).toBe('fail')
+  })
+})
+
 describe('ProblemAlerts', () => {
   it('renders every problem', () => {
     const html = renderToString(<ProblemAlerts problems={problems} />)

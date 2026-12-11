@@ -656,7 +656,7 @@ func helmStorage(t *testing.T, refused, broken string) {
 	}))
 	t.Cleanup(server.Close)
 	helm.ResetTestClient()
-	if err := helm.InitializeWithRESTConfig(&rest.Config{Host: server.URL}); err != nil {
+	if err := helm.InitializeWithRESTConfig(&rest.Config{QPS: -1, Host: server.URL}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(helm.ResetTestClient)

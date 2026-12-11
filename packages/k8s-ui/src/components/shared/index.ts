@@ -22,6 +22,7 @@ export {
   type ReviewedActionSession,
   type ReviewedActionStartConfig,
 } from './ReviewedActionDialog'
+export { ReplicaStepper } from './ReplicaStepper'
 export { BulkReviewedActionDialog, type BulkReviewedActionDialogProps, type BulkReviewedTargetItem } from './BulkReviewedActionDialog'
 export { WorkflowShutdownBadge, WorkflowStopAction, type WorkflowStopActionProps, type WorkflowStopStrategy } from './WorkflowStopDialog'
 export { WorkflowTemplateSubmitDialog, type WorkflowTemplateSubmitDialogProps } from './WorkflowTemplateSubmitDialog'

@@ -74,6 +74,9 @@ func TestEvaluateObjectIssuesClusterNotReadyGrace(t *testing.T) {
 	if got := EvaluateObjectIssues(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
 		t.Fatalf("Down takes precedence over NotReady, got %+v", got)
 	}
+	if got := EvaluateObjectIssues(mkCluster(10*time.Second, map[string]any{"ready": false, "connectionStatus": "Down"}), now); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
+		t.Fatalf("Down fires immediately, without the NotReady grace, got %+v", got)
+	}
 	if got := EvaluateObjectIssues(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
 		t.Fatalf("failureMessage fires immediately, got %+v", got)
 	}
@@ -258,9 +261,18 @@ func TestEvaluateObjectIssuesProfileFailedTargetUIDAndCurrentFilter(t *testing.T
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
-	if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
-		t.Fatalf("profile failed targets = %+v", got)
+	for _, kind := range []string{"ClusterProfile", "Profile"} {
+		t.Run(kind, func(t *testing.T) {
+			profile := u.DeepCopy()
+			profile.SetKind(kind)
+			if kind == "Profile" {
+				profile.SetNamespace("fleet")
+			}
+			got := EvaluateObjectIssues(profile, time.Now())
+			if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
+				t.Fatalf("profile failed targets = %+v", got)
+			}
+		})
 	}
 }
 
@@ -457,4 +469,50 @@ func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
 			t.Fatalf("blockers = %v, want [base-v1]", ev.Blockers)
 		}
 	})
+}
+
+func TestEvaluateObjectIssuesSummaryFeatureStates(t *testing.T) {
+	mkSummary := func(syncMode string, features ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata":   map[string]any{"name": "sum", "namespace": "fleet"},
+			"spec":       map[string]any{"clusterProfileSpec": map[string]any{"syncMode": syncMode}},
+			"status":     map[string]any{"featureSummaries": features},
+		}}
+	}
+	waiting := mkSummary("",
+		map[string]any{"featureID": "Helm", "status": "Provisioning"},
+		map[string]any{"featureID": "Resources", "status": "Blocked"})
+	waiting.Object["status"].(map[string]any)["dependencies"] = "A dependency is not fully deployed yet"
+
+	cases := []struct {
+		name    string
+		summary *unstructured.Unstructured
+		reasons []string
+	}{
+		{"waiting and provisioning do not fail", waiting, nil},
+		// Live Sveltos v1.18: a failing health check alternates Failed and
+		// Provisioning on every retry, keeping the message and the count.
+		{"a retry after a failure is still a failure", mkSummary("",
+			map[string]any{"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227),
+				"failureMessage": "health check 'canary-ready' for feature Resources failed"}), []string{"SveltosFeatureFailed"}},
+		{"dry run retry is not a failure", mkSummary("DryRun",
+			map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(3), "failureMessage": DryRunMessage}), nil},
+		{"dry run no-op is not a failure", mkSummary("DryRun",
+			map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage}), nil},
+		{"dry run non-retriable no-op is not a failure", mkSummary("DryRun",
+			map[string]any{"featureID": "Helm", "status": "FailedNonRetriable", "failureMessage": DryRunMessage}), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var reasons []string
+			for _, f := range EvaluateObjectIssues(tc.summary, time.Now()) {
+				reasons = append(reasons, f.Reason)
+			}
+			if !slices.Equal(reasons, tc.reasons) {
+				t.Fatalf("reasons = %v, want %v", reasons, tc.reasons)
+			}
+		})
+	}
 }

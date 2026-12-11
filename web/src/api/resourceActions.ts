@@ -439,14 +439,14 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   },
 }
 
-function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse) {
+function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse, successMessage?: string) {
   const parsed = parseResourceActionId(actionId)
   const copy =
     (parsed ? ACTION_SUCCESS_COPY[`${parsed.kind}/${parsed.verb}`] ?? ACTION_SUCCESS_COPY[parsed.verb] : undefined) ??
     { applied: 'Action completed', noop: 'No change required' }
   if (response.outcome === 'noop') showApiNotice(copy.noop ?? 'No change required', undefined, 'info')
   else if (response.outcome === 'accepted') showApiSuccess(copy.accepted?.title ?? 'Action accepted', copy.accepted?.detail)
-  else showApiSuccess(copy.applied)
+  else showApiSuccess(successMessage ?? copy.applied)
 }
 
 export function useResourceActionAdapter(): ResourceActionClientAdapter {
@@ -487,7 +487,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
 
   const execute = useCallback<ResourceActionClientAdapter['execute']>(
     async (params) => {
-      const { actionId, kind, target, uid, parameters, preview: approvedPreview, lockKey, suppressToast } = params
+      const { actionId, kind, target, uid, parameters, preview: approvedPreview, lockKey, suppressToast, successMessage } = params
       const connectionId = 'connectionId' in params ? params.connectionId : connectionHeaderValue(apiBase)
       const previous = outcomes.get(lockKey)
       if (previous.error) throw previous.error
@@ -514,7 +514,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
         })
         if (result.status === 'completed' && result.response) {
           invalidateQueriesForAction(queryClient, actionId, kind, target)
-          if (!suppressToast) reportActionSuccess(actionId, result.response)
+          if (!suppressToast) reportActionSuccess(actionId, result.response, successMessage)
         }
         return result
       } catch (err) {

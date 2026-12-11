@@ -31,11 +31,10 @@ interface ReturnState {
  * `ctx` pins the Kubernetes context; when the active context is another one,
  * the page says so rather than loading a same-named object.
  */
-export function VeleroDetailPage({ target, onOpenResource, navigation, compactHeaderActions }: {
+export function VeleroDetailPage({ target, onOpenResource, navigation }: {
   target: VeleroDetailTarget
   onOpenResource: (resource: SelectedResource) => void
   navigation: ReactNode
-  compactHeaderActions: boolean
 }) {
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
@@ -130,8 +129,7 @@ export function VeleroDetailPage({ target, onOpenResource, navigation, compactHe
         hideBackButton
         onCollapseToDrawer={collapseToDrawer}
         titlePrefix={titlePrefix}
-        utilityActionsInTabs={compactHeaderActions}
-        inlineBadges
+        workspaceHeader
         // The crumb names the kind.
         hideKindBadge
         onNavigateToResource={openRelated}

@@ -44,6 +44,9 @@ func (rc *ResourceCache) Services() listerscorev1.ServiceLister {
 	return rc.factoryFor(Services).Core().V1().Services().Lister()
 }
 
+// Pods returns a lister of cached Pods. They are read-only, and replicas share
+// sub-values such as resource lists, so an in-place edit would change every
+// Pod holding that value.
 func (rc *ResourceCache) Pods() listerscorev1.PodLister {
 	if rc == nil || !rc.isEnabled(Pods) {
 		return nil

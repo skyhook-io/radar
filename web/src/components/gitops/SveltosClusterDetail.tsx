@@ -15,7 +15,7 @@ import {
   firstSveltosReasonLine,
   gitOpsRouteForKind,
   kindToPluralWithGroup,
-  radarUpgradeNoteText,
+  RadarUpgradeNote,
   sveltosClusterType,
   sveltosTargetApiKey,
   sveltosTargetParam,
@@ -95,7 +95,7 @@ export function SveltosClusterDetail({
     { enabled: tab === 'YAML' && Boolean(detail) },
   )
 
-  const unread = useMemo(() => {
+  const incompleteSources = useMemo(() => {
     if (!detail) return []
     const cov = detail.coverage ?? {}
     return [
@@ -171,11 +171,15 @@ export function SveltosClusterDetail({
       </header>
       {unsupportedFeature ? (
         <div className="p-5">
-          <AlertBanner
-            variant="info"
-            title="Sveltos cluster details need a newer Radar"
-            message={upgradeRequirement ? radarUpgradeNoteText(upgradeRequirement) : 'Upgrade Radar on this cluster to view Sveltos managed cluster details.'}
-          />
+          {upgradeRequirement ? (
+            <RadarUpgradeNote requirement={upgradeRequirement} />
+          ) : (
+            <AlertBanner
+              variant="info"
+              title="Sveltos cluster details need a newer Radar"
+              message="Upgrade Radar on this cluster to view Sveltos managed cluster details."
+            />
+          )}
         </div>
       ) : detailQuery.isLoading && !detail ? (
         <PaneLoader label="Loading cluster registration…" className="flex-1" />
@@ -215,9 +219,9 @@ export function SveltosClusterDetail({
           <div className="min-w-0 space-y-4 p-5">
             {tab === 'Profiles' && (
               <>
-                {unread.length > 0 && (
+                {incompleteSources.length > 0 && (
                   <p role="status" className="text-sm text-theme-text-secondary">
-                    Some profiles or delivery states may be missing. Radar couldn't read all {unread.join(', ')}.
+                    Some profiles or delivery states may be missing. Radar couldn't read all {incompleteSources.join(', ')}.
                   </p>
                 )}
                 {detail.profilesTruncated && (
@@ -296,11 +300,13 @@ export function SveltosClusterDetail({
                 ? appliedQuery.error.radarUpgrade
                 : appliedQuery.upgrade
               if (appliedUnsupported) {
-                return (
+                return appliedUpgrade ? (
+                  <RadarUpgradeNote requirement={appliedUpgrade} />
+                ) : (
                   <AlertBanner
                     variant="info"
                     title="Applied objects need a newer Radar"
-                    message={appliedUpgrade ? radarUpgradeNoteText(appliedUpgrade) : 'Upgrade Radar on this cluster to view applied Sveltos objects.'}
+                    message="Upgrade Radar on this cluster to view applied Sveltos objects."
                   />
                 )
               }
@@ -440,9 +446,9 @@ function RecordedProfileTargeting({
 
   if (unsupported) {
     return (
-      <p role="status" className="text-xs text-theme-text-secondary">
-        {upgrade ? radarUpgradeNoteText(upgrade) : 'Targeting explanations need a newer Radar.'}
-      </p>
+      <div role="status" className="text-xs text-theme-text-secondary">
+        {upgrade ? <RadarUpgradeNote requirement={upgrade} /> : 'Targeting explanations need a newer Radar.'}
+      </div>
     )
   }
   if (explainQuery.support === 'unknown' || explainQuery.isLoading) {
@@ -531,9 +537,9 @@ function NonTargetingProfilesSection({
       <Collapse open={open} id={panelId} unmountOnExit>
         <div className="space-y-2">
           {unsupported ? (
-            <p role="status" className="text-xs text-theme-text-secondary">
-              {upgrade ? radarUpgradeNoteText(upgrade) : 'Targeting explanations need a newer Radar.'}
-            </p>
+            <div role="status" className="text-xs text-theme-text-secondary">
+              {upgrade ? <RadarUpgradeNote requirement={upgrade} /> : 'Targeting explanations need a newer Radar.'}
+            </div>
           ) : nonTargetingQuery.support === 'unknown' ? (
             <PaneLoader label="Checking Radar support…" />
           ) : (

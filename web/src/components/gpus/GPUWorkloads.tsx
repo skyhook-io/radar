@@ -27,6 +27,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
+import { GPUWorkloadRowActions, useGPUWorkloadActionDialog, type StartRowAction } from './GPUWorkloadRowActions'
 import {
   GPUUndiscoveredState,
   ListSkeleton,
@@ -55,12 +56,25 @@ function workloadStatusTone(status: GPUWorkloadRow['status']): StatusTone {
   }
 }
 
-export function GPUWorkloads({
+// The review dialog lives outside the list, so it stays mounted, with its
+// state, when the list swaps to its empty or undiscovered screen.
+export function GPUWorkloads(props: GPUWorkloadsProps) {
+  const rowActions = useGPUWorkloadActionDialog()
+  return (
+    <>
+      <GPUWorkloadsList {...props} onStartAction={rowActions.start} />
+      {rowActions.dialog}
+    </>
+  )
+}
+
+function GPUWorkloadsList({
   namespaces,
   onClearNamespaces,
   onInspect,
   inspected,
-}: GPUWorkloadsProps) {
+  onStartAction,
+}: GPUWorkloadsProps & { onStartAction: StartRowAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const localNamespace = (params.get('ns') ?? '').trim()
@@ -311,6 +325,12 @@ export function GPUWorkloads({
             )}
           </div>
         ),
+    },
+    {
+      header: <span className="sr-only">Actions</span>,
+      width: '44px',
+      className: 'text-right',
+      cell: (row) => <GPUWorkloadRowActions row={row} onStart={onStartAction} />,
     },
   ]
 

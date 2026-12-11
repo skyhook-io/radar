@@ -65,7 +65,7 @@ func setupInProcessK8sStubWithResources(t *testing.T, resources []k8s.APIResourc
 		handler(rec, r)
 		return rec.Result(), nil
 	})
-	cfg := &rest.Config{Host: "http://apiserver.test", Transport: rt}
+	cfg := &rest.Config{Host: "http://apiserver.test", Transport: rt, QPS: 50, Burst: 100}
 	dynClient, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		t.Fatalf("dynamic.NewForConfig: %v", err)

@@ -322,7 +322,6 @@ interface WorkloadViewProps {
   onBack: () => void
   hideBackButton?: boolean
   compactHeader?: boolean
-  utilityActionsInTabs?: boolean
   onNavigateToResource?: NavigateToResource
   onCollapseToDrawer?: () => void
   expanded?: boolean
@@ -344,7 +343,7 @@ interface WorkloadViewProps {
   subheader?: ReactNode
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
   titlePrefix?: ReactNode
-  inlineBadges?: boolean
+  workspaceHeader?: boolean
   namespaceNote?: ReactNode
   renderStatusBadge?: (resource: any) => ReactNode
   statusNote?: ReactNode
@@ -939,7 +938,9 @@ export function WorkloadView({
   const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
   const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
-  const { canPortForward } = useNamespacedCapabilities(namespace)
+  const { canPortForward, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
+  // The Overview's scale control checks the same permission.
+  const canScaleWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: apiKind, group: effectiveGroup }, workloadWrites)
   const isLocalDeployment = useIsLocalDeployment()
   const showServingPortForward = canPortForward || !isLocalDeployment
   const showServingCurl = !isLocalDeployment
@@ -1588,7 +1589,7 @@ export function WorkloadView({
           </div>
         ) : (
           <>
-            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} />
+            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={canScaleWorkload ? () => handleTabChange('overview') : undefined} />
             <MetricsTabContent
               kind={kind}
               namespace={ns}

@@ -21,8 +21,6 @@ const (
 	PauseAnnotation     = "profile.projectsveltos.io/paused"
 	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
 	DryRunMessage       = "mode is DryRun. Nothing is reconciled"
-	SecretDiffWithheld  = "Radar withheld this diff: it holds the contents of a Secret."
-	ValuesDiffWithheld  = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
 
 	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
 	DefaultByteBudget = 2 << 20
@@ -216,8 +214,8 @@ const (
 )
 
 // ScopeRead is an uncapped predicate describing which namespaces or cluster
-// scope a read actually covered. Callers that hold an uncapped list result
-// should populate this directly before projecting a capped resourceapi.Coverage.
+// scope a read actually covered. Callers with full read membership can use
+// ScopeReadFromCoverage before capping namespace names for the response.
 // A zero ScopeRead means nothing is verified read (unknown).
 type ScopeRead struct {
 	// Complete is true when the entire cluster / all-namespaces scope was read
@@ -261,7 +259,7 @@ func (s ScopeRead) gapCodeFor(ns string, cov *resourceapi.Coverage) readreason.C
 	return readreason.ReadError
 }
 
-// ScopeReadFromCoverage derives a conservative ScopeRead from a projected wire
+// ScopeReadFromCoverage derives a conservative ScopeRead from
 // resourceapi.Coverage. When cov is nil, carries an unknown status or
 // unrecognized/incompatible scope or read type, is partial or narrowed on
 // all_namespaces, or when a namespace list was capped (Names omitted), Covers
@@ -696,7 +694,11 @@ type OverviewInput struct {
 	IncludeDestinations     bool
 	DestinationsDisabled    bool
 	Destinations            map[TargetKey]DestinationIdentity
-	FilterTargets           map[TargetKey]bool
+	// ResolveDestinations, when set and destination resolution is enabled,
+	// supplies the destinations for visible registrations before byte-budget
+	// truncation. Its result takes precedence over Destinations.
+	ResolveDestinations func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity
+	FilterTargets       map[TargetKey]bool
 	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
 	// profile-derived CAPI Cluster refs before building registrations[] and totals.
 	RegistrationNamespaceAllowed func(ns string) bool

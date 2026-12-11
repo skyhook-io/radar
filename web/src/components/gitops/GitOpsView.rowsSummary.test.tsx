@@ -201,7 +201,7 @@ it('shows the upgrade note and partial coverage when Sveltos is installed on an 
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Sveltos profiles need a newer Radar')
+      expect(host.textContent).toContain('Sveltos delivery views need a newer Radar on this cluster')
     })
     expect(fetchedUrls.some(u => u.startsWith('/api/sveltos/'))).toBe(false)
     expect(lists).not.toHaveBeenCalled()

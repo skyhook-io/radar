@@ -1,6 +1,7 @@
 package sveltos
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -34,8 +35,7 @@ func SummaryHasBlockedFeature(summary *unstructured.Unstructured) bool {
 	if summary == nil || summary.GetDeletionTimestamp() != nil || IsPaused(summary) {
 		return false
 	}
-	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
+	dryRun := SummarySyncMode(summary) == "DryRun"
 	for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
 		fm, ok := item.(map[string]any)
 		if !ok {
@@ -82,8 +82,7 @@ func SummaryBlockedTransitionTime(summary *unstructured.Unstructured) (time.Time
 			consider(ts)
 		}
 	}
-	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
+	dryRun := SummarySyncMode(summary) == "DryRun"
 	for _, raw := range nestedSlice(summary.Object, "status", "featureSummaries") {
 		fm, ok := raw.(map[string]any)
 		if !ok {
@@ -92,7 +91,7 @@ func SummaryBlockedTransitionTime(summary *unstructured.Unstructured) (time.Time
 		if EffectiveFeatureState(fm, dryRun).DisplayStatus != "Blocked" {
 			continue
 		}
-		if ts, ok := parseTimestamp(firstNonEmpty(nestedString(fm, "lastTransitionTime"), nestedString(fm, "transitionTime"))); ok {
+		if ts, ok := parseTimestamp(cmp.Or(nestedString(fm, "lastTransitionTime"), nestedString(fm, "transitionTime"))); ok {
 			consider(ts)
 		}
 	}
@@ -336,7 +335,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 	}
 
 	specCopy := nestedMap(u.Object, "spec", "clusterProfileSpec")
-	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
+	dryRun := SummarySyncMode(u) == "DryRun"
 	effective, featureDetails := evaluateFeatures(specCopy, u, dryRun, redact)
 	helmDetails, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
 

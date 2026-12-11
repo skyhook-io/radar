@@ -383,9 +383,7 @@ func containsBoundedToken(s, token string) bool {
 		}
 		start := offset + idx
 		end := start + len(token)
-		leftOK := start == 0 || !isIdentChar(s[start-1])
-		rightOK := end == len(s) || !isIdentChar(s[end])
-		if leftOK && rightOK {
+		if (start == 0 || !isIdentChar(s[start-1])) && (end == len(s) || !isIdentChar(s[end])) {
 			return true
 		}
 		offset = start + 1
