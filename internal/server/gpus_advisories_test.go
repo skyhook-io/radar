@@ -81,8 +81,8 @@ func suppressedDecision(node, uuid, ns, pod, uid string, reason gpuadvisory.Reas
 
 func gpuAdvisoryFleetFixture() prometheuspkg.GPUFleetSnapshot {
 	return prometheuspkg.GPUFleetSnapshot{
-		Status:   prometheuspkg.GPUFleetAvailable,
-		Settings: prometheuspkg.GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: 30 * time.Minute},
+		Status:              prometheuspkg.GPUFleetAvailable,
+		Settings:            prometheuspkg.GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: 30 * time.Minute},
 		LastRefreshAt:       advisoryT1,
 		LastRefreshDuration: 95 * time.Second,
 		Nodes: map[string]prometheuspkg.GPUFleetNode{

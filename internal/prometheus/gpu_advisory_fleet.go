@@ -190,9 +190,11 @@ type gpuFleet struct {
 	lastRequest time.Time
 	// failures counts failed passes in a row; it sets the backoff.
 	failures int
-	// refreshStart is when the current full refresh (every Node due when it
-	// began, read once) started; zero between refreshes.
-	refreshStart time.Time
+	// refreshStart is when the current full refresh started, and
+	// refreshPending the Nodes due then and not attempted since; the refresh
+	// ends when none is left. Both are zero between refreshes.
+	refreshStart   time.Time
+	refreshPending map[string]bool
 	// setup is cluster scope and DCGM presence, resolved once per full
 	// refresh rather than per pass.
 	setup               *gpuPassSetup
@@ -275,22 +277,24 @@ func (f *gpuFleet) resetIfChangedLocked() bool {
 // abandonRefreshLocked forgets the current full refresh: the next one
 // resolves scope and presence again.
 func (f *gpuFleet) abandonRefreshLocked() {
-	f.refreshStart, f.setup = time.Time{}, nil
+	f.refreshStart, f.refreshPending, f.setup = time.Time{}, nil, nil
 }
 
-// finishRefreshLocked records and logs the full refresh that just completed.
+// finishRefreshLocked records and logs the full refresh when no Node due at
+// its start is left to attempt.
 func (f *gpuFleet) finishRefreshLocked() {
-	if !f.refreshStart.IsZero() {
-		f.lastRefreshAt = f.now()
-		f.lastRefreshDuration = f.lastRefreshAt.Sub(f.refreshStart)
-		failing := 0
-		for _, n := range f.nodes {
-			if n.LastError != "" {
-				failing++
-			}
-		}
-		log.Printf("[prometheus] GPU fleet advisory refresh read %d Nodes in %s, %d failing", len(f.nodes), f.lastRefreshDuration.Round(time.Second), failing)
+	if f.refreshPending == nil || len(f.refreshPending) > 0 {
+		return
 	}
+	f.lastRefreshAt = f.now()
+	f.lastRefreshDuration = f.lastRefreshAt.Sub(f.refreshStart)
+	failing := 0
+	for _, n := range f.nodes {
+		if n.LastError != "" {
+			failing++
+		}
+	}
+	log.Printf("[prometheus] GPU fleet advisory refresh read %d Nodes in %s, %d failing", len(f.nodes), f.lastRefreshDuration.Round(time.Second), failing)
 	f.abandonRefreshLocked()
 }
 
@@ -381,14 +385,22 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 			delete(f.nodes, name)
 		}
 	}
+	for name := range f.refreshPending {
+		if !targets[name] {
+			delete(f.refreshPending, name)
+		}
+	}
+	f.finishRefreshLocked()
 	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
 	if len(due) == 0 {
-		f.finishRefreshLocked()
 		f.mu.Unlock()
 		return gpuFleetPassDone
 	}
-	if f.refreshStart.IsZero() {
-		f.refreshStart = now
+	if f.refreshPending == nil {
+		f.refreshStart, f.refreshPending = now, make(map[string]bool, len(due))
+		for _, name := range due {
+			f.refreshPending[name] = true
+		}
 	}
 	setup := f.setup
 	f.mu.Unlock()
@@ -425,7 +437,6 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 		if !f.publish(owner, due, result) {
 			return gpuFleetPassRetry
 		}
-		f.finishRefresh(owner)
 		return gpuFleetPassDone
 	}
 	var published, timeouts atomic.Int64
@@ -466,27 +477,18 @@ feed:
 	}
 	close(work)
 	wg.Wait()
-	if progressed.Load() {
+	switch {
+	case sick.Load():
+		return gpuFleetPassFailed
+	case progressed.Load():
 		f.mu.Lock()
 		f.failures = 0
 		f.mu.Unlock()
 	}
-	switch {
-	case sick.Load():
-		return gpuFleetPassFailed
-	case published.Load() == int64(len(due)):
-		f.finishRefresh(owner)
+	if published.Load() == int64(len(due)) {
 		return gpuFleetPassDone
 	}
 	return gpuFleetPassRetry
-}
-
-func (f *gpuFleet) finishRefresh(owner gpuFleetIdentity) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.owner == owner {
-		f.finishRefreshLocked()
-	}
 }
 
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
@@ -520,7 +522,11 @@ func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFle
 	for _, name := range names {
 		prev, had := f.nodes[name]
 		f.nodes[name] = mergeGPUFleetNode(prev, had, result)
+		if !result.LastAttemptAt.IsZero() {
+			delete(f.refreshPending, name)
+		}
 	}
+	f.finishRefreshLocked()
 	return true
 }
 

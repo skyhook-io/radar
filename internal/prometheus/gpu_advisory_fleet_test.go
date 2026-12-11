@@ -357,6 +357,69 @@ func TestGPUFleet_SetupIsResolvedOncePerFullRefresh(t *testing.T) {
 	}
 }
 
+func TestGPUFleet_RefreshEndsWhenTheNodesDueAtItsStartWereRead(t *testing.T) {
+	cache := fleetCluster(t, 3)
+	var probes atomic.Int32
+	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier()}
+	q.onInstant = func(query string) (*prom.QueryResult, error) {
+		if strings.Contains(query, dcgmPresenceTagLabel) {
+			probes.Add(1)
+		}
+		return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+	}
+	q.onRange = func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+		if isComputeQuery(query) {
+			return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{fleetSeries(fleetNodeOf(query))}}, nil
+		}
+		return &prom.QueryResult{ResultType: "matrix"}, nil
+	}
+	q.block.Store(true)
+	settings := longFleetSettings
+	settings.PassDeadline = 150 * time.Millisecond
+	f := newTestFleet(t, cache, q, settings)
+	clock := &fleetClock{t: advisoryNow}
+	f.now = clock.now
+	f.runPass(context.Background())
+
+	// By the next pass n2 and n3 are due again and n3 is cut: a backlog that
+	// never empties the due list still ends the refresh begun for n1-n3.
+	clock.add(longFleetSettings.RefreshInterval)
+	n3 := "n3"
+	q.blockNode.Store(&n3)
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassRetry {
+		t.Fatalf("outcome = %v, want retry for n3", outcome)
+	}
+	f.mu.Lock()
+	at, setup := f.lastRefreshAt, f.setup
+	f.mu.Unlock()
+	if !at.Equal(clock.now()) || setup != nil {
+		t.Fatalf("refresh not ended once n1-n3 were each attempted: last %s, setup kept %v", at, setup != nil)
+	}
+	f.runPass(context.Background())
+	if got := probes.Load(); got != 2 {
+		t.Fatalf("%d presence probes, want a new one for the next refresh", got)
+	}
+}
+
+func TestGPUFleet_AHealthyNodeDoesNotResetTheBackoffOfAFailedPass(t *testing.T) {
+	cache := fleetCluster(t, 5)
+	q := &slowQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1")), fast: "n1"}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.nodeTimeout = 20 * time.Millisecond
+	f.owner, f.failures = f.identity(), 2
+	outcome := f.runPass(context.Background())
+	f.mu.Lock()
+	f.afterPassLocked(outcome)
+	failures := f.failures
+	f.mu.Unlock()
+	if outcome != gpuFleetPassFailed || failures != 3 {
+		t.Fatalf("outcome %v, failures %d; want failed and 3", outcome, failures)
+	}
+	if n, _ := f.node("n1"); n.Status != GPUTelemetryAvailable {
+		t.Fatalf("n1 = %+v, want read", n)
+	}
+}
+
 func TestGPUFleet_UnreachableBackendDropsTheCachedSetup(t *testing.T) {
 	cache := fleetCluster(t, 2)
 	q := &ctxQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"), fleetSeries("n2"))}
@@ -380,15 +443,20 @@ func TestGPUFleet_UnreachableBackendDropsTheCachedSetup(t *testing.T) {
 	}
 }
 
-// ctxQuerier holds n1's range queries until their context ends while block
-// is set, as a slow Prometheus would.
+// ctxQuerier holds n1's range queries (or blockNode's, when set) until their
+// context ends while block is set, as a slow Prometheus would.
 type ctxQuerier struct {
 	*fakeGPUQuerier
-	block atomic.Bool
+	block     atomic.Bool
+	blockNode atomic.Pointer[string]
 }
 
 func (c *ctxQuerier) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
-	if fleetNodeOf(query) == "n1" && c.block.Load() {
+	blocked := "n1"
+	if n := c.blockNode.Load(); n != nil {
+		blocked = *n
+	}
+	if fleetNodeOf(query) == blocked && c.block.Load() {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -569,13 +637,16 @@ func TestGPUFleet_BacksOffAfterConsecutiveFailures(t *testing.T) {
 
 // slowQuerier holds every range query until its context ends, as a
 // Prometheus too slow to answer would.
+// fast names a Node it answers at once.
 type slowQuerier struct {
 	*fakeGPUQuerier
-	reads atomic.Int32
+	fast string
 }
 
-func (q *slowQuerier) QueryRangePost(ctx context.Context, _ string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
-	q.reads.Add(1)
+func (q *slowQuerier) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+	if q.fast != "" && fleetNodeOf(query) == q.fast {
+		return q.fakeGPUQuerier.QueryRangePost(ctx, query, start, end, step)
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
