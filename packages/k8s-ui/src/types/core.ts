@@ -134,6 +134,8 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
+  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
   localShell?: 'powershell' | 'posix'
@@ -179,6 +181,47 @@ export interface Capabilities {
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
+  /** How Radar impersonates users. Absent without sign-in, in user-token mode, and from older Radars. */
+  impersonation?: ImpersonationCapability
+  /** Why each false capability is false, keyed by its JSON name ("exec", "workloadWrites.deployments"). Constrained impersonation only. */
+  reasons?: Record<string, AccessReason>
+  /** What the operator would grant to allow each capability the Radar ceiling refused, keyed like reasons. */
+  needs?: Record<string, CeilingNeed>
+}
+
+/** Capabilities Radar's ceiling must grant, in namespace when set ("operate in shop"). */
+export interface CeilingNeed {
+  capabilities: string[]
+  namespace?: string
+}
+
+/** Why an action isn't available through Radar. */
+export type AccessReason =
+  | 'user_denied'
+  | 'radar_ceiling'
+  | 'identity_unsupported'
+  | 'check_failed'
+  | 'impersonation_unavailable'
+  | 'radar_disabled'
+
+export interface ImpersonationCapability {
+  mode: 'legacy' | 'constrained'
+  /** Constrained only; null until Radar's startup check has answered. */
+  available?: boolean | null
+  checkedAt?: string
+  message?: string
+}
+
+/** One permission answer; allowed null means it couldn't be checked. */
+export interface AccessAnswer {
+  allowed: boolean | null
+  reasonCode?: AccessReason
+}
+
+/** GET /api/resources/{kind}/{namespace}/{name}/delete-access */
+export interface DeleteAccess {
+  delete?: AccessAnswer
+  forceDelete?: AccessAnswer
 }
 
 // CloudConnectCapability picks the Cloud funnel's connect lane: 'driver'
@@ -283,6 +326,8 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
+  resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
@@ -1086,6 +1131,14 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Set when a Secret was served without its values, saying why. */
+  secretValuesWithheld?: SecretValuesWithheld
+}
+
+export interface SecretValuesWithheld {
+  error_code: string
+  error: string
+  ceiling?: CeilingNeed
 }
 
 // API Resource (from discovery endpoint)

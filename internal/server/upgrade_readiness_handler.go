@@ -96,7 +96,7 @@ func (s *Server) canReadSubresourceDecision(r *http.Request, group, resource, su
 		log.Printf("[upgrade-impact] authorization failed for %s on %s/%s: %v", verb, resource, subresource, err)
 		return false, false
 	}
-	return allowed, true
+	return ceilingGatedDecision(r.Context(), user, group, resource, subresource, namespace, verb, allowed, true)
 }
 
 // httpUpgradeAuthorizer adapts (*Server, *http.Request) to the upgrade

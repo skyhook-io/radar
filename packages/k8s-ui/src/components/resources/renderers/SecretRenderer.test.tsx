@@ -193,3 +193,17 @@ describe('Secret certificate bundles', () => {
     }
   })
 })
+
+describe('SecretRenderer withheld values', () => {
+  it('lists the keys with the reason and offers no value actions', async () => {
+    const withheld = { ...secret, data: { password: null } }
+    const reason = 'Not enabled for Radar on this cluster: needs secrets in shop.'
+    await act(async () => root.render(
+      <SecretRenderer data={withheld} resourceData={withheld} onSaveSecretValue={vi.fn()} valuesWithheld={{ error_code: 'radar_ceiling', error: reason }} />
+    ))
+    expect(element.textContent).toContain(reason)
+    expect(element.textContent).toContain('password')
+    expect([...element.querySelectorAll('button')].map(b => b.textContent?.trim() || b.title)).not.toEqual(expect.arrayContaining(['Reveal']))
+    expect(element.querySelector('[title="Copy value"], [title="Edit value"], pre')).toBeNull()
+  })
+})

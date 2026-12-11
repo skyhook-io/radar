@@ -83,6 +83,7 @@ describe('GPUWorkloadRowActions', () => {
   let calls: Array<{ url: string; body?: Record<string, unknown> }>
   let originalApiBase: string
   let access: string
+  let reasonCode: string | undefined
   let onExecute: (() => Response) | undefined
 
   beforeEach(() => {
@@ -90,6 +91,7 @@ describe('GPUWorkloadRowActions', () => {
     setApiBase('/api')
     calls = []
     access = 'allowed'
+    reasonCode = undefined
     onExecute = undefined
     resetConnectionBindingForTest()
     observeConnectionStatus({ connectionId: 'conn-1' })
@@ -103,7 +105,7 @@ describe('GPUWorkloadRowActions', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input)
       calls.push({ url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
-      if (url.endsWith('/access')) return access === 'fail' ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ access })
+      if (url.endsWith('/access')) return access === 'fail' ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ access, ...(reasonCode ? { reasonCode } : {}) })
       if (url.endsWith('/scale/preview')) {
         const replicas = (calls.at(-1)!.body!.parameters as { replicas: number }).replicas
         return Response.json(preview(RESOURCE_ACTION_IDS.deploymentScale, 'dep-uid', 'infer', 'apps/v1', '/spec/replicas', 2, replicas))
@@ -165,6 +167,34 @@ describe('GPUWorkloadRowActions', () => {
     await openMenu()
     await vi.waitFor(() => expect(document.body.textContent).toContain("You don't have permission to scale this."))
     expect(enabled('Scale')).toBe(false)
+  })
+
+  it('keeps the permission message when the person\'s own permissions deny a Kueue action', async () => {
+    access = 'denied'
+    reasonCode = 'user_denied'
+    await render(kueueJob)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain("You don't have permission to resume this."))
+    expect(enabled('Resume in Kueue')).toBe(false)
+  })
+
+  it('disables Scale and the Kueue action with Radar\'s reason when the Radar ceiling refuses them', async () => {
+    access = 'denied'
+    reasonCode = 'radar_ceiling'
+    await render(deployment)
+    await openMenu()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Not enabled for Radar on this cluster'))
+    expect(document.body.textContent).not.toContain("You don't have permission")
+    expect(enabled('Scale')).toBe(false)
+    await act(async () => item('Scale')!.click())
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(0)
+
+    await render(kueueJob)
+    await openMenu()
+    await vi.waitFor(() => expect(item('Resume in Kueue')).toBeDefined())
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Not enabled for Radar on this cluster'))
+    expect(document.body.textContent).not.toContain("You don't have permission")
+    expect(enabled('Resume in Kueue')).toBe(false)
   })
 
   it('checks access again on a later open once the earlier answer is stale', async () => {

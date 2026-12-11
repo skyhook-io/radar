@@ -43,6 +43,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // dialControl is the net.Dialer.Control hook applied to every direct probe.
@@ -681,6 +683,15 @@ func proxyResult(ctx context.Context, req *rest.Request, r Result) Result {
 		// Result.StatusCode stays 0 - the real HTTP status is on the error.
 		code = httpStatusFromError(err)
 	}
+	// Radar's constrained impersonation refused the call before the backend
+	// was reached. Its Status reason says so; its 503 is not the backend's and
+	// its 403 is not the user's own permissions. Nothing about the workload was
+	// tested, so it skips with Radar's reason rather than failing the path.
+	if radarRefused(err) {
+		r.Skipped = true
+		r.Reason = err.Error()
+		return r
+	}
 	// The apiserver ITSELF was unreachable (radar→apiserver dial failed - the
 	// cluster is down / the kubeconfig is stale), as opposed to the apiserver
 	// RELAYING a backend failure. Nothing about the workload can be tested from
@@ -962,6 +973,17 @@ func sanitizeError(err error) string {
 		return s[i+2:]
 	}
 	return s
+}
+
+func radarRefused(err error) bool {
+	if err == nil || !pkgauth.ConstrainedImpersonation() {
+		return false
+	}
+	switch string(apierrors.ReasonForError(err)) {
+	case pkgauth.RadarCeilingErrorCode, pkgauth.IdentityUnsupportedErrorCode, pkgauth.ImpersonationUnavailableErrorCode:
+		return true
+	}
+	return false
 }
 
 // translateAPIError rewrites the most common Kubernetes apiserver error

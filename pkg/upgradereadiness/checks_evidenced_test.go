@@ -390,6 +390,24 @@ func TestAdmissionWebhookUnavailableWithoutPermissionEvidenceStaysGeneric(t *tes
 	}
 }
 
+func TestNodeRuntimeCoverageNamesRadarsCeiling(t *testing.T) {
+	input := completeInput()
+	input.NodeProxyForbidden = true
+	input.NodeProxyRadarCeiling = true
+	input.NodeRuntimeEvidence = nil
+
+	result, err := Scan(input, "1.34", "1.37")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"node-cgroup-v1", "container-runtime-support", "removed-feature-gates", "kubelet-event-qps-change", "selinux-mount-transition"} {
+		check := checkByID(t, result, id)
+		if !strings.Contains(check.Caveat, "Radar doesn't collect kubelet metrics and configuration in constrained impersonation mode") || strings.Contains(check.Caveat, "grant the current identity") {
+			t.Fatalf("%s caveat = %q, want constrained mode named", id, check.Caveat)
+		}
+	}
+}
+
 func TestNodeRuntimeCoverageExplainsMissingNodeProxyPermission(t *testing.T) {
 	input := completeInput()
 	input.NodeProxyForbidden = true

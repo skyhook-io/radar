@@ -264,6 +264,9 @@ func (s *Server) downloadVeleroRunArtifact(ctx context.Context, run veleroRun, a
 
 	created, err := client.Resource(downloadRequestGVR).Namespace(namespace).
 		Create(ctx, req, metav1.CreateOptions{})
+	if _, status, ok := k8s.RadarRefusal(err); ok {
+		return nil, &veleroArtifactFailure{status, err.Error()}
+	}
 	switch {
 	case err == nil:
 	case apierrors.IsForbidden(err):
@@ -297,6 +300,9 @@ func (s *Server) downloadVeleroRunArtifact(ctx context.Context, run veleroRun, a
 		// needs `get downloadrequests`, and a caller who can create but not get
 		// them would otherwise be told Velero is down — sending them to look at
 		// a controller that is running fine.
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			return nil, &veleroArtifactFailure{status, err.Error()}
+		}
 		if apierrors.IsForbidden(err) {
 			return nil, &veleroArtifactFailure{http.StatusForbidden, "no access to read Velero download requests"}
 		}

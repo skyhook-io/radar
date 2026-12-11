@@ -254,7 +254,7 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	verdict := checkResourceActionAccess(
+	verdict, reason := checkResourceActionAccess(
 		ctx,
 		s.getDynamicClientForRequest(r),
 		conn.Discovery(),
@@ -262,7 +262,7 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		req.Target.Namespace,
 		req.Target.Name,
 	)
-	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict})
+	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict, ReasonCode: string(reason)})
 }
 
 // handleResourceActionPreview serves POST /api/resource-actions/{group}/{kind}/{verb}/preview.

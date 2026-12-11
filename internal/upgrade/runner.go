@@ -26,6 +26,8 @@ type Options struct {
 	ManifestResources                    []upgradereadiness.ManifestResource
 	HelmUnavailableNamespaces            []string
 	HelmScopedNamespaces                 []string
+	HelmRadarCeiling                     bool
+	HelmRadarCeilingNamespaces           []string
 	ManifestParseErrors                  int
 	DeprecatedAPIRequests                []upgradereadiness.DeprecatedAPIRequest
 	DeprecatedAPIMetricsWindow           string
@@ -39,6 +41,7 @@ type Options struct {
 	EventNamespaces                      []string
 	CanReadNodes                         bool
 	NodeProxyForbidden                   bool
+	NodeProxyRadarCeiling                bool
 	CanReadPersistentVolumes             bool
 	SourceObjects                        []metav1.Object
 	AdmissionWebhookConfigurations       []*unstructured.Unstructured
@@ -70,12 +73,15 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts Options) (
 		CustomResourceDefinitions:            opts.CustomResourceDefinitions,
 		APIServices:                          opts.APIServices,
 		NodeProxyForbidden:                   opts.NodeProxyForbidden,
+		NodeProxyRadarCeiling:                opts.NodeProxyRadarCeiling,
 		NodeRuntimeEvidence:                  opts.NodeRuntimeEvidence,
 		SourceObjects:                        opts.SourceObjects,
 		SourceObjectUnavailableKinds:         opts.SourceObjectUnavailableKinds,
 		ManifestResources:                    opts.ManifestResources,
 		HelmUnavailableNamespaces:            opts.HelmUnavailableNamespaces,
 		HelmScopedNamespaces:                 opts.HelmScopedNamespaces,
+		HelmRadarCeiling:                     opts.HelmRadarCeiling,
+		HelmRadarCeilingNamespaces:           opts.HelmRadarCeilingNamespaces,
 		ManifestParseErrors:                  opts.ManifestParseErrors,
 		DeprecatedAPIRequests:                opts.DeprecatedAPIRequests,
 		DeprecatedAPIMetricsWindow:           opts.DeprecatedAPIMetricsWindow,

@@ -370,3 +370,26 @@ func TestCloudHandshakeHeadersAdvertiseKubernetesCredentials(t *testing.T) {
 		t.Fatalf("user-token mode = %q", got)
 	}
 }
+
+func TestCloudHandshakeHeadersReportImpersonation(t *testing.T) {
+	headers := cloudHandshakeHeaders(Config{Token: "rhc_test"}, false)
+	if got := headers.Get(impersonationModeHeader); got != "legacy" {
+		t.Fatalf("default mode = %q, want legacy", got)
+	}
+
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	headers = cloudHandshakeHeaders(Config{Token: "rhc_test"}, false)
+	if got := headers.Get(impersonationModeHeader); got != "constrained" {
+		t.Fatalf("mode = %q", got)
+	}
+	if _, ok := headers["X-Radar-Impersonation-Profile"]; ok {
+		t.Fatal("only the mode is reported")
+	}
+
+	pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)
+	t.Cleanup(func() { pkgauth.SetCredentialMode(pkgauth.CredentialsImpersonate) })
+	if got := cloudHandshakeHeaders(Config{Token: "rhc_test"}, false).Get(impersonationModeHeader); got != "" {
+		t.Fatalf("user-token mode impersonates no one, got mode %q", got)
+	}
+}

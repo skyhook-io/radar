@@ -8,7 +8,8 @@ import { formatAge, getRolloutStep, analysisPhaseLevel, healthColors } from '../
 import { CanaryStepTimeline, BlueGreenTimeline } from './rollout/CanaryStepTimeline'
 import { ReplicaSetProgression } from './rollout/ReplicaSetProgression'
 import { LookupFailureNote } from './LookupFailureNote'
-import type { WorkloadRevision, WorkloadPodInfo } from '../../../types'
+import type { AccessReason, ImpersonationCapability, WorkloadRevision, WorkloadPodInfo } from '../../../types'
+import { accessReasonCopy, isRadarAccessReason } from '../../../utils/access-reason'
 import { formatRelativeAgeTime } from '../../../utils/format'
 
 export type RolloutAction = 'abort' | 'retry' | 'promote' | 'promote-full' | 'skip-step'
@@ -23,6 +24,8 @@ export interface RolloutCapabilities {
   restart: boolean
   strategy: string
   terminating: boolean
+  /** Why a false verb above is false, when the reason is Radar's (constrained impersonation). */
+  reasons?: Partial<Record<'abort' | 'retry' | 'promote' | 'promoteFull' | 'skipStep' | 'rollback' | 'restart' | 'setImage', AccessReason>>
 }
 
 export interface RolloutActionConfirm {
@@ -58,6 +61,7 @@ interface RolloutRendererProps {
   data: any
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   capabilities?: RolloutCapabilities
+  impersonation?: ImpersonationCapability
   onAction?: (action: RolloutAction) => void
   pendingAction?: RolloutAction | null
   // Host-fetched — full AnalysisRun history (not just the 4 "active" slots
@@ -94,9 +98,16 @@ function controllerCaughtUp(data: any): boolean {
   return seen >= Number(data?.metadata?.generation ?? 0)
 }
 
-// A denied capability omits the verb entirely; `blocked` covers wrong-state only.
-export function rolloutActions(data: any, capabilities?: RolloutCapabilities): RolloutActionSpec[] {
+// A denied capability omits the verb entirely; `blocked` covers wrong-state
+// only, except a verb Radar itself can't perform on this cluster, which shows
+// disabled with that reason so the user knows it isn't their role.
+export function rolloutActions(data: any, capabilities?: RolloutCapabilities, impersonation?: ImpersonationCapability): RolloutActionSpec[] {
   if (!capabilities) return []
+  const radarBlocked = (verb: keyof NonNullable<RolloutCapabilities['reasons']>) => {
+    const reason = capabilities.reasons?.[verb]
+    return isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined
+  }
+  const offered = (verb: 'promote' | 'promoteFull' | 'skipStep' | 'retry' | 'abort') => capabilities[verb] || Boolean(radarBlocked(verb))
 
   const status = data?.status || {}
   const phase = status.phase || 'Unknown'
@@ -115,7 +126,7 @@ export function rolloutActions(data: any, capabilities?: RolloutCapabilities): R
   const promotable = phase === 'Paused' || analysisInFlight
 
   const actions: RolloutActionSpec[] = []
-  if (capabilities.promote) {
+  if (offered('promote')) {
     actions.push({
       action: 'promote',
       label: 'Promote',
@@ -124,21 +135,21 @@ export function rolloutActions(data: any, capabilities?: RolloutCapabilities): R
       hint: 'Clear the current pause, or advance past the running analysis, and continue',
       // An aborted Rollout keeps an Inconclusive analysis status, so promotable stays
       // true; Argo's own promote reports success there and advances nothing.
-      blocked: isAborted
+      blocked: radarBlocked('promote') ?? (isAborted
         ? 'Retry the rollout first'
         : !promotable
           ? 'Rollout is not paused and no analysis is running'
-          : undefined,
+          : undefined),
     })
   }
-  if (capabilities.promoteFull) {
+  if (offered('promoteFull')) {
     actions.push({
       action: 'promote-full',
       label: 'Promote full',
       pendingLabel: 'Promoting…',
       icon: FastForward,
       hint: 'Skip every remaining step, pause, and analysis — emergency hotfix path',
-      blocked: isFullyPromoted ? 'Nothing left to promote' : isAborted ? 'Retry the rollout first' : undefined,
+      blocked: radarBlocked('promoteFull') ?? (isFullyPromoted ? 'Nothing left to promote' : isAborted ? 'Retry the rollout first' : undefined),
       confirm: {
         title: 'Promote fully?',
         message:
@@ -146,33 +157,34 @@ export function rolloutActions(data: any, capabilities?: RolloutCapabilities): R
       },
     })
   }
-  if (capabilities.skipStep) {
+  if (offered('skipStep')) {
     actions.push({
       action: 'skip-step',
       label: 'Skip step',
       pendingLabel: 'Skipping…',
       icon: SkipForward,
       hint: 'Advance one canary step without waiting for it',
-      blocked: !stepsRemaining ? 'No canary step left to skip' : isAborted ? 'Retry the rollout first' : undefined,
+      blocked: radarBlocked('skipStep') ?? (!stepsRemaining ? 'No canary step left to skip' : isAborted ? 'Retry the rollout first' : undefined),
     })
   }
-  if (capabilities.retry && isAborted) {
+  if (offered('retry') && isAborted) {
     actions.push({
       action: 'retry',
       label: 'Retry',
       pendingLabel: 'Retrying…',
       icon: RotateCcw,
       hint: 'Clear the abort and resume the rollout from its current step',
+      blocked: radarBlocked('retry'),
     })
   }
-  if (capabilities.abort && !isAborted) {
+  if (offered('abort') && !isAborted) {
     actions.push({
       action: 'abort',
       label: 'Abort',
       pendingLabel: 'Aborting…',
       icon: Undo2,
       hint: 'Shift all traffic back to the stable revision and stop progressing',
-      blocked: isSettled ? 'Rollout is fully promoted — roll back instead' : undefined,
+      blocked: radarBlocked('abort') ?? (isSettled ? 'Rollout is fully promoted — roll back instead' : undefined),
       destructive: true,
       confirm: {
         title: 'Abort rollout?',
@@ -367,7 +379,7 @@ function analysisStatusClass(status?: string): string {
   return healthColors[analysisPhaseLevel(status)]
 }
 
-export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods, sourceSection }: RolloutRendererProps) {
+export function RolloutRenderer({ data, onNavigate, capabilities, impersonation, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods, sourceSection }: RolloutRendererProps) {
   const [confirming, setConfirming] = useState<RolloutActionSpec | null>(null)
   const status = data.status || {}
   const spec = data.spec || {}
@@ -395,7 +407,7 @@ export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pend
 
   const analysisRuns = rolloutAnalysisRuns(status)
   const problems = rolloutProblems(data)
-  const actions = onAction ? rolloutActions(data, capabilities) : []
+  const actions = onAction ? rolloutActions(data, capabilities, impersonation) : []
   const blueGreenPhaseList = blueGreenStrategy ? blueGreenPhases(data) : []
 
   // Phase badge color

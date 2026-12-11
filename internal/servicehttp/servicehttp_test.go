@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -161,8 +162,8 @@ func TestServiceAuthorizationUsesCallerAndTarget(t *testing.T) {
 			prev := k8s.SetTestClient(client)
 			defer k8s.SetTestClient(prev)
 			ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "alice", Groups: []string{"team-a"}})
-			got, err := authorizeCurl(ctx, k8s.Current(), "team-a", "app", true)
-			if err != nil || got != allowed || !seen {
+			got, refusal, err := authorizeCurl(ctx, k8s.Current(), "team-a", "app", true)
+			if err != nil || got != allowed || refusal != "" || !seen {
 				t.Fatalf("allowed=%v err=%v seen=%v", got, err, seen)
 			}
 		})
@@ -193,7 +194,7 @@ func TestServiceAuthorizationNoAuthListener(t *testing.T) {
 			}
 			prev := k8s.SetTestClient(client)
 			defer k8s.SetTestClient(prev)
-			got, err := authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", true)
+			got, _, err := authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", true)
 			if err != nil || got != allowed || !seen {
 				t.Fatalf("serviceaccount check: %v %v %v", got, err, seen)
 			}
@@ -295,11 +296,11 @@ func TestServiceFlowAuthorizationTargetAndResponse(t *testing.T) {
 func TestNoAuthUIRetainsOperatorAccess(t *testing.T) {
 	prev := k8s.SetTestClient(nil)
 	defer k8s.SetTestClient(prev)
-	allowed, err := authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", false)
+	allowed, _, err := authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", false)
 	if err != nil || !allowed {
 		t.Fatalf("no-auth UI unexpectedly needs SA proxy grant: %v %v", allowed, err)
 	}
-	allowed, err = authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", true)
+	allowed, _, err = authorizeCurl(t.Context(), k8s.Current(), "team-a", "app", true)
 	if err == nil || allowed {
 		t.Fatal("MCP must require explicit SA permission")
 	}
@@ -318,4 +319,93 @@ func TestServiceRequestPinsIPAndPreservesHostAndTLSName(t *testing.T) {
 	if err != nil || result.Body != "pinned" {
 		t.Fatalf("IP dial failed: %+v %v", result, err)
 	}
+}
+
+func TestServiceAuthorizationNamesConstrainedRefusals(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	priorMode := k8s.ForceInCluster
+	k8s.ForceInCluster = true
+	defer func() { k8s.ForceInCluster = priorMode }()
+
+	// use plays an API server where the user may reach the Service, Radar's
+	// ceiling allows it when ceiling is true, and the startup check answers
+	// probeStatus.
+	use := func(t *testing.T, ceiling bool, probeStatus int) {
+		t.Helper()
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/selfsubjectreviews"):
+				w.WriteHeader(probeStatus)
+				_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`))
+			case strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
+				json.NewEncoder(w).Encode(authv1.SelfSubjectAccessReview{TypeMeta: metav1.TypeMeta{Kind: "SelfSubjectAccessReview", APIVersion: "authorization.k8s.io/v1"}, Status: authv1.SubjectAccessReviewStatus{Allowed: ceiling}})
+			default:
+				json.NewEncoder(w).Encode(authv1.SubjectAccessReview{TypeMeta: metav1.TypeMeta{Kind: "SubjectAccessReview", APIVersion: "authorization.k8s.io/v1"}, Status: authv1.SubjectAccessReviewStatus{Allowed: true}})
+			}
+		}))
+		t.Cleanup(api.Close)
+		cfg := &rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+		client, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevClient := k8s.SetTestClient(client)
+		prevConfig := k8s.SetTestConfig(cfg)
+		t.Cleanup(func() { k8s.SetTestClient(prevClient); k8s.SetTestConfig(prevConfig) })
+	}
+	alice := auth.ContextWithUser(t.Context(), &auth.User{Username: "alice", Groups: []string{"team-a"}})
+	refusal := func(ctx context.Context) *Error {
+		t.Helper()
+		_, err := do(ctx, Request{Namespace: "team-a", Name: "app", Port: "8080"}, func(context.Context, string, string) (Response, error) {
+			t.Fatal("a refused request was sent")
+			return Response{}, nil
+		}, true)
+		failure, _ := err.(*Error)
+		if failure == nil {
+			t.Fatalf("err = %v", err)
+		}
+		return failure
+	}
+
+	t.Run("the ceiling", func(t *testing.T) {
+		use(t, false, http.StatusCreated)
+		if got := refusal(alice); got.Status != http.StatusForbidden || got.Code != k8s.ErrorCodeRadarCeiling || !strings.HasPrefix(got.Message, k8s.RadarCeilingMessage) {
+			t.Fatalf("got %+v", got)
+		}
+		allowed, code, err := authorizeCurl(alice, k8s.Current(), "team-a", "app", true)
+		if allowed || code != k8s.ErrorCodeRadarCeiling || err != nil {
+			t.Fatalf("authorize = %v %q %v", allowed, code, err)
+		}
+	})
+	t.Run("both allow", func(t *testing.T) {
+		use(t, true, http.StatusCreated)
+		if allowed, code, err := authorizeCurl(alice, k8s.Current(), "team-a", "app", true); !allowed || code != "" || err != nil {
+			t.Fatalf("authorize = %v %q %v", allowed, code, err)
+		}
+	})
+	t.Run("an unsupported identity", func(t *testing.T) {
+		use(t, true, http.StatusCreated)
+		masters := auth.ContextWithUser(t.Context(), &auth.User{Username: "root", Groups: []string{"system:masters"}})
+		if got := refusal(masters); got.Status != http.StatusForbidden || got.Code != k8s.ErrorCodeIdentityUnsupported || got.Message != k8s.MastersRefusalMessage {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("a failed startup check", func(t *testing.T) {
+		use(t, true, http.StatusForbidden)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if a := k8s.ImpersonationAvailabilityFor(k8s.Current()).Available; a != nil && !*a {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("startup check never answered")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := refusal(alice); got.Status != http.StatusServiceUnavailable || got.Code != k8s.ErrorCodeImpersonationUnavailable || got.Message != k8s.ImpersonationUnavailableMessage {
+			t.Fatalf("got %+v", got)
+		}
+	})
 }

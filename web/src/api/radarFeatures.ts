@@ -121,6 +121,10 @@ export const RADAR_FEATURES = {
   // Never blocks a control: an older Radar ignores the request body and names
   // the Job itself, so Trigger stays one click without the Job name dialog.
   cronJobTriggerJobName: { label: 'Job names for manual CronJob runs', flag: 'cronJobTriggerJobName', flagShippedWithEndpoint: true },
+  // Never blocks a control: without it the UI shows no impersonation status.
+  constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
+  // Never blocks a control: an older Radar keeps Delete shown, as before.
+  resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.

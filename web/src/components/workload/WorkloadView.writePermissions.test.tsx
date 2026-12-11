@@ -50,9 +50,13 @@ afterEach(async () => {
   onlineManager.setOnline(wasOnline)
 })
 
-async function renderDeployment(canPatch: boolean) {
+async function renderDeployment(canPatch: boolean, reason?: 'radar_ceiling' | 'user_denied') {
+  const refusal = reason && {
+    reasons: { 'workloadWrites.deployments': reason },
+    needs: reason === 'radar_ceiling' ? { 'workloadWrites.deployments': { capabilities: ['operate'], namespace: 'shop' } } : undefined,
+  }
   client.setQueryData(['capabilities'], { workloadWrites: writes(false), features: { workloadImages: true } })
-  client.setQueryData(['capabilities', 'shop'], { workloadWrites: writes(canPatch), features: { workloadImages: true } })
+  client.setQueryData(['capabilities', 'shop'], { workloadWrites: writes(canPatch), features: { workloadImages: true }, ...refusal })
   const router = createMemoryRouter([{ path: '*', element: <WorkloadViewRoute /> }], {
     initialEntries: [{ pathname: '/workload/deployments/shop/api', search: '?apiGroup=apps' }],
   })
@@ -94,6 +98,31 @@ describe('WorkloadView workload write actions', () => {
       expect(labels).toContain('Restart')
       expect(labels).toContain('Rollback')
       expect(labels).toContain('Set image')
+    } finally {
+      router.dispose()
+    }
+  })
+
+  it('hides Restart, Rollback and Set image when the person\'s own permissions deny the patch', async () => {
+    const router = await renderDeployment(false, 'user_denied')
+    try {
+      const labels = buttonLabels()
+      expect(labels).not.toContain('Restart')
+      expect(labels).not.toContain('Rollback')
+      expect(labels).not.toContain('Set image')
+    } finally {
+      router.dispose()
+    }
+  })
+
+  it('shows Restart, Rollback and Set image disabled with the reason when the Radar ceiling refuses the patch', async () => {
+    const router = await renderDeployment(false, 'radar_ceiling')
+    try {
+      for (const label of ['Restart', 'Rollback', 'Set image']) {
+        const button = [...host.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === label)
+        expect(button?.disabled, label).toBe(true)
+        expect(button?.getAttribute('aria-label'), label).toContain('Not enabled for Radar on this cluster: needs operate in shop.')
+      }
     } finally {
       router.dispose()
     }

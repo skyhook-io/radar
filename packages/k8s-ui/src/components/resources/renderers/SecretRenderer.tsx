@@ -6,7 +6,7 @@ import { Section, PropertyList, Property, AlertBanner } from '../../ui/drawer-co
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { showApiError } from '../../ui/Toast'
 import { ReflectorSummary, ReflectorSection, isReflectorMirror, reflectorEditNotice } from './ReflectorSection'
-import type { SecretCertificateInfo, CertificateInfo, Relationships, ResourceRef } from '../../../types'
+import type { SecretCertificateInfo, CertificateInfo, Relationships, ResourceRef, SecretValuesWithheld } from '../../../types'
 import { formatDuration } from '../resource-utils'
 import { cleanResourceForYaml } from '../../../utils/yaml'
 import { copyText } from '../../../utils/clipboard'
@@ -17,6 +17,8 @@ interface SecretRendererProps {
   relationships?: Relationships
   onNavigate?: (ref: ResourceRef) => void
   certificateInfo?: SecretCertificateInfo
+  /** Why the server sent the keys without their values. */
+  valuesWithheld?: SecretValuesWithheld
   resourceData?: any
   onSaveSecretValue?: (yaml: string) => Promise<void>
   isSaving?: boolean
@@ -30,7 +32,7 @@ function formatDate(dateStr: string): string {
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export function SecretRenderer({ data, relationships, onNavigate, certificateInfo, resourceData, onSaveSecretValue, isSaving }: SecretRendererProps) {
+export function SecretRenderer({ data, relationships, onNavigate, certificateInfo, valuesWithheld, resourceData, onSaveSecretValue, isSaving }: SecretRendererProps) {
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
   const [copied, setCopied] = useState<string | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -131,7 +133,9 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
         </SecretCertificates>
       ) : reflectionSummary}
 
-      {dataKeys.length > 0 && (
+      {valuesWithheld ? (
+        <AlertBanner variant="warning" title="Values not shown" message={valuesWithheld.error} />
+      ) : dataKeys.length > 0 && (
         <div className="flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded text-amber-400 text-sm">
           <AlertTriangle className="w-4 h-4 flex-shrink-0" />
           <span>
@@ -144,6 +148,13 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
       <Section title="Data" defaultExpanded contentClassName="">
         <div className="space-y-2">
           {dataKeys.map((key) => {
+            if (valuesWithheld) {
+              return (
+                <div key={key} className="card-inner">
+                  <span className="text-sm text-theme-text-primary truncate">{key}</span>
+                </div>
+              )
+            }
             const decoded = decodeBase64(data.data[key])
             const isBinary = decoded === null
             // A refresh can rotate the value while a clipboard write is pending.

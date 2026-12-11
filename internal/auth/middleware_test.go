@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/cloud"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // echoUser is a handler that returns the authenticated user as JSON, or 204 if no user.
@@ -210,6 +211,34 @@ func TestMiddleware_ProxyHeaders_RejectsReservedPrincipal(t *testing.T) {
 				if c.Name == DefaultCookieName && c.Value != "" {
 					t.Error("rejected identity must not be issued a session cookie")
 				}
+			}
+		})
+	}
+}
+
+func TestMiddleware_ProxyHeaders_ConstrainedModeNamesUnsupportedIdentities(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	handler := Authenticate(proxyConfig())(http.HandlerFunc(echoUser))
+
+	for name, tc := range map[string]struct{ user, groups, want string }{
+		"system:masters":  {"alice", "devs, system:masters", pkgauth.MastersRefusalMessage},
+		"service account": {"system:serviceaccount:shop:default", "", pkgauth.ServiceAccountRefusalMessage},
+		"other reserved":  {"system:admin", "", "identity asserts a disallowed principal"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/api/resources/pods", nil)
+			req.Header.Set("X-Forwarded-User", tc.user)
+			req.Header.Set("X-Forwarded-Groups", tc.groups)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var body map[string]string
+			_ = json.NewDecoder(rec.Body).Decode(&body)
+			if rec.Code != http.StatusForbidden || body["error"] != tc.want {
+				t.Fatalf("%d %v", rec.Code, body)
+			}
+			if wantCode := tc.want != "identity asserts a disallowed principal"; wantCode != (body["error_code"] == pkgauth.IdentityUnsupportedErrorCode) {
+				t.Fatalf("error_code = %q", body["error_code"])
 			}
 		})
 	}

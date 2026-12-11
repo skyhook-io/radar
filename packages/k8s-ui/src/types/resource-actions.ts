@@ -1,3 +1,4 @@
+import type { AccessReason } from './core'
 // Generic resource-action wire contract types and shared UI adapter types.
 // Matches Radar's /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute}
 // endpoints. Kept pure so both @skyhook-io/k8s-ui and @skyhook-io/radar-app share one vocabulary.
@@ -162,6 +163,8 @@ export interface ResourceActionAccessRequest {
 
 export interface ResourceActionAccessResponse {
   access: ResourceActionAccessVerdict
+  /** Why access is denied, when the server says (constrained impersonation). */
+  reasonCode?: AccessReason
 }
 
 export type ResourceActionErrorCode =

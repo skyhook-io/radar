@@ -14,7 +14,10 @@ import (
 type APIMetricsFailure string
 
 const (
-	APIMetricsForbidden     APIMetricsFailure = "forbidden"
+	APIMetricsForbidden APIMetricsFailure = "forbidden"
+	// APIMetricsRadarCeiling is a refusal by the ceiling constrained
+	// impersonation puts on Radar, not by the user's own access.
+	APIMetricsRadarCeiling  APIMetricsFailure = "radar_ceiling"
 	APIMetricsTooLarge      APIMetricsFailure = "too_large"
 	APIMetricsUnreadable    APIMetricsFailure = "unreadable"
 	APIMetricsResponseLimit                   = 256 << 20
@@ -102,8 +105,13 @@ type Input struct {
 	CustomResourceDefinitions   []*unstructured.Unstructured
 	APIServices                 []*unstructured.Unstructured
 	// NodeProxyForbidden records that authorization or an observed request
-	// denied access to kubelet metrics or effective configuration.
+	// denied access to kubelet metrics or effective configuration, or that
+	// NodeProxyRadarCeiling kept Radar from asking.
 	NodeProxyForbidden bool
+	// NodeProxyRadarCeiling records that the ceiling constrained
+	// impersonation puts on Radar kept kubelet evidence out: Radar doesn't
+	// request it in that mode, since nodes/proxy also opens exec to every pod.
+	NodeProxyRadarCeiling bool
 	// NodeRuntimeEvidence is nil when kubelet metrics and configuration could not be inspected.
 	NodeRuntimeEvidence []NodeRuntimeEvidence
 
@@ -122,7 +130,14 @@ type Input struct {
 	// HelmScopedNamespaces records a Secret-RBAC ceiling narrower than the
 	// workload scan scope.
 	HelmScopedNamespaces []string
-	ManifestParseErrors  int
+	// HelmRadarCeiling records that the ceiling constrained impersonation
+	// puts on Radar refused reading stored Helm releases (Secrets), rather
+	// than the person's own access or a failure.
+	HelmRadarCeiling bool
+	// HelmRadarCeilingNamespaces names the namespaces it refused; nil when it
+	// refused the one cluster-wide read.
+	HelmRadarCeilingNamespaces []string
+	ManifestParseErrors        int
 
 	// DeprecatedAPIRequests is nil when /metrics could not be read. An empty,
 	// non-nil slice means the sampled API server process had no active series.

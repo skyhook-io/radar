@@ -20,6 +20,7 @@ import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/r
 import {
   ACCESS_STALE_MS,
   isKueueWorkloadActionEligible,
+  radarRefusalCopy,
   useKueueWorkloadActiveAction,
   type KueueWorkloadTarget,
 } from '../resources/KueueWorkloadActiveAction'
@@ -87,13 +88,14 @@ const REPLACED = { disabled: true, disabledReason: 'A different object now has t
 // The list names the object it saw by UID; an older Radar doesn't, and then the name alone binds.
 const isReplaced = (expectedUid: string | undefined, uid: string | undefined) => !!expectedUid && !!uid && uid !== expectedUid
 
-function accessItemState(loading: boolean, access: string | undefined, loadError: boolean, verb: string) {
+// radarRefusal is set when Radar, not the person's own permissions, refuses the action.
+function accessItemState(loading: boolean, access: string | undefined, radarRefusal: string | undefined, loadError: boolean, verb: string) {
   if (loading) return { pending: true }
   if (loadError) return { disabled: true, disabledReason: `Couldn't read this resource to ${verb} it.` }
   if (access !== 'allowed') {
     return {
       disabled: true,
-      disabledReason: access === 'denied' ? `You don't have permission to ${verb} this.` : `Couldn't check your permission to ${verb} this.`,
+      disabledReason: radarRefusal ?? (access === 'denied' ? `You don't have permission to ${verb} this.` : `Couldn't check your permission to ${verb} this.`),
     }
   }
   return {}
@@ -118,7 +120,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const access = useQuery({
     queryKey: ['resource-action-access', spec?.actionId, apiBase, connectionId ?? '', namespace, name, uid],
-    queryFn: async ({ signal }) => (await checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
+    queryFn: ({ signal }) => checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal }),
     enabled: active && !!uid,
     staleTime: ACCESS_STALE_MS,
     retry: false,
@@ -160,7 +162,7 @@ function scaleItem(t: ReturnType<typeof useScaleTarget>, onClick: () => void): R
       ? REPLACED
       : t.blockedReason
       ? { disabled: true, disabledReason: t.blockedReason }
-      : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale')),
+      : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data?.access, radarRefusalCopy(t.access.data), t.resource.isError, 'scale')),
   }
 }
 
@@ -245,7 +247,7 @@ function kueueItem({ supported, replaced, resource, action }: ReturnType<typeof 
       ? REPLACED
       : resource.data && !eligible
       ? { disabled: true, disabledReason: 'This Kueue Workload has finished or is being deleted.' }
-      : accessItemState(resource.isPending || action.checking, action.access, resource.isError, verb)),
+      : accessItemState(resource.isPending || action.checking, action.access, action.blockedReason, resource.isError, verb)),
   }
 }
 

@@ -96,10 +96,12 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 			if req.Scope != nil {
 				access = req.Scope
 			}
-			inventory.Releases, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, req.StorageNamespaces, access)
+			scope, refused := ceilingStorageScope(ctx, req.StorageNamespaces, req.User)
+			inventory.Releases, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, scope, access)
 			if err != nil {
 				return nil, err
 			}
+			denied = append(denied, refused...)
 			if req.StorageNamespaces == nil && len(denied) == 0 {
 				return inventory, nil
 			}

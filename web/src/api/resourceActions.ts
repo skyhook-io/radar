@@ -9,6 +9,7 @@ import {
   readResourceActionError,
   requiresReapproval,
   supportsReviewedAction,
+  type AccessReason,
   type ResourceActionAccessRequest,
   type ResourceActionAccessResponse,
   type ResourceActionAccessVerdict,
@@ -146,8 +147,14 @@ function parseAccessResponse(status: number, raw: unknown): ResourceActionAccess
       dispatch: 'not_dispatched',
     })
   }
-  return { access: access as ResourceActionAccessVerdict }
+  const reasonCode = (raw as Record<string, unknown>).reasonCode
+  return {
+    access: access as ResourceActionAccessVerdict,
+    ...(typeof reasonCode === 'string' && VALID_ACCESS_REASONS.has(reasonCode) ? { reasonCode: reasonCode as AccessReason } : {}),
+  }
 }
+
+const VALID_ACCESS_REASONS = new Set<string>(['user_denied', 'radar_ceiling', 'identity_unsupported', 'check_failed', 'impersonation_unavailable'])
 
 function parsePreviewResponse(status: number, raw: unknown): ResourceActionPreviewResponse {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

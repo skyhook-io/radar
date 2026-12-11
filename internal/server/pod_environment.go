@@ -164,9 +164,11 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 	partial := false
 	for _, id := range ids {
 		source := envresolve.SourceData{Kind: id.Kind, Name: id.Name, State: envresolve.SourceAvailable, Sensitive: id.Kind == "Secret"}
+		var sourceErr error
 		switch id.Kind {
 		case "ConfigMap":
 			configMap, err := client.CoreV1().ConfigMaps(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
+			sourceErr = err
 			if err != nil {
 				source.State = sourceStateForError(err)
 				partial = partial || source.State != envresolve.SourceMissing
@@ -185,6 +187,7 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 				break
 			}
 			secret, err := client.CoreV1().Secrets(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
+			sourceErr = err
 			if err != nil {
 				source.State = sourceStateForError(err)
 				partial = partial || source.State != envresolve.SourceMissing
@@ -197,6 +200,11 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 					}
 				}
 			}
+		}
+		if _, _, refused := k8s.RadarRefusal(sourceErr); refused {
+			// The row keeps the Secret's name and key; this says why Radar
+			// may not read its value.
+			source.Message = sourceErr.Error()
 		}
 		sort.Strings(source.Keys)
 		sources[id] = source
