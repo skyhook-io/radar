@@ -387,7 +387,7 @@ function GPUWorkloadsList({
         )}
       </div>
 
-      <RefreshFailedNotice queries={[query]} />
+      <RefreshFailedNotice queries={[query, telemetry]} />
 
       {podsIncomplete && data && (
         <Notice>

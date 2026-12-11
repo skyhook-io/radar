@@ -157,7 +157,7 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 			a = &agg{}
 			byRoot[id] = a
 		}
-		attributed, shared := view.For(pod.Namespace, pod.Name, pod.UID)
+		attributed, shared := view.For(pod.Namespace, pod.Name, pod.UID, pod.CreationTimestamp.Time)
 		a.attributed = append(a.attributed, attributed...)
 		if len(attributed) == 0 && len(shared) > 0 {
 			a.sharedPods++

@@ -86,7 +86,7 @@ func TestGPUFleetProjectionsOverDemoFixture(t *testing.T) {
 
 	view := NewGPUFleetPodView(resp)
 	podCell := func(p *corev1.Pod) string {
-		attributed, shared := view.For(p.Namespace, p.Name, p.UID)
+		attributed, shared := view.For(p.Namespace, p.Name, p.UID, p.CreationTimestamp.Time)
 		switch r := SummarizeGPUWorkloadReadings(attributed); {
 		case r != nil:
 			return fmt.Sprintf("%s %s compute %s", r.Unit, r.Provenance, fmtPercent(r.ComputeMeanPercent))
@@ -115,8 +115,14 @@ func TestGPUFleetProjectionsOverDemoFixture(t *testing.T) {
 	// A recreated Pod of the same name does not inherit its predecessor's reading.
 	for _, p := range pods {
 		if p.Name == "train-uid" {
-			if attributed, _ := view.For(p.Namespace, p.Name, "uid-other"); len(attributed) != 0 {
+			if attributed, _ := view.For(p.Namespace, p.Name, "uid-other", p.CreationTimestamp.Time); len(attributed) != 0 {
 				t.Errorf("a different UID must not match train-uid's reading: %+v", attributed)
+			}
+		}
+		// Without a UID, a reading taken before the Pod existed is a predecessor's.
+		if p.Name == "infer-name" {
+			if attributed, _ := view.For(p.Namespace, p.Name, p.UID, now.Add(time.Minute)); len(attributed) != 0 {
+				t.Errorf("a name-matched reading older than the Pod must not match: %+v", attributed)
 			}
 		}
 	}
@@ -126,8 +132,22 @@ func TestGPUFleetProjectionsOverDemoFixture(t *testing.T) {
 	if n := GPUFleetNodes(empty, nodes); len(n) != 0 {
 		t.Errorf("no_dcgm_series projected node entries: %+v", n)
 	}
-	if a, s := NewGPUFleetPodView(empty).For("radar-gpu-demo", "train-uid", "uid-train-uid"); a != nil || s != nil {
+	if a, s := NewGPUFleetPodView(empty).For("radar-gpu-demo", "train-uid", "uid-train-uid", time.Time{}); a != nil || s != nil {
 		t.Errorf("no_dcgm_series projected pod readings")
+	}
+}
+
+func TestGPUFleetNodesKeepsMIGProfilesApart(t *testing.T) {
+	pct := func(v float64) *float64 { return &v }
+	node := &corev1.Node{}
+	node.Name = "mig-node"
+	resp := GPUTelemetryResponse{Status: GPUTelemetryAvailable, Devices: []GPUDeviceTelemetry{
+		{Node: "mig-node", MIGInstanceID: "1", MIGComputeInstanceID: "0", MIGProfile: "1g.5gb", Fresh: true, ComputePercent: pct(10)},
+		{Node: "mig-node", MIGInstanceID: "2", MIGComputeInstanceID: "0", MIGProfile: "3g.20gb", Fresh: true, ComputePercent: pct(90)},
+	}}
+	got := GPUFleetNodes(resp, []*corev1.Node{node})
+	if len(got) != 2 || got[0].MIGProfile != "1g.5gb" || *got[0].ComputeMeanPercent != 10 || got[1].MIGProfile != "3g.20gb" || *got[1].ComputeMeanPercent != 90 {
+		t.Errorf("want one entry per MIG profile, got %+v", got)
 	}
 }
 

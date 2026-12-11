@@ -75,9 +75,19 @@ export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInpu
     return missing('Hidden', 'Node GPU readings need permission to list Nodes.')
   }
   const forNode = data.nodes.filter((n) => n.node === row.nodeName)
-  const entry = isMIG
-    ? forNode.find((n) => n.unit === 'mig_slice') ?? forNode.find((n) => n.unit === 'mig_compute_instance')
-    : forNode.find((n) => n.unit === 'physical_gpu')
+  let entry
+  if (isMIG) {
+    // A row is one MIG profile; without one, only a Node with a single MIG
+    // profile can be matched.
+    const mig = forNode.filter((n) => n.unit !== 'physical_gpu')
+    const candidates = row.migProfile ? mig.filter((n) => n.migProfile === row.migProfile) : mig
+    const profiles = new Set(candidates.map((n) => n.migProfile ?? ''))
+    entry = profiles.size === 1
+      ? candidates.find((n) => n.unit === 'mig_slice') ?? candidates.find((n) => n.unit === 'mig_compute_instance')
+      : undefined
+  } else {
+    entry = forNode.find((n) => n.unit === 'physical_gpu')
+  }
   if (!entry) {
     return missing('No readings', `DCGM Exporter reports no ${isMIG ? 'MIG slice' : 'GPU'} reading for this Node.`)
   }

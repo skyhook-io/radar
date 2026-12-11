@@ -331,7 +331,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         )}
       </div>
 
-      <RefreshFailedNotice queries={[query]} />
+      <RefreshFailedNotice queries={[query, telemetry]} />
 
       {nodesDenied ? (
         <Notice>

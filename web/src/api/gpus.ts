@@ -457,6 +457,7 @@ export interface GPUReadingSummary {
 export interface GPUFleetNodeTelemetry extends GPUReadingSummary {
   node: string
   unit: GPUMeasurementUnit
+  migProfile?: string
   sharing: AcceleratorSharingMode
   expectedDevices?: number
 }

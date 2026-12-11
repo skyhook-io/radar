@@ -73,7 +73,8 @@ const fleet = (over: Partial<GPUFleetTelemetryResponse> = {}): GPUFleetTelemetry
       node: 'gpu-1', unit: 'physical_gpu', sharing: 'exclusive', expectedDevices: 4,
       devices: 3, computeDevices: 3, computeMeanPercent: 41.67, memoryDevices: 3, fbUsedBytes: 20 * GiB, fbTotalBytes: 240 * GiB,
     },
-    { node: 'gpu-mig', unit: 'mig_compute_instance', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 35, memoryDevices: 0 },
+    { node: 'gpu-mig', unit: 'mig_compute_instance', migProfile: '1g.5gb', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 35, memoryDevices: 0 },
+    { node: 'gpu-mig', unit: 'mig_compute_instance', migProfile: '3g.20gb', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 90, memoryDevices: 0 },
   ],
   workloads: [
     { id: 'apps/Deployment/ml/trainer', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent: 0, memoryDevices: 1, fbUsedBytes: GiB / 2, fbTotalBytes: 80 * GiB } },
@@ -94,8 +95,11 @@ describe('deviceTelemetryCell', () => {
   })
 
   it('matches a MIG row to the Node\'s MIG readings and names a missing metric', () => {
-    const cell = deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', sharing: 'mig' }), ready(fleet()))
+    const cell = deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', sharing: 'mig', migProfile: '1g.5gb' }), ready(fleet()))
     expect(text(cell)).toBe('35%1 MIG slice reporting|No reading')
+    expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '2g.10gb' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
+    // Two profiles and no profile on the row: never a mixed reading.
+    expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
   })
 
   it('never shows 0% for a Node without readings', () => {

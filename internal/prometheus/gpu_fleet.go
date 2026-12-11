@@ -89,6 +89,8 @@ func summarizeGPUReadings(devices []GPUDeviceTelemetry) GPUReadingSummary {
 type GPUFleetNodeTelemetry struct {
 	Node string             `json:"node"`
 	Unit GPUMeasurementUnit `json:"unit"`
+	// MIGProfile keeps each MIG profile apart, as the Devices tab lists them.
+	MIGProfile string `json:"migProfile,omitempty"`
 	// Sharing is the devices' common sharing mode, or unknown when they differ.
 	Sharing accelerators.SharingMode `json:"sharing"`
 	// ExpectedDevices is the Node's provable physical GPU count, set only for
@@ -112,21 +114,25 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 		}
 	}
 	type key struct {
-		node string
-		unit GPUMeasurementUnit
+		node, profile string
+		unit          GPUMeasurementUnit
 	}
 	groups := map[key][]GPUDeviceTelemetry{}
 	for _, d := range resp.Devices {
 		if byName[d.Node] == nil {
 			continue
 		}
-		k := key{d.Node, gpuDeviceMeasurementUnit(d)}
+		k := key{node: d.Node, unit: gpuDeviceMeasurementUnit(d)}
+		if k.unit != GPUMeasurementUnitPhysicalGPU {
+			k.profile = d.MIGProfile
+		}
 		groups[k] = append(groups[k], d)
 	}
 	for k, devices := range groups {
 		entry := GPUFleetNodeTelemetry{
 			Node:              k.node,
 			Unit:              k.unit,
+			MIGProfile:        k.profile,
 			Sharing:           devices[0].Sharing,
 			GPUReadingSummary: summarizeGPUReadings(devices),
 		}
@@ -141,7 +147,7 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 		out = append(out, entry)
 	}
 	slices.SortFunc(out, func(a, b GPUFleetNodeTelemetry) int {
-		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Unit, b.Unit))
+		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Unit, b.Unit), cmp.Compare(a.MIGProfile, b.MIGProfile))
 	})
 	return out
 }
@@ -211,16 +217,22 @@ func gpuSharingIsShared(mode accelerators.SharingMode) bool {
 
 // For returns the Pod's attributed and shared devices. A reading recorded
 // for a different UID belongs to an earlier Pod of the same name and is
-// dropped.
-func (v GPUFleetPodView) For(namespace, name string, uid types.UID) (attributed, shared []GPUDeviceTelemetry) {
+// dropped; so is one without a UID taken before this Pod was created.
+func (v GPUFleetPodView) For(namespace, name string, uid types.UID, created time.Time) (attributed, shared []GPUDeviceTelemetry) {
 	k := namespace + "/" + name
+	ours := func(recorded string, d GPUDeviceTelemetry) bool {
+		if recorded != "" {
+			return recorded == string(uid)
+		}
+		return d.LastSampleTimestamp >= created.Unix()
+	}
 	for _, d := range v.attributed[k] {
-		if d.Pod.UID == "" || d.Pod.UID == string(uid) {
+		if ours(d.Pod.UID, d) {
 			attributed = append(attributed, d)
 		}
 	}
 	for _, s := range v.shared[k] {
-		if s.uid == "" || s.uid == string(uid) {
+		if ours(s.uid, s.device) {
 			shared = append(shared, s.device)
 		}
 	}
