@@ -244,16 +244,15 @@ func TestComputeGPUPricesWithholdsOnFailedOrPartialAnswers(t *testing.T) {
 	}
 }
 
-// Two series for one node that disagree leave that figure unknown, so a
-// price, count and total from different records never combine into one row
-// nobody reported. Identical replicas still read.
+// Two exporters that disagree on a figure leave it unknown, so a price,
+// count and total from different records never combine into one row nobody
+// reported. Identical replicas still read.
 func TestComputeGPUPricesLeavesConflictingSeriesUnknown(t *testing.T) {
-	conflicting := func(low, high float64) []scriptedCase {
+	conflicting := func(x, y float64) []scriptedCase {
 		return []scriptedCase{
-			{contains: "max by (node) (node_gpu_hourly_cost", body: perNode(map[string]float64{"gpu-a": high})},
-			{contains: "min by (node) (node_gpu_hourly_cost", body: perNode(map[string]float64{"gpu-a": low})},
-			{contains: "node_gpu_count", body: perNode(map[string]float64{"gpu-a": 8})},
-			{contains: "node_total_hourly_cost", body: perNode(map[string]float64{"gpu-a": 20})},
+			{contains: "node_gpu_hourly_cost", body: exporterSeries(map[string]float64{"opencost-x": x, "opencost-y": y})},
+			{contains: "node_gpu_count", body: exporterSeries(map[string]float64{"opencost-x": 8, "opencost-y": 8})},
+			{contains: "node_total_hourly_cost", body: exporterSeries(map[string]float64{"opencost-x": 20, "opencost-y": 20})},
 		}
 	}
 	got := ComputeGPUPrices(context.Background(), scriptedProm(t, conflicting(1, 2)), StoreScope{}, "USD")
@@ -269,8 +268,8 @@ func TestComputeGPUPricesLeavesConflictingSeriesUnknown(t *testing.T) {
 	}
 }
 
-// All six reads evaluate at one instant, so the bounds and the figures they
-// reconcile describe one snapshot even while prices roll out.
+// All three reads evaluate at one instant, so the figures they compare
+// describe one snapshot even while prices roll out.
 func TestComputeGPUPricesReadsOneInstant(t *testing.T) {
 	var mu sync.Mutex
 	times := map[string]bool{}
@@ -285,7 +284,51 @@ func TestComputeGPUPricesReadsOneInstant(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	ComputeGPUPrices(context.Background(), prom.NewClient(prom.NewHTTPTransport(srv.URL, "", nil)), StoreScope{}, "USD")
-	if reads != 6 || len(times) != 1 || times[""] {
-		t.Fatalf("reads = %d at times %v, want 6 at one explicit time", reads, times)
+	if reads != 3 || len(times) != 1 || times[""] {
+		t.Fatalf("reads = %d at times %v, want 3 at one explicit time", reads, times)
+	}
+}
+
+// exporterSeries is one gauge's answer: per exporter pod, its value on gpu-a.
+func exporterSeries(values map[string]float64) string {
+	var samples []nodeSample
+	for pod, v := range values {
+		samples = append(samples, nodeSample{labels: map[string]string{"__name__": "g", "node": "gpu-a", "job": "opencost", "pod": pod}, value: v})
+	}
+	return nodeVectorBody(samples)
+}
+
+// A rate from one exporter and a count and total from another are a row no
+// exporter reported, so the node is not priced even though no figure
+// disagrees with itself.
+func TestComputeGPUPricesNeverJoinsFiguresAcrossExporters(t *testing.T) {
+	got := ComputeGPUPrices(context.Background(), scriptedProm(t, []scriptedCase{
+		{contains: "node_gpu_hourly_cost", body: exporterSeries(map[string]float64{"opencost-x": 2.5})},
+		{contains: "node_gpu_count", body: exporterSeries(map[string]float64{"opencost-y": 8})},
+		{contains: "node_total_hourly_cost", body: exporterSeries(map[string]float64{"opencost-y": 24})},
+	}), StoreScope{}, "USD")
+	if r := PriceIdleGPU(quietGPU("gpu-a"), got); r.HourlyRate != nil || r.Withheld != IdleGPUNoPrice {
+		t.Fatalf("split exporters priced: %+v from %+v", r, got.Nodes["gpu-a"])
+	}
+}
+
+// One exporter, or replicas that each report the same full row, still price.
+func TestComputeGPUPricesFromOneExporterOrAgreeingReplicas(t *testing.T) {
+	for name, pods := range map[string][]string{"one": {"opencost-x"}, "replicas": {"opencost-x", "opencost-y"}} {
+		each := func(v float64) string {
+			values := map[string]float64{}
+			for _, pod := range pods {
+				values[pod] = v
+			}
+			return exporterSeries(values)
+		}
+		got := ComputeGPUPrices(context.Background(), scriptedProm(t, []scriptedCase{
+			{contains: "node_gpu_hourly_cost", body: each(2.5)},
+			{contains: "node_gpu_count", body: each(8)},
+			{contains: "node_total_hourly_cost", body: each(24)},
+		}), StoreScope{}, "USD")
+		if r := PriceIdleGPU(quietGPU("gpu-a"), got); r.HourlyRate == nil || *r.HourlyRate != 2.5 {
+			t.Errorf("%s: %+v from %+v", name, r, got.Nodes["gpu-a"])
+		}
 	}
 }
