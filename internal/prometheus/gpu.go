@@ -380,6 +380,9 @@ type gpuTelemetryOptions struct {
 	// pass, when set, is cluster scope and DCGM presence already resolved
 	// once for every node of a fleet advisory pass, so the read skips both.
 	pass *gpuPassSetup
+	// gpuPods, when set, is the GPU Pod index a fleet pass built once for
+	// all its Node reads, instead of listing every Pod per Node.
+	gpuPods map[string][]*corev1.Pod
 }
 
 // gpuPassSetup is what one fleet advisory pass resolves once for all nodes.
@@ -781,7 +784,12 @@ func wildcardDCGMScopeFilter(view ViewScope) string {
 }
 
 func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions) (present []dcgmMetricSpec, anyDCGM bool, err error) {
-	parts := make([]string, 0, len(dcgmMetrics))
+	return detectPresentDCGMMetricsOf(ctx, q, view, opts, dcgmMetrics)
+}
+
+// detectPresentDCGMMetricsOf is detectPresentDCGMMetrics over specs only.
+func detectPresentDCGMMetricsOf(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions, specs []dcgmMetricSpec) (present []dcgmMetricSpec, anyDCGM bool, err error) {
+	parts := make([]string, 0, len(specs))
 	window := ""
 	wildcardWindow := ""
 	if opts.useRange {
@@ -789,7 +797,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 		window = promSeconds(fullSpan)
 		wildcardWindow = promSeconds(min(fullSpan, gpuWildcardPresenceMaxWindow))
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		sel := vectorSelector(spec.name, view.Filter(spec.name))
 		expr := "count(" + sel + ")"
 		if window != "" {
@@ -807,7 +815,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 			found[name] = true
 		}
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		if found[spec.name] {
 			present = append(present, spec)
 		}
@@ -1030,7 +1038,10 @@ func normalizeDCGMSeries(
 ) ([]GPUDeviceTelemetry, GPUTelemetrySchema, bool, bool) {
 	exportedTargets := detectExportedPodTargets(rawByMetric)
 	liveNodes := liveNodeSet(cache)
-	gpuPodsByNode, podCacheErr := indexGPUPodsByNode(cache)
+	gpuPodsByNode, podCacheErr := opts.gpuPods, error(nil)
+	if gpuPodsByNode == nil {
+		gpuPodsByNode, podCacheErr = indexGPUPods(cache)
+	}
 
 	devicesByKey := map[string]*rawDeviceObservation{}
 	for _, spec := range dcgmMetrics {
@@ -2143,6 +2154,9 @@ func podRequestsAnyGPU(pod *corev1.Pod) bool {
 }
 
 var errPodListerUnavailable = errors.New("pod lister unavailable")
+
+// indexGPUPods is indexGPUPodsByNode; tests count its calls.
+var indexGPUPods = indexGPUPodsByNode
 
 func indexGPUPodsByNode(cache *k8s.ResourceCache) (map[string][]*corev1.Pod, error) {
 	if cache == nil || cache.Pods() == nil || !cache.KindCoversNamespace("pods", "") {

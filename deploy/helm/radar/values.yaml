@@ -89,12 +89,15 @@ rbac:
   # Enable these based on features you need:
 
   # Allow Helm write operations (install, upgrade, rollback, uninstall, apply values)
-  # No-auth installs: grants Radar's ServiceAccount create/update/patch/delete on all
-  # resource types, since Helm charts can create any kind of Kubernetes resource
-  # and Helm runs as that ServiceAccount there.
-  # Auth or cloud mode: Helm runs as the signed-in user, so the ServiceAccount gets no
-  # write grant; this only adds the Helm add-on roles for the Cloud owner/member tiers.
-  # Automatically enables secrets read access (needed for Helm release storage).
+  # No-auth installs: grants Radar's ServiceAccount create/update/patch/delete on
+  # all resource types, since Helm runs as that ServiceAccount there.
+  # Auth or cloud mode: Helm runs as the signed-in person and the ServiceAccount
+  # gets no write. The chart instead creates the radar-helm and radar-helm-admin
+  # roles for people: Radar Cloud binds them per cloud.defaultRbac.helm; with
+  # auth alone, bind them yourself.
+  # With rbac.secretAccess=auto this also grants Radar Secret read (Helm stores
+  # releases in Secrets). Without auth or cloud, none and manual refuse it.
+  # Details: docs/authentication.md#cloud-mode-helm-bindings.
   helm: false
 
   # Allow reading secrets (shows secrets in the resource list, and backs the
@@ -176,7 +179,11 @@ rbac:
   # Authenticated users need this permission on their own Kubernetes identity.
   viewNodeRuntime: false
 
-  # Allow pod exec (enables terminal feature). disableExec overrides this.
+  # Allow Radar's ServiceAccount to exec into pods (the terminal without auth).
+  # Radar doesn't use it with auth or Radar Cloud, where shells run as each
+  # signed-in person, but setting it still grants the ServiceAccount exec
+  # (except in user-token mode).
+  # disableExec overrides this.
   podExec: false
 
   # Allow pod logs (enables log viewer)
@@ -590,12 +597,17 @@ cloud:
   #
   # Defaults map Cloud's tiers onto standard K8s ClusterRoles. These are
   # ClusterRoleBindings (not namespace-scoped RoleBindings), so the grant
-  # applies in EVERY namespace:
-  #   radar:owner   → "admin"  (full read+write in every namespace, including
-  #                            RBAC within namespaces; no writes on cluster-
-  #                            scoped resources like Nodes, CRDs, ClusterRoles)
-  #   radar:member  → "edit"   (read+write on standard resources, no RBAC)
+  # applies in EVERY namespace (unless rbac.namespaces is set):
+  #   radar:owner   → "admin"  (read+write in every namespace, RBAC included;
+  #                            no cluster-scoped writes unless rbac.helm or
+  #                            nodeOps adds them)
+  #   radar:member  → "edit"   (read+write on standard resources, no RBAC;
+  #                            rbac.helm adds cluster-scoped writes)
   #   radar:viewer  → "view"   (read-only)
+  #
+  # admin and edit can run Pods as, or impersonate, any ServiceAccount in their
+  # namespaces. Without rbac.namespaces that includes kube-system and Radar's
+  # own namespace, whose ServiceAccount can impersonate any user or group.
   #
   # These are starting-point grants, not "fallbacks that kick in when the
   # user has nothing else" — K8s RBAC is strictly ADDITIVE. Operator bindings
@@ -665,6 +677,20 @@ cloud:
     # while owner=false this renders nothing, but it stays latent — re-enabling
     # owner later activates it. See templates/cloud-rbac-node-ops.yaml.
     nodeOps: false
+    # Cloud tiers that get the Helm roles rbac.helm creates. Only false turns
+    # one off: a key left out, as after an --reuse-values upgrade from an
+    # older chart, keeps its default.
+    #   owner, member: radar-helm, cluster-wide writes on CRDs, Namespaces,
+    #     StorageClasses and similar kinds charts install.
+    #   ownerAdmin: radar-helm-admin, writes on cluster RBAC, admission webhooks
+    #     and APIServices. A mutating webhook can change any Pod, so owners
+    #     become cluster administrators in effect. Needs owner.
+    # Turning one off deletes its binding at the next helm upgrade.
+    # Details: docs/security-hardening.md.
+    helm:
+      owner: true
+      member: true
+      ownerAdmin: true
     # Permissions this cluster authorizes Hub to activate for Cloud owners.
     # Each grant has a dedicated group. Turn a grant off here to remove its
     # cluster binding. Hub controls which approved grants are active.
