@@ -105,7 +105,7 @@ Response: `status` (the telemetry state; `devices` is empty unless `available`),
 
 ### Fleet read: `GET /api/gpus/advisories`
 
-Every GPU the caller can see, judged by the same node advisory (no second rule set). Same `RADAR_GPU_ADVISORY` toggle: 404 while it is off. `features.gpuAdvisoryFleet` advertises the route; no UI reads it yet.
+Every GPU the caller can see, judged by the same node advisory (no second rule set). Same `RADAR_GPU_ADVISORY` toggle: 404 while it is off. `features.gpuAdvisoryFleet` advertises the route. The `/gpus` Overview and the Home Capacity card read it ([gpus.md](gpus.md#scope-access--capacity-split)).
 
 **One background read per metrics connection, under Radar's identity.** The first request starts it; every later request only reads what it holds. It reads each Node holding a bound Pod with an exclusive whole-GPU request (the only GPUs the advisory can fire for), with the node advisory read above, and keeps each Node's decisions with the time it was read. Bounds, all Go durations, a minute at least:
 
