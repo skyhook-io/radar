@@ -1191,9 +1191,11 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 // decideAs is canIAs plus, in constrained mode, the operator's ceiling: the
 // action is allowed only when both allow it, and the reason says which one
 // didn't. When both refuse, the user's own denial leads: a grant would not
-// let them do it. A user check that failed leaves the ceiling's refusal.
+// let them do it. A user check that failed, or that answered with no
+// decision, leaves the ceiling's refusal.
 func decideAs(ctx context.Context, conn *Connection, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (allowed, apiErr bool, reason AccessReason) {
-	allowed, apiErr = canIAs(ctx, client, username, groups, namespace, group, resource, verb)
+	status, apiErr := reviewAs(ctx, client, username, groups, namespace, group, resource, verb)
+	allowed = status.Allowed
 	if !pkgauth.ConstrainedImpersonation() {
 		return allowed, apiErr, ""
 	}
@@ -1211,12 +1213,14 @@ func decideAs(ctx context.Context, conn *Connection, client *kubernetes.Clientse
 			log.Printf("Warning: ceiling check failed for %s %s: %v", SanitizeForLog(verb), SanitizeForLog(resource), err)
 		}
 		return false, true, ReasonCheckFailed
-	case !apiErr && !allowed:
+	case !apiErr && ReviewStatusReason(status) == ReasonUserDenied:
 		return false, false, ReasonUserDenied
 	case !ceiling:
 		return false, apiErr, ReasonRadarCeiling
 	case apiErr:
 		return false, true, ReasonCheckFailed
+	case !allowed:
+		return false, false, ReasonUserDenied
 	}
 	return true, false, ""
 }
@@ -1248,11 +1252,18 @@ func impersonationBlockReasonFor(conn *Connection, username string, groups []str
 // Unlike canI which uses SelfSubjectAccessReview (checks the ServiceAccount),
 // this checks on behalf of a specific user.
 func canIAs(ctx context.Context, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (bool, bool) {
+	status, apiErr := reviewAs(ctx, client, username, groups, namespace, group, resource, verb)
+	return status.Allowed, apiErr
+}
+
+// reviewAs is canIAs with the review's whole status, so a caller can tell a
+// denial from an answer with no decision.
+func reviewAs(ctx context.Context, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (authv1.SubjectAccessReviewStatus, bool) {
 	if ctx.Err() != nil {
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 	if client == nil {
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	// Split "pods/exec" as k8score.CanI does: webhook authorizers only
@@ -1277,10 +1288,10 @@ func canIAs(ctx context.Context, client *kubernetes.Clientset, username string, 
 		if ctx.Err() == nil {
 			log.Printf("Warning: SubjectAccessReview failed for user=%s %s %s: %v", SanitizeForLog(username), SanitizeForLog(verb), SanitizeForLog(resource), err)
 		}
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
-	return result.Status.Allowed, false
+	return result.Status, false
 }
 
 // resourceProbe describes one typed-resource probe target. The probe issues

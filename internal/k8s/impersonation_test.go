@@ -1,11 +1,14 @@
 package k8s
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,8 +25,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	radarremotecommand "github.com/skyhook-io/radar/pkg/remotecommand"
 )
 
 func setConstrained(t *testing.T) {
@@ -36,15 +41,21 @@ func setConstrained(t *testing.T) {
 // ceiling holds the "verb resource namespace" tuples Radar's ceiling allows,
 // user those the impersonated user may do. A request passes only when both
 // allow it, as Kubernetes enforces; SelfSubjectAccessReviews answer for the
-// user when impersonated and for Radar's ceiling otherwise.
+// user when impersonated and for Radar's ceiling otherwise, and
+// SubjectAccessReviews answer for the user they name.
 type ceilingAPIServer struct {
 	*httptest.Server
 	ceiling, user map[string]bool
 	probeStatus   atomic.Int32
-	// userReviewFails makes the user's own SelfSubjectAccessReviews fail.
-	userReviewFails atomic.Bool
-	mu              sync.Mutex
-	requests        []string
+	// userReviewFails makes reviews of the user's own permissions fail, and
+	// userReviewStalls makes them wait that long before answering.
+	userReviewFails  atomic.Bool
+	userReviewStalls atomic.Int64
+	// userSelector, when set, is a label selector a review of the user must
+	// carry to be allowed, like an authorizer that grants only labelled reads.
+	userSelector string
+	mu           sync.Mutex
+	requests     []string
 }
 
 func newCeilingAPIServer(t *testing.T, ceiling, user map[string]bool) *ceilingAPIServer {
@@ -87,17 +98,35 @@ func (s *ceilingAPIServer) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a := review.Spec.ResourceAttributes
-		if impersonated && s.userReviewFails.Load() {
-			writeStatus(http.StatusInternalServerError, "authorizer unavailable")
-			return
-		}
 		if impersonated {
-			review.Status.Allowed = s.user[tuple(a.Verb, a)]
+			allowed, ok := s.reviewUser(r, a)
+			if !ok {
+				writeStatus(http.StatusInternalServerError, "authorizer unavailable")
+				return
+			}
+			review.Status.Allowed = allowed
 		} else {
 			verb, ok := strings.CutPrefix(a.Verb, "impersonate-on:user-info:")
 			review.Status.Allowed = ok && s.ceiling[tuple(verb, a)]
 		}
 		review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SelfSubjectAccessReview"
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(review)
+		return
+	case strings.HasSuffix(r.URL.Path, "/subjectaccessreviews"):
+		var review authv1.SubjectAccessReview
+		body, _ := io.ReadAll(r.Body)
+		if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, &review); err != nil || review.Spec.ResourceAttributes == nil {
+			writeStatus(http.StatusBadRequest, "bad review")
+			return
+		}
+		allowed, ok := s.reviewUser(r, review.Spec.ResourceAttributes)
+		if !ok {
+			writeStatus(http.StatusInternalServerError, "authorizer unavailable")
+			return
+		}
+		review.Status.Allowed = allowed
+		review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SubjectAccessReview"
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(review)
 		return
@@ -120,6 +149,24 @@ func (s *ceilingAPIServer) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+}
+
+// reviewUser answers a review of the user's own permissions on a. ok is false
+// when the review fails.
+func (s *ceilingAPIServer) reviewUser(r *http.Request, a *authv1.ResourceAttributes) (allowed, ok bool) {
+	if stall := time.Duration(s.userReviewStalls.Load()); stall > 0 {
+		select {
+		case <-time.After(stall):
+		case <-r.Context().Done():
+		}
+	}
+	if s.userReviewFails.Load() {
+		return false, false
+	}
+	if s.userSelector != "" && (a.LabelSelector == nil || !strings.Contains(a.LabelSelector.RawSelector, s.userSelector)) {
+		return false, true
+	}
+	return s.user[tuple(a.Verb, a)], true
 }
 
 func (s *ceilingAPIServer) seen() []string {
@@ -249,7 +296,7 @@ func TestConstrainedTransportUserDenialLeads(t *testing.T) {
 	userReviews := func() int {
 		n := 0
 		for _, r := range srv.seen() {
-			if strings.HasSuffix(r, "/selfsubjectaccessreviews") {
+			if strings.HasSuffix(r, "subjectaccessreviews") {
 				n++
 			}
 		}
@@ -262,7 +309,11 @@ func TestConstrainedTransportUserDenialLeads(t *testing.T) {
 	}
 
 	// Both refuse.
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
 	err := client.AppsV1().Deployments("other").Delete(ctx, "web", metav1.DeleteOptions{})
+	log.SetOutput(previous)
 	if !apierrors.IsForbidden(err) || apierrors.ReasonForError(err) != metav1.StatusReasonForbidden {
 		t.Fatalf("both refuse: %v", err)
 	}
@@ -272,9 +323,13 @@ func TestConstrainedTransportUserDenialLeads(t *testing.T) {
 	if want := `deployments.apps "web" is forbidden: User "alice" cannot delete resource "deployments" in API group "apps" in the namespace "other"`; err.Error() != want {
 		t.Fatalf("both refuse message = %q, want %q", err.Error(), want)
 	}
-	// One review by Radar for the ceiling, one as the user.
+	// One review by Radar for the ceiling, one of the user.
 	if got := userReviews(); got != 2 {
 		t.Fatalf("both refuse sent %d reviews, want 2", got)
+	}
+	// Radar's log still says the ceiling refused, and what would allow it.
+	if got := logs.String(); !strings.Contains(got, "Ceiling refused delete deployments.apps") || !strings.Contains(got, "needs edit in other") {
+		t.Fatalf("both refuse logged %q, want the ceiling refusal and its grant", got)
 	}
 
 	// Only the ceiling refuses.
@@ -288,6 +343,60 @@ func TestConstrainedTransportUserDenialLeads(t *testing.T) {
 	err = client.AppsV1().Deployments("other").Delete(ctx, "db", metav1.DeleteOptions{})
 	if need, ok := RadarCeilingNeed(err); AccessReasonForError(err) != ReasonRadarCeiling || !ok || need.String() != "edit in other" {
 		t.Fatalf("user review failed: %v (need %q)", err, need.String())
+	}
+}
+
+// A user allowed to list only labelled Secrets is not blamed for a labelled
+// list the ceiling refuses: a review without the selector says nothing about
+// that request, so the ceiling's refusal stands.
+func TestConstrainedTransportKeepsTheCeilingForSelectorRequests(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t, map[string]bool{}, map[string]bool{"list secrets shop": true})
+	srv.userSelector = "owner=helm"
+	client := userClient(t, srv, alice)
+	for name, opts := range map[string]metav1.ListOptions{
+		"label selector": {LabelSelector: "owner=helm"},
+		"field selector": {FieldSelector: "metadata.name=db"},
+	} {
+		_, err := client.CoreV1().Secrets("shop").List(context.Background(), opts)
+		if need, ok := RadarCeilingNeed(err); AccessReasonForError(err) != ReasonRadarCeiling || !ok || need.String() != "secrets in shop" {
+			t.Fatalf("%s: %v (need %q)", name, err, need.String())
+		}
+	}
+}
+
+// Exec that falls back to SPDY sends its requests through the upgrade
+// transport. The review of the user must not ride it: a stalled review gives
+// up at its timeout and the ceiling's refusal comes back.
+func TestConstrainedTransportBoundsTheUserReviewOnExec(t *testing.T) {
+	setConstrained(t)
+	previous := userReviewTimeout
+	userReviewTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { userReviewTimeout = previous })
+	srv := newCeilingAPIServer(t, map[string]bool{"get pods shop": true}, map[string]bool{})
+	srv.userReviewStalls.Store(int64(3 * time.Second))
+	base := &rest.Config{Host: srv.URL, BearerToken: "radar-sa", ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	exec, err := radarremotecommand.NewExecutor(UserRESTConfig(base, alice), mustURL(t, srv.URL+"/api/v1/namespaces/shop/pods/web/exec?command=sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = exec.StreamWithContext(context.Background(), remotecommand.StreamOptions{Stdout: io.Discard})
+	took := time.Since(start)
+	if !strings.Contains(fmt.Sprint(err), "needs shell in shop") {
+		t.Fatalf("exec err = %v, want the ceiling's refusal", err)
+	}
+	if took > 2*time.Second {
+		t.Fatalf("refused exec took %s, want it bounded by the review timeout", took)
+	}
+	posts := 0
+	for _, r := range srv.seen() {
+		if r == "POST /api/v1/namespaces/shop/pods/web/exec" {
+			posts++
+		}
+	}
+	if posts == 0 {
+		t.Fatalf("exec never fell back to SPDY, so this test would not catch a regression: %v", srv.seen())
 	}
 }
 

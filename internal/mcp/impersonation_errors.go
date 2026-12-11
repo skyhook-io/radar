@@ -33,7 +33,7 @@ func impersonationErrorCodes(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 			if !ok {
 				continue
 			}
-			if refusal, found := k8s.ImpersonationRefusalInContext(ctx, text.Text); found && !strings.Contains(text.Text, "error_code: ") {
+			if refusal, found := k8s.ImpersonationRefusalInContext(ctx, text.Text); found && refusal.Code != "" && !strings.Contains(text.Text, "error_code: ") {
 				suffix := "error_code: " + refusal.Code
 				if refusal.Need != nil {
 					suffix += ", needs: " + refusal.Need.String()

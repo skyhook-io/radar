@@ -5580,7 +5580,9 @@ func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message str
 	}
 	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
 		status = refusal.Status
-		body["error_code"] = refusal.Code
+		if refusal.Code != "" {
+			body["error_code"] = refusal.Code
+		}
 		if refusal.Need != nil {
 			body["ceiling"] = refusal.Need
 		}

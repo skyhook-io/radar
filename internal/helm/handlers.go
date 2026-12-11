@@ -1594,7 +1594,7 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	}
 	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
 		status = refusal.Status
-		if payload["error_code"] == "" {
+		if payload["error_code"] == "" && refusal.Code != "" {
 			body["error_code"] = refusal.Code
 		}
 		if refusal.Need != nil {

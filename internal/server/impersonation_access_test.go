@@ -89,12 +89,21 @@ func refusingAPIServer(t *testing.T, ceilingAllows bool) *rest.Config {
 	return refusingAPIServerFor(t, ceilingAllows, true)
 }
 
-// refusingAPIServerFor refuses every request. Its SelfSubjectAccessReviews
-// answer userAllows for a review sent as the user, ceilingAllows otherwise.
+// refusingAPIServerFor refuses every request. Its reviews answer userAllows
+// for the user's own permissions and ceilingAllows for Radar's ceiling.
 func refusingAPIServerFor(t *testing.T, ceilingAllows, userAllows bool) *rest.Config {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/subjectaccessreviews") {
+			var review authv1.SubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&review)
+			review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SubjectAccessReview"
+			review.Status.Allowed = userAllows
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(review)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews") {
 			var review authv1.SelfSubjectAccessReview
 			_ = json.NewDecoder(r.Body).Decode(&review)
@@ -143,6 +152,32 @@ func writeRefusalThroughRadar(t *testing.T, base *rest.Config, user *pkgauth.Use
 	return plain, apply
 }
 
+// Workload write routes flatten the Kubernetes error into their own message.
+// A write the ceiling and the user's own permissions both refuse answers 403
+// with the user's denial and no Radar code.
+func TestWorkloadWritesAnswerForbiddenWhenBothRefuse(t *testing.T) {
+	env := newAuthTestServer(t)
+	setConstrainedImpersonation(t)
+	prev := k8s.SetTestConfig(refusingAPIServerFor(t, false, false))
+	t.Cleanup(func() { k8s.SetTestConfig(prev) })
+	for path, body := range map[string]string{
+		"/api/cronjobs/shop/nightly/suspend":          "",
+		"/api/cronjobs/shop/nightly/resume":           "",
+		"/api/workloads/deployments/shop/web/restart": "",
+		"/api/workloads/deployments/shop/web/pause":   "",
+		"/api/workloads/deployments/shop/web/scale":   `{"replicas":2}`,
+	} {
+		resp := env.authPost(t, path, "alice", "", body)
+		var got map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		message, _ := got["error"].(string)
+		if resp.StatusCode != http.StatusForbidden || got["error_code"] != nil || got["ceiling"] != nil || got["reasonCode"] != nil || !strings.Contains(message, `User "alice" cannot`) {
+			t.Errorf("%s = %d %v", path, resp.StatusCode, got)
+		}
+	}
+}
+
 func TestImpersonationRefusalsCarryErrorCodes(t *testing.T) {
 	alice := &pkgauth.User{Username: "alice"}
 	decode := func(rec *httptest.ResponseRecorder) map[string]any {
@@ -186,7 +221,7 @@ func TestImpersonationRefusalsCarryErrorCodes(t *testing.T) {
 		plain, apply := writeRefusalThroughRadar(t, refusingAPIServerFor(t, false, false), alice, flatten)
 		for _, rec := range []*httptest.ResponseRecorder{plain, apply} {
 			body := decode(rec)
-			if message, _ := body["error"].(string); body["error_code"] != nil || body["ceiling"] != nil || !strings.Contains(message, `User "alice" cannot delete resource "namespaces"`) {
+			if message, _ := body["error"].(string); rec.Code != http.StatusForbidden || body["error_code"] != nil || body["ceiling"] != nil || !strings.Contains(message, `User "alice" cannot delete resource "namespaces"`) {
 				t.Fatalf("both refuse: %d %v", rec.Code, body)
 			}
 		}

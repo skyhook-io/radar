@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/transport"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
@@ -316,6 +315,7 @@ func (r *cachedSubjectReviewer) selfAllowed(ctx context.Context, spec authv1.Sel
 type constrainedTransport struct {
 	next       http.RoundTripper
 	base       *rest.Config
+	user       *pkgauth.User
 	refusal    string
 	pathPrefix string
 }
@@ -325,7 +325,7 @@ func newConstrainedTransport(next http.RoundTripper, base *rest.Config, user *pk
 	if u, err := url.Parse(base.Host); err == nil {
 		prefix = strings.TrimSuffix(u.Path, "/")
 	}
-	return &constrainedTransport{next: next, base: base, refusal: IdentityRefusal(user), pathPrefix: prefix}
+	return &constrainedTransport{next: next, base: base, user: user, refusal: IdentityRefusal(user), pathPrefix: prefix}
 }
 
 func (t *constrainedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -360,7 +360,8 @@ func (t *constrainedTransport) RoundTrip(req *http.Request) (*http.Response, err
 // ceiling refused it. Otherwise, or when that check fails, the API server's
 // answer stands. When the user's own permissions refuse the request too,
 // their denial leads, as it does without a ceiling: a grant would not let
-// them do it.
+// them do it. A request with a field or label selector keeps the ceiling's
+// refusal.
 func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Response) *http.Response {
 	spec, what, ok := t.requestSpec(req)
 	if !ok {
@@ -376,9 +377,7 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
-	if t.userDenies(req, spec) {
-		return forbiddenResponse(req, userForbiddenStatus(req.Header.Get(transport.ImpersonateUserHeader), spec))
-	}
+	userDenied := !hasSelector(req) && t.userDenies(req.Context(), spec)
 	message := RadarCeilingMessage + ": Radar isn't allowed to " + what + "."
 	var details *metav1.StatusDetails
 	var needed *CeilingNeed
@@ -386,8 +385,17 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 		if n, ok := ceilingNeedForRequest(req.Context(), *spec.ResourceAttributes); ok {
 			message = RadarCeilingMessage + ": needs " + n.String() + "."
 			details, needed = ceilingNeedDetails(n), &n
-			log.Printf("[auth] Ceiling refused %s; needs %s", SanitizeForLog(what), SanitizeForLog(n.String()))
+			if userDenied {
+				log.Printf("[auth] Ceiling refused %s; needs %s; answered with the user's own denial", SanitizeForLog(what), SanitizeForLog(n.String()))
+			} else {
+				log.Printf("[auth] Ceiling refused %s; needs %s", SanitizeForLog(what), SanitizeForLog(n.String()))
+			}
 		}
+	}
+	if userDenied {
+		status := userForbiddenStatus(t.user.Username, spec)
+		recordRefusal(req.Context(), refusalRecord{message: status.Message})
+		return forbiddenResponse(req, status)
 	}
 	recordRefusal(req.Context(), refusalRecord{code: ErrorCodeRadarCeiling, message: message, need: needed})
 	return forbiddenResponse(req, metav1.Status{
@@ -400,47 +408,37 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	})
 }
 
-// userDenies asks, with a SelfSubjectAccessReview as the user, whether the
-// user's own permissions refuse spec. The API server stops at the ceiling, so
-// its 403 does not say. False when the user is allowed or the review gives no
-// clear answer, and the ceiling's refusal then stands.
-func (t *constrainedTransport) userDenies(req *http.Request, spec authv1.SelfSubjectAccessReviewSpec) bool {
-	body, err := json.Marshal(authv1.SelfSubjectAccessReview{
-		TypeMeta: metav1.TypeMeta{APIVersion: authv1.SchemeGroupVersion.String(), Kind: "SelfSubjectAccessReview"},
-		Spec:     spec,
-	})
-	if err != nil {
+// userDenies asks whether the user's own permissions refuse spec, with a
+// SubjectAccessReview by Radar's own identity on its ordinary client. The API
+// server stops at the ceiling, so its 403 does not say. False when the user
+// is allowed or the review gives no clear answer, and the ceiling's refusal
+// then stands.
+func (t *constrainedTransport) userDenies(ctx context.Context, spec authv1.SelfSubjectAccessReviewSpec) bool {
+	reviewer := subjectReviewer(t.base)
+	if reviewer.err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), userReviewTimeout)
+	ctx, cancel := context.WithTimeout(ctx, userReviewTimeout)
 	defer cancel()
-	target := *req.URL
-	target.Path, target.RawPath, target.RawQuery = t.pathPrefix+"/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "", ""
-	review, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
-	// The credentials and the impersonation headers are already on req.
-	for name, values := range req.Header {
-		if name == "Authorization" || strings.HasPrefix(name, "Impersonate-") {
-			review.Header[name] = values
-		}
-	}
-	review.Header.Set("Content-Type", "application/json")
-	review.Header.Set("Accept", "application/json")
-	resp, err := t.next.RoundTrip(review)
-	if err != nil || resp == nil {
-		return false
-	}
-	defer resp.Body.Close()
-	var answer authv1.SelfSubjectAccessReview
-	if resp.StatusCode/100 != 2 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer) != nil {
-		return false
-	}
-	return ReviewStatusReason(answer.Status) == ReasonUserDenied
+	result, err := reviewer.client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authv1.SubjectAccessReview{Spec: authv1.SubjectAccessReviewSpec{
+		User:                  t.user.Username,
+		Groups:                ImpersonationSystemGroups(t.user.Username, t.user.Groups),
+		ResourceAttributes:    spec.ResourceAttributes,
+		NonResourceAttributes: spec.NonResourceAttributes,
+	}}, metav1.CreateOptions{})
+	return err == nil && ReviewStatusReason(result.Status) == ReasonUserDenied
 }
 
-const userReviewTimeout = 5 * time.Second
+// hasSelector reports whether req narrows a read with a field or label
+// selector. A review of the bare verb and resource says nothing about such a
+// request: an authorizer may allow the narrowed read alone.
+func hasSelector(req *http.Request) bool {
+	query := req.URL.Query()
+	return query.Get("labelSelector") != "" || query.Get("fieldSelector") != ""
+}
+
+// userReviewTimeout bounds the review of the user's own permissions.
+var userReviewTimeout = 5 * time.Second
 
 // userForbiddenStatus is the refusal the API server gives a user whose own
 // permissions deny spec, in the API server's wording.

@@ -20,6 +20,8 @@ import (
 // carries one Radar recorded for that same request. Text the API server echoes
 // back is never recorded, so it is never mistaken for a refusal.
 
+// A refusalRecord with no code is the user's own denial, which the transport
+// answers with when the ceiling refuses too.
 type refusalRecord struct {
 	code    string
 	message string
@@ -28,7 +30,8 @@ type refusalRecord struct {
 
 // Refusal is a refusal Radar's constrained impersonation made: its error
 // code, the HTTP status to answer with, and for the ceiling what the operator
-// would grant to allow it, when Radar could name it.
+// would grant to allow it, when Radar could name it. Code is empty for the
+// user's own denial: it keeps its 403 and carries no Radar code.
 type Refusal struct {
 	Code   string
 	Status int
@@ -79,6 +82,9 @@ func (r *refusalRecorder) find(message string) (Refusal, bool) {
 	defer r.mu.Unlock()
 	for _, rec := range r.records {
 		if strings.Contains(message, rec.message) {
+			if rec.code == "" {
+				return Refusal{Status: http.StatusForbidden}, true
+			}
 			code, status, ok := refusalCode(rec.code)
 			return Refusal{Code: code, Status: status, Need: rec.need}, ok
 		}

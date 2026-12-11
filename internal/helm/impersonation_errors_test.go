@@ -3,7 +3,6 @@ package helm
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,10 +88,8 @@ func TestHelmReadsKeepRadarsRefusal(t *testing.T) {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"36","gitVersion":"v1.36.0"}`))
 		case strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
-			// The ceiling refuses; alice's own review allows.
-			allowed := r.Header.Get("Impersonate-User") != ""
 			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":%t}}`, allowed)
+			_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":false}}`))
 		default:
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: `secrets is forbidden: User "system:serviceaccount:radar:radar" cannot impersonate-on:user-info:list`})
@@ -131,5 +128,37 @@ func TestHelmReadsForBlockedPeopleKeepRadarsReason(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if rec.Code != http.StatusForbidden || body["error_code"] != k8s.ErrorCodeIdentityUnsupported || strings.Contains(body["error"], "unreachable") {
 		t.Fatalf("values for a system:masters member: %d %v", rec.Code, body)
+	}
+}
+
+// A request the ceiling and the user's own permissions both refuse answers
+// 403 with the user's denial and no Radar code.
+func TestHelmErrorsKeepTheUsersOwnDenial(t *testing.T) {
+	setConstrainedImpersonation(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "subjectaccessreviews") {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","status":{"allowed":false}}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "forbidden"})
+	}))
+	t.Cleanup(srv.Close)
+	rec := httptest.NewRecorder()
+	k8s.RecordImpersonationRefusals(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, err := kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: srv.URL}, &pkgauth.User{Username: "alice"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.CoreV1().Secrets("shop").Delete(r.Context(), "sh.helm.release.v1.web.v1", metav1.DeleteOptions{})
+		writeError(w, http.StatusInternalServerError, "uninstall failed: "+err.Error())
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/helm/releases/shop/web", nil))
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	message, _ := body["error"].(string)
+	if _, coded := body["error_code"]; rec.Code != http.StatusForbidden || coded || body["ceiling"] != nil || !strings.Contains(message, `User "alice" cannot delete resource "secrets"`) {
+		t.Fatalf("both refuse: %d %s", rec.Code, rec.Body)
 	}
 }

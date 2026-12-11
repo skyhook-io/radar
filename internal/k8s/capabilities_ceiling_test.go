@@ -58,6 +58,11 @@ func installReviewServer(t *testing.T, user, ceiling map[string]bool) func() [][
 				return
 			}
 			a := review.Spec.ResourceAttributes
+			if review.Spec.User == "frank" {
+				review.Status.EvaluationError = "webhook unavailable"
+				_ = json.NewEncoder(w).Encode(review)
+				return
+			}
 			review.Status.Allowed = review.Spec.User != "bob" && (user[a.Verb+" "+resource(a)+" "+a.Namespace] || user[a.Verb+" "+resource(a)+" *"])
 			_ = json.NewEncoder(w).Encode(review)
 		default:
@@ -215,6 +220,15 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 	}
 	if erin.WorkloadWrites.Deployments || erin.Reasons["workloadWrites.deployments"] != ReasonRadarCeiling {
 		t.Fatalf("erin in other = %v reason %q", erin.WorkloadWrites.Deployments, erin.Reasons["workloadWrites.deployments"])
+	}
+	// frank's own check answers with no decision and an evaluation error.
+	// That is not a denial, so the ceiling's refusal and its grant stand.
+	frank, err := CheckNamespaceCapabilitiesForUser(t.Context(), "frank", nil, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frank.WorkloadWrites.Deployments || frank.Reasons["workloadWrites.deployments"] != ReasonRadarCeiling || frank.Needs["workloadWrites.deployments"].String() != "operate in other" {
+		t.Fatalf("frank in other = %v reason %q needs %v", frank.WorkloadWrites.Deployments, frank.Reasons["workloadWrites.deployments"], frank.Needs)
 	}
 	erin, err = CheckNamespaceCapabilitiesForUser(t.Context(), "erin", nil, "shop")
 	if err != nil {

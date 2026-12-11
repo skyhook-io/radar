@@ -3,6 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -83,5 +86,39 @@ func TestImpersonationErrorCodesLeaveJSONErrorsParseable(t *testing.T) {
 	text := result.(*mcpsdk.CallToolResult).Content[0].(*mcpsdk.TextContent).Text
 	if !json.Valid([]byte(text)) {
 		t.Fatalf("text is no longer JSON: %s", text)
+	}
+}
+
+// A call the ceiling and the user's own permissions both refuse keeps the
+// user's denial as it is, with no Radar code.
+func TestImpersonationErrorCodesLeaveTheUsersOwnDenial(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "subjectaccessreviews") {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","status":{"allowed":false}}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "forbidden"})
+	}))
+	t.Cleanup(srv.Close)
+	handler := impersonationErrorCodes(func(ctx context.Context, _ string, _ mcpsdk.Request) (mcpsdk.Result, error) {
+		client, err := kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: srv.URL}, &pkgauth.User{Username: "alice"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.AppsV1().Deployments("shop").Delete(ctx, "web", metav1.DeleteOptions{})
+		return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "failed to delete deployment: " + err.Error()}}}, nil
+	})
+	result, err := handler(context.Background(), "tools/call", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `failed to delete deployment: deployments.apps "web" is forbidden: User "alice" cannot delete resource "deployments" in API group "apps" in the namespace "shop"`
+	if got := result.(*mcpsdk.CallToolResult).Content[0].(*mcpsdk.TextContent).Text; got != want {
+		t.Fatalf("both refuse = %q, want %q", got, want)
 	}
 }

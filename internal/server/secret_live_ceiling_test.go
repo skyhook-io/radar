@@ -31,6 +31,13 @@ func serveCeilingSecretAPI(t *testing.T, secrets map[string][]corev1.Secret, all
 		api.denied[ns] = !slices.Contains(allowed, ns)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/subjectaccessreviews") {
+			// The person's own review: they may read Secrets everywhere.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`))
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews") {
 			var review authv1.SelfSubjectAccessReview
 			raw, _ := io.ReadAll(r.Body)
