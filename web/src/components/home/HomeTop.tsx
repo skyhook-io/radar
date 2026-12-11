@@ -271,7 +271,7 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
 }) {
   const navigate = useWorkspaceNavigate()
   const openProblems = (kind: string, problems: string[]) => () => navigate(`/resources/${kind}?problems=${encodeURIComponent(problems.join(','))}`)
-  const { data: capacityData, isError: capacityRefreshFailed, isPending: capacityPending } = useCapacityOverview({ enabled: !!capacityEnabled })
+  const { data: capacityData, isError: capacityRefreshFailed, isPending: capacityPending } = useCapacityOverview({ enabled: !!capacityEnabled && !(data.resourceCounts?.restricted ?? []).includes('nodes') })
   // A disabled query still returns what the cache holds; a host that turned
   // Capacity off gets neither its figures nor its links.
   const capacity = capacityEnabled ? capacityData : undefined
@@ -451,8 +451,10 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
           vulnerabilityTools={vulnerabilityTools}
           onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
         />
-        <div className="grid grid-cols-1 border-t border-theme-border/60 @[760px]:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] @[1150px]:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]">
-        <Panel
+        {/* Without Node access there is no capacity to show, and that won't change
+            between visits: Workloads takes the row and one line says why. */}
+        <div className={clsx('grid grid-cols-1 border-t border-theme-border/60', !nodesRestricted && '@[760px]:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] @[1150px]:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]')}>
+        {!nodesRestricted && <Panel
           // Home's summary of the Capacity page, which every cluster with node access has.
           title={capacityEnabled ? 'Capacity' : 'Nodes'}
           figure={nodesUnknown ? undefined : formatCount(c.nodes.total)}
@@ -486,7 +488,7 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
             info={acceleratorNote}
             notes={[nodesRestricted ? { text: 'CPU and memory need permission to list Nodes' } : nodesFailed || nodesLoading ? undefined : !data.metricsServerAvailable && !m?.usageAvailable ? { text: 'No in-use data from metrics-server', detail: metricsServerHint(data.cluster.platform) } : undefined, !nodesRestricted && !nodesFailed && !nodesLoading && usageMissing > 0 ? { text: missingText(usageMissing) } : undefined, poolRequestsNote(pools.length) ? { text: poolRequestsNote(pools.length)! } : undefined].filter((n): n is DataNote => !!n)}
           />
-        </Panel>
+        </Panel>}
         <Panel
           title="Workloads"
           onTitle={() => onNavigateToView('resources')}
@@ -547,6 +549,7 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
           )}
         </Panel>
         </div>
+        {nodesRestricted && <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">Capacity isn’t shown: Nodes can’t be listed here.</p>}
       </div>
     </div>
   )

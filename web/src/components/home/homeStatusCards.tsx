@@ -23,7 +23,7 @@ import {
   type DashboardHelmSummary,
   type DashboardResponse,
 } from '../../api/client'
-import type { APIResource, HelmRelease } from '../../types'
+import type { APIResource, HelmRelease, ObservedHelmRelease } from '../../types'
 import { useCNPGFleet, cnpgDiscovered } from '../cnpg/useCNPGSidebarWorkspace'
 import { useVeleroWorkspace } from '../../api/velero'
 import { veleroDiscovered } from '../velero/useVeleroSidebarWorkspace'
@@ -38,6 +38,7 @@ import { substrateDiscovered } from '../substrate/useSubstrateSidebarWorkspace'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { DEFAULT_COST_CURRENCY, formatProjectedDailyCost, formatProjectedDailyRate, formatProjectedMonthlyRate } from '../cost/format'
 import { costWithheldScope } from '../cost/source'
+import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
@@ -225,6 +226,11 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
 
 /** An integration whose objects Radar couldn't read: it says so instead of disappearing. A failed read says only that. */
 function UncheckedCard({ title, art, what, detail, failed, onNavigate }: { title: string; art: Parameters<typeof HomeCard>[0]['art']; what: string; detail?: string; failed?: boolean; onNavigate: () => void }) {
+  // Nothing readable is what this user's access, or Radar's, allows; it stays
+  // that way between visits, so it's named in one line rather than a card.
+  // A failed read can clear on retry, so it keeps its card.
+  const inLine = useUnreadArea(failed ? undefined : { title, why: `Radar couldn’t read ${what} everywhere, and found none where it could, so this isn’t a health verdict.${detail ? ` ${detail}.` : ''}` })
+  if (inLine) return null
   if (failed) {
     return (
       <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
@@ -246,11 +252,18 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   // The inventory polls faster than the summary and reads without Helm's
   // Secrets, so releases it holds show even when the summary is empty or failed.
   const inventoryHasReleases = !!inventory?.releases.length
+  // Without Helm's Secrets, releases still show from the labels Helm puts on objects.
+  const observed = inventory?.observed ?? []
+  // Only once the inventory has answered: before that, labelled releases may still arrive.
+  const denied = !!data?.restricted && !!inventory && !inventoryFailed && inventory.objectCoverage?.status === 'complete' && !inventoryHasReleases && observed.length === 0
+  const inLine = useUnreadArea(denied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here, and no object you can read carries Helm’s release labels.' } : undefined)
+  if (inLine) return null
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
   if (inventoryFailed && !inventory && !data) return <UncheckedCard failed title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
   // A fresh, complete, empty inventory outranks an older summary's count.
   if (inventory && !inventoryFailed && !inventory.storageDenied && !inventoryHasReleases && !data?.unreadNamespaces) return null
   if (!inventoryHasReleases && !inventory?.storageDenied && (!data || data.total === 0 && !data.restricted && !data.error && !data.unreadNamespaces)) return null
+  if (!inventoryHasReleases && observed.length > 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
   if (data && (data.restricted || data.error) && !inventoryHasReleases) {
     return (
       <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={data.restricted ? "you can’t read Helm’s release records" : "the read of Helm’s release records failed"} onNavigate={onNavigate}>
@@ -271,7 +284,9 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   const rank = (r: HelmRelease) => (isFailed(r) ? 0 : isPending(r) ? 1 : isDegraded(r) ? 2 : 3)
   // Broken first, then the most recently changed.
   const shown = [...all].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updated) - Date.parse(a.updated))
-  const bad = failed.length + pending.length + degraded.length
+  // With Helm's records readable in only some namespaces, releases elsewhere come from labels.
+  const observedBad = observed.filter(observedUnhealthy)
+  const bad = failed.length + pending.length + degraded.length + observedBad.length
   // Uninstalled with kept history is a fact, not a gap; an unknown status is a gap.
   const notDeployed = all.filter((r) => r.status !== 'deployed' && r.status !== 'unknown' && !isFailed(r) && !isPending(r))
   const statusUnknown = all.filter((r) => r.status === 'unknown').length
@@ -294,11 +309,11 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
     <HomeCard
       title="Helm"
       art="helm"
-      tone={failed.length ? 'crit' : pending.length || degraded.length ? 'warn' : 'ok'}
-      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length ? `${degraded.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(inventory ? all.length : data?.total ?? 0)} releases`}
+      tone={failed.length ? 'crit' : pending.length || degraded.length || observedBad.length ? 'warn' : 'ok'}
+      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length + observedBad.length ? `${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(inventory ? all.length : data?.total ?? 0)} releases`}
       // The summary and the inventory poll apart, so the all-clear rests on the
       // inventory alone: loaded, fresh, not empty, and every namespace's storage read.
-      calm={bad === 0 && !!inventory && !inventoryFailed && all.length > 0 && !inventory.storageDenied && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
+      calm={bad === 0 && !!inventory && !inventoryFailed && all.length > 0 && !inventory.storageDenied && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
       partial={unread}
       partialDetail={data?.unreadNamespaces ? gapSetNamespacesText(data.unreadNamespaces) : undefined}
       calmText="All deployed, and their workloads are healthy."
@@ -307,18 +322,56 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
       {inventory ? (
         <FitList
           // A card never fits more than a few dozen; the rest is only a count.
-          rows={shown.slice(0, 40).map((r) => {
+          rows={[...shown.filter((r) => rank(r) < 3), ...observedBad, ...shown.filter((r) => rank(r) === 3), ...observed.filter((r) => !observedUnhealthy(r))].slice(0, 40).map((r) => {
+            if (!('status' in r)) {
+              return <AttentionLine key={`${r.namespace}/${r.name}`} tone={observedUnhealthy(r) ? 'warn' : 'quiet'} name={r.name} reason={observedReason(r)} keepReason={!observedUnhealthy(r)} />
+            }
             // A release whose health left objects out isn't shown as healthy.
             const unchecked = r.statusUnreadCount ? `${r.statusUnreadCount} ${r.statusUnreadCount === 1 ? 'object' : 'objects'} not checked` : undefined
             const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : unchecked ? 'quiet' : 'ok'
             const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : unchecked ?? (r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`)
             return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} />
           })}
-          more={(n) => { const hidden = n + Math.max(0, shown.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
+          more={(n) => { const hidden = n + Math.max(0, shown.length + observed.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
         />
       ) : (
         <div className="text-xs text-theme-text-tertiary">{inventoryFailed ? 'The release list didn’t load.' : 'Reading releases…'}</div>
       )}
+    </HomeCard>
+  )
+}
+
+const observedUnhealthy = (r: ObservedHelmRelease) => r.resourceHealth === 'degraded' || r.resourceHealth === 'unhealthy'
+const observedReason = (r: ObservedHelmRelease) => observedUnhealthy(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : r.chart && r.chart !== r.name ? `${r.chart} ${r.chartVersion ?? ''}`.trim() : (r.chartVersion ?? '')
+
+// Releases found from the labels and annotations Helm puts on objects. Their
+// Helm status (failed, pending) is in Helm's own records, which weren't read,
+// so the card never gives an all-clear; it shows the health of their objects.
+function ObservedHelmCard({ releases, onNavigate }: { releases: ObservedHelmRelease[]; onNavigate: () => void }) {
+  const bad = releases.filter(observedUnhealthy)
+  const shown = [...releases].sort((a, b) => Number(observedUnhealthy(b)) - Number(observedUnhealthy(a)) || a.name.localeCompare(b.name))
+  return (
+    <HomeCard
+      title="Helm"
+      art="helm"
+      tone={bad.length ? 'warn' : 'quiet'}
+      status={bad.length ? `${bad.length} with unhealthy workloads` : `${formatCount(releases.length)} found from labels`}
+      partial="release status not read"
+      partialDetail="Listed from the labels Helm puts on objects. Helm’s own records are Secrets, which can’t be read here, so a failed or pending release isn’t shown as one."
+      onNavigate={onNavigate}
+    >
+      <FitList
+        rows={shown.slice(0, 40).map((r) => (
+          <AttentionLine
+            key={`${r.namespace}/${r.name}`}
+            tone={observedUnhealthy(r) ? 'warn' : 'quiet'}
+            name={r.name}
+            reason={observedReason(r)}
+            keepReason={!observedUnhealthy(r)}
+          />
+        ))}
+        more={(n) => { const hidden = n + Math.max(0, shown.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
+      />
     </HomeCard>
   )
 }
@@ -416,10 +469,12 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const controllersUnread = ((argo && unchecked.includes('argocd')) || (flux && unchecked.includes('fluxcd'))) && !crashing && !controllerDown ? (data.gitopsControllers?.unreadNamespaces ?? []).filter((ns) => toolNamespaces.includes(ns)) : undefined
   // A complete, empty read is an answer, not a gap.
   const noun = argo && !flux ? 'applications' : 'objects'
+  // A complete read of only what the user may see doesn't say the cluster has none.
+  const narrowedByAccess = queries.some((q) => q.coverage && q.coverage.status !== 'unknown' && !!q.coverage.narrowedBy?.includes('user_access'))
   if (rows.length === 0 && !partlyRead && !crashing && !controllerDown && !controllersUnread) {
     const what = argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'
     return (
-      <HomeCard title={title} art="gitops" tone="quiet" status={namespaces.length ? 'None in the picked namespaces' : `No ${noun}`} calm calmText={namespaces.length ? `No ${what} in the picked namespaces.` : `No ${what} yet.`} onNavigate={onNavigate} />
+      <HomeCard title={title} art="gitops" tone="quiet" status={namespaces.length ? 'None in the picked namespaces' : narrowedByAccess ? 'None you can see' : `No ${noun}`} calm calmText={namespaces.length ? `No ${what} in the picked namespaces.` : narrowedByAccess ? `No ${what} in the namespaces you can read.` : `No ${what} yet.`} onNavigate={onNavigate} />
     )
   }
   return (
@@ -427,13 +482,15 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
       title={title}
       art="gitops"
       tone={crashing || unhealthy ? 'crit' : controllerDown || degraded || outOfSync ? 'warn' : rows.length ? 'ok' : 'quiet'}
-      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? `${bad.length} need attention` : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : `No ${noun}`}
+      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? `${bad.length} need attention` : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
       calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread}
       partial={failedSources.length ? `${failedSources.join(' and ')} couldn’t be read` : staleSources.length ? `${staleSources.join(' and ')} didn’t refresh` : partlyRead ? 'some namespaces weren’t read' : controllersUnread ? `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}` : undefined}
       partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText([appsQ.coverage, kssQ.coverage, hrsQ.coverage]) : undefined}
       calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {argo ? 'applications' : fluxKs && fluxHr ? 'Flux objects' : fluxKs ? 'Kustomizations' : 'HelmReleases'}</span> synced and healthy.</>}
       onNavigate={onNavigate}
     >
+      {/* Empty but not a complete read: the rest may be where Radar couldn't look. */}
+      {rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'} in what Radar could read here.</div>}
       {rows.length > 0 && <div className="space-y-2">
         {argo && (
           <BarRow label="Sync" value={`${synced}/${argoRows.length}`} parts={[{ value: synced, tone: 'ok' }, { value: outOfSync, tone: 'warn' }, { value: argoRows.length - synced - outOfSync, tone: 'quiet' }]} />
@@ -466,7 +523,7 @@ export function RolloutsCard({ namespaces, apiResources, onNavigateToKind }: { n
   const { data: rollouts, coverage, isError } = useResources<any>('rollouts', namespaces, 'argoproj.io', { enabled: present })
   const partlyRead = isError || lowerBound(coverage)
   if (!present) return null
-  if (!rollouts?.length) return partlyRead ? <UncheckedCard failed={isError && !rollouts} title="Argo Rollouts" art="rollouts" what="Rollouts" detail={unreadNamespacesText([coverage])} onNavigate={() => onNavigateToKind('rollouts', 'argoproj.io')} /> : null
+  if (!rollouts?.length) return partlyRead ? <UncheckedCard failed={isError} title="Argo Rollouts" art="rollouts" what="Rollouts" detail={unreadNamespacesText([coverage])} onNavigate={() => onNavigateToKind('rollouts', 'argoproj.io')} /> : null
   // The shared activity rule also catches a change the controller hasn't picked
   // up yet, while the phase still reads Healthy.
   const moving = rollouts.filter((r) => ['Progressing', 'Paused'].includes(r.status?.phase) || getWorkloadRolloutActivity(r, 'rollout').active)
@@ -527,7 +584,12 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
   if (!present) return null
   // An older Radar without the workspace has nothing to say here; a failed read does.
   if (!fleet) return query.isError && !isRadarFeatureUnsupported(query.error) ? <UncheckedCard failed title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} /> : null
-  if (fleet.rows.length === 0) return fleet.incompleteKinds.length ? <UncheckedCard title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} /> : null
+  if (fleet.rows.length === 0) {
+    // Only the Cluster read decides; other kinds still loading say nothing about clusters.
+    const clusters = query.data?.coverage.clusters?.state ?? 'uncached'
+    if (clusters === 'error') return <UncheckedCard failed title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} />
+    return clusters === 'partial' || clusters === 'denied' || clusters === 'uncached' ? <UncheckedCard title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} /> : null
+  }
   const attention = fleet.rows.filter((r) => r.attention)
   const protection = fleet.categoryCounts.protection
   const incomplete = fleet.incompleteKinds.length ? `${fleet.incompleteKinds.join(', ')} not fully read` : undefined
@@ -582,9 +644,9 @@ export function BackupsCard({ apiResources }: { apiResources?: APIResource[] }) 
   if (!data.installed) return null
   const attention = veleroAttentionCount(data)
   if (data.schedules.length === 0) {
-    if (attention.lowerBound) return <UncheckedCard title="Backups" art="velero" what="Velero schedules" onNavigate={() => navigate('/velero')} />
+    if (attention.lowerBound && !attention.count) return <UncheckedCard title="Backups" art="velero" what="Velero schedules" onNavigate={() => navigate('/velero')} />
     // No schedules, but Velero itself or a one-off run can still need a look.
-    return attention.count ? <HomeCard title="Backups" art="velero" tone="warn" status={`${attention.count} need attention`} onNavigate={() => navigate('/velero')} /> : null
+    return attention.count ? <HomeCard title="Backups" art="velero" tone="warn" status={`${attention.lowerBound ? '≥' : ''}${attention.count} need attention`} partial={attention.lowerBound ? 'some Velero data couldn’t be read' : undefined} onNavigate={() => navigate('/velero')} /> : null
   }
   const newestGood = data.schedules
     .map((s) => s.runs.newestCompleted?.completed)
@@ -863,8 +925,11 @@ export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities })
 
 export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const c = data.certificateHealth
-  if (!c || (c.total === 0 && !c.partial && !c.unread)) return null
   const secretsUnchecked = (data.resourceCounts?.accessUnchecked ?? []).includes('secrets')
+  // Unread here means no TLS Secret and no cert-manager Certificate was readable.
+  const inLine = useUnreadArea(c?.unread && !secretsUnchecked ? { title: 'Certificates', why: 'TLS Secrets can’t be read here, and Radar found no cert-manager Certificate with an expiry to stand in for them.' } : undefined)
+  if (inLine) return null
+  if (!c || (c.total === 0 && !c.partial && !c.unread)) return null
   if (c.unread) {
     return (
       <HomeCard title="Certificates" art="certificates" tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
@@ -889,7 +954,7 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
       tone={c.expired ? 'crit' : c.critical ? 'alert' : c.warning ? 'warn' : 'ok'}
       status={c.expired ? `${c.expired} expired` : c.critical ? `${c.critical} expire within a week` : c.warning ? `${c.warning} expiring` : undefined}
       calm={bad === 0 && c.warning === 0 && !c.partial}
-      partial={c.partial ? (secretsUnchecked ? 'access to Secrets couldn’t be checked everywhere' : 'Secrets weren’t read in every namespace') : undefined}
+      partial={c.partial ? (c.certManager ? 'other TLS Secrets weren’t read' : secretsUnchecked ? 'access to Secrets couldn’t be checked everywhere' : 'Secrets weren’t read in every namespace') : undefined}
       calmText={<><span className="font-medium text-theme-text-primary">{c.total} certificates</span>, none expiring soon.</>}
       onNavigate={onNavigate}
     >
@@ -899,7 +964,7 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
         <Figure value={c.critical} label="≤ 7 days" tone={c.critical ? 'alert' : undefined} />
         <Figure value={c.warning} label="≤ 30 days" tone={c.warning ? 'warn' : undefined} />
       </div>
-      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{formatCount(c.total)} TLS certificates Radar could read</div>
+      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{c.certManager === c.total ? `${formatCount(c.total)} cert-manager certificates` : `${formatCount(c.total)} TLS certificates Radar could read${c.certManager ? `, ${formatCount(c.certManager)} from cert-manager` : ''}`}</div>
     </HomeCard>
   )
 }

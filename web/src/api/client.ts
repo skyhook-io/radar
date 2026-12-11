@@ -753,8 +753,11 @@ export interface DashboardCertificateHealth {
   expired: number;
   // Secrets were readable in only some of the namespaces asked for.
   partial?: boolean;
-  // None of the caller's Secrets were read, so nothing was checked.
+  // No Secret and no cert-manager Certificate was read, so nothing was checked.
   unread?: boolean;
+  // Certificates counted from cert-manager where TLS Secrets weren't read;
+  // other TLS Secrets there stay unknown.
+  certManager?: number;
 }
 
 export interface DashboardNetworkPolicyCoverage {
