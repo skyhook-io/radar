@@ -67,6 +67,9 @@ const (
 	// GPUFleetPodCacheScoped means Radar watches Pods in some namespaces only,
 	// so no GPU can be proven unshared and the read does not run.
 	GPUFleetPodCacheScoped GPUFleetStatus = "pod_cache_scoped"
+	// GPUFleetPrometheusUnavailable means the last pass reached no metrics
+	// backend.
+	GPUFleetPrometheusUnavailable GPUFleetStatus = "prometheus_unavailable"
 )
 
 // GPUFleetNodeExpired is the Status of a Node read older than
@@ -115,9 +118,13 @@ type gpuFleet struct {
 	// while the Pod cache is still syncing.
 	minWait time.Duration
 
+	// wake makes a sleeping refresher start a pass now (a backend change).
+	wake chan struct{}
+
 	mu          sync.Mutex
 	owner       gpuFleetIdentity
 	nodes       map[string]GPUFleetNode
+	unreachable bool
 	running     bool
 	lastRequest time.Time
 }
@@ -131,6 +138,7 @@ func (c *Client) newGPUFleet() *gpuFleet {
 		deps:     func(ctx context.Context) gpuDeps { return productionGPUDeps(ctx, c) },
 		now:      time.Now,
 		minWait:  10 * time.Second,
+		wake:     make(chan struct{}, 1),
 		nodes:    map[string]GPUFleetNode{},
 	}
 }
@@ -151,7 +159,12 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastRequest = f.now()
-	f.resetIfChangedLocked()
+	if f.resetIfChangedLocked() && f.running {
+		select {
+		case f.wake <- struct{}{}:
+		default:
+		}
+	}
 	if !f.running && f.lifetime.Err() == nil {
 		f.running = true
 		go f.loop()
@@ -162,15 +175,24 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 			nodes[name] = GPUFleetNode{EvaluatedAt: n.EvaluatedAt, Status: GPUFleetNodeExpired}
 		}
 	}
-	return GPUFleetSnapshot{Status: GPUFleetAvailable, Settings: f.settings, Nodes: nodes}
+	status := GPUFleetAvailable
+	if f.unreachable {
+		status = GPUFleetPrometheusUnavailable
+	}
+	return GPUFleetSnapshot{Status: status, Settings: f.settings, Nodes: nodes}
 }
 
-// resetIfChangedLocked drops every result read from another backend.
-func (f *gpuFleet) resetIfChangedLocked() {
-	if id := f.identity(); id != f.owner {
-		f.owner = id
-		clear(f.nodes)
+// resetIfChangedLocked drops every result read from another backend and
+// reports whether it did.
+func (f *gpuFleet) resetIfChangedLocked() bool {
+	id := f.identity()
+	if id == f.owner {
+		return false
 	}
+	f.owner = id
+	f.unreachable = false
+	clear(f.nodes)
+	return true
 }
 
 func (f *gpuFleet) loop() {
@@ -190,6 +212,8 @@ func (f *gpuFleet) loop() {
 			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
+			case <-f.wake:
 				timer.Stop()
 			case <-timer.C:
 			}
@@ -251,6 +275,11 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	f.mu.Lock()
+	if f.owner == owner {
+		f.unreachable = status == GPUTelemetryPrometheusUnavailable
+	}
+	f.mu.Unlock()
 	if setup == nil {
 		return f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
 	}
@@ -369,6 +398,8 @@ func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{
 	return &gpuPassSetup{view: view, present: present}, "", nil
 }
 
+var errNodeListerUnavailable = errors.New("node lister unavailable")
+
 // gpuFleetTargets names the Nodes holding at least one bound, non-terminal Pod
 // that requests a whole GPU the Node advertises unshared: the only GPUs the
 // advisory can fire for. It needs the Pod cache synced across all namespaces.
@@ -377,11 +408,11 @@ func gpuFleetTargets(cache *k8s.ResourceCache) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	if synced, known := cache.InformerSynced("nodes"); cache.Nodes() == nil || !known || !synced {
+		return nil, errNodeListerUnavailable
+	}
 	targets := map[string]bool{}
 	for name, pods := range byNode {
-		if cache.Nodes() == nil {
-			break
-		}
 		node, err := cache.Nodes().Get(name)
 		if err != nil {
 			continue

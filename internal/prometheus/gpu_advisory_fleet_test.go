@@ -74,6 +74,7 @@ func newTestFleet(t *testing.T, cache *k8s.ResourceCache, q gpuQuerier, settings
 		},
 		now:     func() time.Time { return advisoryNow },
 		minWait: 10 * time.Second,
+		wake:    make(chan struct{}, 1),
 		nodes:   map[string]GPUFleetNode{},
 	}
 	return tf
@@ -446,6 +447,45 @@ func TestGPUFleet_RetriesSoonWhileThePodCacheSyncs(t *testing.T) {
 	f.minWait = 20 * time.Millisecond
 	f.snapshot()
 	waitFor(t, "n1 to be read once the Pod cache synced", func() bool { _, ok := f.node("n1"); return ok })
+}
+
+func TestGPUFleet_UnreachablePrometheusIsTheFleetStatus(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(), longFleetSettings)
+	f.deps = func(context.Context) gpuDeps { return gpuDeps{cache: cache, connectErr: ErrPrometheusNotFound} }
+	f.runPass(context.Background())
+	if s := f.snapshot(); s.Status != GPUFleetPrometheusUnavailable {
+		t.Fatalf("status = %q after a pass found no Prometheus, want prometheus_unavailable", s.Status)
+	}
+	f.id.Store(&gpuFleetIdentity{generation: 2, epoch: 1})
+	if s := f.snapshot(); s.Status != GPUFleetAvailable {
+		t.Fatalf("status = %q for a new backend not read yet, want available", s.Status)
+	}
+}
+
+func TestGPUFleet_WaitsForTheNodeCache(t *testing.T) {
+	k8s.ResetResourceCache()
+	t.Cleanup(k8s.ResetTestState)
+	client := fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-1", "uid-1", "n1", nil, nil))
+	if err := k8s.InitTestPromotedSyncingCache(client, 50*time.Millisecond, 5*time.Second, map[string]time.Duration{"nodes": 300 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTestFleet(t, k8s.GetResourceCache(), advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	f.minWait = 20 * time.Millisecond
+	f.snapshot()
+	waitFor(t, "n1 to be read once the Node cache synced", func() bool { _, ok := f.node("n1"); return ok })
+}
+
+func TestGPUFleet_BackendChangeWakesASleepingRefresher(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	f.snapshot()
+	waitFor(t, "the first pass", func() bool { _, ok := f.node("n1"); return ok })
+	f.id.Store(&gpuFleetIdentity{generation: 2, epoch: 1})
+	if s := f.snapshot(); len(s.Nodes) != 0 {
+		t.Fatalf("results of the previous backend served: %+v", s.Nodes)
+	}
+	waitFor(t, "n1 read from the new backend", func() bool { _, ok := f.node("n1"); return ok })
 }
 
 func TestGPUFleetSettingsFromEnv(t *testing.T) {

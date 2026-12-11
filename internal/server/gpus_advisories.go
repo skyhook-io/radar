@@ -245,6 +245,15 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 			missing = gpuAdvisoryNoReading
 		}
 		decisions := podGPUDecisions(node.Devices, pod)
+		if !nodesReadable {
+			// Without Nodes no request is a proven exclusive GPU, but a Pod
+			// still never counts more GPUs than it requests.
+			var requested int64
+			for _, e := range entries {
+				requested += e.Quantity
+			}
+			decisions = decisions[:min(int64(len(decisions)), requested)]
+		}
 		if nodesReadable {
 			var capacity int64
 			for _, u := range units {

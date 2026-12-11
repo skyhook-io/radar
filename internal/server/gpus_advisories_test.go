@@ -351,3 +351,20 @@ func TestGPUAdvisoryMIGDecisionsNeverTakeAWholeGPUsPlace(t *testing.T) {
 		t.Fatalf("decisions = %+v, want only the whole GPU's", got)
 	}
 }
+
+func TestGPUAdvisoriesWithoutNodeAccessCountNoMoreThanRequested(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fleet := gpuAdvisoryFleetFixture()
+	n := fleet.Nodes["gpu-1"]
+	extra := quietDecision("gpu-1", "GPU-z", "ml", "trainer-abc-0", "uid-ml-trainer-abc-0")
+	n.Devices = append(append([]prometheuspkg.GPUAdvisoryDevice{}, n.Devices...), extra)
+	fleet.Nodes["gpu-1"] = n
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	s.seedUserPerms("bob", nil, mlScopedPerms(false))
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
+	if resp.ComputeQuietGPUs != 1 || len(resp.Rows) != 1 || len(resp.Rows[0].GPUs) != 1 {
+		t.Fatalf("a one-GPU Pod counted more than one GPU: %s", body)
+	}
+}
