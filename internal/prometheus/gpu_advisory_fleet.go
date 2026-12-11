@@ -37,7 +37,6 @@ const (
 	// bounds memory: each Node read holds up to the 10 MiB response cap per
 	// metric. Queries are bounded separately by the pass's shared limiter.
 	gpuFleetNodeConcurrency = 2
-	gpuFleetMinWait         = 10 * time.Second
 )
 
 // GPUFleetSettingsFromEnv reads RADAR_GPU_ADVISORY_FLEET_REFRESH,
@@ -100,6 +99,9 @@ type gpuFleet struct {
 	identity func() gpuFleetIdentity
 	deps     func(context.Context) gpuDeps
 	now      func() time.Time
+	// minWait is the shortest pause between passes, and the retry pause
+	// while the Pod cache is still syncing.
+	minWait time.Duration
 
 	mu          sync.Mutex
 	owner       gpuFleetIdentity
@@ -116,6 +118,7 @@ func (c *Client) newGPUFleet() *gpuFleet {
 		identity: func() gpuFleetIdentity { return gpuFleetIdentity{c.DiscoveryGeneration(), c.BackendEpoch()} },
 		deps:     func(ctx context.Context) gpuDeps { return productionGPUDeps(ctx, c) },
 		now:      time.Now,
+		minWait:  10 * time.Second,
 		nodes:    map[string]GPUFleetNode{},
 	}
 }
@@ -154,29 +157,32 @@ func (f *gpuFleet) resetIfChangedLocked() {
 
 func (f *gpuFleet) loop() {
 	ctx := f.lifetime
-	stop := func() {
-		f.mu.Lock()
-		f.running = false
-		f.mu.Unlock()
-	}
 	for {
-		f.runPass(ctx)
+		ready := f.runPass(ctx)
+		f.mu.Lock()
+		wait := min(f.minWait, f.settings.RefreshInterval)
+		if ready {
+			wait = f.untilNextDueLocked()
+		}
+		// Wake at the idle deadline too, so an idle refresher stops on time
+		// and the next request can start it again.
+		wait = min(wait, f.lastRequest.Add(f.settings.IdleStop).Sub(f.now()))
+		f.mu.Unlock()
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
 		f.mu.Lock()
 		if ctx.Err() != nil || f.now().Sub(f.lastRequest) >= f.settings.IdleStop {
 			f.running = false
 			f.mu.Unlock()
 			return
 		}
-		wait := f.untilNextDueLocked()
 		f.mu.Unlock()
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			stop()
-			return
-		case <-timer.C:
-		}
 	}
 }
 
@@ -189,21 +195,23 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 	for _, n := range f.nodes {
 		wait = min(wait, n.EvaluatedAt.Add(refresh).Sub(now))
 	}
-	return max(wait, min(gpuFleetMinWait, refresh))
+	return max(wait, min(f.minWait, refresh))
 }
 
 // runPass reads every due Node, oldest first, until PassDeadline. Scope and
 // DCGM presence are resolved once for the pass, under the same query limiter
 // as the Node reads, so a pass never runs more than
-// gpuAdvisoryQueryConcurrency queries at once.
-func (f *gpuFleet) runPass(ctx context.Context) {
+// gpuAdvisoryQueryConcurrency queries at once. It reports false when the Pod
+// cache could not name the target Nodes yet (still syncing), so the loop
+// retries soon instead of after a whole refresh interval.
+func (f *gpuFleet) runPass(ctx context.Context) bool {
 	f.mu.Lock()
 	f.resetIfChangedLocked()
 	owner, now := f.owner, f.now()
 	targets, err := gpuFleetTargets(f.cache)
 	if err != nil {
 		f.mu.Unlock()
-		return
+		return false
 	}
 	for name := range f.nodes {
 		if !targets[name] {
@@ -213,7 +221,7 @@ func (f *gpuFleet) runPass(ctx context.Context) {
 	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
 	f.mu.Unlock()
 	if len(due) == 0 {
-		return
+		return true
 	}
 
 	passCtx, cancel := context.WithTimeout(ctx, f.settings.PassDeadline)
@@ -222,11 +230,11 @@ func (f *gpuFleet) runPass(ctx context.Context) {
 	limit := make(chan struct{}, gpuAdvisoryQueryConcurrency)
 	setup, status, err := readGPUFleetPassSetup(passCtx, deps, limit, now)
 	if err != nil {
-		return
+		return true
 	}
 	if setup == nil {
 		f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
-		return
+		return true
 	}
 	work := make(chan string)
 	var wg sync.WaitGroup
@@ -250,6 +258,7 @@ feed:
 	}
 	close(work)
 	wg.Wait()
+	return true
 }
 
 // readNode reads one Node; ok is false when the pass must stop (its deadline,

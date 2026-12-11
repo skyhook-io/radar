@@ -326,3 +326,27 @@ func writeAdvisoriesGolden(t *testing.T, name string, body []byte) {
 		t.Fatalf("%s changed; rerun with UPDATE_GOLDEN=1 if intended\ngot:\n%s", path, got)
 	}
 }
+
+func TestGPUAdvisoriesOversizedRequestIsCountedNotLooped(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	pod := gpuTestPod("ml", "huge-0", "gpu-1", corev1.PodPending, map[string]string{"nvidia.com/gpu": "4000000000"}, nil)
+	seedGPUsTestCluster(t, []runtime.Object{exclusiveGPUTestNode("gpu-1"), pod}, nil)
+	s := newTestServer(t)
+	withFleet(s, prometheuspkg.GPUFleetSnapshot{Status: prometheuspkg.GPUFleetAvailable}, nil)
+	start := time.Now()
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if time.Since(start) > 5*time.Second || len(resp.Classes) != 1 || resp.Classes[0].NotJudgedByReason[gpuAdvisoryNotEvaluated] != 4000000000 {
+		t.Fatalf("took %s: %s", time.Since(start), body)
+	}
+}
+
+func TestGPUAdvisoryMIGDecisionsNeverTakeAWholeGPUsPlace(t *testing.T) {
+	pod := gpuTestPod("ml", "mixed-0", "gpu-1", corev1.PodRunning, nil, nil)
+	mig := suppressedDecision("gpu-1", "GPU-a", "ml", "mixed-0", string(pod.UID), gpuadvisory.ReasonMIG)
+	mig.MIGProfile = "1g.10gb"
+	whole := quietDecision("gpu-1", "GPU-b", "ml", "mixed-0", string(pod.UID))
+	got := podGPUDecisions([]prometheuspkg.GPUAdvisoryDevice{mig, whole}, pod)
+	if len(got) != 1 || !got[0].Fire {
+		t.Fatalf("decisions = %+v, want only the whole GPU's", got)
+	}
+}

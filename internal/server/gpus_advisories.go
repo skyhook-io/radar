@@ -261,13 +261,9 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 					classes[u.ClassID] = c
 				}
 				c.Requested += u.Quantity
-				for range u.Quantity {
-					reason := missing
-					if next < len(decisions) {
-						reason = gpuDecisionOutcome(decisions[next])
-						next++
-					}
-					switch reason {
+				take := min(int64(len(decisions)-next), u.Quantity)
+				for _, d := range decisions[next : next+int(take)] {
+					switch reason := gpuDecisionOutcome(d); reason {
 					case "fire":
 						c.ComputeQuiet++
 					case string(gpuadvisory.ReasonActive):
@@ -276,6 +272,11 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 						c.NotJudged++
 						c.NotJudgedByReason[reason]++
 					}
+				}
+				next += int(take)
+				if rest := u.Quantity - take; rest > 0 {
+					c.NotJudged += rest
+					c.NotJudgedByReason[missing] += rest
 				}
 			}
 		}
@@ -341,7 +342,10 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 func podGPUDecisions(devices []prometheuspkg.GPUAdvisoryDevice, pod *corev1.Pod) []prometheuspkg.GPUAdvisoryDevice {
 	var out []prometheuspkg.GPUAdvisoryDevice
 	for _, d := range devices {
-		if d.Pod == nil || d.Pod.Namespace != pod.Namespace || d.Pod.Name != pod.Name {
+		// MIG slices are not in the whole-GPU denominator, so their
+		// decisions must not take a whole GPU's place.
+		mig := d.MIGProfile != "" || d.MIGInstanceID != "" || d.MIGComputeInstanceID != ""
+		if mig || d.Pod == nil || d.Pod.Namespace != pod.Namespace || d.Pod.Name != pod.Name {
 			continue
 		}
 		if d.Pod.UID != string(pod.UID) && (d.Pod.UID != "" || d.Fire) {

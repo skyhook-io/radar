@@ -72,8 +72,9 @@ func newTestFleet(t *testing.T, cache *k8s.ResourceCache, q gpuQuerier, settings
 				return resolve(ctx, req)
 			}}
 		},
-		now:   func() time.Time { return advisoryNow },
-		nodes: map[string]GPUFleetNode{},
+		now:     func() time.Time { return advisoryNow },
+		minWait: 10 * time.Second,
+		nodes:   map[string]GPUFleetNode{},
 	}
 	return tf
 }
@@ -347,6 +348,17 @@ func TestGPUFleet_IdleStopAndRestart(t *testing.T) {
 	}
 }
 
+func TestGPUFleet_IdleStopIsOnTimeWhenRefreshIsLonger(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), GPUFleetSettings{RefreshInterval: time.Hour, PassDeadline: time.Minute, IdleStop: 100 * time.Millisecond})
+	f.now = time.Now
+	f.snapshot()
+	waitFor(t, "the idle stop", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.running })
+	if got := f.resolves.Load(); got != 1 {
+		t.Fatalf("%d passes before the idle stop, want 1", got)
+	}
+}
+
 func TestGPUFleet_ClosedConnectionStopsTheRefresher(t *testing.T) {
 	cache := fleetCluster(t, 1)
 	f := newTestFleet(t, cache, advisoryQuerier(fleetSeries("n1")), longFleetSettings)
@@ -385,6 +397,19 @@ func TestGPUFleet_NamespaceScopedPodCacheDoesNotRun(t *testing.T) {
 	if f.running || len(q.instantCalls)+len(q.rangeCalls) != 0 {
 		t.Fatal("a namespace-scoped Pod cache started the fleet read")
 	}
+}
+
+func TestGPUFleet_RetriesSoonWhileThePodCacheSyncs(t *testing.T) {
+	k8s.ResetResourceCache()
+	t.Cleanup(k8s.ResetTestState)
+	client := fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-1", "uid-1", "n1", nil, nil))
+	if err := k8s.InitTestPromotedSyncingCache(client, 50*time.Millisecond, 5*time.Second, map[string]time.Duration{"pods": 300 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTestFleet(t, k8s.GetResourceCache(), advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	f.minWait = 20 * time.Millisecond
+	f.snapshot()
+	waitFor(t, "n1 to be read once the Pod cache synced", func() bool { _, ok := f.node("n1"); return ok })
 }
 
 func TestGPUFleetSettingsFromEnv(t *testing.T) {
