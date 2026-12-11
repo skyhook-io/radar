@@ -345,6 +345,9 @@ type FeatureCapabilities struct {
 	GPUAdvisory bool `json:"gpuAdvisory"`
 	// GET /api/gpus/advisories, served only while Capabilities.GPUAdvisory is on.
 	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+	// GET /api/gpus/advisories carries idleGpus and per-GPU idle rates, and MCP
+	// get_cost view=summary carries idleGpus.
+	GPUIdleCost bool `json:"gpuIdleCost"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

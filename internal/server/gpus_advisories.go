@@ -16,6 +16,7 @@ import (
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 )
 
 // gpuAdvisoriesMaxRows bounds the workload rows of one response; rowsTotal
@@ -63,6 +64,29 @@ type GPUAdvisoriesResponse struct {
 	RowsTotal          int                     `json:"rowsTotal"`
 	SelectedNamespaces []string                `json:"selectedNamespaces"`
 	ForcedNamespace    string                  `json:"forcedNamespace,omitempty"`
+	// IdleGPUs prices every compute-quiet GPU counted here, rows past the
+	// cap included.
+	IdleGPUs IdleGPUs `json:"idleGpus"`
+}
+
+// IdleGPUs is the idleGpus block of this response and of MCP get_cost
+// view=summary, which takes it from the same projection: the caller's
+// compute-quiet GPUs, each priced at OpenCost's per-GPU rate for its node.
+// The subtotal covers pricedGpus of quietGpus only.
+type IdleGPUs struct {
+	pkgopencost.IdleGPUSummary
+	Coverage IdleGPUsCoverage `json:"coverage"`
+	// ClusterScope says how the prices were kept to this cluster in a shared
+	// metrics store, or why they were withheld.
+	ClusterScope *pkgopencost.ClusterScope `json:"clusterScope,omitempty"`
+}
+
+// IdleGPUsCoverage is what quietGpus covers: the advisory's status and the
+// caller's coverage, and whether the count is a lower bound.
+type IdleGPUsCoverage struct {
+	Status     string `json:"status"`
+	LowerBound bool   `json:"lowerBound"`
+	GPUAdvisoryCoverage
 }
 
 // GPUAdvisoryCoverage is how much of the caller's exclusive GPU requests the
@@ -101,6 +125,8 @@ type GPUAdvisoryRow struct {
 type GPUAdvisoryRowGPU struct {
 	prometheuspkg.GPUAdvisoryDevice
 	EvaluatedAt int64 `json:"evaluatedAt"`
+	// Set on a firing GPU only: its hourly price, or why it has none.
+	*pkgopencost.IdleGPURate
 }
 
 // gpuFleetRead is the fleet read a request projects: its status and the
@@ -125,36 +151,52 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	resp, status, msg := s.gpuAdvisories(r, parseNamespaces(r.URL.Query()), mode)
+	if status != http.StatusOK {
+		s.writeError(w, status, msg)
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+// gpuAdvisories builds the caller's answer for the requested namespaces, or
+// the status and message to refuse with. MCP's get_cost reads its idleGpus
+// block through here, so both surfaces carry the same projection.
+func (s *Server) gpuAdvisories(r *http.Request, requested []string, mode prometheuspkg.GPUAdvisoryMode) (GPUAdvisoriesResponse, int, string) {
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true, skipIssues: true, skipAttention: true})
 	if !ok {
-		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
-		return
+		return GPUAdvisoriesResponse{}, http.StatusServiceUnavailable, "Resource cache not available"
 	}
 	if !coherent {
-		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
-		return
+		return GPUAdvisoriesResponse{}, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry"
 	}
-	selected, refused := clampViewNamespaces(parseNamespaces(r.URL.Query()), snap.forcedNamespace)
+	selected, refused := clampViewNamespaces(requested, snap.forcedNamespace)
 	if refused {
-		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
-		return
+		return GPUAdvisoriesResponse{}, http.StatusForbidden, "namespace is outside Radar's namespace scope"
 	}
 	fleet := gpuFleetRead{status: string(prometheuspkg.GPUFleetAvailable), settings: prometheuspkg.GPUFleetSettingsFromEnv()}
 	// A cluster without GPUs never starts the background read.
 	if snap.model.Discovered {
 		var err error
 		if fleet, err = s.readGPUFleet(r.Context()); err != nil {
-			s.writeError(w, http.StatusServiceUnavailable, err.Error())
-			return
+			return GPUAdvisoriesResponse{}, http.StatusServiceUnavailable, err.Error()
 		}
 	}
-	resp := projectGPUAdvisories(snap, fleet, selected, mode == prometheuspkg.GPUAdvisoryValidation)
-	resp.Mode = string(mode)
-	if !snap.stillCurrent(r.Context()) {
-		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
-		return
+	ctx := r.Context()
+	prices := func() pkgopencost.GPUPriceTable {
+		if s.gpuPrices != nil {
+			return s.gpuPrices(ctx)
+		}
+		set := connectionruntime.Capture(ctx)
+		return set.Cost.GPUPrices(ctx, set.Currency.Resolve())
 	}
-	s.writeJSON(w, resp)
+	currency := func() string { return connectionruntime.Capture(ctx).Currency.Resolve() }
+	resp := projectGPUAdvisories(snap, fleet, selected, mode == prometheuspkg.GPUAdvisoryValidation, prices, currency)
+	resp.Mode = string(mode)
+	if !snap.stillCurrent(ctx) {
+		return GPUAdvisoriesResponse{}, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry"
+	}
+	return resp, http.StatusOK, ""
 }
 
 func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
@@ -183,7 +225,8 @@ func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
 // units; a retained decision counts for a Pod only when its Pod UID is the
 // live Pod's. Decisions without a UID (the exporter sends none) are joined
 // by name for their reason only, and never fire.
-func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool) GPUAdvisoriesResponse {
+// prices is read only when a GPU fired and the caller may see prices.
+func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool, prices func() pkgopencost.GPUPriceTable, currency func() string) GPUAdvisoriesResponse {
 	nodesReadable, observedNodes := observedNodeSet(snap)
 	classByID := make(map[string]gpus.AcceleratorClass, len(snap.model.Classes))
 	for _, c := range snap.model.Classes {
@@ -210,6 +253,13 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 
 	classes := map[string]*GPUAdvisoryClassSplit{}
 	rows := map[string]*GPUAdvisoryRow{}
+	type quietGPU struct {
+		row   *GPUAdvisoryRow
+		index int
+	}
+	var quiet []quietGPU
+	var quietInputs []pkgopencost.IdleGPU
+	physicalGPUs := exactNodePhysicalGPUs(snap.nodes)
 	var total int64
 	var oldest time.Time
 	for _, pod := range snap.pods {
@@ -312,10 +362,31 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 			}
 			if d.Fire {
 				row.ComputeQuietGPUs++
+				quiet = append(quiet, quietGPU{row: row, index: len(row.GPUs)})
+				quietInputs = append(quietInputs, pkgopencost.IdleGPU{
+					Node: pod.Spec.NodeName, Fired: true, Sharing: d.Sharing,
+					UIDVerified:      d.Pod != nil && d.Pod.UID != "" && d.Pod.UID == string(pod.UID),
+					NodePhysicalGPUs: physicalGPUs[pod.Spec.NodeName],
+				})
 			}
 			row.GPUs = append(row.GPUs, GPUAdvisoryRowGPU{GPUAdvisoryDevice: d, EvaluatedAt: node.EvaluatedAt.Unix()})
 		}
 	}
+
+	var table pkgopencost.GPUPriceTable
+	switch {
+	case len(quietInputs) == 0:
+		table = pkgopencost.GPUPriceTable{Currency: currency()}
+	case !nodesReadable:
+		table = pkgopencost.GPUPriceTable{Currency: currency()}.ForCaller(false)
+	default:
+		table = prices()
+	}
+	rates, summary := pkgopencost.PriceIdleGPUs(quietInputs, table)
+	for i, q := range quiet {
+		q.row.GPUs[q.index].IdleGPURate = &rates[i]
+	}
+	resp.IdleGPUs = IdleGPUs{IdleGPUSummary: summary, ClusterScope: table.ClusterScope}
 
 	if nodesReadable {
 		resp.Coverage.Total = &total
@@ -329,6 +400,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		at := oldest.Unix()
 		resp.Coverage.OldestEvaluatedAt = &at
 	}
+	resp.IdleGPUs.Coverage = IdleGPUsCoverage{Status: resp.Status, LowerBound: lowerBound, GPUAdvisoryCoverage: resp.Coverage}
 	for _, row := range rows {
 		resp.Rows = append(resp.Rows, *row)
 	}
@@ -377,6 +449,21 @@ func podGPUDecisions(devices []prometheuspkg.GPUAdvisoryDevice, pod *corev1.Pod)
 		}
 		return strings.Compare(out[i].UUID, out[j].UUID) < 0
 	})
+	return out
+}
+
+// exactNodePhysicalGPUs is each Node's physical GPU count where it is exact
+// and provable; a Node without one withholds its GPUs' prices.
+func exactNodePhysicalGPUs(nodes []*corev1.Node) map[string]int64 {
+	out := map[string]int64{}
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if count, exact, provable := accelerators.NodePhysicalGPUCount(n); exact && provable {
+			out[n.Name] = count
+		}
+	}
 	return out
 }
 

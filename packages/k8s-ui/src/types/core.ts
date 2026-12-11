@@ -288,6 +288,7 @@ export interface FeatureCapabilities {
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory, while capabilities.gpuAdvisory is on
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories, while capabilities.gpuAdvisory is on
+  gpuIdleCost?: boolean // idleGpus and per-GPU idle rates on GET /api/gpus/advisories
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
