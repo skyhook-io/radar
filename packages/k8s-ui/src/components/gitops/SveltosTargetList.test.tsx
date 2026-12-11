@@ -109,15 +109,26 @@ describe('SveltosTargetList', () => {
     expect(pinned('fleet/prod')).toBe('SveltosCluster</span>')
   })
 
-  it('renders the server-derived reason directly without re-selecting in TS', () => {
+  it('shows an open problem row message once below and keeps the header reason when rows start collapsed', () => {
     const target: SveltosTargetDetail = {
       ...spokeB,
       reason: 'Resources: apply failed',
       features: [{ featureID: 'Resources', status: 'Failed', failing: true, failureMessage: 'apply failed' }],
       helmReleases: [{ releaseNamespace: 'cache', releaseName: 'redis', status: 'Conflict', rawStatus: 'Conflict', conflictMessage: 'claimed elsewhere' }],
     }
-    const html = render({ targets: [target] })
-    expect(html).toContain('title="Resources: apply failed"')
+    const openHtml = render({ targets: [target] })
+    // The row opens because it failed; the message shows once, in full, below.
+    expect(openHtml.match(/apply failed/g)).toHaveLength(1)
+    expect(openHtml).not.toContain('title="Resources: apply failed"')
+
+    // With >3 problem rows, rows start collapsed so the header surfaces the server-derived reason.
+    const collapsedHtml = render({
+      targets: Array.from({ length: 4 }, (_, i) => ({
+        ...target,
+        ref: { ...target.ref, name: `spoke-${i}` },
+      })),
+    })
+    expect(collapsedHtml).toContain('title="Resources: apply failed"')
   })
 
   it('offers search, fleet-wide state filter chips, and pagination for a large fleet', () => {

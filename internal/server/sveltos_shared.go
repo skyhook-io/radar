@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
@@ -54,7 +56,8 @@ func (a SveltosReadAuth) partitionNamespacesByCanRead(ctx context.Context, group
 
 func (a SveltosReadAuth) namespaceSelection(ctx context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := a.userNamespacesStatus(ctx)
-	return resolveListNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, namespaceScopePin(conn))
+	access := readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}
+	return resolveListNamespaces(cache, requested, access, namespaceScopePin(conn), !failed && ceiling == nil)
 }
 
 // CapCoverage returns a copy of cov whose NameSet/KindSet/ObjectSet listings
@@ -112,7 +115,7 @@ func ReadSveltosProfilesDelivery(
 	} else {
 		in.ClusterProfiles = profiles
 	}
-	ov := sveltos.BuildOverview(in)
+	ov, _ := sveltos.BuildOverview(in)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.Overview{}, nil, true
 	}
@@ -169,6 +172,158 @@ func ReadSveltosProfileDetail(
 	}
 	if err != nil {
 		return sveltos.ProfileDetail{}, false, err
+	}
+	return d, false, nil
+}
+
+// ReadSveltosClustersRollup evaluates per-cluster delivery rollups for
+// already-authorized SveltosCluster registrations using the same profile and
+// summary readers and pkg/sveltos.BuildClusterRows path as GET /api/sveltos/overview?include=registrations.
+func ReadSveltosClustersRollup(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
+	conn *k8s.Connection,
+	started *k8s.ResourceCache,
+	startedDynamic *k8s.DynamicResourceCache,
+	clusters []*unstructured.Unstructured,
+	requested []string,
+	setLimit int,
+	redact func(string) string,
+) (rows []sveltos.RegistrationOverview, relatedCoverage map[string]*resourceapi.Coverage, changed bool) {
+	var cpRead, pRead, sumRead sveltosKindRead
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		cpRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+	})
+	wg.Go(func() {
+		pRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindProfiles, requested)
+	})
+	wg.Go(func() {
+		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+	})
+	wg.Wait()
+
+	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return nil, nil, true
+	}
+
+	relatedCoverage = map[string]*resourceapi.Coverage{}
+	if cpRead.Coverage != nil {
+		relatedCoverage[sveltosKindClusterProfiles.Key] = CapCoverage(cpRead.Coverage, setLimit)
+	}
+	if pRead.Coverage != nil {
+		relatedCoverage[sveltosKindProfiles.Key] = CapCoverage(pRead.Coverage, setLimit)
+	}
+	if sumRead.Coverage != nil {
+		relatedCoverage[sveltosKindClusterSummaries.Key] = CapCoverage(sumRead.Coverage, setLimit)
+	}
+
+	var sveltosClusters, capiClusters []*unstructured.Unstructured
+	for _, c := range clusters {
+		if c == nil {
+			continue
+		}
+		if resourceid.GroupFromAPIVersion(c.GetAPIVersion()) == sveltos.CAPIGroup && c.GetKind() == "Cluster" {
+			capiClusters = append(capiClusters, c)
+		} else {
+			sveltosClusters = append(sveltosClusters, c)
+		}
+	}
+
+	out := sveltos.BuildClusterRows(sveltos.ClusterRowsInput{
+		ClusterProfiles:     cpRead.Items,
+		Profiles:            pRead.Items,
+		Summaries:           sumRead.Items,
+		SveltosClusters:     sveltosClusters,
+		CAPIClusters:        capiClusters,
+		ClusterProfilesRead: cpRead.ScopeRead,
+		ProfilesRead:        pRead.ScopeRead,
+		SummariesRead:       sumRead.ScopeRead,
+		Redact:              redact,
+	})
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return nil, nil, true
+	}
+	return out, relatedCoverage, false
+}
+
+// SveltosClusterRegistrationRead carries the registration object read result
+// (if readable) or its absence classification and coverage gap for
+// ReadSveltosClusterDetail.
+type SveltosClusterRegistrationRead struct {
+	Object      *unstructured.Unstructured
+	State       sveltos.RegistrationState
+	CoverageKey string
+	Coverage    *resourceapi.Coverage
+}
+
+// ReadSveltosClusterDetail evaluates single-cluster targeting profiles and
+// registration connection verdict for a SveltosCluster or CAPI Cluster using
+// the same readers and pkg/sveltos.BuildClusterDetail path as
+// GET /api/sveltos/clusters/{type}/{namespace}/{name}.
+func ReadSveltosClusterDetail(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
+	conn *k8s.Connection,
+	started *k8s.ResourceCache,
+	startedDynamic *k8s.DynamicResourceCache,
+	target sveltos.ClusterRef,
+	registration SveltosClusterRegistrationRead,
+	setLimit int,
+	redact func(string) string,
+) (detail sveltos.ClusterDetail, changed bool, err error) {
+	nsScope := []string{target.Namespace}
+	var cpRead, pRead, sumRead sveltosKindRead
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		cpRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+	})
+	wg.Go(func() {
+		pRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindProfiles, nsScope)
+	})
+	wg.Go(func() {
+		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, nsScope)
+	})
+	wg.Wait()
+
+	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltos.ClusterDetail{}, true, nil
+	}
+
+	coverage := map[string]*resourceapi.Coverage{}
+	if registration.CoverageKey != "" && registration.Coverage != nil {
+		coverage[registration.CoverageKey] = CapCoverage(registration.Coverage, setLimit)
+	}
+	if cpRead.Coverage != nil {
+		coverage[sveltosKindClusterProfiles.Key] = CapCoverage(cpRead.Coverage, setLimit)
+	}
+	if pRead.Coverage != nil {
+		coverage[sveltosKindProfiles.Key] = CapCoverage(pRead.Coverage, setLimit)
+	}
+	if sumRead.Coverage != nil {
+		coverage[sveltosKindClusterSummaries.Key] = CapCoverage(sumRead.Coverage, setLimit)
+	}
+
+	d, err := buildSveltosClusterDetail(sveltos.ClusterDetailInput{
+		Context:             conn.ContextName(),
+		Target:              target,
+		Registration:        registration.Object,
+		RegistrationState:   registration.State,
+		ClusterProfiles:     cpRead.Items,
+		Profiles:            pRead.Items,
+		Summaries:           sumRead.Items,
+		ClusterProfilesRead: cpRead.ScopeRead,
+		ProfilesRead:        pRead.ScopeRead,
+		SummariesRead:       sumRead.ScopeRead,
+		Coverage:            coverage,
+		ByteBudget:          sveltosClusterDetailByteBudget,
+		Redact:              redact,
+	})
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltos.ClusterDetail{}, true, nil
+	}
+	if err != nil {
+		return sveltos.ClusterDetail{}, false, err
 	}
 	return d, false, nil
 }

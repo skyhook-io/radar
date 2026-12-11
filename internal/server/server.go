@@ -1000,6 +1000,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Sveltos read routes
 			r.Get("/sveltos/overview", s.handleSveltosOverview)
 			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfileDetail)
+			r.Get("/sveltos/clusters/{type}/{namespace}/{name}", s.handleSveltosClusterDetail)
 			r.Get("/sveltos/managers", s.handleSveltosManagers)
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/validate-resource", resourceactions.ActionArgoAppValidateResource, s.bindWrite(s.handleArgoValidateResource))
@@ -1697,6 +1698,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
 		SveltosDelivery:              true,
+		SveltosClusters:              true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,

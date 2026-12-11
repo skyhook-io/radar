@@ -65,6 +65,7 @@ type ResourceSummary struct {
 	// recorded upgrade-block map; absence does not prove no blocks exist.
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
 	Sveltos                      *SveltosProfileSummary               `json:"sveltos,omitempty"`
+	SveltosCluster               *SveltosClusterSummary               `json:"sveltosCluster,omitempty"`
 
 	// Type-specific fields (only populated when relevant)
 	Image     string   `json:"image,omitempty"`

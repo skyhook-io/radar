@@ -41,8 +41,8 @@ const (
 	MaxEnvelopeLabels = 50
 )
 
-// ErrDetailTooLarge is returned by BuildProfileDetail when the required minimum
-// response (envelope plus first target row and any pinned target) exceeds the byte budget.
+// ErrDetailTooLarge is returned by BuildOverview, BuildProfileDetail, and
+// BuildClusterDetail when the required minimum response exceeds the byte budget.
 var ErrDetailTooLarge = errors.New("profile detail exceeds byte budget")
 
 const dryRunLabel = "Dry run · nothing applied"
@@ -401,12 +401,33 @@ type ScopedProfileView struct {
 	Destination   string      `json:"destination"`
 }
 
+// RegistrationConnection is the single connection verdict for a SveltosCluster
+// or CAPI Cluster registration.
+type RegistrationConnection struct {
+	Ready            *bool
+	Connected        bool
+	Disconnected     bool
+	ConnectionStatus string
+	Reason           string
+}
+
+// RegistrationState explains why a registration object is absent on a cluster view.
+type RegistrationState string
+
+const (
+	RegistrationUnreadable    RegistrationState = "unreadable"
+	RegistrationNotRegistered RegistrationState = "not-registered"
+	RegistrationUnknown       RegistrationState = "unknown"
+)
+
 // RegistrationOverview describes one registered target (SveltosCluster or
 // profile-derived CAPI Cluster).
 type RegistrationOverview struct {
 	Ref                 ClusterRef           `json:"ref"`
 	APIVersion          string               `json:"apiVersion,omitempty"`
 	Labels              map[string]string    `json:"labels,omitempty"`
+	Registered          bool                 `json:"registered,omitempty"`
+	RegistrationState   RegistrationState    `json:"registrationState,omitempty"`
 	Ready               *bool                `json:"ready,omitempty"`
 	Disconnected        bool                 `json:"disconnected,omitempty"`
 	ConnectionStatus    string               `json:"connectionStatus,omitempty"`
@@ -417,12 +438,80 @@ type RegistrationOverview struct {
 	AgentLastReportTime string               `json:"agentLastReportTime,omitempty"`
 	KubeconfigSecret    string               `json:"kubeconfigSecret,omitempty"`
 	ProfileCount        int                  `json:"profileCount,omitempty"`
+	ProfilesPartial     bool                 `json:"profilesPartial,omitempty"`
+	UnevaluatedProfiles int                  `json:"unevaluatedProfiles,omitempty"`
 	Counts              *DeliveryCounts      `json:"counts,omitempty"`
 	DeliveryLabel       string               `json:"deliveryLabel,omitempty"`
 	HasDeliveryProblem  bool                 `json:"hasDeliveryProblem,omitempty"`
 	Partial             bool                 `json:"partial,omitempty"`
 	Destination         *DestinationIdentity `json:"destination,omitempty"`
 	HubMatch            *HubMatch            `json:"hubMatch,omitempty"`
+}
+
+// ClusterRowsInput feeds BuildClusterRows to build registration rows with
+// per-cluster delivery rollups.
+type ClusterRowsInput struct {
+	ClusterProfiles              []*unstructured.Unstructured
+	Profiles                     []*unstructured.Unstructured
+	Summaries                    []*unstructured.Unstructured
+	SveltosClusters              []*unstructured.Unstructured
+	CAPIClusters                 []*unstructured.Unstructured
+	ClusterProfilesRead          ScopeRead
+	ProfilesRead                 ScopeRead
+	SummariesRead                ScopeRead
+	IncludeDestinations          bool
+	DestinationsDisabled         bool
+	Destinations                 map[TargetKey]DestinationIdentity
+	RegistrationNamespaceAllowed func(ns string) bool
+	Redact                       func(string) string
+}
+
+// ClusterDetailInput feeds BuildClusterDetail for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
+type ClusterDetailInput struct {
+	Context             string
+	Target              ClusterRef
+	Registration        *unstructured.Unstructured
+	RegistrationState   RegistrationState
+	ClusterProfiles     []*unstructured.Unstructured
+	Profiles            []*unstructured.Unstructured
+	Summaries           []*unstructured.Unstructured
+	ClusterProfilesRead ScopeRead
+	ProfilesRead        ScopeRead
+	SummariesRead       ScopeRead
+	Coverage            map[string]*resourceapi.Coverage
+	// ByteBudget caps the serialized ClusterDetail JSON size. Defaults to
+	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
+	ByteBudget int
+	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
+	Redact func(string) string
+}
+
+// ClusterProfileTargeting describes one profile targeting a cluster, with its
+// evaluated per-target delivery state on that cluster.
+type ClusterProfileTargeting struct {
+	Kind        string      `json:"kind"`
+	Namespace   string      `json:"namespace"`
+	Name        string      `json:"name"`
+	UID         string      `json:"uid,omitempty"`
+	SyncMode    string      `json:"syncMode,omitempty"`
+	Paused      bool        `json:"paused,omitempty"`
+	State       TargetState `json:"state"`
+	Cleaning    bool        `json:"cleaning,omitempty"`
+	Reason      string      `json:"reason,omitempty"`
+	LastApplied string      `json:"lastApplied,omitempty"`
+	SummaryRef  *ObjectRef  `json:"summaryRef,omitempty"`
+}
+
+// ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
+type ClusterDetail struct {
+	Context           string                           `json:"context"`
+	Registration      RegistrationOverview             `json:"registration"`
+	Profiles          []ClusterProfileTargeting        `json:"profiles"`
+	ProfilesTotal     int                              `json:"profilesTotal"`
+	ProfilesTruncated bool                             `json:"profilesTruncated,omitempty"`
+	EnvelopeTruncated []string                         `json:"envelopeTruncated,omitempty"`
+	Partial           bool                             `json:"partial,omitempty"`
+	Coverage          map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
@@ -469,17 +558,18 @@ type OverviewCounts struct {
 
 // Overview is the wire response for GET /api/sveltos/overview.
 type Overview struct {
-	Context              string                           `json:"context"`
-	Installed            bool                             `json:"installed"`
-	Truncated            bool                             `json:"truncated"`
-	Partial              bool                             `json:"partial,omitempty"`
-	DestinationsDisabled bool                             `json:"destinationsDisabled,omitempty"`
-	TotalProfiles        int                              `json:"totalProfiles,omitempty"`
-	TotalRegistrations   int                              `json:"totalRegistrations,omitempty"`
-	Counts               OverviewCounts                   `json:"counts"`
-	Profiles             []ProfileOverview                `json:"profiles,omitzero"`
-	Registrations        []RegistrationOverview           `json:"registrations,omitzero"`
-	Coverage             map[string]*resourceapi.Coverage `json:"coverage"`
+	Context                string                           `json:"context"`
+	Installed              bool                             `json:"installed"`
+	Truncated              bool                             `json:"truncated"`
+	RegistrationsTruncated bool                             `json:"registrationsTruncated,omitempty"`
+	Partial                bool                             `json:"partial,omitempty"`
+	DestinationsDisabled   bool                             `json:"destinationsDisabled,omitempty"`
+	TotalProfiles          int                              `json:"totalProfiles,omitempty"`
+	TotalRegistrations     int                              `json:"totalRegistrations,omitempty"`
+	Counts                 OverviewCounts                   `json:"counts"`
+	Profiles               []ProfileOverview                `json:"profiles,omitzero"`
+	Registrations          []RegistrationOverview           `json:"registrations,omitzero"`
+	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // ProfileDetailInput feeds BuildProfileDetail.
@@ -869,4 +959,26 @@ func isSummaryObject(obj *unstructured.Unstructured) bool {
 		return false
 	}
 	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ConfigGroup && obj.GetKind() == "ClusterSummary"
+}
+
+func isSveltosClusterObject(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ClusterGroup && obj.GetKind() == "SveltosCluster"
+}
+
+func isCAPIClusterObject(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == CAPIGroup && obj.GetKind() == "Cluster"
+}
+
+func isValidClusterTarget(ref ClusterRef) bool {
+	if ref.Namespace == "" || ref.Name == "" {
+		return false
+	}
+	return (ref.Group == ClusterGroup && ref.Kind == "SveltosCluster") ||
+		(ref.Group == CAPIGroup && ref.Kind == "Cluster")
 }

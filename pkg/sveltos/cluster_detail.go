@@ -1,0 +1,652 @@
+package sveltos
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// ReadRegistrationConnection evaluates the single connection verdict for a
+// SveltosCluster or CAPI Cluster registration. A nil object or a CAPI Cluster
+// (which carries no Sveltos connection status) yields an unknown verdict
+// (Ready == nil, Connected == false, Disconnected == false).
+func ReadRegistrationConnection(reg *unstructured.Unstructured) RegistrationConnection {
+	return readRegistrationConnection(reg, nil)
+}
+
+func readRegistrationConnection(reg *unstructured.Unstructured, redact func(string) string) RegistrationConnection {
+	if !isSveltosClusterObject(reg) {
+		return RegistrationConnection{}
+	}
+	connStatus := nestedString(reg.Object, "status", "connectionStatus")
+	failMsg := nestedString(reg.Object, "status", "failureMessage")
+
+	// Sveltos omits ready=false when serializing status; infer false when a failureMessage is present.
+	var ready *bool
+	if v, ok := nestedBool(reg.Object, "status", "ready"); ok {
+		ready = &v
+	} else if failMsg != "" {
+		v := false
+		ready = &v
+	}
+	disconnected := connStatus == "Down" || (ready != nil && !*ready)
+	connected := ready != nil && *ready && !disconnected
+	outConnStatus := connStatus
+	if redact != nil && outConnStatus != "" {
+		outConnStatus = redact(outConnStatus)
+	}
+
+	return RegistrationConnection{
+		Ready:            ready,
+		Connected:        connected,
+		Disconnected:     disconnected,
+		ConnectionStatus: outConnStatus,
+		Reason:           clipDiagnostic(redact, failMsg, MaxDiagnosticBytes),
+	}
+}
+
+type evaluatedProfile struct {
+	profile  *unstructured.Unstructured
+	delivery Delivery
+}
+
+type clusterProfileEntry struct {
+	profile   *unstructured.Unstructured
+	delivery  Delivery
+	target    TargetDelivery
+	apiVer    string
+	targetRef ClusterRef
+}
+
+// BuildClusterRows constructs sorted RegistrationOverview rows with per-cluster
+// delivery rollups across readable SveltosCluster registrations and
+// profile-referenced targets (both SveltosCluster and CAPI Cluster).
+func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+	return buildRegistrationRows(in, evaluated, true, nil)
+}
+
+func evaluateProfiles(
+	clusterProfiles, profiles, summaries []*unstructured.Unstructured,
+	summariesRead ScopeRead,
+	redact func(string) string,
+) []evaluatedProfile {
+	byOwner := indexSummaries(summaries)
+	out := make([]evaluatedProfile, 0, len(clusterProfiles)+len(profiles))
+	for _, list := range [][]*unstructured.Unstructured{clusterProfiles, profiles} {
+		for _, p := range list {
+			if !isProfileObject(p) {
+				continue
+			}
+			var owned []*unstructured.Unstructured
+			if uid := string(p.GetUID()); uid != "" {
+				owned = byOwner[uid]
+			}
+			out = append(out, evaluatedProfile{
+				profile:  p,
+				delivery: readDeliveryIndexed(p, owned, summariesRead, redact),
+			})
+		}
+	}
+	return out
+}
+
+func registrationFromSveltosCluster(sc *unstructured.Unstructured, redact func(string) string) RegistrationOverview {
+	ns := sc.GetNamespace()
+	name := sc.GetName()
+	ref := ClusterRef{
+		Group:     ClusterGroup,
+		Kind:      "SveltosCluster",
+		Namespace: ns,
+		Name:      name,
+		UID:       string(sc.GetUID()),
+	}
+	facts := describeCluster(sc, redact)
+	var labels map[string]string
+	if l := sc.GetLabels(); len(l) > 0 {
+		labels = maps.Clone(l)
+	}
+	apiVersion := sc.GetAPIVersion()
+	if apiVersion == "" {
+		apiVersion = ClusterGroup + "/v1beta1"
+	}
+	return RegistrationOverview{
+		Ref:                 ref,
+		APIVersion:          apiVersion,
+		Labels:              labels,
+		Registered:          true,
+		Ready:               facts.Ready,
+		Disconnected:        facts.Disconnected,
+		ConnectionStatus:    facts.ConnectionStatus,
+		Reason:              facts.FailureMessage,
+		KubernetesVersion:   facts.KubernetesVersion,
+		Paused:              facts.Paused,
+		PullMode:            facts.PullMode,
+		AgentLastReportTime: facts.AgentLastReportTime,
+		KubeconfigSecret:    facts.KubeconfigSecret,
+	}
+}
+
+func registrationFromCAPICluster(target ClusterRef, capiObj *unstructured.Unstructured) RegistrationOverview {
+	reg := RegistrationOverview{
+		Ref: target,
+	}
+	if !isCAPIClusterObject(capiObj) {
+		return reg
+	}
+	reg.APIVersion = capiObj.GetAPIVersion()
+	if uid := string(capiObj.GetUID()); uid != "" {
+		reg.Ref.UID = uid
+	}
+	if l := capiObj.GetLabels(); len(l) > 0 {
+		reg.Labels = maps.Clone(l)
+	}
+	if paused, ok := nestedBool(capiObj.Object, "spec", "paused"); ok && paused {
+		reg.Paused = true
+	} else if _, hasAnn := capiObj.GetAnnotations()[CAPIPauseAnnotation]; hasAnn {
+		reg.Paused = true
+	}
+	return reg
+}
+
+func buildRegistrationRows(
+	in ClusterRowsInput,
+	evaluated []evaluatedProfile,
+	withRollups bool,
+	resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity,
+) []RegistrationOverview {
+	byKey := make(map[TargetKey]RegistrationOverview)
+	var targets map[TargetKey]DestinationTarget
+	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
+		targets = make(map[TargetKey]DestinationTarget)
+	}
+
+	for _, sc := range in.SveltosClusters {
+		if sc == nil {
+			continue
+		}
+		ns := sc.GetNamespace()
+		name := sc.GetName()
+		if ns == "" || name == "" {
+			continue
+		}
+		if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ns) {
+			continue
+		}
+		reg := registrationFromSveltosCluster(sc, in.Redact)
+		key := reg.Ref.Key()
+		byKey[key] = reg
+		if targets != nil {
+			targets[key] = DestinationTarget{
+				PullMode:   reg.PullMode,
+				Endpoint:   nestedString(sc.Object, "spec", "workloadIdentity", "endpoint"),
+				SecretName: cmp.Or(reg.KubeconfigSecret, name+"-sveltos-kubeconfig"),
+				SecretKey:  nestedString(sc.Object, "spec", "kubeconfigKeyName"),
+			}
+		}
+	}
+
+	for _, cc := range in.CAPIClusters {
+		if !isCAPIClusterObject(cc) {
+			continue
+		}
+		ns := cc.GetNamespace()
+		name := cc.GetName()
+		if ns == "" || name == "" {
+			continue
+		}
+		if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ns) {
+			continue
+		}
+		ref := ClusterRef{
+			Group:     CAPIGroup,
+			Kind:      "Cluster",
+			Namespace: ns,
+			Name:      name,
+			UID:       string(cc.GetUID()),
+		}
+		reg := registrationFromCAPICluster(ref, cc)
+		byKey[reg.Ref.Key()] = reg
+	}
+
+	var byTarget map[TargetKey][]clusterProfileEntry
+	if withRollups {
+		byTarget = make(map[TargetKey][]clusterProfileEntry)
+		for _, ep := range evaluated {
+			rawAPIVersions := matchingClusterAPIVersions(ep.profile)
+			for _, td := range ep.delivery.Targets {
+				ref := td.Detail.Ref
+				if !isValidClusterTarget(ref) {
+					continue
+				}
+				if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ref.Namespace) {
+					continue
+				}
+				key := ref.Key()
+				apiVersion := rawAPIVersions[key]
+				byTarget[key] = append(byTarget[key], clusterProfileEntry{
+					profile:   ep.profile,
+					delivery:  ep.delivery,
+					target:    td,
+					apiVer:    apiVersion,
+					targetRef: ref,
+				})
+				existing, exists := byKey[key]
+				if !exists {
+					byKey[key] = RegistrationOverview{
+						Ref:        ref,
+						APIVersion: apiVersion,
+					}
+				} else if !existing.Registered && ref.Group == CAPIGroup && ref.Kind == "Cluster" {
+					if preferCAPIRef(apiVersion, ref.UID, existing.APIVersion, existing.Ref.UID) {
+						existing.Ref = ref
+						existing.APIVersion = apiVersion
+						byKey[key] = existing
+					}
+				}
+			}
+		}
+	} else {
+		// Lightweight destinations mode: discover CAPI Cluster targets from readable profiles.
+		for _, list := range [][]*unstructured.Unstructured{in.ClusterProfiles, in.Profiles} {
+			for _, p := range list {
+				if !isProfileObject(p) {
+					continue
+				}
+				for _, raw := range nestedSlice(p.Object, "status", "matchingClusters") {
+					m, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					ref, ok := clusterRefFromMap(m)
+					if !ok || ref.Group != CAPIGroup || ref.Kind != "Cluster" || ref.Namespace == "" || ref.Name == "" {
+						continue
+					}
+					if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ref.Namespace) {
+						continue
+					}
+					key := ref.Key()
+					apiVersion, _ := m["apiVersion"].(string)
+					if existing, exists := byKey[key]; exists {
+						if !preferCAPIRef(apiVersion, ref.UID, existing.APIVersion, existing.Ref.UID) {
+							continue
+						}
+					}
+					byKey[key] = RegistrationOverview{
+						Ref:        ref,
+						APIVersion: apiVersion,
+					}
+				}
+			}
+		}
+	}
+
+	destinations := in.Destinations
+	if targets != nil {
+		for key := range byKey {
+			if key.Group == CAPIGroup && key.Kind == "Cluster" {
+				targets[key] = DestinationTarget{SecretName: key.Name + "-kubeconfig", SecretKey: "value"}
+			}
+		}
+		destinations = resolve(targets)
+	}
+	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
+	for key, dest := range destinations {
+		normDests[normalizeTargetKey(key)] = dest
+	}
+
+	var globalUnevaluated int
+	var nsUnevaluated map[string]int
+	if withRollups {
+		nsUnevaluated = make(map[string]int)
+		for _, ep := range evaluated {
+			if !ep.delivery.TargetsNotEvaluated {
+				continue
+			}
+			if ep.profile.GetKind() == "ClusterProfile" {
+				globalUnevaluated++
+			} else if ns := ep.profile.GetNamespace(); ns != "" {
+				nsUnevaluated[ns]++
+			}
+		}
+	}
+
+	regs := make([]RegistrationOverview, 0, len(byKey))
+	for key, reg := range byKey {
+		if withRollups {
+			unevaluated := globalUnevaluated + nsUnevaluated[reg.Ref.Namespace]
+			applyClusterRollup(&reg, byTarget[key], in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated)
+		}
+		if in.IncludeDestinations && !in.DestinationsDisabled {
+			if dest, ok := normDests[key]; ok {
+				d := dest
+				reg.Destination = &d
+			}
+		}
+		regs = append(regs, reg)
+	}
+
+	slices.SortFunc(regs, compareRegistrationOverview)
+	return regs
+}
+
+func matchingClusterAPIVersions(profile *unstructured.Unstructured) map[TargetKey]string {
+	out := make(map[TargetKey]string)
+	for _, raw := range nestedSlice(profile.Object, "status", "matchingClusters") {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, ok := clusterRefFromMap(m)
+		if !ok {
+			continue
+		}
+		if av, _ := m["apiVersion"].(string); av != "" {
+			out[ref.Key()] = av
+		}
+	}
+	return out
+}
+
+func applyClusterRollup(
+	reg *RegistrationOverview,
+	entries []clusterProfileEntry,
+	cpRead, pRead, sumRead ScopeRead,
+	unevaluatedProfiles int,
+) {
+	ns := reg.Ref.Namespace
+	profilesPartial := !cpRead.ClusterComplete || !pRead.coversNamespace(ns)
+	summariesGap := !sumRead.coversNamespace(ns)
+
+	counts := DeliveryCounts{Total: len(entries)}
+	var hasProblem bool
+	for _, e := range entries {
+		st := e.target.Detail.State
+		if st == StateCleanup {
+			counts.Cleanup++
+		} else {
+			incrementStateCount(&counts, st)
+		}
+		if st == StateFailed || st == StateConflict || st == StateBlocked {
+			hasProblem = true
+		}
+	}
+	counts.Attention = counts.Failed + counts.Conflict + counts.WouldConflict
+
+	reg.ProfileCount = len(entries)
+	reg.ProfilesPartial = profilesPartial
+	reg.UnevaluatedProfiles = unevaluatedProfiles
+	reg.Counts = &counts
+	reg.HasDeliveryProblem = hasProblem
+	reg.Partial = profilesPartial || (len(entries) > 0 && summariesGap)
+	if len(entries) > 0 {
+		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap)
+	} else if unevaluatedProfiles > 0 {
+		reg.DeliveryLabel = unevaluatedProfilesLabel(unevaluatedProfiles)
+	} else if profilesPartial {
+		reg.DeliveryLabel = "Unknown"
+	} else {
+		reg.DeliveryLabel = "—"
+	}
+}
+
+func unevaluatedProfilesLabel(n int) string {
+	if n == 1 {
+		return "1 paused profile's targets not evaluated"
+	}
+	return fmt.Sprintf("%d paused profiles' targets not evaluated", n)
+}
+
+func buildClusterDeliveryLabel(counts DeliveryCounts, incomplete bool) string {
+	var parts []string
+	appendState := func(state TargetState, n int) {
+		if n <= 0 {
+			return
+		}
+		prefix := ""
+		if incomplete && state != StateUnknown {
+			prefix = "≥"
+		}
+		parts = append(parts, fmt.Sprintf("%s%d %s", prefix, n, strings.ToLower(targetStateLabel(state))))
+	}
+	for _, state := range StateOrder {
+		appendState(state, countForState(counts, state))
+	}
+	appendState(StateCleanup, counts.Cleanup)
+	return strings.Join(parts, " · ")
+}
+
+func countForState(counts DeliveryCounts, state TargetState) int {
+	switch state {
+	case StateFailed:
+		return counts.Failed
+	case StateConflict:
+		return counts.Conflict
+	case StateWouldConflict:
+		return counts.WouldConflict
+	case StateBlocked:
+		return counts.Blocked
+	case StateProvisioning:
+		return counts.Provisioning
+	case StateWaiting:
+		return counts.Waiting
+	case StatePrevious:
+		return counts.Previous
+	case StateNotStarted:
+		return counts.NotStarted
+	case StateUnknown:
+		return counts.Unknown
+	case StatePaused:
+		return counts.Paused
+	case StateDryRun:
+		return counts.DryRun
+	case StateDelivered:
+		return counts.Delivered
+	case StateCleanup:
+		return counts.Cleanup
+	default:
+		return 0
+	}
+}
+
+func compareRegistrationOverview(a, b RegistrationOverview) int {
+	rank := func(r RegistrationOverview) int {
+		if r.Disconnected {
+			return 0
+		}
+		if r.HasDeliveryProblem {
+			return 1
+		}
+		return 2
+	}
+	return cmp.Or(
+		cmp.Compare(rank(a), rank(b)),
+		cmp.Compare(a.Ref.Name, b.Ref.Name),
+		cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
+		cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+	)
+}
+
+// BuildClusterDetail constructs the single-cluster detail response with its
+// registration connection verdict, worst-first targeting profiles evaluated via
+// ReadDelivery, per-kind coverage, bounded metadata, and an encoded-byte budget
+// check.
+func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
+	coverage := in.Coverage
+	if coverage == nil {
+		coverage = map[string]*resourceapi.Coverage{}
+	}
+
+	budget := in.ByteBudget
+	if budget <= 0 {
+		budget = DefaultByteBudget
+	} else if budget < MinByteBudget {
+		budget = MinByteBudget
+	}
+
+	ctx := truncateDiagnostic(in.Context, MaxDiagnosticBytes)
+	target := in.Target
+	if target.Group == "" {
+		k := normalizeTargetKey(target.Key())
+		target.Group = k.Group
+	}
+
+	var reg RegistrationOverview
+	switch {
+	case isSveltosClusterObject(in.Registration):
+		reg = registrationFromSveltosCluster(in.Registration, in.Redact)
+	case isCAPIClusterObject(in.Registration):
+		reg = registrationFromCAPICluster(target, in.Registration)
+	default:
+		reg = RegistrationOverview{
+			Ref:               target,
+			RegistrationState: in.RegistrationState,
+		}
+	}
+
+	var envelopeTruncated []string
+	if len(reg.Labels) > 0 {
+		var cut bool
+		reg.Labels, cut = capStringMap(reg.Labels, MaxEnvelopeLabels, maxSpecStringBytes)
+		if cut {
+			envelopeTruncated = append(envelopeTruncated, "registration.labels")
+		}
+	}
+	reg.KubernetesVersion = truncateDiagnostic(reg.KubernetesVersion, maxSpecStringBytes)
+	reg.KubeconfigSecret = truncateDiagnostic(reg.KubeconfigSecret, maxSpecStringBytes)
+
+	targetKey := reg.Ref.Key()
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+	var entries []clusterProfileEntry
+	var unevaluatedCount int
+	for _, ep := range evaluated {
+		if ep.delivery.TargetsNotEvaluated &&
+			(ep.profile.GetKind() == "ClusterProfile" || ep.profile.GetNamespace() == reg.Ref.Namespace) {
+			unevaluatedCount++
+		}
+		for _, td := range ep.delivery.Targets {
+			if td.Detail.Ref.Key() == targetKey {
+				entries = append(entries, clusterProfileEntry{
+					profile:   ep.profile,
+					delivery:  ep.delivery,
+					target:    td,
+					targetRef: td.Detail.Ref,
+				})
+				break
+			}
+		}
+	}
+
+	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount)
+
+	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
+	for _, e := range entries {
+		d := e.target.Detail
+		allTargeting = append(allTargeting, ClusterProfileTargeting{
+			Kind:        e.profile.GetKind(),
+			Namespace:   e.profile.GetNamespace(),
+			Name:        e.profile.GetName(),
+			UID:         string(e.profile.GetUID()),
+			SyncMode:    e.delivery.SyncMode,
+			Paused:      e.delivery.Paused,
+			State:       d.State,
+			Cleaning:    d.Cleaning,
+			Reason:      d.Reason,
+			LastApplied: d.LastApplied,
+			SummaryRef:  d.SummaryRef,
+		})
+	}
+
+	slices.SortFunc(allTargeting, func(a, b ClusterProfileTargeting) int {
+		return cmp.Or(
+			cmp.Compare(StateRank(a.State), StateRank(b.State)),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Namespace, b.Namespace),
+		)
+	})
+
+	partial := reg.Partial
+	for _, cov := range coverage {
+		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
+			partial = true
+			break
+		}
+	}
+
+	detail := ClusterDetail{
+		Context:           ctx,
+		Registration:      reg,
+		Profiles:          []ClusterProfileTargeting{},
+		ProfilesTotal:     len(allTargeting),
+		EnvelopeTruncated: envelopeTruncated,
+		Partial:           partial,
+		Coverage:          coverage,
+	}
+
+	packClusterDetail(&detail, allTargeting, budget)
+	return finalizeClusterDetail(detail, budget)
+}
+
+func packClusterDetail(detail *ClusterDetail, allTargeting []ClusterProfileTargeting, budget int) {
+	probe := *detail
+	probe.Profiles = []ClusterProfileTargeting{}
+	probe.ProfilesTruncated = true
+	probe.Partial = true
+	// Account for the trailing newline added by the HTTP JSON writer.
+	used := jsonLen(probe) + 1
+
+	packed := make([]ClusterProfileTargeting, 0, len(allTargeting))
+	for _, row := range allTargeting {
+		delta := jsonLen(row)
+		if len(packed) > 0 {
+			delta++
+		}
+		if used+delta > budget {
+			if len(packed) == 0 {
+				bounded := boundClusterProfileTargeting(row, max(0, budget-used))
+				packed = append(packed, bounded)
+				used += jsonLen(bounded)
+			}
+			if len(packed) < len(allTargeting) {
+				detail.ProfilesTruncated = true
+				detail.Partial = true
+			}
+			break
+		}
+		packed = append(packed, row)
+		used += delta
+	}
+	detail.Profiles = packed
+}
+
+func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) ClusterProfileTargeting {
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
+	row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)
+	if jsonLen(row) <= maxBytes {
+		return row
+	}
+	row.Reason = ""
+	row.SummaryRef = nil
+	row.LastApplied = ""
+	return row
+}
+
+func finalizeClusterDetail(detail ClusterDetail, budget int) (ClusterDetail, error) {
+	wire, err := json.Marshal(detail)
+	if err != nil {
+		return ClusterDetail{}, err
+	}
+	if len(wire)+1 > budget {
+		return ClusterDetail{}, ErrDetailTooLarge
+	}
+	return detail, nil
+}

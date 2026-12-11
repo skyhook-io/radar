@@ -76,8 +76,10 @@ type ResourceChange struct {
 	Group    string
 	Resource string
 
-	// NotifySSE lets an update with Diff == nil (e.g. a delivery timestamp
-	// excluded from timeline storage) still pass through the SSE change gate.
+	// NotifySSE marks an update that changed a view-relevant display field
+	// (e.g. a delivery timestamp or CAPI Cluster label/pause state), letting
+	// it stream when Diff == nil and letting clients distinguish relevant
+	// updates from status-only timeline diffs.
 	NotifySSE bool
 }
 
@@ -397,8 +399,8 @@ type DynamicCacheConfig struct {
 	// May be nil.
 	ComputeDiff func(kind string, oldObj, newObj any) *DiffInfo
 
-	// ShouldNotifySSE reports whether an update with no timeline diff should
-	// still stream as an SSE change frame through the per-client gate.
+	// ShouldNotifySSE reports whether an update changed a view-relevant display
+	// field and should set ResourceChange.NotifySSE on the SSE change frame.
 	ShouldNotifySSE func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool
 	// SkipValueInterning, when non-nil, reports whether objects of gvr may
 	// carry inline credentials or secret material and must therefore bypass

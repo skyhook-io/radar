@@ -227,6 +227,7 @@ describe('Flux sources from the Hub and mode counts', () => {
     )
     expect(counts).toEqual({
       applications: 7,
+      clusters: 0,
       sources: 10,
       projects: 2,
       alerts: 5,

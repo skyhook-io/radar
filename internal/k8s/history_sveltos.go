@@ -1301,40 +1301,95 @@ func isSveltosTimelineNoiseKey(key string) bool {
 }
 
 // SveltosDeliveryChangeNeedsSSE reports whether an update to a Sveltos delivery
-// object changes what the GitOps board or profile detail shows, even when
-// timeline storage is disabled or stripped the field as timeline noise (such as
-// ClusterSummary lastAppliedTime).
+// or managed cluster object changes what the GitOps board, profile detail, or
+// cluster detail shows, independent of timeline storage.
 func SveltosDeliveryChangeNeedsSSE(kind, group string, oldObj, newObj any, timelineDiffComputed bool) bool {
-	if group != sveltos.ConfigGroup {
-		return false
-	}
 	oldU, newU, ok := unstructuredPair(oldObj, newObj)
 	if !ok {
 		return false
 	}
-	switch kind {
-	case "ClusterProfile", "Profile":
-		if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
-			return true
+	switch group {
+	case sveltos.ConfigGroup:
+		switch kind {
+		case "ClusterProfile", "Profile":
+			if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
+				return true
+			}
+			if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
+				return true
+			}
+			if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
+				return true
+			}
+			return false
+		case "ClusterSummary":
+			if sveltosSummaryDisplayFieldsChanged(oldU, newU) {
+				return true
+			}
+			if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
+				return true
+			}
+			return false
+		default:
+			return false
 		}
-		if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
-			return true
+	case sveltos.ClusterGroup:
+		if kind != "SveltosCluster" {
+			return false
 		}
-		if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
-			return true
+		return sveltosClusterDisplayFieldsChanged(oldU, newU)
+	case sveltos.CAPIGroup:
+		if kind != "Cluster" {
+			return false
 		}
-		return false
-	case "ClusterSummary":
-		if sveltosSummaryDisplayFieldsChanged(oldU, newU) {
-			return true
-		}
-		if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
-			return true
-		}
-		return false
+		return capiClusterDisplayFieldsChanged(oldU, newU)
 	default:
 		return false
 	}
+}
+
+func sveltosClusterDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
+	if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
+		return true
+	}
+	oldConn := sveltos.ReadRegistrationConnection(oldU)
+	newConn := sveltos.ReadRegistrationConnection(newU)
+	if (oldConn.Ready == nil) != (newConn.Ready == nil) ||
+		(oldConn.Ready != nil && *oldConn.Ready != *newConn.Ready) ||
+		oldConn.Connected != newConn.Connected ||
+		oldConn.Disconnected != newConn.Disconnected ||
+		oldConn.ConnectionStatus != newConn.ConnectionStatus ||
+		oldConn.Reason != newConn.Reason {
+		return true
+	}
+	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
+	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
+	if oldPaused != newPaused {
+		return true
+	}
+	oldPull, _, _ := unstructured.NestedBool(oldU.Object, "spec", "pullMode")
+	newPull, _, _ := unstructured.NestedBool(newU.Object, "spec", "pullMode")
+	if oldPull != newPull {
+		return true
+	}
+	oldVer, _, _ := unstructured.NestedString(oldU.Object, "status", "version")
+	newVer, _, _ := unstructured.NestedString(newU.Object, "status", "version")
+	return oldVer != newVer
+}
+
+func capiClusterDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
+	if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
+		return true
+	}
+	return capiClusterPaused(oldU) != capiClusterPaused(newU)
+}
+
+func capiClusterPaused(u *unstructured.Unstructured) bool {
+	if paused, ok, _ := unstructured.NestedBool(u.Object, "spec", "paused"); ok && paused {
+		return true
+	}
+	_, hasAnn := u.GetAnnotations()[sveltos.CAPIPauseAnnotation]
+	return hasAnn
 }
 
 func sveltosSummaryDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {

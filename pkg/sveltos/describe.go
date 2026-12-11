@@ -90,18 +90,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 }
 
 func describeCluster(u *unstructured.Unstructured, redact func(string) string) *ClusterDrawerFacts {
-	connStatus := nestedString(u.Object, "status", "connectionStatus")
-	failMsg := nestedString(u.Object, "status", "failureMessage")
-
-	// Sveltos omits ready=false when serializing status; infer false when a failureMessage is present.
-	var ready *bool
-	if v, ok := nestedBool(u.Object, "status", "ready"); ok {
-		ready = &v
-	} else if failMsg != "" {
-		v := false
-		ready = &v
-	}
-	disconnected := connStatus == "Down" || (ready != nil && !*ready)
+	conn := readRegistrationConnection(u, redact)
 
 	paused, _ := nestedBool(u.Object, "spec", "paused")
 	pullMode, _ := nestedBool(u.Object, "spec", "pullMode")
@@ -110,12 +99,17 @@ func describeCluster(u *unstructured.Unstructured, redact func(string) string) *
 		kubeconfigSecret = u.GetName() + "-sveltos-kubeconfig"
 	}
 
+	version := nestedString(u.Object, "status", "version")
+	if redact != nil && version != "" {
+		version = redact(version)
+	}
+
 	return &ClusterDrawerFacts{
-		Ready:               ready,
-		Disconnected:        disconnected,
-		ConnectionStatus:    connStatus,
-		FailureMessage:      clipDiagnostic(redact, failMsg, MaxDiagnosticBytes),
-		KubernetesVersion:   nestedString(u.Object, "status", "version"),
+		Ready:               conn.Ready,
+		Disconnected:        conn.Disconnected,
+		ConnectionStatus:    conn.ConnectionStatus,
+		FailureMessage:      conn.Reason,
+		KubernetesVersion:   version,
 		Paused:              paused,
 		PullMode:            pullMode,
 		AgentLastReportTime: nestedString(u.Object, "status", "agentLastReportTime"),

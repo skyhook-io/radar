@@ -191,7 +191,8 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
-	return resolveListNamespaces(cache, requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, namespaceScopePin(k8s.BoundOrCurrent(r.Context())))
+	access := readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}
+	return resolveListNamespaces(cache, requested, access, namespaceScopePin(k8s.BoundOrCurrent(r.Context())), !failed && ceiling == nil)
 }
 
 func namespaceScopePin(conn *k8s.Connection) *string {
@@ -202,9 +203,10 @@ func namespaceScopePin(conn *k8s.Connection) *string {
 	return &pin
 }
 
-func resolveListNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string) (readscope.Selection, readreason.Code) {
+func resolveListNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string, canSeeAllNamespaces bool) (readscope.Selection, readreason.Code) {
 	var missing []string
-	if access.Checked && access.Namespaces == nil && requested != nil {
+	// A cluster-wide kind grant does not establish visibility of every namespace.
+	if canSeeAllNamespaces && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
 	return readscope.ResolveNamespaces(requested, access, pin, missing)

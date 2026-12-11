@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { SVELTOS_CONFIG_GROUP, type SveltosOverview } from '@skyhook-io/k8s-ui'
+import {
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CONFIG_GROUP,
+  type SveltosClusterDetail,
+  type SveltosOverview,
+} from '@skyhook-io/k8s-ui'
 import { GitOpsView } from './GitOpsView'
 
 // The table polls every Argo/Flux row kind in the summary shape (status.resources
@@ -75,7 +80,7 @@ it('lists every Argo/Flux GitOps row kind in the summary shape', async () => {
   client.clear()
 })
 
-it('loads Sveltos rows from one GET /api/sveltos/overview call without requesting registrations or raw Sveltos lists', async () => {
+it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,registrations call without raw Sveltos lists', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
     { name: 'profiles', group: SVELTOS_CONFIG_GROUP },
@@ -139,7 +144,7 @@ it('loads Sveltos rows from one GET /api/sveltos/overview call without requestin
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -160,9 +165,9 @@ it('loads Sveltos rows from one GET /api/sveltos/overview call without requestin
     expect(host.textContent).toContain('Dry run · nothing applied')
     // Zero raw /api/resources list calls for Sveltos kinds.
     expect(lists).not.toHaveBeenCalled()
-    // Exactly one /api/sveltos/overview call, and never requesting include=registrations.
+    // Exactly one /api/sveltos/overview call with profiles and registrations.
     const overviewCalls = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview'))
-    expect(overviewCalls).toEqual(['/api/sveltos/overview'])
+    expect(overviewCalls).toEqual(['/api/sveltos/overview?include=profiles%2Cregistrations'])
   } finally {
     await act(async () => root.unmount())
     client.clear()
@@ -250,7 +255,7 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -339,7 +344,7 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -376,6 +381,396 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
     expect(lists.mock.calls.length).toBeGreaterThan(listCallsBefore)
     const overviewAfter = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview')).length
     expect(overviewAfter).toBe(1)
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+function BoardLocation() {
+  const { pathname, search } = useLocation()
+  return <output aria-label="Location">{pathname + search}</output>
+}
+
+const fleetComplete = {
+  status: 'complete' as const,
+  scope: { type: 'namespaces' as const, namespaces: { count: 1, names: ['fleet'] } },
+  read: { type: 'namespaces' as const, namespaces: { count: 1, names: ['fleet'] } },
+  gaps: [],
+}
+
+function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): SveltosOverview {
+  return {
+    context: 'eks-mgmt',
+    installed: true,
+    truncated: false,
+    totalProfiles: 1,
+    totalRegistrations: 2,
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 2, attentionProfiles: 1 },
+    profiles: [
+      {
+        kind: 'ClusterProfile',
+        namespace: '',
+        name: 'canary-config',
+        uid: 'uid-canary',
+        syncMode: 'Continuous',
+        paused: false,
+        pauseAnnotationPresent: false,
+        pauseState: 'active',
+        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        worst: 'failed',
+        boardState: 'failed',
+        deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
+        counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+        targetCount: 2,
+      },
+    ],
+    registrations: [
+      {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+        apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
+        labels: { tier: '1' },
+        registered: true,
+        ready: true,
+        disconnected: false,
+        connectionStatus: 'Healthy',
+        kubernetesVersion: 'v1.37.1',
+        profileCount: 3,
+        counts: { total: 3, failed: 2, conflict: 1, attention: 3 },
+        deliveryLabel: '2 failed · 1 in conflict',
+        hasDeliveryProblem: true,
+      },
+      {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
+        labels: { tier: '2' },
+        registered: true,
+        ready: true,
+        disconnected: false,
+        connectionStatus: 'Healthy',
+        kubernetesVersion: 'v1.37.1',
+        profileCount: 2,
+        counts: { total: 2, failed: 1, blocked: 1, attention: 1 },
+        deliveryLabel: '1 failed · 1 blocked',
+        hasDeliveryProblem: true,
+      },
+    ],
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      profiles: fleetComplete,
+      clustersummaries: fleetComplete,
+      sveltosclusters: fleetComplete,
+    },
+    ...overrides,
+  }
+}
+
+it('keeps Clusters and its filters through a scope refetch and a detail round trip', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'profiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const overview = makeClustersOverview()
+  const clusterDetail: SveltosClusterDetail = {
+    context: 'eks-mgmt',
+    registration: overview.registrations![1],
+    profiles: [
+      { kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'failed', reason: 'chart failed' },
+    ],
+    profilesTotal: 1,
+    coverage: overview.coverage,
+  }
+  let releaseOtherScope: (() => void) | undefined
+  const fetchedUrls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    fetchedUrls.push(url.pathname + url.search)
+    if (url.pathname === '/api/resource-counts') return Response.json({ counts: {} })
+    if (url.pathname === '/api/sveltos/overview') {
+      if (url.searchParams.get('namespaces')?.includes('other')) {
+        await new Promise<void>(resolve => { releaseOtherScope = resolve })
+      }
+      return Response.json(overview)
+    }
+    if (url.pathname === '/api/sveltos/clusters/sveltos/fleet/spoke-b') {
+      return Response.json(clusterDetail)
+    }
+    return Response.json({ error: 'Unexpected' }, { status: 404 })
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const render = (namespaces = ['fleet']) => act(async () => root.render(
+    <MemoryRouter initialEntries={['/gitops?namespaces=fleet']}>
+      <QueryClientProvider client={client}>
+        <BoardLocation />
+        <GitOpsView namespaces={namespaces} onOpenResource={() => {}} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+  const button = (label: string) => [...host.querySelectorAll('button')].find(el => el.textContent === label || el.getAttribute('aria-label') === label)
+  const search = () => host.querySelector<HTMLInputElement>('input[aria-label="Filter managed clusters"]')!
+  const location = () => host.querySelector('output')?.textContent
+  const contains = async (text: string) => vi.waitFor(async () => {
+    await act(async () => {})
+    expect(host.textContent).toContain(text)
+  })
+
+  try {
+    await render()
+    await contains('Clusters2')
+    expect(lists).not.toHaveBeenCalled()
+    await act(async () => button('Clusters2')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
+    const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
+    expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)
+    expect(spokeB?.textContent).toContain('1 failed · 1 blocked')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'spoke-b')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('1 with delivery problems')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&q=spoke-b&state=delivery')
+
+    // Scope refetch keeps filters and shows loading skeleton rather than false empty state.
+    await render(['fleet', 'other'])
+    expect(search().value).toBe('spoke-b')
+    expect(host.querySelector('[aria-label="Loading…"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('No managed clusters found')
+    await act(async () => releaseOtherScope!())
+    await contains('fleet/spoke-b')
+    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+
+    // Detail round trip preserves filters and returns to Clusters view.
+    await act(async () => host.querySelector<HTMLAnchorElement>('tbody a')!.click())
+    expect(location()).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&q=spoke-b&state=delivery&namespaces=fleet`)
+    await contains('podinfo')
+    await act(async () => button('Back')!.click())
+    expect(location()).toBe('/gitops?view=clusters&q=spoke-b&state=delivery&namespaces=fleet')
+    await contains('fleet/spoke-b')
+    expect(search().value).toBe('spoke-b')
+    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+  } finally {
+    releaseOtherScope?.()
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('keeps profile targets visible and names the registration gap when registrations are denied', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const overview = makeClustersOverview({
+    partial: true,
+    totalRegistrations: 1,
+    registrations: [
+      {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+        registered: false,
+        profileCount: 1,
+        deliveryLabel: '1 failed',
+        hasDeliveryProblem: true,
+      },
+    ],
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      clustersummaries: fleetComplete,
+      sveltosclusters: { status: 'partial', scope: fleetComplete.scope, gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['fleet'] } }] },
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    return Response.json({ counts: {} })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-a')
+    })
+    expect(host.querySelector('tbody tr td:nth-child(2)')?.textContent).toBe('Unknown')
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("couldn't read all Sveltos cluster registrations")
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('reports incomplete delivery without marking inventory incomplete when only ClusterSummaries is partial', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const overview = makeClustersOverview({
+    partial: true,
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      profiles: fleetComplete,
+      sveltosclusters: fleetComplete,
+      clustersummaries: { status: 'partial', scope: fleetComplete.scope, gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['fleet'] } }] },
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    return Response.json({ counts: {} })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Delivery may be incomplete.')
+    })
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("couldn't read all ClusterSummaries")
+    expect(host.textContent).not.toContain('Cluster inventory may be incomplete')
+    expect([...host.querySelectorAll('button')].find(el => el.textContent === 'Clusters2')).toBeDefined()
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('shows applications for a clusters link on a cluster without Sveltos', async () => {
+  apiResourcesState.data = [{ name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' }]
+  lists.mockResolvedValue({
+    items: [{ apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization', metadata: { name: 'apps', namespace: 'flux-system' }, spec: {}, status: {} }],
+    coverage: { status: 'complete' },
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ counts: {} })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('apps')
+    })
+    expect(host.querySelector('input[aria-label="Filter managed clusters"]')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('keeps profile-only overview and hides Clusters scope against a sveltosDelivery-only Radar without sveltosClusters', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const overview = makeClustersOverview({ registrations: undefined, totalRegistrations: undefined })
+  const fetchedUrls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    fetchedUrls.push(url.pathname + url.search)
+    if (url.pathname === '/api/sveltos/overview') {
+      // Simulate an older Radar that serves sveltosDelivery but rejects include=registrations with 400.
+      if (url.searchParams.get('include')?.includes('registrations')) {
+        return Response.json({ error: 'unknown include token "registrations"', error_code: 'invalid_request' }, { status: 400 })
+      }
+      return Response.json(overview)
+    }
+    if (url.pathname === '/api/resource-counts') return Response.json({ counts: { [`${SVELTOS_CONFIG_GROUP}/ClusterProfile`]: 1 } })
+    return Response.json({})
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'v1.22.0' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('canary-config')
+    })
+    const overviewCalls = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview'))
+    expect(overviewCalls).toEqual(['/api/sveltos/overview'])
+    expect(host.querySelector('input[aria-label="Filter managed clusters"]')).toBeNull()
+    expect([...host.querySelectorAll('button')].find(el => el.textContent?.startsWith('Clusters'))).toBeUndefined()
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('shows registrationsTruncated total in the Clusters table without claiming profiles were truncated', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const overview = makeClustersOverview({
+    truncated: true,
+    registrationsTruncated: true,
+    totalProfiles: 1,
+    totalRegistrations: 25,
+    registrations: makeClustersOverview().registrations!.slice(0, 1),
+  })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    return Response.json({ counts: {} })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Showing 1 of 25 managed clusters because the response size limit was reached.')
+    })
   } finally {
     await act(async () => root.unmount())
     client.clear()

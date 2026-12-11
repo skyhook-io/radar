@@ -280,6 +280,7 @@ type FeatureCapabilities struct {
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	SveltosDelivery              bool `json:"sveltosDelivery"`          // GET /api/sveltos/{overview,profiles,managers} and resourceReadResponse.sveltos
+	SveltosClusters              bool `json:"sveltosClusters"`          // GET /api/sveltos/overview?include=registrations and GET /api/sveltos/clusters/{type}/{namespace}/{name}
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

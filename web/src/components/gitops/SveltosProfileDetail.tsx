@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
@@ -10,6 +10,7 @@ import {
   SveltosTargetList,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
+  isSveltosClusterTarget,
   kindToPluralWithGroup,
   RadarUpgradeNote,
   sveltosClusterKey,
@@ -26,6 +27,7 @@ import { isListTooLargeError, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import { useSveltosProfileDetail } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
+import { sveltosClusterLocation } from './gitops-navigation'
 
 const tabs = ['Clusters', 'Spec', 'YAML'] as const
 const DEFAULT_LIMIT = 50
@@ -309,7 +311,11 @@ export function SveltosProfileDetail({
                   onQueryChange={handleQueryChange}
                   stateFilter={stateFilter}
                   onStateFilterChange={handleStateFilterChange}
-                  renderTarget={ref => <SveltosTargetLink target={ref} onNavigate={open} />}
+                  renderTarget={ref => isSveltosClusterTarget(ref) ? (
+                    <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>
+                      {ref.namespace}/{ref.name}
+                    </Link>
+                  ) : <SveltosTargetLink target={ref} onNavigate={open} />}
                   renderCleanupSummary={record => (
                     <button
                       type="button"

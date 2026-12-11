@@ -1678,7 +1678,7 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 		if d.config.ComputeDiff != nil {
 			d.safeCallback("ComputeDiff", func() { diff = d.config.ComputeDiff(kind, oldObj, obj) })
 		}
-		if diff == nil && d.config.ShouldNotifySSE != nil {
+		if d.config.ShouldNotifySSE != nil {
 			d.safeCallback("ShouldNotifySSE", func() { notifySSE = d.config.ShouldNotifySSE(kind, gvr, oldObj, obj) })
 		}
 	}

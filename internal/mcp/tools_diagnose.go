@@ -319,7 +319,7 @@ func podTotalRestarts(p *corev1.Pod) int32 {
 }
 
 func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseInput) (*mcp.CallToolResult, any, error) {
-	if canonicalKind, group, resource, clusterScoped, ok := sveltosDiagnoseTarget(input.Kind); ok {
+	if canonicalKind, group, resource, clusterScoped, ok := sveltosDiagnoseTarget(k8s.BoundOrCurrent(ctx), input.Kind, input.Group); ok {
 		if input.Name == "" {
 			return nil, nil, fmt.Errorf("name is required")
 		}

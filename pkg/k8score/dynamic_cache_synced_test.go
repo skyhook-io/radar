@@ -6,6 +6,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -104,5 +105,42 @@ func TestAllNamespacesFanoutIncomplete(t *testing.T) {
 	var nilCache *DynamicResourceCache
 	if nilCache.AllNamespacesFanoutIncomplete(gvr) {
 		t.Error("nil cache: want false")
+	}
+}
+
+func TestHandleEventEvaluatesShouldNotifySSEWithNonNilDiff(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: "v1beta1", Resource: "clusters"}
+	changes := make(chan ResourceChange, 2)
+	notify := false
+	d := &DynamicResourceCache{
+		config: DynamicCacheConfig{
+			Changes: changes,
+			ComputeDiff: func(kind string, oldObj, newObj any) *DiffInfo {
+				return &DiffInfo{Summary: "status changed"}
+			},
+			ShouldNotifySSE: func(kind string, gotGVR schema.GroupVersionResource, oldObj, newObj any) bool {
+				return notify
+			},
+		},
+	}
+	oldObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cluster.x-k8s.io/v1beta1",
+		"kind":       "Cluster",
+		"metadata":   map[string]any{"name": "capi-a", "namespace": "fleet", "uid": "uid-1"},
+	}}
+	newObj := oldObj.DeepCopy()
+
+	notify = false
+	d.enqueueDynamicChange("Cluster", gvr, newObj, oldObj, OpUpdate)
+	ch1 := <-changes
+	if ch1.Diff == nil || ch1.NotifySSE {
+		t.Fatalf("status-only diff change = %+v, want non-nil Diff and NotifySSE=false", ch1)
+	}
+
+	notify = true
+	d.enqueueDynamicChange("Cluster", gvr, newObj, oldObj, OpUpdate)
+	ch2 := <-changes
+	if ch2.Diff == nil || !ch2.NotifySSE {
+		t.Fatalf("relevant diff change = %+v, want non-nil Diff and NotifySSE=true", ch2)
 	}
 }

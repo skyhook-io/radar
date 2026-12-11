@@ -108,10 +108,23 @@ type ResourceContext struct {
 }
 
 // SveltosContext holds bounded Sveltos delivery context attached to
-// ClusterProfile, Profile, and ClusterSummary resourceContext blocks.
+// ClusterProfile, Profile, ClusterSummary, SveltosCluster, and CAPI Cluster
+// resourceContext blocks.
 type SveltosContext struct {
 	Profile *SveltosProfileContext      `json:"profile,omitempty"`
 	Summary *sveltos.SummaryDrawerFacts `json:"summary,omitempty"`
+	Cluster *SveltosClusterContext      `json:"cluster,omitempty"`
+}
+
+// SveltosClusterContext is the compact cluster-detail projection reused across
+// get_resource (SveltosCluster and CAPI Cluster) and diagnose (SveltosCluster).
+type SveltosClusterContext struct {
+	Registration      sveltos.RegistrationOverview      `json:"registration"`
+	Profiles          []sveltos.ClusterProfileTargeting `json:"profiles"`
+	ProfilesTotal     int                               `json:"profilesTotal"`
+	ProfilesTruncated bool                              `json:"profilesTruncated,omitempty"`
+	Partial           bool                              `json:"partial,omitempty"`
+	Coverage          map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
 }
 
 // SveltosProfileContext is the compact profile-detail projection reused across

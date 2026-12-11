@@ -77,10 +77,14 @@ export {
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
   isSveltosProfileKind,
+  isSveltosClusterTarget,
+  firstSveltosReasonLine,
   sveltosSyncBucket,
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
   sveltosClusterKey,
+  sveltosClusterType,
+  sveltosClusterApiPath,
   sveltosTargetParam,
   sveltosTargetApiKey,
   parseSveltosTargetParam,
@@ -103,7 +107,10 @@ export type {
   SveltosTargetSummary,
   SveltosScopedProfileView,
   SveltosProfileOverview,
+  SveltosRegistrationState,
   SveltosRegistrationOverview,
+  SveltosClusterProfileTargeting,
+  SveltosClusterDetail,
   SveltosOverviewCounts,
   SveltosOverview,
   SveltosLabelSelectorRequirement,
@@ -127,4 +134,6 @@ export type {
   SveltosManagersResponse,
   ParsedSveltosTargetParam,
 } from './sveltos-display'
-export { SveltosTargetList, type SveltosTargetListProps } from './SveltosTargetList'
+export { SveltosTargetList, SveltosTargetBadge, type SveltosTargetListProps } from './SveltosTargetList'
+export { SveltosClusterTable, SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
+export { SveltosStateFilter } from './SveltosStateFilter'

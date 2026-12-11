@@ -170,8 +170,10 @@ type DestinationTarget struct {
 // BuildOverview builds compact profile board rows, registration rows, and
 // pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
 // profiles and registrations are packed in worst-first order within the budget
-// and Truncated is set if any items are omitted.
-func BuildOverview(in OverviewInput) Overview {
+// (accounting for the trailing newline added by HTTP JSON encoders), Truncated
+// is set if any items are omitted, and ErrDetailTooLarge is returned if even
+// the envelope alone exceeds the budget.
+func BuildOverview(in OverviewInput) (Overview, error) {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -183,23 +185,16 @@ func BuildOverview(in OverviewInput) Overview {
 		Coverage:             coverage,
 	}
 
+	var evaluated []evaluatedProfile
+	if in.IncludeProfiles || in.IncludeRegistrations {
+		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, in.Redact)
+	}
+
 	var allProfiles []ProfileOverview
 	if in.IncludeProfiles {
-		byOwner := indexSummaries(in.Summaries)
 		allProfiles = []ProfileOverview{}
-		allRaw := make([]*unstructured.Unstructured, 0, len(in.ClusterProfiles)+len(in.Profiles))
-		allRaw = append(allRaw, in.ClusterProfiles...)
-		allRaw = append(allRaw, in.Profiles...)
-
-		for _, p := range allRaw {
-			if !isProfileObject(p) {
-				continue
-			}
-			var owned []*unstructured.Unstructured
-			if uid := string(p.GetUID()); uid != "" {
-				owned = byOwner[uid]
-			}
-			d := readDeliveryIndexed(p, owned, in.SummariesRead, in.Redact)
+		for _, ep := range evaluated {
+			p, d := ep.profile, ep.delivery
 
 			var scoped *ScopedProfileView
 			var projected []TargetSummary
@@ -246,9 +241,28 @@ func BuildOverview(in OverviewInput) Overview {
 
 	var allRegs []RegistrationOverview
 	if in.IncludeRegistrations || in.IncludeDestinations {
-		allRegs = buildRegistrationOverviews(in)
+		allRegs = buildRegistrationRows(ClusterRowsInput{
+			ClusterProfiles:              in.ClusterProfiles,
+			Profiles:                     in.Profiles,
+			Summaries:                    in.Summaries,
+			SveltosClusters:              in.SveltosClusters,
+			ClusterProfilesRead:          in.ClusterProfilesRead,
+			ProfilesRead:                 in.ProfilesRead,
+			SummariesRead:                in.SummariesRead,
+			IncludeDestinations:          in.IncludeDestinations,
+			DestinationsDisabled:         in.DestinationsDisabled,
+			Destinations:                 in.Destinations,
+			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
+			Redact:                       in.Redact,
+		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
+		for _, r := range allRegs {
+			if r.Partial {
+				out.Partial = true
+				break
+			}
+		}
 	}
 
 	for _, cov := range coverage {
@@ -261,11 +275,18 @@ func BuildOverview(in OverviewInput) Overview {
 	if in.ByteBudget <= 0 {
 		out.Profiles = allProfiles
 		out.Registrations = allRegs
-		return out
+		return out, nil
 	}
 
 	packOverview(&out, allProfiles, allRegs, in.IncludeProfiles, in.IncludeRegistrations || in.IncludeDestinations, in.ByteBudget)
-	return out
+	wire, err := json.Marshal(out)
+	if err != nil {
+		return Overview{}, err
+	}
+	if len(wire)+1 > in.ByteBudget {
+		return Overview{}, ErrDetailTooLarge
+	}
+	return out, nil
 }
 
 func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) ProfileOverview {
@@ -354,147 +375,6 @@ func compareProfileOverview(a, b ProfileOverview) int {
 	)
 }
 
-func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
-	byKey := make(map[TargetKey]RegistrationOverview)
-	var targets map[TargetKey]DestinationTarget
-	if in.ResolveDestinations != nil && in.IncludeDestinations && !in.DestinationsDisabled {
-		targets = make(map[TargetKey]DestinationTarget)
-	}
-
-	for _, sc := range in.SveltosClusters {
-		if sc == nil {
-			continue
-		}
-		ns := sc.GetNamespace()
-		name := sc.GetName()
-		if ns == "" || name == "" {
-			continue
-		}
-		if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ns) {
-			continue
-		}
-		ref := ClusterRef{
-			Group:     ClusterGroup,
-			Kind:      "SveltosCluster",
-			Namespace: ns,
-			Name:      name,
-			UID:       string(sc.GetUID()),
-		}
-		facts := describeCluster(sc, in.Redact)
-		var labels map[string]string
-		if l := sc.GetLabels(); len(l) > 0 {
-			labels = maps.Clone(l)
-		}
-		apiVersion := sc.GetAPIVersion()
-		if apiVersion == "" {
-			apiVersion = ClusterGroup + "/v1beta1"
-		}
-		reg := RegistrationOverview{
-			Ref:                 ref,
-			APIVersion:          apiVersion,
-			Labels:              labels,
-			Ready:               facts.Ready,
-			Disconnected:        facts.Disconnected,
-			ConnectionStatus:    facts.ConnectionStatus,
-			Reason:              facts.FailureMessage,
-			KubernetesVersion:   facts.KubernetesVersion,
-			Paused:              facts.Paused,
-			PullMode:            facts.PullMode,
-			AgentLastReportTime: facts.AgentLastReportTime,
-			KubeconfigSecret:    facts.KubeconfigSecret,
-		}
-		byKey[ref.Key()] = reg
-		if targets != nil {
-			secretName := facts.KubeconfigSecret
-			if secretName == "" {
-				secretName = name + "-sveltos-kubeconfig"
-			}
-			targets[ref.Key()] = DestinationTarget{
-				PullMode:   facts.PullMode,
-				Endpoint:   nestedString(sc.Object, "spec", "workloadIdentity", "endpoint"),
-				SecretName: secretName,
-				SecretKey:  nestedString(sc.Object, "spec", "kubeconfigKeyName"),
-			}
-		}
-	}
-
-	// Discover CAPI Cluster targets referenced by readable profiles.
-	allProfiles := make([]*unstructured.Unstructured, 0, len(in.ClusterProfiles)+len(in.Profiles))
-	allProfiles = append(allProfiles, in.ClusterProfiles...)
-	allProfiles = append(allProfiles, in.Profiles...)
-	for _, p := range allProfiles {
-		if !isProfileObject(p) {
-			continue
-		}
-		for _, raw := range nestedSlice(p.Object, "status", "matchingClusters") {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			ref, ok := clusterRefFromMap(m)
-			if !ok || ref.Group != CAPIGroup || ref.Kind != "Cluster" || ref.Namespace == "" || ref.Name == "" {
-				continue
-			}
-			if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ref.Namespace) {
-				continue
-			}
-			key := ref.Key()
-			apiVersion, _ := m["apiVersion"].(string)
-			if existing, exists := byKey[key]; exists {
-				if !preferCAPIRef(apiVersion, ref.UID, existing.APIVersion, existing.Ref.UID) {
-					continue
-				}
-			}
-			byKey[key] = RegistrationOverview{
-				Ref:        ref,
-				APIVersion: apiVersion,
-			}
-			if targets != nil {
-				targets[key] = DestinationTarget{SecretName: ref.Name + "-kubeconfig", SecretKey: "value"}
-			}
-		}
-	}
-
-	destinations := in.Destinations
-	if targets != nil {
-		destinations = in.ResolveDestinations(targets)
-	}
-	normDests := make(map[TargetKey]DestinationIdentity, len(destinations))
-	for key, dest := range destinations {
-		normDests[normalizeTargetKey(key)] = dest
-	}
-
-	regs := make([]RegistrationOverview, 0, len(byKey))
-	for key, reg := range byKey {
-		if in.IncludeDestinations && !in.DestinationsDisabled {
-			if dest, ok := normDests[key]; ok {
-				d := dest
-				reg.Destination = &d
-			}
-		}
-		regs = append(regs, reg)
-	}
-
-	slices.SortFunc(regs, func(a, b RegistrationOverview) int {
-		rank := func(r RegistrationOverview) int {
-			if r.Disconnected {
-				return 0
-			}
-			if r.HasDeliveryProblem {
-				return 1
-			}
-			return 2
-		}
-		return cmp.Or(
-			cmp.Compare(rank(a), rank(b)),
-			cmp.Compare(a.Ref.Name, b.Ref.Name),
-			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
-			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
-		)
-	})
-	return regs
-}
-
 func summaryCoversCandidateNamespace(profile *unstructured.Unstructured, targetNS string, summariesRead ScopeRead) bool {
 	if profile == nil || targetNS == "" {
 		return false
@@ -552,6 +432,7 @@ func packOverview(
 	// slices so the final serialized response stays within budget.
 	probe := *out
 	probe.Truncated = true
+	probe.RegistrationsTruncated = true
 	probe.Partial = true
 	if includeProfiles {
 		probe.Profiles = []ProfileOverview{}
@@ -560,52 +441,125 @@ func packOverview(
 		probe.Registrations = []RegistrationOverview{}
 	}
 	base, _ := json.Marshal(probe)
-	used := len(base)
+	// Account for the trailing newline added by the HTTP JSON writer.
+	remaining := max(0, budget-len(base)-1)
+
+	var profLens, regLens []int
+	var profNeed, regNeed int
+	if includeProfiles {
+		profLens, profNeed = measureOverviewItems(allProfiles, remaining)
+	}
+	if includeRegs {
+		regLens, regNeed = measureOverviewItems(allRegs, remaining)
+	}
+
+	// Reserve half of the payload budget for registrations when both sections
+	// exceed it so large profile lists never starve the Clusters view, while
+	// letting whichever section needs less donate its unused share to the other.
+	var profBudget, regBudget int
+	switch {
+	case includeProfiles && includeRegs:
+		half := remaining / 2
+		switch {
+		case profNeed+regNeed <= remaining:
+			profBudget, regBudget = remaining, remaining
+		case regNeed <= half:
+			regBudget = regNeed
+			profBudget = remaining - regNeed
+		case profNeed <= half:
+			profBudget = profNeed
+			regBudget = remaining - profNeed
+		default:
+			regBudget = half
+			profBudget = remaining - half
+		}
+	case includeProfiles:
+		profBudget = remaining
+	case includeRegs:
+		regBudget = remaining
+	}
 
 	var packedProfiles []ProfileOverview
 	if includeProfiles {
 		packedProfiles = []ProfileOverview{}
-		for _, p := range allProfiles {
-			b, err := json.Marshal(p)
-			if err != nil {
-				continue
-			}
-			delta := len(b)
+		used := 0
+		for i, itemLen := range profLens {
+			delta := itemLen
 			if len(packedProfiles) > 0 {
 				delta++
 			}
-			if used+delta > budget {
+			if used+delta > profBudget {
 				out.Truncated = true
 				out.Partial = true
 				break
 			}
-			packedProfiles = append(packedProfiles, p)
+			packedProfiles = append(packedProfiles, allProfiles[i])
 			used += delta
+		}
+		if len(packedProfiles) < len(allProfiles) {
+			out.Truncated = true
+			out.Partial = true
 		}
 	}
 
 	var packedRegs []RegistrationOverview
 	if includeRegs {
 		packedRegs = []RegistrationOverview{}
-		for _, r := range allRegs {
-			b, err := json.Marshal(r)
-			if err != nil {
-				continue
+		used := 0
+		for i, reg := range allRegs {
+			var itemLen int
+			if i < len(regLens) {
+				itemLen = regLens[i]
+			} else {
+				b, err := json.Marshal(reg)
+				if err != nil {
+					continue
+				}
+				itemLen = len(b)
 			}
-			delta := len(b)
+			delta := itemLen
 			if len(packedRegs) > 0 {
 				delta++
 			}
-			if used+delta > budget {
+			if used+delta > regBudget {
+				out.RegistrationsTruncated = true
 				out.Truncated = true
 				out.Partial = true
-				break
+				if regBudget-used < 32 {
+					break
+				}
+				continue
 			}
-			packedRegs = append(packedRegs, r)
+			packedRegs = append(packedRegs, reg)
 			used += delta
+		}
+		if len(packedRegs) < len(allRegs) {
+			out.RegistrationsTruncated = true
+			out.Truncated = true
+			out.Partial = true
 		}
 	}
 
 	out.Profiles = packedProfiles
 	out.Registrations = packedRegs
+}
+
+func measureOverviewItems[T any](items []T, capBytes int) (itemLens []int, total int) {
+	itemLens = make([]int, 0, len(items))
+	for _, item := range items {
+		b, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		delta := len(b)
+		if len(itemLens) > 0 {
+			delta++
+		}
+		itemLens = append(itemLens, len(b))
+		total += delta
+		if total > capBytes {
+			break
+		}
+	}
+	return itemLens, total
 }

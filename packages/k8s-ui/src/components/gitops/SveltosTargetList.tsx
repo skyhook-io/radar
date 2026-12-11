@@ -2,13 +2,14 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { clsx } from 'clsx'
 import { Badge } from '../ui/Badge'
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
-import { StatusDot } from '../ui/status-tone'
 import { AlertBanner } from '../ui/drawer-components'
 import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
+import { SveltosStateFilter } from './SveltosStateFilter'
 import {
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_ORDER,
   SVELTOS_STATE_TONE,
+  firstSveltosReasonLine,
   parseSveltosTargetParam,
   sveltosClusterKey,
   sveltosDeliveryCountForState,
@@ -29,8 +30,11 @@ const MAX_OPEN_PROBLEMS = 3
 
 const PROBLEM_STATES = new Set<SveltosRowTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
 
-function firstLine(text: string | undefined): string | undefined {
-  return text?.split('\n').find(line => line.trim())?.trim()
+export function SveltosTargetBadge({ state }: { state: SveltosRowTargetState }) {
+  if (state === 'cleanup') return <Badge severity="neutral">Cleaning up</Badge>
+  const tone = SVELTOS_STATE_TONE[state] ?? SVELTOS_STATE_TONE.unknown
+  const label = SVELTOS_STATE_LABEL[state] ?? state
+  return <Badge severity={tone.badge}>{label}</Badge>
 }
 
 function cleanupRecordKey(record: SveltosCleanupRecord): string {
@@ -260,23 +264,17 @@ export function SveltosTargetList({
             aria-label="Filter target clusters"
             className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
           />
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by delivery state">
-            {chipStates.map(state => (
-              <button
-                key={state}
-                type="button"
-                aria-pressed={stateFilter === state}
-                onClick={() => setStateFilter(stateFilter === state ? undefined : state)}
-                className={clsx(
-                  'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs',
-                  stateFilter === state ? 'border-accent text-theme-text-primary' : 'border-theme-border text-theme-text-secondary hover:text-theme-text-primary',
-                )}
-              >
-                <StatusDot tone={SVELTOS_STATE_TONE[state].dot} />
-                {stateCounts.get(state) ?? 0} {SVELTOS_STATE_LABEL[state].toLowerCase()}
-              </button>
-            ))}
-          </div>
+          <SveltosStateFilter
+            label="Filter by delivery state"
+            items={chipStates.map(state => ({
+              state,
+              label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+              count: stateCounts.get(state) ?? 0,
+              tone: SVELTOS_STATE_TONE[state].dot,
+            }))}
+            selected={stateFilter}
+            onSelect={setStateFilter}
+          />
           {filtering && (
             <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
               Clear filters
@@ -285,15 +283,25 @@ export function SveltosTargetList({
         </div>
       )}
       {page.length > 0 ? (
-        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
           {page.map(row => {
             const key = sveltosClusterKey(row.ref)
             const isOpen = isOpenRow(key)
             const panelId = disclosurePanelId(panelBase, key)
             const reason = row.reason
             const details = renderTargetDetails?.(row)
-            const tone = SVELTOS_STATE_TONE[row.state] ?? SVELTOS_STATE_TONE.unknown
-            const label = SVELTOS_STATE_LABEL[row.state] ?? row.state
+            // An open problem row shows the full controller message below, so the
+            // header's first line would only repeat it.
+            const hasExpandedProblemDetails = Boolean(
+              row.summaryRef && (
+                row.profileFailure ||
+                row.summaryFailure ||
+                row.dependencies ||
+                row.features.some(f => f.failing || f.failureMessage) ||
+                row.helmReleases?.some(r => r.failureMessage || r.conflictMessage || r.rawStatus === 'Conflict' || r.status === 'Conflict')
+              ),
+            )
+            const repeatedBelow = PROBLEM_STATES.has(row.state) && hasExpandedProblemDetails
             return (
               <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
                 <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-sm">
@@ -311,11 +319,11 @@ export function SveltosTargetList({
                   <span className="min-w-0 max-w-[45%] truncate font-medium text-theme-text-primary">
                     {renderTarget(row.ref, row)}
                   </span>
-                  <Badge severity={tone.badge}>{label}</Badge>
+                  <SveltosTargetBadge state={row.state} />
                   {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
-                  {reason && (
+                  {reason && !(isOpen && repeatedBelow) && (
                     <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>
-                      {firstLine(reason)}
+                      {firstSveltosReasonLine(reason)}
                     </span>
                   )}
                 </div>
@@ -406,7 +414,7 @@ export function SveltosTargetList({
           </button>
           <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
             {effectiveCleanup.length > 0 && (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
                 {effectiveCleanup.slice(0, PAGE).map(record => {
                   const recordKey = cleanupRecordKey(record)
                   const isPinned = Boolean(

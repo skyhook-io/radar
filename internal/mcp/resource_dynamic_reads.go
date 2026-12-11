@@ -59,6 +59,14 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 			if changed {
 				return nil, nil, errConnectionChanged()
 			}
+		} else if listGroup, listResource, ok := sveltosClusterListKind(conn, kind, group); ok {
+			var changed bool
+			relatedCoverage, summarySuffix, changed = enrichSveltosClusterList(
+				ctx, conn, cache, conn.DynamicResourceCache(), listGroup, listResource, r.items, allItems, r.target,
+			)
+			if changed {
+				return nil, nil, errConnectionChanged()
+			}
 		}
 	}
 

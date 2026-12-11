@@ -1829,7 +1829,100 @@ func TestSveltosDeliveryChangeNeedsSSE(t *testing.T) {
 	if !cfg.ShouldNotifySSE("ClusterSummary", gvr, base, lastAppliedOnly) {
 		t.Fatal("ShouldNotifySSE without timeline storage must fire on lastAppliedTime change")
 	}
+
+	// SveltosCluster connection/readiness/label/pause/version updates fire independent of timeline storage;
+	// heartbeat-only agentLastReportTime updates stay quiet.
+	scBase := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "labels": map[string]any{"env": "prod"}},
+		"spec":       map[string]any{"pullMode": false, "paused": false},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy", "version": "v1.31.0"},
+	}}
+	scDown := scBase.DeepCopy()
+	_ = unstructured.SetNestedField(scDown.Object, false, "status", "ready")
+	_ = unstructured.SetNestedField(scDown.Object, "Down", "status", "connectionStatus")
+	scHeartbeat := scBase.DeepCopy()
+	scHeartbeat.SetResourceVersion("9")
+	_ = unstructured.SetNestedField(scHeartbeat.Object, "2026-12-06T12:10:00Z", "status", "agentLastReportTime")
+
+	for _, timelineComputed := range []bool{true, false} {
+		if !SveltosDeliveryChangeNeedsSSE("SveltosCluster", sveltos.ClusterGroup, scBase, scDown, timelineComputed) {
+			t.Fatalf("SveltosCluster connection/readiness change must trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+		if SveltosDeliveryChangeNeedsSSE("SveltosCluster", sveltos.ClusterGroup, scBase, scHeartbeat, timelineComputed) {
+			t.Fatalf("SveltosCluster heartbeat-only update must not trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+	}
+	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
+	if !cfg.ShouldNotifySSE("SveltosCluster", scGVR, scBase, scDown) {
+		t.Fatal("ShouldNotifySSE without timeline storage must fire on SveltosCluster readiness/connection change")
+	}
+
+	// CAPI Cluster: label or pause changes only; status-only updates stay quiet.
+	capiBase := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.CAPIGroup + "/v1beta1",
+		"kind":       "Cluster",
+		"metadata":   map[string]any{"name": "capi-a", "namespace": "fleet", "labels": map[string]any{"env": "prod"}},
+		"spec":       map[string]any{"paused": false},
+		"status":     map[string]any{"phase": "Provisioned"},
+	}}
+	capiRelabeled := capiBase.DeepCopy()
+	capiRelabeled.SetLabels(map[string]string{"env": "staging"})
+	capiPausedSpec := capiBase.DeepCopy()
+	_ = unstructured.SetNestedField(capiPausedSpec.Object, true, "spec", "paused")
+	capiPausedAnn := capiBase.DeepCopy()
+	capiPausedAnn.SetAnnotations(map[string]string{sveltos.CAPIPauseAnnotation: "true"})
+	capiStatusOnly := capiBase.DeepCopy()
+	_ = unstructured.SetNestedField(capiStatusOnly.Object, "Deleting", "status", "phase")
+
+	for _, timelineComputed := range []bool{true, false} {
+		if !SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, capiRelabeled, timelineComputed) {
+			t.Fatalf("CAPI Cluster label change must trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+		if !SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, capiPausedSpec, timelineComputed) {
+			t.Fatalf("CAPI Cluster spec.paused change must trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+		if !SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, capiPausedAnn, timelineComputed) {
+			t.Fatalf("CAPI Cluster pause annotation change must trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+		if SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, capiStatusOnly, timelineComputed) {
+			t.Fatalf("CAPI Cluster status-only change must not trigger SSE (timelineComputed=%v)", timelineComputed)
+		}
+		if SveltosDeliveryChangeNeedsSSE("Cluster", "postgresql.cnpg.io", capiBase, capiRelabeled, timelineComputed) {
+			t.Fatalf("CNPG Cluster must not trigger Sveltos CAPI SSE (timelineComputed=%v)", timelineComputed)
+		}
+	}
+	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta1", Resource: "clusters"}
+	if !cfg.ShouldNotifySSE("Cluster", capiGVR, capiBase, capiPausedSpec) {
+		t.Fatal("ShouldNotifySSE without timeline storage must fire on CAPI Cluster pause change")
+	}
+	if cfg.ShouldNotifySSE("Cluster", capiGVR, capiBase, capiStatusOnly) {
+		t.Fatal("ShouldNotifySSE without timeline storage must ignore CAPI Cluster status-only change")
+	}
 	if cfg.ShouldNotifySSE("ClusterSummary", gvr, base, heartbeat) {
 		t.Fatal("ShouldNotifySSE without timeline storage must ignore heartbeat")
+	}
+
+	// With timeline storage enabled, ComputeDiff emits a non-nil diff for CAPI status-only
+	// changes (phase or conditions); ShouldNotifySSE still distinguishes label/pause changes
+	// from status-only churn so the client does not refetch Sveltos cluster detail on churn.
+	capiConditionChurn := capiBase.DeepCopy()
+	_ = unstructured.SetNestedSlice(capiConditionChurn.Object, []any{
+		map[string]any{"type": "Ready", "status": "True", "reason": "Provisioned"},
+	}, "status", "conditions")
+	for _, churn := range []*unstructured.Unstructured{capiStatusOnly, capiConditionChurn} {
+		diff := ComputeDiff("Cluster", capiBase, churn)
+		if diff == nil {
+			t.Fatal("expected timeline ComputeDiff to produce a non-nil diff for CAPI status change")
+		}
+		if SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, churn, true) {
+			t.Fatal("CAPI status-only change with non-nil timeline diff must not set NotifySSE")
+		}
+	}
+	for _, relevant := range []*unstructured.Unstructured{capiRelabeled, capiPausedSpec, capiPausedAnn} {
+		if !SveltosDeliveryChangeNeedsSSE("Cluster", sveltos.CAPIGroup, capiBase, relevant, true) {
+			t.Fatal("CAPI label/pause change with timeline enabled must set NotifySSE")
+		}
 	}
 }

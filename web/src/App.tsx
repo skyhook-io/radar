@@ -20,7 +20,8 @@ import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
 import { serializeColumnFilters } from './components/resources/resource-utils'
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
-import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
+import { SVELTOS_CAPI_GROUP } from '@skyhook-io/k8s-ui'
+import { gitopsTableChange, isCAPIClusterEvent } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
 import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
@@ -1204,15 +1205,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     changedKinds: Set<string>   // every changed kind (any op) → detail drawer
     changedObjects: Set<string> // resourceEventKey of every event → detail views that got a 404
     structuralKinds: Set<string> // add/delete kinds → list membership + counts + dashboard
+    capiChangedObjects: Set<string> // CAPI Cluster events stay group-scoped so plural "clusters" never invalidates CNPG
+    capiStructural: boolean
     environmentNamespaces: Set<string>
     environmentPods: Map<string, Set<string>>
     secretsChanged: boolean
     timer: number | null
-  }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null })
+  }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null })
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
   const sveltosProfileInvalidationPendingRef = useRef(false)
+  const sveltosClusterInvalidationPendingRef = useRef(false)
   const gpusInvalidationPendingRef = useRef(false)
   const gpusDiscoveryInvalidationPendingRef = useRef(false)
   const mainViewRef = useRef(mainView)
@@ -1222,11 +1226,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const slowInvalidationRef = useRef<{
     updatedKinds: Set<string>    // update-only churn → throttled list + dashboard
+    capiUpdated: boolean
     gitopsRowsChanged: boolean   // Argo/Flux row and source kinds → GitOps table rows
     sveltosOverviewChanged: boolean // Sveltos profile/summary kinds → /api/sveltos/overview
     gitopsCountsChanged: boolean // add/delete in a GitOps group → GitOps table totals
     timer: number | null
-  }>({ updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null })
+  }>({ updatedKinds: new Set(), capiUpdated: false, gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
@@ -1259,6 +1264,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     const kind = kindToPluralWithGroup(event.kind, event.group ?? '')
     const structural = event.operation === 'add' || event.operation === 'delete'
     const applicationWorkload = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(kind)
+    const capiCluster = isCAPIClusterEvent(event.kind, event.group)
 
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
@@ -1277,9 +1283,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
 
     const fast = fastInvalidationRef.current
-    fast.changedKinds.add(kind)
-    fast.changedObjects.add(resourceEventKey(kind, event.namespace ?? '', event.name))
-    if (structural) fast.structuralKinds.add(kind)
+    if (capiCluster) {
+      fast.capiChangedObjects.add(resourceEventKey('clusters', event.namespace ?? '', event.name))
+      if (structural) fast.capiStructural = true
+    } else {
+      fast.changedKinds.add(kind)
+      fast.changedObjects.add(resourceEventKey(kind, event.namespace ?? '', event.name))
+      if (structural) fast.structuralKinds.add(kind)
+    }
     if (kind === 'secrets') fast.secretsChanged = true
     if ((kind === 'configmaps' || kind === 'secrets') && event.namespace) fast.environmentNamespaces.add(event.namespace)
     if (kind === 'pods' && event.namespace && event.name) {
@@ -1289,12 +1300,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
 
     const slow = slowInvalidationRef.current
-    if (!structural || applicationWorkload) slow.updatedKinds.add(kind)
-    const gitops = gitopsTableChange(event.kind, event.group, event.operation)
+    if (capiCluster) {
+      if (!structural) slow.capiUpdated = true
+    } else if (!structural || applicationWorkload) {
+      slow.updatedKinds.add(kind)
+    }
+    const gitops = gitopsTableChange(event.kind, event.group, event.operation, event.notifySSE)
     if (gitops.rows) slow.gitopsRowsChanged = true
     if (gitops.sveltos) {
       sveltosProfileInvalidationPendingRef.current = true
       slow.sveltosOverviewChanged = true
+    }
+    if (gitops.sveltosCluster) {
+      sveltosClusterInvalidationPendingRef.current = true
     }
     if (gitops.counts) slow.gitopsCountsChanged = true
 
@@ -1310,10 +1328,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             predicate: (q) => refetchOnResourceEvents(q, k, f.changedObjects),
           })
         }
+        if (f.capiChangedObjects.size > 0) {
+          queryClient.invalidateQueries({
+            queryKey: ['resource', 'clusters'],
+            predicate: (q) => q.queryKey[4] === SVELTOS_CAPI_GROUP && refetchOnResourceEvents(q, 'clusters', f.capiChangedObjects),
+          })
+        }
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
-        if (f.structuralKinds.size > 0) {
+        if (f.capiStructural) {
+          queryClient.invalidateQueries({ queryKey: ['resources', 'clusters', SVELTOS_CAPI_GROUP] })
+        }
+        if (f.structuralKinds.size > 0 || f.capiStructural) {
           queryClient.invalidateQueries({ queryKey: ['resource-counts'] })
           queryClient.invalidateQueries({ queryKey: ['dashboard'] })
         }
@@ -1350,6 +1377,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           sveltosProfileInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
         }
+        if (sveltosClusterInvalidationPendingRef.current) {
+          sveltosClusterInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster'] })
+        }
         if (gpusInvalidationPendingRef.current) {
           gpusInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
@@ -1360,7 +1391,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           gpusDiscoveryInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
-        fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
+        fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
     }
 
@@ -1381,6 +1412,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of s.updatedKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] })
         }
+        if (s.capiUpdated) {
+          queryClient.invalidateQueries({ queryKey: ['resources', 'clusters', SVELTOS_CAPI_GROUP] })
+        }
         if ([...s.updatedKinds].some((k) => ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(k))) {
           queryClient.invalidateQueries({ queryKey: ['applications'] })
         }
@@ -1388,7 +1422,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         if (s.sveltosOverviewChanged) queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview'] })
         if (s.gitopsCountsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-resource-counts'] })
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }) // health reflects status updates
-        slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
+        slowInvalidationRef.current = { updatedKinds: new Set(), capiUpdated: false, gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
       }, 15000)
     }
   }, [queryClient])
@@ -1403,9 +1437,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
-    fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
+    fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
     sveltosProfileInvalidationPendingRef.current = false
-    slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
+    sveltosClusterInvalidationPendingRef.current = false
+    slowInvalidationRef.current = { updatedKinds: new Set(), capiUpdated: false, gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
@@ -1430,9 +1465,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
-      fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
+      fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       sveltosProfileInvalidationPendingRef.current = false
-      slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
+      sveltosClusterInvalidationPendingRef.current = false
+      slowInvalidationRef.current = { updatedKinds: new Set(), capiUpdated: false, gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
       workloadSourceInvalidatorRef.current?.reset()
 

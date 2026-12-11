@@ -5,11 +5,12 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
-import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
+import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
 import { GitOpsView } from './GitOpsView'
 
 const group = SVELTOS_CONFIG_GROUP
 const clusterGroup = SVELTOS_CLUSTER_GROUP
+const capiGroup = SVELTOS_CAPI_GROUP
 const targetRef = { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
 
 vi.mock('../ui/CodeViewer', () => ({
@@ -66,10 +67,13 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
 }
 
 it.each([
-  { kind: 'ClusterProfile' as const, plural: 'clusterprofiles', namespace: '' },
-  { kind: 'Profile' as const, plural: 'profiles', namespace: 'fleet' },
-])('opens $kind from one /api/sveltos/profiles request and fetches raw YAML lazily only on Spec/YAML tabs', async ({ kind, plural, namespace }) => {
+  { kind: 'ClusterProfile' as const, plural: 'clusterprofiles', namespace: '', capi: false },
+  { kind: 'Profile' as const, plural: 'profiles', namespace: 'fleet', capi: true },
+])('opens $kind from one /api/sveltos/profiles request, links target to cluster detail, and fetches raw YAML lazily only on Spec/YAML tabs', async ({ kind, plural, namespace, capi }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const target = capi
+    ? { group: capiGroup, kind: 'Cluster', namespace: 'fleet', name: 'spoke-a' }
+    : targetRef
   const rawResource = {
     apiVersion: group + '/v1beta1',
     kind,
@@ -80,6 +84,14 @@ it.each([
   const detail = makeDetail({
     kind,
     namespace,
+    targets: [
+      {
+        ref: target,
+        state: 'delivered',
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'platform-spoke-a' },
+        features: [{ featureID: 'Resources', status: 'Provisioned' }],
+      },
+    ],
     relationships: {
       ownership: {
         children: { complete: true },
@@ -137,8 +149,10 @@ it.each([
     expect(requests).toEqual([`/api/sveltos/profiles${path}`])
 
     const button = (label: string) => Array.from(host.querySelectorAll('button')).find(el => el.textContent === label)!
-    await act(async () => button('fleet/spoke-a').click())
-    expect(onOpenResource).toHaveBeenCalledWith({ kind: 'sveltosclusters', group: clusterGroup, namespace: 'fleet', name: 'spoke-a' })
+    const targetLink = Array.from(host.querySelectorAll('a')).find(link => link.textContent === 'fleet/spoke-a')
+    expect(targetLink?.getAttribute('href')).toBe(
+      `/gitops/detail/${capi ? 'clusters' : 'sveltosclusters'}/fleet/spoke-a?apiGroup=${capi ? capiGroup : clusterGroup}`,
+    )
 
     // Opening Spec lazily fetches /api/resources/... once.
     await act(async () => button('Spec').click())

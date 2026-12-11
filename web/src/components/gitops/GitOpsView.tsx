@@ -1,6 +1,6 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
@@ -42,7 +42,11 @@ import {
   normalizeFluxKustomization,
   sveltosOverviewToGitOpsRow,
   isSveltosProfileKind,
+  sveltosClusterKey,
   SVELTOS_CONFIG_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CAPI_GROUP,
+  SveltosClusterTable,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   RadarUpgradeNote,
@@ -67,7 +71,9 @@ import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
+import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
+import { gitOpsDetailPath, sveltosClusterLocation } from './gitops-navigation'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -148,7 +154,19 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
   const location = useLocation()
   if (location.pathname.startsWith('/gitops/detail/')) {
     const [, , kind, ns, rawName] = location.pathname.split('/').filter(Boolean)
-    const group = new URLSearchParams(location.search).get('apiGroup')
+    const params = new URLSearchParams(location.search)
+    const group = params.get('apiGroup')
+    const clusterKind = kind === 'sveltosclusters' && group === SVELTOS_CLUSTER_GROUP ? 'SveltosCluster'
+      : kind === 'clusters' && group === SVELTOS_CAPI_GROUP ? 'Cluster' : undefined
+    if (clusterKind && ns && ns !== '_' && rawName) {
+      const target = {
+        group: clusterKind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP,
+        kind: clusterKind,
+        namespace: decodePathPart(ns),
+        name: decodePathPart(rawName),
+      }
+      return <SveltosClusterDetail key={sveltosClusterKey(target)} target={target} />
+    }
     if (kind && isSveltosProfileKind(kind, group ?? undefined)) {
       const namespace = ns === '_' ? '' : decodePathPart(ns ?? '')
       const name = decodePathPart(rawName ?? '')
@@ -161,6 +179,8 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const mode = searchParams.get('view') === 'clusters' ? 'clusters' : 'applications'
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
@@ -177,6 +197,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const fluxResume = useFluxResume()
   const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
   const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
+  const { support: sveltosClustersSupport } = useRadarFeature('sveltosClusters')
+  const sveltosClustersAdvertised = sveltosClustersSupport === 'supported'
 
   const clusterKey = JSON.stringify([getApiBase(), connection.context])
   const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
@@ -214,7 +236,12 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     () => hasAPIResource(apiResources, 'profiles', SVELTOS_CONFIG_GROUP),
     [apiResources],
   )
+  const hasSveltosRegistrations = useMemo(
+    () => hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP),
+    [apiResources],
+  )
   const hasSveltosProfiles = hasSveltosClusterProfiles || hasSveltosNamespacedProfiles
+  const hasSveltosInventory = hasSveltosProfiles || hasSveltosRegistrations
 
   // Counts come from radar's /api/resource-counts. The extracted
   // GitOpsTableView reads only the GitOps keys for mode tabs + empty-state
@@ -294,24 +321,70 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
 
+  const sveltosInclude = sveltosClustersAdvertised
+    ? (hasSveltosProfiles ? 'profiles,registrations' : 'registrations')
+    : undefined
+  const sveltosOverviewEnabled = !apiResourcesLoading && (
+    hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)
+  )
   const sveltosOverview = useSveltosOverview(namespaces, {
-    enabled: !apiResourcesLoading && hasSveltosProfiles,
+    include: sveltosInclude,
+    enabled: sveltosOverviewEnabled,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
-  const sveltosUnsupported = hasSveltosProfiles && sveltosOverview.support === 'unsupported'
-  const sveltosActive = hasSveltosProfiles && !sveltosUnsupported
-  const hasActiveGitOpsRowResource = hasArgoFluxRowResource || sveltosActive
+  const sveltosUnsupported = hasSveltosInventory && sveltosOverview.support === 'unsupported'
+  const sveltosActive = (hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)) && !sveltosUnsupported
+  const sveltosClustersEnabled = hasSveltosInventory && sveltosClustersAdvertised && !sveltosUnsupported
+  const hasActiveGitOpsRowResource = hasArgoFluxRowResource || (hasSveltosProfiles && !sveltosUnsupported)
   const sveltosRows = useMemo(
-    () => (sveltosActive ? (sveltosOverview.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
-    [sveltosActive, sveltosOverview.data?.profiles],
+    () => (sveltosActive && hasSveltosProfiles ? (sveltosOverview.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
+    [sveltosActive, hasSveltosProfiles, sveltosOverview.data?.profiles],
   )
+  const sveltosClusterRows = useMemo(
+    () => (sveltosClustersEnabled ? (sveltosOverview.data?.registrations ?? []) : []),
+    [sveltosClustersEnabled, sveltosOverview.data?.registrations],
+  )
+  const clusterCoverage = useMemo(() => {
+    if (!sveltosClustersEnabled) return undefined
+    const cov = sveltosOverview.data?.coverage ?? {}
+    const inventoryList = (['clusterprofiles', 'profiles', 'sveltosclusters'] as const)
+      .flatMap(key => (cov[key] ? [cov[key]] : []))
+    const inventoryHasGap = inventoryList.some(c =>
+      c.status !== 'complete' ||
+      ('gaps' in c && c.gaps.length > 0) ||
+      ('narrowedBy' in c && (c.narrowedBy?.length ?? 0) > 0),
+    )
+    const inventory: ResourceCoverage['status'] = sveltosOverview.isError
+      ? 'unknown'
+      : !sveltosOverview.data
+        ? 'unknown'
+        : inventoryHasGap || sveltosOverview.data.registrationsTruncated
+          ? 'partial'
+          : combinedListStatus(inventoryList, false, false)
+    const sumCov = cov.clustersummaries
+    const deliveryIncomplete = sveltosOverview.isError || Boolean(
+      sumCov && (
+        sumCov.status !== 'complete' ||
+        ('gaps' in sumCov && sumCov.gaps.length > 0) ||
+        ('narrowedBy' in sumCov && (sumCov.narrowedBy?.length ?? 0) > 0)
+      ),
+    )
+    return { inventory, deliveryIncomplete }
+  }, [sveltosClustersEnabled, sveltosOverview.data, sveltosOverview.isError])
+  const clustersLoading = apiResourcesLoading || (sveltosClustersEnabled && sveltosOverview.isLoading)
   const combinedRows = useMemo(
     () => [...(rowsQuery.data?.rows ?? []), ...sveltosRows],
     [rowsQuery.data?.rows, sveltosRows],
   )
   const baseCoveragePartial = rowsQuery.data?.coverageStatus === 'partial'
   const sveltosCoveragePartial = sveltosActive && (Boolean(sveltosOverview.data?.partial) || sveltosOverview.isError)
-  const sveltosBudgetTruncated = sveltosActive && Boolean(sveltosOverview.data?.truncated)
+  const sveltosProfilesTruncated = sveltosActive && Boolean(
+    sveltosOverview.data?.truncated && (
+      !sveltosOverview.data.registrationsTruncated ||
+      (sveltosOverview.data.profiles?.length ?? 0) < (sveltosOverview.data.totalProfiles ?? 0)
+    ),
+  )
+  const sveltosBudgetTruncated = sveltosProfilesTruncated
   const combinedCoverageStatus: 'complete' | 'partial' | 'unknown' = useMemo(() => {
     const baseStatus = rowsQuery.data?.coverageStatus ?? 'unknown'
     if (sveltosUnsupported) return 'partial'
@@ -477,10 +550,51 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       <SharedGitOpsTableView
         headerSlot={headerSlot}
         rows={combinedRows}
+        mode={mode}
+        onModeChange={next => {
+          if (next === mode) return
+          const params = new URLSearchParams(searchParams)
+          if (next === 'clusters') params.set('view', 'clusters')
+          else params.delete('view')
+          setSearchParams(params)
+        }}
         coverageStatus={combinedCoverageStatus}
         partialCoverageMessage={partialCoverageMessage}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || (sveltosActive && sveltosOverview.isLoading) || coldRetrying}
         error={combinedError}
+        clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosClustersSupport !== 'unsupported') ? {
+          rows: sveltosClusterRows,
+          total: sveltosOverview.data?.totalRegistrations,
+          coverageStatus: clusterCoverage?.inventory,
+          render: (clusterRows, searchInputRef) => <SveltosClusterTable
+            rows={clusterRows}
+            coverageStatus={clusterCoverage?.inventory ?? (sveltosOverview.isError ? 'unknown' : 'complete')}
+            deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+            truncated={sveltosOverview.data?.registrationsTruncated}
+            totalRegistrations={sveltosOverview.data?.totalRegistrations}
+            loading={clustersLoading}
+            filter={{
+              query: searchParams.get('q') ?? '',
+              state: searchParams.get('state') ?? undefined,
+              onChange: (query, state) => {
+                const params = new URLSearchParams(searchParams)
+                if (query) params.set('q', query)
+                else params.delete('q')
+                if (state) params.set('state', state)
+                else params.delete('state')
+                setSearchParams(params, { replace: state === (searchParams.get('state') ?? undefined) })
+              },
+            }}
+            searchInputRef={searchInputRef}
+            onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
+            renderCluster={({ ref }) => (
+              <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>
+                {ref.namespace}/{ref.name}
+              </Link>
+            )}
+            onOpenCluster={({ ref }) => navigate(sveltosClusterLocation(ref, searchParams))}
+          />,
+        } : undefined}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={combinedCountsUnavailable}
         countsPartial={Object.entries(countsQuery.data?.coverage ?? {}).filter(([, c]) => lowerBound(c)).map(([key]) => key)}
@@ -1314,10 +1428,6 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   }
 }
 
-
-function gitOpsDetailPath(kind: string, namespace: string, name: string): string {
-  return `/gitops/detail/${encodeURIComponent(kind)}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}`
-}
 
 function decodePathPart(value: string): string {
   try {

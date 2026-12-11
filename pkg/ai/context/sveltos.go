@@ -25,6 +25,26 @@ type SveltosProfileSummary struct {
 	TargetCount     int                    `json:"targetCount"`
 }
 
+// SveltosClusterSummary holds compact Sveltos cluster connection and delivery
+// rollup fields attached to SveltosCluster rows by MCP list_resources.
+type SveltosClusterSummary struct {
+	Ready               *bool                   `json:"ready,omitempty"`
+	Disconnected        bool                    `json:"disconnected,omitempty"`
+	ConnectionStatus    string                  `json:"connectionStatus,omitempty"`
+	Reason              string                  `json:"reason,omitempty"`
+	KubernetesVersion   string                  `json:"kubernetesVersion,omitempty"`
+	Paused              bool                    `json:"paused,omitempty"`
+	PullMode            bool                    `json:"pullMode,omitempty"`
+	AgentLastReportTime string                  `json:"agentLastReportTime,omitempty"`
+	ProfileCount        int                     `json:"profileCount"`
+	ProfilesPartial     bool                    `json:"profilesPartial,omitempty"`
+	UnevaluatedProfiles int                     `json:"unevaluatedProfiles,omitempty"`
+	Counts              *sveltos.DeliveryCounts `json:"counts,omitempty"`
+	DeliveryLabel       string                  `json:"deliveryLabel"`
+	HasDeliveryProblem  bool                    `json:"hasDeliveryProblem,omitempty"`
+	Partial             bool                    `json:"partial,omitempty"`
+}
+
 func stripSveltosInlineConfig(obj map[string]any) {
 	sveltos.StripInlineConfig(&unstructured.Unstructured{Object: obj})
 }

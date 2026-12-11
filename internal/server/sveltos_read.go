@@ -30,7 +30,10 @@ import (
 var (
 	sveltosDynamicSyncWait         = resourceListDynamicSyncWait
 	sveltosProfileDetailByteBudget = sveltos.DefaultByteBudget
+	sveltosClusterDetailByteBudget = sveltos.DefaultByteBudget
+	buildSveltosOverview           = sveltos.BuildOverview
 	buildSveltosProfileDetail      = sveltos.BuildProfileDetail
+	buildSveltosClusterDetail      = sveltos.BuildClusterDetail
 )
 
 type sveltosKindSpec struct {
@@ -60,6 +63,11 @@ var (
 		Group:                 sveltos.ClusterGroup,
 		Resource:              "sveltosclusters",
 		RequirePerKindListSAR: true,
+	}
+	sveltosKindSveltosClusterRegistrations = sveltosKindSpec{
+		Key:      "sveltosclusters",
+		Group:    sveltos.ClusterGroup,
+		Resource: "sveltosclusters",
 	}
 	sveltosKindClusterSummaries = sveltosKindSpec{
 		Key:      "clustersummaries",
@@ -232,7 +240,15 @@ func authorizeSveltosPerKindNamespacedList(
 	}
 
 	if clusterAllowed {
-		selection, selCode := resolveListNamespaces(started, requested, readscope.NamespaceAccess{Checked: true}, pin)
+		var canSeeAllNamespaces bool
+		if requested != nil {
+			ceiling, failed := readAuth.userNamespacesStatus(ctx)
+			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+				return listTarget{}, nil, false, nil, true
+			}
+			canSeeAllNamespaces = !failed && ceiling == nil
+		}
+		selection, selCode := resolveListNamespaces(started, requested, readscope.NamespaceAccess{Checked: true}, pin, canSeeAllNamespaces)
 		target = listTargetFromSelection(selection)
 		if selCode != "" || readscope.NoNamespaceAccess(target.namespaces) {
 			var gaps []resourceapi.Gap
@@ -477,7 +493,7 @@ func sveltosCompleteResult(target listTarget, scopeAll bool, rows []*unstructure
 // --- Destination identity resolution (for GET /api/sveltos/overview?include=destinations) ---
 
 // sveltosRegistrationNamespaceFilter enforces pin ∩ ?namespaces= ∩ caller
-// visibility on both registration rows/totals and destination Secret lookups so
+// visibility on registration rows/totals and destination Secret lookups so
 // out-of-scope or hidden-namespace CAPI refs on a ClusterProfile cannot leak.
 func sveltosRegistrationNamespaceFilter(
 	ctx context.Context,
@@ -485,12 +501,9 @@ func sveltosRegistrationNamespaceFilter(
 	conn *k8s.Connection,
 	requested []string,
 	scRead, pRead sveltos.ScopeRead,
+	includeDestinations bool,
 ) func(string) bool {
-	pinActive := k8s.ForceNamespaceScope
-	pin := ""
-	if pinActive {
-		pin = conn.NamespaceScopeTarget()
-	}
+	pin := namespaceScopePin(conn)
 
 	authenticated := auth.UserFromContext(ctx) != nil
 	var ceiling []string
@@ -503,7 +516,7 @@ func sveltosRegistrationNamespaceFilter(
 		if ns == "" {
 			return false
 		}
-		if pinActive && (pin == "" || ns != pin) {
+		if pin != nil && (*pin == "" || ns != *pin) {
 			return false
 		}
 		if requested != nil && !slices.Contains(requested, ns) {
@@ -515,11 +528,13 @@ func sveltosRegistrationNamespaceFilter(
 		if !ceilingFailed && (ceiling == nil || slices.Contains(ceiling, ns)) {
 			return true
 		}
-		if scRead.Covers != nil && scRead.Covers(ns) {
-			return true
-		}
-		if pRead.Covers != nil && pRead.Covers(ns) {
-			return true
+		if includeDestinations {
+			if scRead.Covers != nil && scRead.Covers(ns) {
+				return true
+			}
+			if pRead.Covers != nil && pRead.Covers(ns) {
+				return true
+			}
 		}
 		return false
 	}
