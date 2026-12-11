@@ -187,7 +187,9 @@ export function SplitBar({ parts, className }: { parts: { value: number; tone: C
         parts
           .filter((part) => part.value > 0)
           .map((part, index) => (
-            <div key={index} className={clsx('h-full', TONE_FILL[part.tone])} style={{ width: `${(part.value / total) * 100}%` }} />
+            // Any non-healthy share stays visible however small: one failing pod among
+            // hundreds is the point of the bar, and its exact count sits beside it.
+            <div key={index} className={clsx('h-full', TONE_FILL[part.tone])} style={{ flex: `${part.value} 1 0`, minWidth: part.tone === 'ok' ? undefined : 6 }} />
           ))}
     </div>
   )
