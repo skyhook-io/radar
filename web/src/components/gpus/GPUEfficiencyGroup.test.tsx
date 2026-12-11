@@ -159,6 +159,11 @@ describe('GPUEfficiencyGroup idle-GPU prices', () => {
     expect(t).toContain('$2.50/hr per GPU · $5.00/hr')
   })
 
+  it('lists each distinct rate with its GPU count beside the sum', () => {
+    const t = text(render(withGPUs([pricedGPU('trainer-0', 'GPU-a', 2.5), pricedGPU('trainer-1', 'GPU-b', 3), pricedGPU('trainer-2', 'GPU-c', 2.5)])))
+    expect(t).toContain('2 at $2.50/hr, 1 at $3.00/hr · $8.00/hr')
+  })
+
   it('labels a partly priced row as a subtotal and names the withheld reason', () => {
     const t = text(render(withGPUs([pricedGPU('trainer-0', 'GPU-a', 2.5), pricedGPU('trainer-1', 'GPU-b', null, 'count_mismatch')])))
     expect(t).toContain("$2.50/hr for 1 of 2 GPUs · withheld: OpenCost's GPU count differs from the node's")

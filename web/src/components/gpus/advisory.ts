@@ -159,6 +159,7 @@ export function formatWithheldReasons(byReason: Record<string, number>): string 
 
 /**
  * A row's hourly price of its compute-quiet GPUs: "$2.50/hr per GPU · $5.00/hr",
+ * "2 at $2.50/hr, 1 at $3.00/hr · $8.00/hr",
  * "$2.50/hr for 1 of 2 GPUs · withheld: …" or "price withheld: …". null when
  * the row has no priced or withheld GPU (an older Radar sends neither).
  */
@@ -178,5 +179,8 @@ export function formatRowIdleCost(row: GPUAdvisoryRow): string | null {
   }
   if (rates.length === 1) return formatCostPerHour(sum, currency)
   if (rates.every((r) => r === rates[0])) return `${formatCostPerHour(rates[0], currency)} per GPU · ${formatCostPerHour(sum, currency)}`
-  return `${formatCostPerHour(sum, currency)} for ${rates.length} GPUs`
+  const counts = new Map<number, number>()
+  for (const r of rates) counts.set(r, (counts.get(r) ?? 0) + 1)
+  const each = [...counts].sort((a, b) => a[0] - b[0]).map(([r, n]) => `${n} at ${formatCostPerHour(r, currency)}`).join(', ')
+  return `${each} · ${formatCostPerHour(sum, currency)}`
 }
