@@ -203,11 +203,14 @@ func TestGPUFleet_OversizedNodeFailsAlone(t *testing.T) {
 func TestGPUFleet_DueOrderIsNeverReadThenOldest(t *testing.T) {
 	now := advisoryNow
 	nodes := map[string]GPUFleetNode{
-		"a-fresh": {EvaluatedAt: now.Add(-time.Minute)},
-		"b-old":   {EvaluatedAt: now.Add(-20 * time.Minute)},
-		"c-older": {EvaluatedAt: now.Add(-40 * time.Minute)},
+		"a-fresh": {LastAttemptAt: now.Add(-time.Minute)},
+		"b-old":   {LastAttemptAt: now.Add(-20 * time.Minute)},
+		// A failed attempt keeps an older decision but is not due again
+		// before a refresh interval.
+		"c-older":  {LastAttemptAt: now.Add(-40 * time.Minute)},
+		"f-failed": {EvaluatedAt: now.Add(-15 * time.Minute), LastAttemptAt: now.Add(-time.Minute), LastError: GPUTelemetryQueryFailed},
 	}
-	targets := map[string]bool{"a-fresh": true, "b-old": true, "c-older": true, "d-new": true, "e-new": true}
+	targets := map[string]bool{"a-fresh": true, "b-old": true, "c-older": true, "d-new": true, "e-new": true, "f-failed": true}
 	got := gpuFleetDue(nodes, targets, now, 10*time.Minute)
 	want := []string{"d-new", "e-new", "c-older", "b-old"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -299,6 +302,100 @@ func TestGPUFleet_ExpiredReadsAreWithheld(t *testing.T) {
 	}
 	if n := s.Nodes["n2"]; n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 {
 		t.Fatalf("a read within the bound = %+v", n)
+	}
+}
+
+// fleetClock is a settable clock for a test fleet.
+type fleetClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fleetClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fleetClock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// switchableQuerier fails the setup's instant queries while failInstant is
+// set, and the Node reads' range queries while failRange is.
+type switchableQuerier struct {
+	*fakeGPUQuerier
+	failInstant, failRange atomic.Bool
+}
+
+func (q *switchableQuerier) QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	if q.failInstant.Load() {
+		return nil, errors.New("prometheus is sick")
+	}
+	return q.fakeGPUQuerier.QueryAtPost(ctx, query, at)
+}
+
+func (q *switchableQuerier) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+	if q.failRange.Load() {
+		return nil, errors.New("prometheus is sick")
+	}
+	return q.fakeGPUQuerier.QueryRangePost(ctx, query, start, end, step)
+}
+
+func TestGPUFleet_FailedRefreshKeepsTheLastGoodDecisionUntilExpiry(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	q := &switchableQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"))}
+	settings := GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: time.Hour}
+	f := newTestFleet(t, cache, q, settings)
+	clock := &fleetClock{t: advisoryNow}
+	f.now = clock.now
+	f.runPass(context.Background())
+	good, _ := f.node("n1")
+	if good.Status != GPUTelemetryAvailable || len(good.Devices) != 1 {
+		t.Fatalf("n1 = %+v, want a decision", good)
+	}
+
+	clock.add(10 * time.Minute)
+	q.failRange.Store(true)
+	f.runPass(context.Background())
+	n, _ := f.node("n1")
+	if n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 || !n.EvaluatedAt.Equal(advisoryNow) {
+		t.Fatalf("a failed refresh replaced the last good decision: %+v", n)
+	}
+	if n.LastError != GPUTelemetryQueryFailed || !n.LastAttemptAt.Equal(clock.now()) {
+		t.Fatalf("the failure is not recorded next to the decision: %+v", n)
+	}
+	if s := f.snapshot(); s.Nodes["n1"].Status != GPUTelemetryAvailable {
+		t.Fatalf("a decision within MaxAge withheld: %+v", s.Nodes["n1"])
+	}
+	clock.add(14 * time.Minute)
+	if s := f.snapshot(); s.Nodes["n1"].Status != GPUFleetNodeExpired || s.Nodes["n1"].LastError != GPUTelemetryQueryFailed {
+		t.Fatalf("a decision older than MaxAge = %+v, want expired with its failure", s.Nodes["n1"])
+	}
+
+	q.failRange.Store(false)
+	f.runPass(context.Background())
+	if n, _ := f.node("n1"); n.LastError != "" || !n.EvaluatedAt.Equal(clock.now()) {
+		t.Fatalf("a successful read kept the old failure: %+v", n)
+	}
+}
+
+func TestGPUFleet_SetupFailureKeepsDecisionsAndFailsOnlyUnjudgedNodes(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	q := &switchableQuerier{fakeGPUQuerier: advisoryQuerier(fleetSeries("n1"))}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.owner = f.identity()
+	f.nodes["n1"] = GPUFleetNode{EvaluatedAt: advisoryNow.Add(-2 * time.Hour), LastAttemptAt: advisoryNow.Add(-2 * time.Hour), Status: GPUTelemetryAvailable, Devices: []GPUAdvisoryDevice{{Node: "n1", Fire: true}}}
+	q.failInstant.Store(true)
+	f.runPass(context.Background())
+	if n, _ := f.node("n1"); n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 || n.LastError != GPUTelemetryQueryFailed {
+		t.Fatalf("a failed presence probe replaced n1's decision: %+v", n)
+	}
+	if n, ok := f.node("n2"); !ok || n.Status != GPUTelemetryQueryFailed {
+		t.Fatalf("never-judged n2 = %+v (ok %v), want query_failed", n, ok)
+	}
+	f.mu.Lock()
+	due := gpuFleetDue(f.nodes, map[string]bool{"n1": true, "n2": true}, advisoryNow, longFleetSettings.RefreshInterval)
+	f.mu.Unlock()
+	if len(due) != 2 {
+		t.Fatalf("a setup failure read no Node, so both stay due; due = %v", due)
 	}
 }
 

@@ -83,13 +83,46 @@ func (s GPUFleetSettings) MaxAge() time.Duration {
 	return 2*s.RefreshInterval + s.PassDeadline
 }
 
-// GPUFleetNode is the latest advisory read of one Node.
+// GPUFleetNode is the latest advisory decision of one Node.
 type GPUFleetNode struct {
 	EvaluatedAt time.Time
 	// Status is the node read's telemetry state; Devices is empty unless it
 	// is available. Devices name Pods but never workloads.
 	Status  GPUTelemetryState
 	Devices []GPUAdvisoryDevice
+	// LastAttemptAt is the latest read of the Node, whether or not it
+	// succeeded; the Node is due again a refresh interval after it.
+	LastAttemptAt time.Time
+	// LastError is the state of the latest read when it failed. A failed read
+	// keeps the decision it would have replaced, which still expires by
+	// EvaluatedAt; a Node without one holds the failure as its Status.
+	LastError GPUTelemetryState
+}
+
+// gpuFleetReadFailed reports whether a read state says nothing about the
+// Node, only that it could not be read.
+func gpuFleetReadFailed(s GPUTelemetryState) bool {
+	return s == GPUTelemetryQueryFailed || s == GPUTelemetryPrometheusUnavailable
+}
+
+// mergeGPUFleetNode is next, unless next is a failure and prev a decision:
+// then prev, with the failure recorded next to it.
+func mergeGPUFleetNode(prev GPUFleetNode, had bool, next GPUFleetNode) GPUFleetNode {
+	if !gpuFleetReadFailed(next.Status) {
+		return next
+	}
+	next.LastError = next.Status
+	if !had || gpuFleetReadFailed(prev.Status) {
+		if next.LastAttemptAt.IsZero() {
+			next.LastAttemptAt = prev.LastAttemptAt
+		}
+		return next
+	}
+	prev.LastError = next.Status
+	if !next.LastAttemptAt.IsZero() {
+		prev.LastAttemptAt = next.LastAttemptAt
+	}
+	return prev
 }
 
 // GPUFleetSnapshot is every retained Node read, read under Radar's identity
@@ -172,7 +205,7 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 	nodes := maps.Clone(f.nodes)
 	for name, n := range nodes {
 		if f.lastRequest.Sub(n.EvaluatedAt) > f.settings.MaxAge() {
-			nodes[name] = GPUFleetNode{EvaluatedAt: n.EvaluatedAt, Status: GPUFleetNodeExpired}
+			nodes[name] = GPUFleetNode{EvaluatedAt: n.EvaluatedAt, Status: GPUFleetNodeExpired, LastAttemptAt: n.LastAttemptAt, LastError: n.LastError}
 		}
 	}
 	status := GPUFleetAvailable
@@ -235,7 +268,7 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 	wait := refresh
 	now := f.now()
 	for _, n := range f.nodes {
-		wait = min(wait, n.EvaluatedAt.Add(refresh).Sub(now))
+		wait = min(wait, n.LastAttemptAt.Add(refresh).Sub(now))
 	}
 	return max(wait, min(f.minWait, refresh))
 }
@@ -281,7 +314,14 @@ func (f *gpuFleet) runPass(ctx context.Context) bool {
 	}
 	f.mu.Unlock()
 	if setup == nil {
-		return f.publish(owner, due, GPUFleetNode{EvaluatedAt: now, Status: status})
+		// A setup that could not reach Prometheus read no Node, so the due
+		// Nodes stay due; one that answered (no DCGM, scope unprovable)
+		// answers for every Node.
+		result := GPUFleetNode{EvaluatedAt: now, Status: status}
+		if !gpuFleetReadFailed(status) {
+			result.LastAttemptAt = now
+		}
+		return f.publish(owner, due, result)
 	}
 	var published atomic.Int64
 	work := make(chan string)
@@ -324,13 +364,14 @@ func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, setup *gpuPassSet
 			return GPUFleetNode{}, false
 		}
 		sanitizeGPUQueryError("fleet advisory", err)
-		return GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed}, true
+		return GPUFleetNode{EvaluatedAt: now, Status: GPUTelemetryQueryFailed, LastAttemptAt: now}, true
 	}
-	return GPUFleetNode{EvaluatedAt: now, Status: resp.Status, Devices: resp.Devices}, true
+	return GPUFleetNode{EvaluatedAt: now, Status: resp.Status, Devices: resp.Devices, LastAttemptAt: now}, true
 }
 
 // publish stores results only while the backend they were read from is still
-// the connection's; it reports false otherwise.
+// the connection's; it reports false otherwise. A failed result never
+// replaces a decision (see mergeGPUFleetNode).
 func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFleetNode) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -338,7 +379,8 @@ func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFle
 		return false
 	}
 	for _, name := range names {
-		f.nodes[name] = result
+		prev, had := f.nodes[name]
+		f.nodes[name] = mergeGPUFleetNode(prev, had, result)
 	}
 	return true
 }
@@ -428,17 +470,18 @@ func gpuFleetTargets(cache *k8s.ResourceCache) (map[string]bool, error) {
 	return targets, nil
 }
 
-// gpuFleetDue lists the target Nodes due for a read: never read first, then
-// oldest first, so a pass cut by its deadline never starves the same Nodes.
+// gpuFleetDue lists the target Nodes due for a read: never attempted first,
+// then oldest attempt first, so a pass cut by its deadline never starves the
+// same Nodes.
 func gpuFleetDue(nodes map[string]GPUFleetNode, targets map[string]bool, now time.Time, refresh time.Duration) []string {
 	var due []string
 	for name := range targets {
-		if n, ok := nodes[name]; !ok || now.Sub(n.EvaluatedAt) >= refresh {
+		if n, ok := nodes[name]; !ok || now.Sub(n.LastAttemptAt) >= refresh {
 			due = append(due, name)
 		}
 	}
 	slices.SortFunc(due, func(a, b string) int {
-		if c := nodes[a].EvaluatedAt.Compare(nodes[b].EvaluatedAt); c != 0 {
+		if c := nodes[a].LastAttemptAt.Compare(nodes[b].LastAttemptAt); c != 0 {
 			return c
 		}
 		return strings.Compare(a, b)
