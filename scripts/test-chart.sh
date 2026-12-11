@@ -587,19 +587,22 @@ while IFS= read -r key; do
 done < <(yq '.rbac.crdGroups | keys | .[]' "$CHART_DIR/values.yaml")
 BUILTIN=$(yq '.builtinGroups[]' "$CHART_DIR/files/impersonation-ceiling.yaml")
 READ_ONLY_GROUPS="metrics.k8s.io visibility.kueue.x-k8s.io operator.victoriametrics.com"
-# Prints the CRD groups in Radar's role that edit lacks, for a constrained
-# render with the given --set flags.
-groups_missing_from_edit() {
-  local out role_groups edit_groups group
+# Compares the CRD groups of Radar's role and of edit, for a constrained
+# render with the given --set flags. "missing" prints the groups in Radar's
+# role that edit lacks, "extra" the groups in edit that Radar's role lacks.
+edit_group_gaps() {
+  local mode=$1 out role_groups edit_groups from into group
+  shift
   out=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "$@")
   role_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$out" | sort -u)
   edit_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  if [[ "$mode" == "missing" ]]; then from=$role_groups into=$edit_groups; else from=$edit_groups into=$role_groups; fi
   while IFS= read -r group; do
     [[ -z "$group" || "$group" == "*" ]] && continue
     grep -qxF -- "$group" <<< "$BUILTIN" && continue
     [[ " $READ_ONLY_GROUPS " == *" $group "* ]] && continue
-    grep -qxF -- "$group" <<< "$edit_groups" || printf ' %s' "$group"
-  done <<< "$role_groups"
+    grep -qxF -- "$group" <<< "$into" || printf ' %s' "$group"
+  done <<< "$from"
 }
 CRD_ON=()
 CRD_OFF=()
@@ -607,21 +610,27 @@ for key in "${CRD_KEYS[@]}"; do
   CRD_ON+=(--set "rbac.crdGroups.$key=true")
   CRD_OFF+=(--set "rbac.crdGroups.$key=false")
 done
-MISSING=$(groups_missing_from_edit "${CRD_ON[@]}")
+MISSING=$(edit_group_gaps missing "${CRD_ON[@]}")
 if [[ -z "$MISSING" ]]; then pass "every CRD group in Radar's role is in edit"
 else fail "add to collections in files/impersonation-ceiling.yaml (or READ_ONLY_GROUPS):$MISSING"; fi
 echo
 
 # With every collection on, a group listed under the wrong collection still
-# reaches edit. With one collection on, it does not.
-echo "  Case: each collection on alone puts its CRD groups in edit"
+# reaches edit. With one collection on, edit must hold that collection's
+# groups and no group Radar's role doesn't read.
+echo "  Case: each collection on alone puts its CRD groups, and no others, in edit"
 MISSING=""
+EXTRA=""
 for key in "${CRD_KEYS[@]}"; do
-  GROUPS_MISSING=$(groups_missing_from_edit "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
-  [[ -z "$GROUPS_MISSING" ]] || MISSING+=" $key:$GROUPS_MISSING"
+  GAPS=$(edit_group_gaps missing "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
+  [[ -z "$GAPS" ]] || MISSING+=" $key:$GAPS"
+  GAPS=$(edit_group_gaps extra "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
+  [[ -z "$GAPS" ]] || EXTRA+=" $key:$GAPS"
 done
 if [[ -z "$MISSING" ]]; then pass "each collection's CRD groups are in edit when it is the only one on"
 else fail "list under the right collection in files/impersonation-ceiling.yaml:$MISSING"; fi
+if [[ -z "$EXTRA" ]]; then pass "edit holds no other collection's CRD groups when one collection is on"
+else fail "remove from the wrong collection in files/impersonation-ceiling.yaml:$EXTRA"; fi
 echo
 
 if [[ $FAIL -eq 0 ]]; then

@@ -315,11 +315,11 @@ capabilities:
       resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
-    # Kueue Workload Stop and Resume, which patch spec.active
-    # (internal/resourceactions/scalar.go:245).
+    # Kueue Workload Stop and Resume, which read the Workload and patch
+    # spec.active (internal/resourceactions/scalar.go:245).
     - groups: ["kueue.x-k8s.io"]
       resources: ["workloads"]
-      verbs: [patch]
+      verbs: [get, patch]
       collection: kueue
     # Velero Back up now, schedule pause/resume, delete backup
     # (internal/server/velero_backup_now.go:163, internal/server/velero_schedule_pause.go,
