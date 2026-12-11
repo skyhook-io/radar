@@ -101,7 +101,7 @@ rbac:
   #     cluster administrators in effect.
   # With rbac.secretAccess=auto this also grants Radar Secret read (Helm stores
   # releases in Secrets). Without auth or cloud, none and manual refuse it.
-  # Details: docs/security-hardening.md.
+  # Details: docs/authentication.md#cloud-mode-helm-bindings.
   helm: false
 
   # Allow reading secrets (shows secrets in the resource list, and backs the
