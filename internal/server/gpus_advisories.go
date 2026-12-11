@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -496,8 +497,9 @@ func IdleGPUsForCaller(ctx context.Context, namespace string) *IdleGPUs {
 	if namespace = strings.TrimSpace(namespace); namespace != "" {
 		requested = []string{namespace}
 	}
-	resp, status, _ := s.gpuAdvisories(r, requested, mode)
+	resp, status, msg := s.gpuAdvisories(r, requested, mode)
 	if status != http.StatusOK {
+		log.Printf("[gpu-advisory] idle GPU block for get_cost unavailable: %d %s", status, msg)
 		return nil
 	}
 	return &resp.IdleGPUs

@@ -327,10 +327,7 @@ func costView(ctx context.Context, set connectionruntime.Set, input getCostInput
 	case "summary":
 		resp, err := costSummaryView(ctx, set, input, limit)
 		if err == nil {
-			if idle := server.IdleGPUsForCaller(ctx, input.Namespace); idle != nil {
-				resp.IdleGPUs = idle
-				resp.Guidance = append(resp.Guidance, costIdleGPUExplainer)
-			}
+			attachIdleGPUs(ctx, &resp, input.Namespace)
 		}
 		return resp, err
 	case "workloads":
@@ -347,6 +344,26 @@ func costView(ctx context.Context, set connectionruntime.Set, input getCostInput
 		return costTrendView(ctx, set, input)
 	default:
 		return costResponse{}, fmt.Errorf("unknown view %q — use summary (cluster totals + per-namespace), workloads (one namespace, requires namespace), nodes, or trend", input.View)
+	}
+}
+
+// idleGPUReserve is the part of the call budget the optional idle-GPU block
+// never spends, so a slow GPU read cannot turn a summary that already
+// answered into cost_deadline_exceeded.
+const idleGPUReserve = 2 * time.Second
+
+func attachIdleGPUs(ctx context.Context, resp *costResponse, namespace string) {
+	if deadline, ok := ctx.Deadline(); ok {
+		if time.Until(deadline) <= idleGPUReserve {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-idleGPUReserve))
+		defer cancel()
+	}
+	if idle := server.IdleGPUsForCaller(ctx, namespace); idle != nil {
+		resp.IdleGPUs = idle
+		resp.Guidance = append(resp.Guidance, costIdleGPUExplainer)
 	}
 }
 

@@ -175,6 +175,8 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
             </button>
           </div>
         </div>
+        {/* Read from the GPU advisory, not workload allocation, so it stays. */}
+        <IdleGPUCostCard />
       </CostOverviewState>
     )
   }
