@@ -260,6 +260,36 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 	writeAdvisoriesGolden(t, "gpu-advisories-no-node-access.json", body)
 }
 
+func TestGPUAdvisoriesWithoutNodeAccessCountNotJudgedReasonsOverTheirOwnGPUs(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fleet := gpuAdvisoryFleetFixture()
+	// Hidden gpu-2 (secret/hidden-0 only) failed; the caller's gpu-3 has no DCGM.
+	fleet.Nodes["gpu-2"] = prometheuspkg.GPUFleetNode{EvaluatedAt: advisoryT2, Status: prometheuspkg.GPUTelemetryQueryFailed}
+	fleet.Nodes["gpu-3"] = prometheuspkg.GPUFleetNode{EvaluatedAt: advisoryT1, Status: prometheuspkg.GPUTelemetryNoDCGMSeries}
+	hidden := suppressedDecision("gpu-1", "GPU-h", "secret", "hidden-1", "uid-h", gpuadvisory.ReasonNoPodUID)
+	g1 := fleet.Nodes["gpu-1"]
+	g1.Devices = append(append([]prometheuspkg.GPUAdvisoryDevice{}, g1.Devices...), hidden)
+	fleet.Nodes["gpu-1"] = g1
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	s.seedUserPerms("bob", nil, mlScopedPerms(false))
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
+	// serve-0 serving, nouid-0 no pod_uid, stale-0's decision is another
+	// incarnation's (no_reading), train-1 on gpu-3 without DCGM.
+	want := map[string]int64{"serving": 1, "no_pod_uid": 1, "no_reading": 1, "no_dcgm_series": 1}
+	if !equalCounts(resp.NotJudgedByReason, want) {
+		t.Fatalf("notJudgedByReason = %v, want %v (only bob's own GPUs): %s", resp.NotJudgedByReason, want, body)
+	}
+
+	// A caller with Node access reads the reasons from the class split.
+	s.seedUserPerms("carol", nil, mlScopedPerms(true))
+	resp, _ = getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "carol"}))
+	if resp.NotJudgedByReason != nil {
+		t.Fatalf("notJudgedByReason set beside a class split: %v", resp.NotJudgedByReason)
+	}
+}
+
 func TestGPUAdvisoriesNamespaceFilter(t *testing.T) {
 	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)

@@ -59,12 +59,17 @@ type GPUAdvisoriesResponse struct {
 	// ClassSplit is available, or needs_node_access when the caller cannot
 	// list Nodes: without them no request is a proven exclusive GPU, so
 	// classes is empty and coverage.total is null.
-	ClassSplit         string                  `json:"classSplit"`
-	Classes            []GPUAdvisoryClassSplit `json:"classes"`
-	Rows               []GPUAdvisoryRow        `json:"rows"`
-	RowsTotal          int                     `json:"rowsTotal"`
-	SelectedNamespaces []string                `json:"selectedNamespaces"`
-	ForcedNamespace    string                  `json:"forcedNamespace,omitempty"`
+	ClassSplit string                  `json:"classSplit"`
+	Classes    []GPUAdvisoryClassSplit `json:"classes"`
+	// NotJudgedByReason is set only with classSplit needs_node_access: why
+	// the caller's own GPU requests were not judged, so setup problems (no
+	// DCGM, no pod_uid) still show. Without Nodes a request may be a shared
+	// GPU the read never covers, so not_evaluated is left out.
+	NotJudgedByReason  map[string]int64 `json:"notJudgedByReason,omitempty"`
+	Rows               []GPUAdvisoryRow `json:"rows"`
+	RowsTotal          int              `json:"rowsTotal"`
+	SelectedNamespaces []string         `json:"selectedNamespaces"`
+	ForcedNamespace    string           `json:"forcedNamespace,omitempty"`
 }
 
 // GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The
@@ -243,6 +248,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 
 	classes := map[string]*GPUAdvisoryClassSplit{}
 	callerNodes := map[string]bool{}
+	notJudged := map[string]int64{}
 	rows := map[string]*GPUAdvisoryRow{}
 	var total int64
 	var oldest time.Time
@@ -288,6 +294,14 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 				requested += e.Quantity
 			}
 			decisions = decisions[:min(int64(len(decisions)), requested)]
+			for _, d := range decisions {
+				if r := gpuDecisionOutcome(d); r != "fire" && r != string(gpuadvisory.ReasonActive) {
+					notJudged[r]++
+				}
+			}
+			if rest := requested - int64(len(decisions)); rest > 0 && missing != gpuAdvisoryNotEvaluated {
+				notJudged[missing] += rest
+			}
 		}
 		if nodesReadable {
 			var capacity int64
@@ -352,6 +366,9 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		}
 	}
 
+	if !nodesReadable {
+		resp.NotJudgedByReason = notJudged
+	}
 	if nodesReadable {
 		resp.Coverage.Total = &total
 		for _, c := range snap.model.Classes {
