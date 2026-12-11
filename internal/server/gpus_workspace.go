@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/gpus"
 	"github.com/skyhook-io/radar/internal/integration"
@@ -179,6 +180,7 @@ type GPUWorkloadRef struct {
 	Group     string `json:"group,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
+	uid       types.UID
 }
 
 // GPUWorkloadStatus summarizes the aggregate health of a GPU workload's Pods.
@@ -205,7 +207,13 @@ type GPUWorkloadRow struct {
 	Nodes       []string                  `json:"nodes"`
 	NodeCount   int                       `json:"nodeCount"`
 	Issues      []gpus.AttentionItem      `json:"issues"`
-	allNodes    []string
+	// UID is the root's, so an action can refuse a same-name replacement.
+	UID types.UID `json:"uid,omitempty"`
+	// KueueWorkload names the one unfinished Kueue Workload the root controls,
+	// in the root's namespace; omitted when there is none or more than one.
+	KueueWorkload    string    `json:"kueueWorkload,omitempty"`
+	KueueWorkloadUID types.UID `json:"kueueWorkloadUid,omitempty"`
+	allNodes         []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.

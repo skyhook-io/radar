@@ -61,6 +61,64 @@ describe('RowActionMenu', () => {
     const owner = item('Show Ownernone found')!
     expect(document.getElementById(owner.getAttribute('aria-describedby')!)?.textContent).toBe('Nothing to show.')
   })
+
+  it('in portal mode renders outside the row, takes focus, and closes on scroll or Escape', () => {
+    const onAction = vi.fn()
+    const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')
+    const expanded = () => trigger().getAttribute('aria-expanded')
+    act(() => root.render(<RowActionMenu portal items={[{ key: 'a', label: 'Act', onClick: onAction }]} />))
+
+    act(() => trigger().click())
+    expect(container.contains(menu())).toBe(false)
+    expect(document.activeElement).toBe(menu()!.querySelector('[role=menuitem]'))
+    act(() => { menu()!.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    expect(expanded()).toBe('true')
+
+    act(() => { window.dispatchEvent(new Event('scroll')) })
+    expect(expanded()).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+
+    act(() => trigger().click())
+    act(() => { menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(expanded()).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('in portal mode returns focus to the trigger before running a chosen item', () => {
+    let focusedOnClick: Element | null = null
+    act(() => root.render(<RowActionMenu portal items={[{ key: 'a', label: 'Act', onClick: () => { focusedOnClick = document.activeElement } }]} />))
+    act(() => trigger().click())
+    const act1 = document.body.querySelector<HTMLElement>('[role="menu"] button')!
+    act1.focus()
+    act(() => act1.click())
+    expect(focusedOnClick).toBe(trigger())
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('in portal mode returns to the trigger when Tab leaves either end of the menu', () => {
+    const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')!
+    const tab = (shiftKey = false) => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true }))
+    })
+    act(() => root.render(<RowActionMenu portal items={[
+      { key: 'a', label: 'First', onClick: vi.fn() },
+      { key: 'b', label: 'Last', onClick: vi.fn() },
+    ]} />))
+
+    act(() => trigger().click())
+    menu().querySelectorAll('button')[0].focus()
+    tab()
+    expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    menu().querySelectorAll('button')[1].focus()
+    tab()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+
+    act(() => trigger().click())
+    tab(true)
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+  })
 })
 
 describe('toolbar menu with descriptions', () => {
@@ -144,5 +202,43 @@ describe('keyboard', () => {
     expect(ev.defaultPrevented).toBe(false)
     expect(document.activeElement).toBe(outside)
     outside.remove()
+  })
+})
+
+describe('portal menu keyboard and pointer', () => {
+  const portalItems = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role=menu] [role=menuitem]')]
+
+  it('runs a clicked item instead of closing on its mousedown, and gives focus back to the trigger', () => {
+    const run = vi.fn()
+    act(() => root.render(<RowActionMenu portal items={[{ key: 'a', label: 'Act', onClick: run }]} />))
+    act(() => trigger().click())
+    const [a] = portalItems()
+    act(() => { a.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    // jsdom still delivers a click to an inert menu, so check it stayed open.
+    expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    act(() => a.click())
+    expect(run).toHaveBeenCalledOnce()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('skips a disabled or pending item for initial focus and moves with the arrows', () => {
+    act(() => root.render(<RowActionMenu portal items={[
+      { key: 'p', label: 'Pending', pending: true, onClick: vi.fn() },
+      { key: 'd', label: 'Disabled', disabled: true, onClick: vi.fn() },
+      { key: 'a', label: 'First', onClick: vi.fn() },
+      { key: 'b', label: 'Second', onClick: vi.fn() },
+    ]} />))
+    act(() => trigger().click())
+    const items = portalItems()
+    expect(document.activeElement).toBe(items[2])
+    const key = (k: string) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })) })
+    key('ArrowDown')
+    expect(document.activeElement).toBe(items[3])
+    key('Home')
+    expect(document.activeElement).toBe(items[2])
+    key('Escape')
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger())
   })
 })

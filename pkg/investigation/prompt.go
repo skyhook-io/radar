@@ -221,7 +221,7 @@ func FollowUpPrompt(question string, opts Options) string {
 // VerificationPrompt re-checks the resource after a change, answering as a
 // fresh assessment.
 func VerificationPrompt(question string, opts Options) string {
-	prompt := question + "\n\n" + verifyInstruction + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
+	prompt := question + "\n\n" + verifyInstruction + symptomRecoveryGuidance + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
@@ -375,6 +375,11 @@ func followUpInstruction(policy CitationPolicy) string {
 	return "This is a follow-up question. Give the verdict block first and your answer after it. Set revises_assessment=true, with a full verdict block and a new story, only when what you found changed the cause, the certainty, what is unresolved, the recommended step or the recovery status; " + earlier +
 		"Otherwise set it false, leave summary, certainty, root_cause, steps, evidence, ruled_out and unresolved empty, answer in prose without placement markers, and do not restate the earlier assessment. "
 }
+
+const symptomRecoveryGuidance = "\n\nIdentify the original symptom from the investigation and re-read the signals that established it using the read-only tools available to you. " +
+	"Choose evidence relevant to that symptom: for example recent restart counts and events for a crash loop, pods and scheduling events for pending replicas, or an application metric for errors or latency when available. " +
+	"Compare current evidence with the earlier observation and cite the fresh reads. A successful change, a Ready pod, or a clean HTTP metric alone does not establish that a different symptom cleared. " +
+	"If the original symptom is unknown, traffic disappeared, access is limited, or the signals disagree, say exactly what remains unverified."
 
 const verifyInstruction = "VERIFICATION. Re-check the results behind the earlier verdict's claims and the state the fix changed, then answer as a fresh assessment: say plainly what changed since the earlier assessment and what did not. "
 

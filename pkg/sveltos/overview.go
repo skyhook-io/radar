@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/version"
 )
@@ -166,6 +167,19 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 // is set if any items are omitted, and ErrDetailTooLarge is returned if even
 // the envelope alone exceeds the budget.
 func BuildOverview(in OverviewInput) (Overview, error) {
+	return BuildOverviewWithDestinations(in, nil)
+}
+
+type DestinationTarget struct {
+	PullMode   bool
+	Endpoint   string
+	SecretName string
+	SecretKey  string
+}
+
+// BuildOverviewWithDestinations resolves destinations only for visible
+// registrations, before applying the overview's byte budget.
+func BuildOverviewWithDestinations(in OverviewInput, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) (Overview, error) {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
@@ -246,7 +260,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			Destinations:                 in.Destinations,
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
 			Redact:                       in.Redact,
-		}, evaluated, in.IncludeRegistrations)
+		}, evaluated, in.IncludeRegistrations, resolve)
 		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 		for _, r := range allRegs {
@@ -405,13 +419,9 @@ func compareAPIVersion(a, b string) int {
 	if a == b {
 		return 0
 	}
-	verOf := func(av string) string {
-		if _, v, ok := strings.Cut(av, "/"); ok {
-			return v
-		}
-		return av
-	}
-	if c := version.CompareKubeAwareVersionStrings(verOf(a), verOf(b)); c != 0 {
+	_, aVersion := resourceid.SplitAPIVersion(a)
+	_, bVersion := resourceid.SplitAPIVersion(b)
+	if c := version.CompareKubeAwareVersionStrings(aVersion, bVersion); c != 0 {
 		return c
 	}
 	return cmp.Compare(a, b)

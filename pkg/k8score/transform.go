@@ -238,11 +238,11 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // typed-cache transform's intent: shrink cached objects before they hit
 // the store.
 //
-// Mutates in-place. This is correct here: SharedInformer transforms run
-// exactly once per object before the cache stores it, and the object is
-// not visible to any other reader until after the transform returns. Do
-// NOT call this from places that hand you an object off the cache —
-// those need StripUnstructuredFields which deep-copies.
+// Mutates in-place. SharedInformer transforms run before the object becomes
+// visible to cache readers (Watch-List informers can run the transform twice
+// on startup objects, so all operations here must be idempotent). Do NOT call
+// this from places that hand you an object off the cache — those need
+// StripUnstructuredFields which deep-copies.
 //
 // Always strips:
 //   - metadata.managedFields
@@ -255,6 +255,12 @@ func isHelmReleaseValueDigest(value []byte) bool {
 //     status.resources, where retaining last-applied across every object
 //     cluster-wide would be a meaningful memory regression to power a
 //     per-page diagnostic.
+//
+// DynamicResourceCache's informer transform also interns repeated map keys and
+// short string values (<=256 bytes, excluding high-cardinality metadata/timestamp
+// fields and Secret-bearing kinds' values) in place via per-cache bounded
+// sharded tables. Direct callers of DropUnstructuredManagedFields skip
+// interning so no process-wide table retains strings across contexts.
 //
 // For Longhorn Engines, also strips the status maps in
 // longhornEngineUnreadStatus.
@@ -296,6 +302,10 @@ func isHelmReleaseValueDigest(value []byte) bool {
 var longhornEngineUnreadStatus = []string{"snapshots", "backupStatus", "restoreStatus", "purgeStatus", "cloneStatus", "replicaTransitionTimeMap"}
 
 func DropUnstructuredManagedFields(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, nil, false)
+}
+
+func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, skipValues bool) (any, error) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		// Dynamic informer should never hand us anything else, but be
@@ -391,6 +401,8 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		// for conversion webhooks. Not rendered by Radar.
 		unstructured.RemoveNestedField(u.Object, "spec", "conversion")
 	}
+
+	interners.internObject(u.Object, !skipValues && !isSecretBearingUnstructuredKind(u.GetKind()))
 
 	return u, nil
 }

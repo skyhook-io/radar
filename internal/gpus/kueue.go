@@ -22,7 +22,7 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 		return false, false, false
 	}
 	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
-	if (ok && classified.Phase == resourcecontext.KueuePhaseFinished) || (!ok && kueueWorkloadFinished(workload)) {
+	if (ok && classified.Phase == resourcecontext.KueuePhaseFinished) || (!ok && KueueWorkloadFinished(workload)) {
 		return false, false, false
 	}
 	awaiting := ok && classified.ActivelyAwaitingAdmission()
@@ -57,7 +57,8 @@ func isUnresolvedDRADeviceClassKey(key string) bool {
 	return accelerators.IsDRADeviceClassKey(strings.ToLower(strings.TrimSpace(key)))
 }
 
-func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {
+// KueueWorkloadFinished reports a True Finished condition.
+func KueueWorkloadFinished(workload *unstructured.Unstructured) bool {
 	conditions, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
 	if !found {
 		return false

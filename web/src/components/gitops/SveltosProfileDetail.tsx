@@ -12,7 +12,7 @@ import {
   gitOpsRouteForOwner,
   isSveltosClusterTarget,
   kindToPluralWithGroup,
-  radarUpgradeNoteText,
+  RadarUpgradeNote,
   sveltosClusterKey,
   sveltosTargetParam,
   type SelectedResource,
@@ -193,11 +193,15 @@ export function SveltosProfileDetail({
       </header>
       {unsupportedFeature ? (
         <div className="p-5">
-          <AlertBanner
-            variant="info"
-            title="Sveltos profile details need a newer Radar"
-            message={upgradeRequirement ? radarUpgradeNoteText(upgradeRequirement) : 'Upgrade Radar on this cluster to view Sveltos delivery details.'}
-          />
+          {upgradeRequirement ? (
+            <RadarUpgradeNote requirement={upgradeRequirement} />
+          ) : (
+            <AlertBanner
+              variant="info"
+              title="Sveltos profile details need a newer Radar"
+              message="Upgrade Radar on this cluster to view Sveltos delivery details."
+            />
+          )}
         </div>
       ) : detailQuery.isLoading && !detail ? (
         <PaneLoader label="Loading profile…" className="flex-1" />

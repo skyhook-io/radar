@@ -24,6 +24,23 @@ vi.mock('../../api/gpus', () => ({
   },
 }))
 
+vi.mock('./GPUWorkloadRowActions', async () => {
+  const { useState } = await import('react')
+  function Dialog() {
+    const [clicks, setClicks] = useState(0)
+    return <button type="button" onClick={() => setClicks(clicks + 1)}>{`dialog ${clicks}`}</button>
+  }
+  return {
+    useGPUWorkloadActionDialog: () => {
+      const [open, setOpen] = useState(false)
+      return { start: () => setOpen(true), dialog: open && <Dialog /> }
+    },
+    GPUWorkloadRowActions: ({ row, onStart }: { row: unknown; onStart: (action: string, row: unknown) => void }) => (
+      <button type="button" onClick={() => onStart('scale', row)}>Act</button>
+    ),
+  }
+})
+
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const row = {
@@ -168,5 +185,20 @@ describe('GPUWorkloads list controls', () => {
       await vi.waitFor(() => expect(container.textContent).toContain('trainer'))
     })
     expect(calls[0]).toEqual({ namespaces: ['ml'], classId: undefined, q: undefined, offset: 0 })
+  })
+
+  it('keeps an open row action dialog, and its state, when the last row leaves and the page shows its empty state', async () => {
+    fetcher.mockResolvedValueOnce(page({ total: 1, visibleTotal: 1, hasMore: false }))
+    fetcher.mockResolvedValueOnce(page({ items: [], total: 0, visibleTotal: 0, hasMore: false }))
+    renderWorkloads(['payments'])
+    await act(async () => { await vi.waitFor(() => expect(button('Act')).toBeDefined()) })
+
+    act(() => button('Act')!.click())
+    act(() => button('dialog 0')!.click())
+    await act(async () => {
+      void client.refetchQueries()
+      await vi.waitFor(() => expect(container.textContent).toContain('No GPU workloads in namespace payments'))
+    })
+    expect(button('dialog 1')).toBeDefined()
   })
 })

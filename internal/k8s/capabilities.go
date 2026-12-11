@@ -161,6 +161,12 @@ type Capabilities struct {
 	// here" from "could not tell". Radar Hub uses it to skip clusters that
 	// cannot be Sveltos management clusters.
 	SveltosInstalled *bool `json:"sveltosInstalled,omitempty"`
+	// GPUAdvisory: the operator turned on the GPU efficiency advisory
+	// (RADAR_GPU_ADVISORY=on or validation). Off by default.
+	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
+	// GPUAdvisoryValidation: RADAR_GPU_ADVISORY=validation, so the UI also
+	// shows why each GPU did not fire. Absent means it shows firing GPUs only.
+	GPUAdvisoryValidation bool `json:"gpuAdvisoryValidation,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -342,6 +348,10 @@ type FeatureCapabilities struct {
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
 	GPUWorkspace bool `json:"gpuWorkspace"`
+	// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory and
+	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
+	// Capabilities.GPUAdvisory is on.
+	GPUAdvisory bool `json:"gpuAdvisory"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

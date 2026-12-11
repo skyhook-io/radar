@@ -384,8 +384,8 @@ func TestSveltosProfileDiff_SpecBackstopAndInlineSanitization(t *testing.T) {
 	}
 
 	// Release identity, added/removed values, map-typed kustomizationRefs values
-	// with multi-path disambiguation, targeted patches, and ClusterSummary prepare.
-	t.Run("identities_lifecycle_and_clusterSummary_prepare", func(t *testing.T) {
+	// with multi-path disambiguation and targeted patches.
+	t.Run("identities_and_lifecycle", func(t *testing.T) {
 		oldP := sveltosProfile("ClusterProfile", "", "multi-inline", func(obj map[string]any) {
 			spec := obj["spec"].(map[string]any)
 			spec["helmCharts"] = []any{
@@ -430,35 +430,6 @@ func TestSveltosProfileDiff_SpecBackstopAndInlineSanitization(t *testing.T) {
 		for _, leaked := range []string{"replicaCount", "old-b", "new-b", "replicas: 1", sveltosInlineFingerprintPrefix} {
 			if diffContainsString(d, leaked) {
 				t.Fatalf("leaked %q in diff: %+v", leaked, d)
-			}
-		}
-
-		// prepareSveltosInlineConfig fingerprints ClusterSummary clusterProfileSpec inline blobs
-		// with stable irreversible hashes and drops last-applied-configuration.
-		sum := sveltosSummary("edge-sveltos-spoke-a", "Continuous", func(obj map[string]any) {
-			obj["metadata"].(map[string]any)["annotations"] = map[string]any{
-				"kubectl.kubernetes.io/last-applied-configuration": `{"secret":"drop-me"}`,
-			}
-			cps := obj["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
-			cps["helmCharts"] = []any{map[string]any{"releaseNamespace": "edge", "releaseName": "edge", "values": "token: sum-helm-secret"}}
-			cps["kustomizationRefs"] = []any{map[string]any{"name": "repo", "values": map[string]any{"pw": "sum-kust-secret"}}}
-			cps["patches"] = []any{map[string]any{"patch": "secret: sum-patch-secret"}}
-		})
-		prepA := prepareSveltosInlineConfig(sum.DeepCopy())
-		prepB := prepareSveltosInlineConfig(sum.DeepCopy())
-		cpsA := prepA.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
-		cpsB := prepB.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
-		for _, pair := range [][2]string{{"helmCharts", "values"}, {"kustomizationRefs", "values"}, {"patches", "patch"}} {
-			fpA, _ := cpsA[pair[0]].([]any)[0].(map[string]any)[pair[1]].(string)
-			fpB, _ := cpsB[pair[0]].([]any)[0].(map[string]any)[pair[1]].(string)
-			if !strings.HasPrefix(fpA, sveltosInlineFingerprintPrefix) || fpA != fpB {
-				t.Fatalf("ClusterSummary %s.%s fingerprint = %q / %q", pair[0], pair[1], fpA, fpB)
-			}
-		}
-		rawPrep, _ := json.Marshal(prepA.Object)
-		for _, leaked := range []string{"drop-me", "sum-helm-secret", "sum-kust-secret", "sum-patch-secret"} {
-			if strings.Contains(string(rawPrep), leaked) {
-				t.Fatalf("prepared ClusterSummary leaked %q: %s", leaked, rawPrep)
 			}
 		}
 	})

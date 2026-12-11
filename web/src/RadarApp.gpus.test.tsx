@@ -238,13 +238,16 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
       await flushQueries()
 
       // Switch Who holds GPUs toggle to "Namespace" and click the "ml" row.
-      const byNamespaceBtn = [...app.host.querySelectorAll('button')].find(
-        (b) => b.textContent?.trim() === 'Namespace',
-      )
-      expect(
-        byNamespaceBtn,
-        `Namespace toggle not found; urls=${JSON.stringify(app.fetchMock.mock.calls.map(([u]) => String(u)))} text=${app.host.textContent?.slice(0, 400)}`,
-      ).toBeTruthy()
+      const byNamespaceBtn = await vi.waitFor(() => {
+        const btn = [...app.host.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Namespace',
+        )
+        expect(
+          btn,
+          `Namespace toggle not found; urls=${JSON.stringify(app.fetchMock.mock.calls.map(([u]) => String(u)))} text=${app.host.textContent?.slice(0, 400)}`,
+        ).toBeTruthy()
+        return btn!
+      })
       await act(async () => {
         byNamespaceBtn!.click()
       })

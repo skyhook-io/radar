@@ -36,8 +36,8 @@ import { SharedInstallAiLine } from "../cloudHints/SharedInstallAiLine";
 import { useDiagnose } from "../diagnose/DiagnoseContext";
 import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
 import { recordUsageEvent } from "../../api/usage-data";
-import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
-import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
+import { uncheckedSourceNotice, uncheckedSubjectWhy } from "./uncheckedSources";
+import { UncheckedLoadingLine, UncheckedSourceHelp } from "./UncheckedSourceHelp";
 import { useClearLinkedIssue } from "../../utils/page-links";
 import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
 import {
@@ -367,7 +367,8 @@ export function IssuesPane({
   const [onlyNew, setOnlyNew] = useState(false);
   // The filter lives in the row: once the row is gone, so is the filter.
   const filterNew = onlyNew && sinceRowVisible;
-  const uncheckedLines = subject ? [] : uncheckedSourceLines(data?.unchecked_sources);
+  const uncheckedNotice = uncheckedSourceNotice(subject ? [] : data?.unchecked_sources);
+  const uncheckedLines = uncheckedNotice.lines;
   // With a subject set, the tiles and the list both describe the subject.
   const scopeIssues = subjectState
     ? subjectState.state === "found" ? subjectState.issues : []
@@ -518,12 +519,17 @@ export function IssuesPane({
       {/* Unchecked-source honesty: the rows can't include issues from a
           source Radar couldn't check. With no rows the empty state below says
           it instead. */}
-      {issueCount > 0 && uncheckedLines.length > 0 && (
+      {issueCount > 0 && uncheckedNotice.onlyLoading && (
+        <p className="loading-border relative rounded-lg border border-theme-border px-3 py-1.5 text-xs text-theme-text-tertiary">
+          <UncheckedLoadingLine kinds={uncheckedNotice.loadingKinds} />
+        </p>
+      )}
+      {issueCount > 0 && uncheckedLines.length > 0 && !uncheckedNotice.onlyLoading && (
         <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs text-theme-text-secondary">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
           <div className="min-w-0 flex-1">
             {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
-            <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />
+            <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} loadingKinds={uncheckedNotice.loadingKinds} />
           </div>
         </div>
       )}
@@ -604,9 +610,9 @@ export function IssuesPane({
         <EmptyState
           tone="neutral"
           variant="card"
-          headline="No issues found"
-          body={uncheckedLines.join(" ")}
-          action={<UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />}
+          headline={uncheckedNotice.onlyLoading ? "No issues found yet" : "No issues found"}
+          body={uncheckedNotice.onlyLoading ? <UncheckedLoadingLine kinds={uncheckedNotice.loadingKinds} /> : uncheckedLines.join(" ")}
+          action={uncheckedNotice.onlyLoading ? undefined : <UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />}
         />
       ) : !subject && error && issueCount === 0 ? (
         <EmptyState
@@ -684,6 +690,7 @@ export function IssuesPane({
                   </button>
                 )}
                 <IssueDiagnoseButton
+                  issueId={issue.id}
                   kind={issue.kind}
                   group={issue.group}
                   namespace={issue.namespace ?? ""}

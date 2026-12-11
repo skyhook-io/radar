@@ -22,7 +22,9 @@ it('opens the requested Settings pane from an embedded view', async () => {
       await act(async () => {
         window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section } }))
       })
-      expect([...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map((tab) => tab.textContent)).toContain(label)
+      await vi.waitFor(() => {
+        expect([...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map((tab) => tab.textContent)).toContain(label)
+      }, { timeout: 5000 })
     }
   } finally {
     act(() => root.unmount())
@@ -48,10 +50,12 @@ it('falls back to Overview on radar:open-settings for cost when cost is disabled
     await act(async () => {
       window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section: 'cost' } }))
     })
+    await vi.waitFor(() => {
+      const selected = [...document.querySelectorAll('[role="dialog"] [role="tab"][aria-selected="true"]')].map((tab) => tab.textContent?.trim())
+      expect(selected).toContain('Overview')
+    }, { timeout: 5000 })
     const tabs = [...document.querySelectorAll('[role="dialog"] [role="tab"]')].map((tab) => tab.textContent?.trim())
-    const selected = [...document.querySelectorAll('[role="dialog"] [role="tab"][aria-selected="true"]')].map((tab) => tab.textContent?.trim())
     expect(tabs).not.toContain('Cost')
-    expect(selected).toContain('Overview')
   } finally {
     act(() => root.unmount())
     client.clear()

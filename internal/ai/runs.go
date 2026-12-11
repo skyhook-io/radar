@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 // ConnectionLease identifies the cluster connection admission a run belongs to.
@@ -100,6 +101,9 @@ type Run struct {
 	Effort    string           // immutable — optional reasoning effort (Codex; "" = default)
 	ManagedBy string           // immutable — GitOps/Helm owner of the target ("" = none), for the Apply warning
 	Health    *ResourceHealthSignal
+
+	IssueID       string
+	IssueSnapshot *issuesapi.IssueSnapshot
 	// Question, Namespaces and LookBack are immutable: the engineer's opening
 	// description of the problem and where and since when to start looking.
 	// A run with a Question and no Name has no target.
@@ -161,6 +165,9 @@ type RunSummary struct {
 	Effort    string                `json:"effort,omitempty"`
 	ManagedBy string                `json:"managedBy,omitempty"`
 	Health    *ResourceHealthSignal `json:"health,omitempty"`
+
+	IssueID       string                   `json:"issueId,omitempty"`
+	IssueSnapshot *issuesapi.IssueSnapshot `json:"issueSnapshot,omitempty"`
 	// Question is the run's opening question, not a later turn's.
 	Question   string     `json:"question,omitempty"`
 	Namespaces []string   `json:"namespaces,omitempty"`
@@ -222,7 +229,7 @@ const (
 	// apply gets the same immediate read-only check even if the initiating browser
 	// disconnects. It deliberately asks for current evidence, not an optimistic
 	// confirmation that the write worked.
-	automaticVerificationPrompt = "Did the fix resolve the issue? Re-check the resource's current status and health now, and say whether it's healthy."
+	automaticVerificationPrompt = "Did the fix resolve the original issue? Re-check the original symptom and explain what the current evidence confirms."
 
 	// An interrupted or structurally ambiguous apply must be checked without
 	// presuming either success or failure. This still runs through the canonical
@@ -319,7 +326,8 @@ func (m *RunManager) loadPersisted() {
 			ID: s.ID, Kind: s.Kind, Group: s.Group, Namespace: s.Namespace, Name: s.Name,
 			Context: s.Context, Agent: s.Agent, Profile: s.Profile,
 			Model: s.Model, Effort: s.Effort, ManagedBy: s.ManagedBy,
-			Health: s.Health, Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
+			Health: s.Health, IssueID: s.IssueID, IssueSnapshot: s.IssueSnapshot,
+			Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
 			AskedAt:   derefTime(s.AskedAt),
 			CreatedAt: s.CreatedAt, OwnerPID: s.OwnerPID,
 			store:  m.store,
@@ -560,6 +568,8 @@ type StartSpec struct {
 	Model, Effort                string
 	ManagedBy                    string
 	Health                       *ResourceHealthSignal
+	IssueID                      string
+	IssueSnapshot                *issuesapi.IssueSnapshot
 	Lease                        ConnectionLease
 }
 
@@ -594,7 +604,7 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 	r := &Run{
 		ID: id, Kind: spec.Kind, Group: spec.Group, Namespace: spec.Namespace,
 		Name: spec.Name, Context: cur, Agent: spec.Agent, WorkDir: m.runWorkDir(id), Profile: spec.Profile,
-		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health,
+		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health, IssueID: spec.IssueID, IssueSnapshot: spec.IssueSnapshot,
 		Question: spec.Question, Namespaces: spec.Namespaces, LookBack: spec.LookBack,
 		AskedAt: spec.AskedAt, CreatedAt: nowUTC(),
 		OwnerPID: os.Getpid(),
@@ -1451,7 +1461,8 @@ func (r *Run) summaryLocked() RunSummary {
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
 		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy,
-		Health: r.Health, Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
+		Health: r.Health, IssueID: r.IssueID, IssueSnapshot: r.IssueSnapshot,
+		Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),
 		Status:  r.status, SessionID: r.sessionID, OwnerPID: r.OwnerPID,
 		Preview: r.preview, AssessedAt: optionalTime(r.assessedAt),
