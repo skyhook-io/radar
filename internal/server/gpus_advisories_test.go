@@ -83,15 +83,18 @@ func gpuAdvisoryFleetFixture() prometheuspkg.GPUFleetSnapshot {
 	return prometheuspkg.GPUFleetSnapshot{
 		Status:   prometheuspkg.GPUFleetAvailable,
 		Settings: prometheuspkg.GPUFleetSettings{RefreshInterval: 10 * time.Minute, PassDeadline: 3 * time.Minute, IdleStop: 30 * time.Minute},
+		LastRefreshAt:       advisoryT1,
+		LastRefreshDuration: 95 * time.Second,
 		Nodes: map[string]prometheuspkg.GPUFleetNode{
-			"gpu-1": {EvaluatedAt: advisoryT1, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
+			"gpu-1": {EvaluatedAt: advisoryT1, LastAttemptAt: advisoryT1, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
 				quietDecision("gpu-1", "GPU-a", "ml", "trainer-abc-0", "uid-ml-trainer-abc-0"),
 				suppressedDecision("gpu-1", "GPU-b", "ml", "busy-0", "uid-ml-busy-0", gpuadvisory.ReasonActive),
 				suppressedDecision("gpu-1", "GPU-c", "ml", "serve-0", "uid-ml-serve-0", gpuadvisory.ReasonServing),
 				suppressedDecision("gpu-1", "GPU-d", "ml", "nouid-0", "", gpuadvisory.ReasonNoPodUID),
 				quietDecision("gpu-1", "GPU-e", "ml", "stale-0", "uid-earlier-incarnation"),
 			}},
-			"gpu-2": {EvaluatedAt: advisoryT2, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
+			// gpu-2's latest read failed; its earlier decision still counts.
+			"gpu-2": {EvaluatedAt: advisoryT2, LastAttemptAt: advisoryT1, LastError: prometheuspkg.GPUTelemetryQueryFailed, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
 				quietDecision("gpu-2", "GPU-f", "secret", "hidden-0", "uid-secret-hidden-0"),
 			}},
 		},
@@ -178,7 +181,32 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 	if dep := resp.Rows[1]; dep.Workload.Kind != "Deployment" || dep.Workload.Name != "trainer" || dep.GPUs[0].EvaluatedAt != advisoryT1.Unix() {
 		t.Fatalf("Deployment row = %+v", dep)
 	}
+	if f := resp.Fleet; f.NodesFailing != 1 || f.NodesWaiting != 3 || *f.LastRefreshSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
+		t.Fatalf("fleet = %+v", f)
+	}
 	writeAdvisoriesGolden(t, "gpu-advisories-cluster-wide.json", body)
+}
+
+func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fresh := time.Now().Add(-time.Minute)
+	fleet := gpuAdvisoryFleetFixture()
+	fleet.FailedPasses = 2
+	n := fleet.Nodes["gpu-1"]
+	n.LastAttemptAt = fresh
+	fleet.Nodes["gpu-1"] = n
+	s := newTestServer(t)
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=ml", nil))
+	// gpu-1 was attempted a minute ago; gpu-3 was never read.
+	if f := resp.Fleet; f.NodesWaiting != 1 || f.NodesFailing != 0 || f.FailedPasses != 2 {
+		t.Fatalf("fleet = %+v: %s", f, body)
+	}
+	withFleet(s, prometheuspkg.GPUFleetSnapshot{Status: prometheuspkg.GPUFleetPodCacheScoped}, nil)
+	if resp, _ := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)); resp.Fleet.NodesWaiting != 0 {
+		t.Fatalf("a read that never runs has %d Nodes waiting", resp.Fleet.NodesWaiting)
+	}
 }
 
 func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *testing.T) {
@@ -206,6 +234,9 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	}
 	if resp.RowsTotal != 1 || resp.Rows[0].Workload.Name != "trainer" {
 		t.Fatalf("rows = %+v", resp.Rows)
+	}
+	if resp.Fleet.NodesFailing != 0 || resp.Fleet.NodesWaiting != 2 {
+		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted, never hidden gpu-2's failure", resp.Fleet)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-namespace-scoped.json", body)
 }

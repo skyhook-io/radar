@@ -48,6 +48,8 @@ type GPUAdvisoriesResponse struct {
 	WindowSeconds          int64   `json:"windowSeconds"`
 	ThresholdPercent       float64 `json:"thresholdPercent"`
 	RefreshIntervalSeconds int64   `json:"refreshIntervalSeconds"`
+	// Fleet is how the shared fleet read is keeping up.
+	Fleet GPUAdvisoryFleetHealth `json:"fleet"`
 	// ComputeQuietGPUs counts the caller's GPUs whose advisory fired.
 	ComputeQuietGPUs int64 `json:"computeQuietGpus"`
 	// LowerBound is set when the caller's Pod read is partial for the
@@ -63,6 +65,25 @@ type GPUAdvisoriesResponse struct {
 	RowsTotal          int                     `json:"rowsTotal"`
 	SelectedNamespaces []string                `json:"selectedNamespaces"`
 	ForcedNamespace    string                  `json:"forcedNamespace,omitempty"`
+}
+
+// GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The
+// refresh and pass figures are the whole read's; the Node counts cover only
+// the Nodes behind the caller's GPUs.
+type GPUAdvisoryFleetHealth struct {
+	// LastRefreshAt (Unix seconds) and LastRefreshSeconds describe the last
+	// full refresh, every due Node read once; absent until one completes.
+	// A decision can be as old as a refresh interval plus a full refresh.
+	LastRefreshAt      *int64 `json:"lastRefreshAt,omitempty"`
+	LastRefreshSeconds *int64 `json:"lastRefreshSeconds,omitempty"`
+	// FailedPasses counts passes in a row that could not reach Prometheus or
+	// kept timing out; retries back off meanwhile.
+	FailedPasses int `json:"failedPasses"`
+	// NodesWaiting counts the caller's Nodes not read yet or due for a read;
+	// NodesFailing those whose latest read failed (a decision they hold is
+	// still counted until it expires).
+	NodesWaiting int64 `json:"nodesWaiting"`
+	NodesFailing int64 `json:"nodesFailing"`
 }
 
 // GPUAdvisoryCoverage is how much of the caller's exclusive GPU requests the
@@ -109,6 +130,10 @@ type gpuFleetRead struct {
 	status   string
 	nodes    map[string]prometheuspkg.GPUFleetNode
 	settings prometheuspkg.GPUFleetSettings
+	// lastRefreshAt, lastRefresh and failedPasses are the snapshot's.
+	lastRefreshAt time.Time
+	lastRefresh   time.Duration
+	failedPasses  int
 }
 
 // handleGPUsAdvisories serves GET /api/gpus/advisories?namespaces=. 404 while
@@ -175,7 +200,10 @@ func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
 	if err != nil {
 		return gpuFleetRead{}, err
 	}
-	return gpuFleetRead{status: string(snap.Status), nodes: snap.Nodes, settings: snap.Settings}, nil
+	return gpuFleetRead{
+		status: string(snap.Status), nodes: snap.Nodes, settings: snap.Settings,
+		lastRefreshAt: snap.LastRefreshAt, lastRefresh: snap.LastRefreshDuration, failedPasses: snap.FailedPasses,
+	}, nil
 }
 
 // projectGPUAdvisories builds one caller's answer from their snapshot and the
@@ -207,8 +235,14 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 	if !nodesReadable {
 		resp.ClassSplit = "needs_node_access"
 	}
+	resp.Fleet.FailedPasses = fleet.failedPasses
+	if !fleet.lastRefreshAt.IsZero() {
+		at, took := fleet.lastRefreshAt.Unix(), int64(fleet.lastRefresh.Round(time.Second)/time.Second)
+		resp.Fleet.LastRefreshAt, resp.Fleet.LastRefreshSeconds = &at, &took
+	}
 
 	classes := map[string]*GPUAdvisoryClassSplit{}
+	callerNodes := map[string]bool{}
 	rows := map[string]*GPUAdvisoryRow{}
 	var total int64
 	var oldest time.Time
@@ -230,6 +264,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		if !hasGPU || (nodesReadable && len(units) == 0) {
 			continue
 		}
+		callerNodes[pod.Spec.NodeName] = true
 		node, read := fleet.nodes[pod.Spec.NodeName]
 		if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
 			oldest = node.EvaluatedAt
@@ -328,6 +363,19 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 	if !oldest.IsZero() {
 		at := oldest.Unix()
 		resp.Coverage.OldestEvaluatedAt = &at
+	}
+	// A Pod cache that does not cover every namespace never runs the read,
+	// so nothing is waiting for it.
+	if fleet.status != string(prometheuspkg.GPUFleetPodCacheScoped) {
+		for name := range callerNodes {
+			node, read := fleet.nodes[name]
+			if !read || resp.GeneratedAt.Sub(node.LastAttemptAt) >= fleet.settings.RefreshInterval {
+				resp.Fleet.NodesWaiting++
+			}
+			if read && node.LastError != "" {
+				resp.Fleet.NodesFailing++
+			}
+		}
 	}
 	for _, row := range rows {
 		resp.Rows = append(resp.Rows, *row)

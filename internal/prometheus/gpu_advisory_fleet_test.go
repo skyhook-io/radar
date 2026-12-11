@@ -338,6 +338,12 @@ func TestGPUFleet_SetupIsResolvedOncePerFullRefresh(t *testing.T) {
 	if len(presence) != 1 || f.resolves.Load() != 1 {
 		t.Fatalf("%d presence probes and %d scope resolutions over one refresh of two passes, want 1 each", len(presence), f.resolves.Load())
 	}
+	f.mu.Lock()
+	took, at := f.lastRefreshDuration, f.lastRefreshAt
+	f.mu.Unlock()
+	if took != 10*time.Second || !at.Equal(clock.now()) {
+		t.Fatalf("last refresh = %s at %s, want the two passes' 10s ending now", took, at)
+	}
 	for _, spec := range dcgmMetrics {
 		if spec.kind == dcgmKindFBFree && strings.Contains(presence[0], spec.name) {
 			t.Fatalf("the fleet presence probe asks for %s, which the advisory never reads: %s", spec.name, presence[0])
@@ -466,6 +472,8 @@ func TestGPUFleet_FailedRefreshKeepsTheLastGoodDecisionUntilExpiry(t *testing.T)
 	f := newTestFleet(t, cache, q, settings)
 	clock := &fleetClock{t: advisoryNow}
 	f.now = clock.now
+	// The test drives every pass; snapshots must not start the loop.
+	f.running = true
 	f.runPass(context.Background())
 	good, _ := f.node("n1")
 	if good.Status != GPUTelemetryAvailable || len(good.Devices) != 1 {
@@ -540,6 +548,12 @@ func TestGPUFleet_BacksOffAfterConsecutiveFailures(t *testing.T) {
 	}
 	if got := f.resolves.Load(); got != 5 {
 		t.Fatalf("%d setups for 5 passes", got)
+	}
+	f.mu.Lock()
+	failed := f.failures
+	f.mu.Unlock()
+	if failed != 5 {
+		t.Fatalf("%d failed passes recorded, want 5", failed)
 	}
 
 	q.failInstant.Store(false)

@@ -3,6 +3,7 @@ package prometheus
 import (
 	"context"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"slices"
@@ -150,6 +151,13 @@ type GPUFleetSnapshot struct {
 	Status   GPUFleetStatus
 	Settings GPUFleetSettings
 	Nodes    map[string]GPUFleetNode
+	// LastRefreshAt and LastRefreshDuration describe the last full refresh
+	// (every Node due when it began, read once); zero until one completes.
+	LastRefreshAt       time.Time
+	LastRefreshDuration time.Duration
+	// FailedPasses counts passes in a row that could not reach Prometheus or
+	// kept timing out; the next pass backs off while it is above zero.
+	FailedPasses int
 }
 
 type gpuFleetIdentity struct{ generation, epoch uint64 }
@@ -187,7 +195,9 @@ type gpuFleet struct {
 	refreshStart time.Time
 	// setup is cluster scope and DCGM presence, resolved once per full
 	// refresh rather than per pass.
-	setup *gpuPassSetup
+	setup               *gpuPassSetup
+	lastRefreshAt       time.Time
+	lastRefreshDuration time.Duration
 }
 
 func (c *Client) newGPUFleet() *gpuFleet {
@@ -241,7 +251,10 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 	if f.unreachable {
 		status = GPUFleetPrometheusUnavailable
 	}
-	return GPUFleetSnapshot{Status: status, Settings: f.settings, Nodes: nodes}
+	return GPUFleetSnapshot{
+		Status: status, Settings: f.settings, Nodes: nodes,
+		LastRefreshAt: f.lastRefreshAt, LastRefreshDuration: f.lastRefreshDuration, FailedPasses: f.failures,
+	}
 }
 
 // resetIfChangedLocked drops every result read from another backend and
@@ -253,15 +266,32 @@ func (f *gpuFleet) resetIfChangedLocked() bool {
 	}
 	f.owner = id
 	f.unreachable = false
-	f.refreshStart, f.setup = time.Time{}, nil
+	f.failures, f.lastRefreshAt, f.lastRefreshDuration = 0, time.Time{}, 0
+	f.abandonRefreshLocked()
 	clear(f.nodes)
 	return true
 }
 
-// finishRefreshLocked ends the current full refresh: the next one resolves
-// scope and presence again.
-func (f *gpuFleet) finishRefreshLocked() {
+// abandonRefreshLocked forgets the current full refresh: the next one
+// resolves scope and presence again.
+func (f *gpuFleet) abandonRefreshLocked() {
 	f.refreshStart, f.setup = time.Time{}, nil
+}
+
+// finishRefreshLocked records and logs the full refresh that just completed.
+func (f *gpuFleet) finishRefreshLocked() {
+	if !f.refreshStart.IsZero() {
+		f.lastRefreshAt = f.now()
+		f.lastRefreshDuration = f.lastRefreshAt.Sub(f.refreshStart)
+		failing := 0
+		for _, n := range f.nodes {
+			if n.LastError != "" {
+				failing++
+			}
+		}
+		log.Printf("[prometheus] GPU fleet advisory refresh read %d Nodes in %s, %d failing", len(f.nodes), f.lastRefreshDuration.Round(time.Second), failing)
+	}
+	f.abandonRefreshLocked()
 }
 
 func (f *gpuFleet) loop() {
@@ -286,6 +316,9 @@ func (f *gpuFleet) loop() {
 		}
 		f.mu.Lock()
 		if ctx.Err() != nil || f.now().Sub(f.lastRequest) >= f.settings.IdleStop {
+			// A refresh resumed after an idle stop would count the idle
+			// time and reuse a setup resolved long before.
+			f.abandonRefreshLocked()
 			f.running = false
 			f.mu.Unlock()
 			return
@@ -305,7 +338,9 @@ func (f *gpuFleet) afterPassLocked(outcome gpuFleetPassOutcome) time.Duration {
 		return f.untilNextDueLocked()
 	case gpuFleetPassFailed:
 		f.failures++
-		return min(f.minWait<<min(f.failures-1, 20), refresh)
+		wait := min(f.minWait<<min(f.failures-1, 20), refresh)
+		log.Printf("[prometheus] GPU fleet advisory pass failed (%d in a row), next in %s", f.failures, wait)
+		return wait
 	}
 	return min(f.minWait, refresh)
 }

@@ -23,6 +23,13 @@
     "oldestEvaluatedAt": 1700086280,
     "total": 6
   },
+  "fleet": {
+    "failedPasses": 0,
+    "lastRefreshAt": 1700086280,
+    "lastRefreshSeconds": 95,
+    "nodesFailing": 0,
+    "nodesWaiting": 2
+  },
   "generatedAt": "\u003cgeneratedAt\u003e",
   "lowerBound": true,
   "mode": "on",
