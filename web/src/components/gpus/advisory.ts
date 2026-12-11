@@ -1,4 +1,5 @@
 import type { GPUAdvisoriesResponse, GPUAdvisoryClassSplit, GPUAdvisoryRow } from '../../api/gpus'
+import { BUILTIN_WORKLOAD_GROUPS } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { relatedResourcePath } from '../../utils/navigation'
 
 export function advisoryWindowLabel(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds'>): string {
@@ -116,12 +117,13 @@ export function formatComputeQuietCount(count: number, lowerBound: boolean): str
 
 /**
  * Where a row's link goes: the workload's Metrics tab, where its advisory is
- * shown, or the first firing Pod's when the workload has no full-page view.
+ * shown, or the first firing Pod's when the workload has none (GPU activity
+ * there covers built-in kinds only).
  */
 export function advisoryRowPath(row: GPUAdvisoryRow): string {
   const { kind, group, namespace, name } = row.workload
   const workloadPath = relatedResourcePath({ kind, group, namespace: namespace ?? '', name, tab: 'metrics' })
-  if (workloadPath.startsWith('/workload/')) return workloadPath
+  if (BUILTIN_WORKLOAD_GROUPS[kind] === (group ?? '') && workloadPath.startsWith('/workload/')) return workloadPath
   const pod = (row.gpus.find((g) => g.fire) ?? row.gpus[0])?.pod
   if (!pod) return workloadPath
   return relatedResourcePath({ kind: 'Pod', namespace: pod.namespace, name: pod.name, tab: 'metrics' })

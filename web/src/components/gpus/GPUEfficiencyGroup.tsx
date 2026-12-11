@@ -100,7 +100,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
           )}
         </div>
         <Tooltip content={`${advisoryRuleSentence(advisory)}. Only a GPU used by one Pod alone, with readings for the whole window, is judged.`}>
-          <span className="inline-flex cursor-help items-center gap-1 text-[11px] text-theme-text-tertiary hover:text-theme-text-secondary">
+          <span tabIndex={0} className="inline-flex cursor-help items-center gap-1 text-[11px] text-theme-text-tertiary hover:text-theme-text-secondary">
             <span>Compute-quiet {window}</span>
             <Info className="h-3 w-3" />
           </span>

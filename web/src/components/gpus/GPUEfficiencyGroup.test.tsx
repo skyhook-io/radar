@@ -144,5 +144,7 @@ describe('advisory helpers', () => {
     expect(advisoryRowPath(trainerRow)).toBe('/workload/deployments/ml/trainer?apiGroup=apps&tab=metrics')
     expect(advisoryRowPath({ ...trainerRow, workload: { kind: 'Pod', namespace: 'ml', name: 'trainer-0' } })).toBe('/workload/pods/ml/trainer-0?tab=metrics')
     expect(advisoryRowPath({ ...trainerRow, workload: { kind: 'RayCluster', group: 'ray.io', namespace: 'ml', name: 'rc' } })).toBe('/workload/pods/ml/trainer-0?tab=metrics')
+    // A JobSet has a full page, but its Metrics tab shows no GPU activity.
+    expect(advisoryRowPath({ ...trainerRow, workload: { kind: 'JobSet', group: 'jobset.x-k8s.io', namespace: 'ml', name: 'js' } })).toBe('/workload/pods/ml/trainer-0?tab=metrics')
   })
 })

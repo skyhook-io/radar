@@ -16,20 +16,20 @@ afterEach(() => {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-function gpuOverview(gpu: string) {
+function gpuOverview(gpu: string | null) {
   return {
     schemaVersion: 'v1alpha1', generatedAt: '2026-12-11T00:00:00Z', clusterContext: { contextName: 'test' },
     provider: { type: 'none', controllerMode: 'none', apiVersionsByKind: {}, nodeClassKinds: [], features: {} },
     coverage: {}, state: 'not_detected',
     summary: {
       actions: [], nodeCount: 2, pendingPodCount: 0, managers: [],
-      clusterScheduling: { allocatable: { resources: { cpu: '64', [gpu]: '8' }, certainty: 'exact', granularity: 'aggregate_not_binpacked', asOf: '2026-12-11T00:00:00Z', sources: [] } },
+      ...(gpu ? { clusterScheduling: { allocatable: { resources: { cpu: '64', [gpu]: '8' }, certainty: 'exact', granularity: 'aggregate_not_binpacked', asOf: '2026-12-11T00:00:00Z', sources: [] } } } : {}),
     },
     pools: [], poolsTruncated: false, groups: [], orphanAutoscalerGroups: [], orphanAutoscalerGroupsMeta: { total: 0, returned: 0, truncated: false },
   }
 }
 
-async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boolean; advisory?: () => Response; discovered?: boolean; onNavigateToGPUs?: () => void }) {
+async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boolean; advisory?: () => Response; discovered?: boolean; nodeInventory?: boolean; onNavigateToGPUs?: () => void }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const requests: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
@@ -37,7 +37,7 @@ async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boo
     requests.push(url.pathname)
     if (url.pathname.endsWith('/capabilities')) return json({ gpuAdvisory: opts.gpuAdvisory, features: { gpuWorkspace: true, ...opts.features } })
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.20.0' })
-    if (url.pathname.endsWith('/capacity')) return json(gpuOverview('nvidia.com/gpu'))
+    if (url.pathname.endsWith('/capacity')) return json(gpuOverview(opts.nodeInventory === false ? null : 'nvidia.com/gpu'))
     if (url.pathname.endsWith('/gpus/workspace')) return json({ context: 'test', discovered: opts.discovered ?? true })
     if (url.pathname.endsWith('/gpus/advisories')) return opts.advisory ? opts.advisory() : json(advisoryFixture())
     return json({})
@@ -52,12 +52,20 @@ async function mount(opts: { features: Record<string, boolean>; gpuAdvisory: boo
       </QueryClientProvider>,
     )
   })
-  await vi.waitFor(() => expect(host.textContent).toContain('Capacity'))
   const unmount = () => { act(() => root.unmount()); client.clear() }
   return { host, requests, unmount, client }
 }
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+
+it('keeps the card for compute-quiet GPUs a caller sees without Node inventory', async () => {
+  const m = await mount({ features: { gpuAdvisoryFleet: true }, gpuAdvisory: true, nodeInventory: false })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('2 GPUs compute-quiet for 24h'))
+  } finally {
+    m.unmount()
+  }
+})
 
 it('names compute-quiet GPUs and opens /gpus when the advisory is on', async () => {
   const onNavigateToGPUs = vi.fn()

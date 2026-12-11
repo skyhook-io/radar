@@ -38,7 +38,10 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
   const accelerators = getAcceleratorResourceSummary(data.summary.clusterScheduling?.allocatable?.resources)
   const hasAccelerators = accelerators.length > 0
   const advisory = advisories.current
-  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators)
+  const quietGPUs = advisory && onNavigateToGPUs ? advisory.computeQuietGpus : 0
+  // A caller without Node access sees no accelerator inventory, but may still
+  // see compute-quiet GPUs from their Pods.
+  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators && quietGPUs === 0)
     return null
 
   const actions = data.summary.actions ?? []
@@ -123,7 +126,7 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
               ))}
             </div>
           )}
-          {advisory && advisory.computeQuietGpus > 0 && onNavigateToGPUs && (
+          {advisory && quietGPUs > 0 && onNavigateToGPUs && (
             <button
               type="button"
               data-gpu-advisory-line
