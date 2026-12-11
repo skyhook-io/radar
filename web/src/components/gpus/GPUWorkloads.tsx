@@ -12,7 +12,7 @@ import {
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
-import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
+import { useGPUFleetTelemetry, useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import {
@@ -36,6 +36,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { ComputeCell, MemoryCell, workloadTelemetryCell } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -104,6 +105,7 @@ function GPUWorkloadsList({
     limit: PAGE_SIZE,
     offset,
   })
+  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -238,10 +240,11 @@ function GPUWorkloadsList({
     )
   }
 
+  const showTelemetry = telemetry.supported
   const columns: TableColumn<GPUWorkloadRow>[] = [
     {
       header: 'Workload',
-      width: singleNamespacePicked ? '34%' : '26%',
+      width: showTelemetry ? (singleNamespacePicked ? '30%' : '22%') : singleNamespacePicked ? '34%' : '26%',
       cell: (row) => (
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -260,7 +263,7 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Namespace',
-            width: '14%',
+            width: showTelemetry ? '12%' : '14%',
             cell: (row: GPUWorkloadRow) => (
               <TruncatedText
                 text={row.ref.namespace || '—'}
@@ -272,7 +275,7 @@ function GPUWorkloadsList({
       : []),
     {
       header: 'Requested',
-      width: '24%',
+      width: showTelemetry ? '18%' : '24%',
       cell: (row) => (
         <div className="space-y-0.5">
           {row.requests.map((req) => (
@@ -294,7 +297,7 @@ function GPUWorkloadsList({
     },
     {
       header: 'Pods',
-      width: '16%',
+      width: showTelemetry ? '12%' : '16%',
       cell: (row) => (
         <div className="flex items-center gap-1.5 text-xs">
           <StatusDot tone={workloadStatusTone(row.status)} size="sm" />
@@ -311,9 +314,23 @@ function GPUWorkloadsList({
         </div>
       ),
     },
+    ...(showTelemetry
+      ? [
+          {
+            header: 'Compute',
+            width: '10%',
+            cell: (row: GPUWorkloadRow) => <ComputeCell cell={workloadTelemetryCell(row, telemetry)} />,
+          },
+          {
+            header: 'GPU memory',
+            width: '14%',
+            cell: (row: GPUWorkloadRow) => <MemoryCell cell={workloadTelemetryCell(row, telemetry)} />,
+          },
+        ]
+      : []),
     {
       header: 'Nodes',
-      width: '20%',
+      width: showTelemetry ? '12%' : '20%',
       cell: (row) =>
         row.nodeCount === 0 ? (
           <span className="text-xs text-theme-text-tertiary">Unscheduled</span>
@@ -443,7 +460,7 @@ function GPUWorkloadsList({
               ? 'No GPU workloads on this page.'
               : emptyWorkloadsMessage
           }
-          minWidth={780}
+          minWidth={showTelemetry ? 960 : 780}
         />
       )}
 
