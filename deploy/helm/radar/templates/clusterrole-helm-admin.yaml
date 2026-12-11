@@ -2,10 +2,14 @@
 Cluster-admin-equivalent add-on ClusterRole. Emitted under the same gate as
 radar-helm but bound only to radar:owner — never radar:member.
 
-The verbs in this role are individually sufficient for self-promotion to
-cluster-admin or for bypassing admission control:
-  - rbac writes: bind your own user to cluster-admin in one apply
-  - webhook writes: delete the policy that blocks privileged pods
+This role has no bind or escalate verb, so Kubernetes' escalation
+prevention still refuses an RBAC write that grants permissions the writer
+doesn't already hold. It is cluster-admin-equivalent through admission:
+  - mutating webhook writes: rewrite Pods as they are created, including
+    kube-system workloads and the ServiceAccounts they run as, unless the
+    provider protects that namespace
+  - validating webhook and policy writes: delete the webhook- and
+    policy-based admission controls that block privileged pods
   - apiservices: register a rogue aggregated API
 Granting these to a tier weaker than owner collapses the owner/member
 distinction. Charts that bundle their own RBAC, webhooks, or APIServices

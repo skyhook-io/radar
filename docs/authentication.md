@@ -456,8 +456,12 @@ Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `
 
 **Helm-specific bindings (when `rbac.helm=true`).** Helm's pre-flight existence check needs cluster-scoped reads/writes that the K8s built-in `admin`/`edit`/`view` ClusterRoles don't grant. The chart emits two add-on ClusterRoles, split by trust tier:
 
-- `radar-helm` — CRDs, StorageClasses, RuntimeClasses, PriorityClasses, PodDisruptionBudgets, Namespaces. Bound to `radar:owner` AND `radar:member`.
-- `radar-helm-admin` — RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhooks, ApiServices. Bound to `radar:owner` ONLY. Granting these to a tier weaker than owner would let a member self-promote to cluster-admin in one `ClusterRoleBinding` write, collapsing the owner/member distinction.
+- `radar-helm` — create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Bound to `radar:owner` AND `radar:member`. Deleting a CRD deletes every object of that kind; deleting a Namespace deletes everything in it.
+- `radar-helm-admin` — the same verbs on RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. The chart binds it to `radar:owner` only. It has no `bind` or `escalate` verb, so Kubernetes still refuses an RBAC write that grants permissions the writer doesn't hold. But a mutating webhook can rewrite Pods as they are created, kube-system workloads too unless the provider protects them, and validating webhook and policy writes can remove those admission controls, so with `rbac.helm` on, treat owners as cluster administrators.
+
+Without `rbac.namespaces`, the default `admin`/`edit` bindings already let owners and members run Pods as, or impersonate, any ServiceAccount in any namespace, including Radar's own, whose ServiceAccount can impersonate any user or group. The owner/member split is not a security boundary on its own.
+
+Without `rbac.namespaces` the Helm bindings are cluster-wide; with it they are RoleBindings in each listed namespace, so the cluster-scoped writes apply only to each listed Namespace object itself, which members and owners can then update or delete.
 
 A `radar:member` attempting to install a chart that bundles its own RBAC will get a typed `rbac_preflight` 403 with an actionable "ask an owner" message. Day-to-day app charts and operator-CRD installs still work for members.
 
