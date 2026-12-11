@@ -2580,3 +2580,44 @@ func TestAMDDRAAndAdminAccessAndMaxNodeUnallocated(t *testing.T) {
 		}
 	})
 }
+
+func TestDeviceRowsCarryNodeUIDOnlyForReadNodes(t *testing.T) {
+	gpuNode := makeNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100"}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+	gpuNode.UID = "uid-gpu-1"
+	draNode := makeNode("dra-1", nil, nil, nil, true)
+	draNode.UID = "uid-dra-1"
+	gpuDevice := map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}}
+	nodeSlice := makeDRASlice("slice-dra-1", "gpu.nvidia.com", "dra-1", "dra-1", 1, 1, []any{gpuDevice})
+	poolSlice := makeDRASlice("slice-pool", "gpu.nvidia.com", "", "fabric-pool", 1, 1, []any{gpuDevice})
+
+	model := BuildWorkspace(WorkspaceInput{
+		Nodes:               []*corev1.Node{gpuNode, draNode},
+		NodesState:          SourceFull,
+		PodsState:           SourceFull,
+		ResourceSlices:      []*unstructured.Unstructured{nodeSlice, poolSlice},
+		ResourceSlicesState: SourceFull,
+	})
+	got := map[string]string{}
+	for _, d := range model.Devices {
+		got[d.ID] = d.NodeUID
+	}
+	want := map[string]string{
+		"gpu-1/nvidia.com/gpu": "uid-gpu-1",
+		"dra/slice-dra-1":      "uid-dra-1",
+		"dra/slice-pool":       "",
+	}
+	for id, uid := range want {
+		if v, ok := got[id]; !ok || v != uid {
+			t.Errorf("row %s: nodeUid = %q (present=%v), want %q; rows=%v", id, v, ok, uid, got)
+		}
+	}
+
+	denied := BuildWorkspace(WorkspaceInput{
+		NodesState: SourceDenied,
+		Pods:       []*corev1.Pod{makePod("ml", "train-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})},
+		PodsState:  SourceFull,
+	})
+	if len(denied.Devices) != 1 || denied.Devices[0].NodeUID != "" {
+		t.Errorf("rows built from pod placement must carry no node UID, got %+v", denied.Devices)
+	}
+}

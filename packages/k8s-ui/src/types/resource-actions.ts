@@ -21,6 +21,9 @@ export type KnownResourceActionID =
   | 'core/Pod/evict'
   | 'kueue.x-k8s.io/Workload/stop'
   | 'kueue.x-k8s.io/Workload/resume'
+  | 'core/Node/cordon'
+  | 'core/Node/uncordon'
+  | 'core/Node/drain'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -33,6 +36,9 @@ export type ResourceActionVerb =
   | 'rollback'
   | 'trigger'
   | 'evict'
+  | 'cordon'
+  | 'uncordon'
+  | 'drain'
 
 export type ResourceActionStage = 'access' | 'preview' | 'execute'
 

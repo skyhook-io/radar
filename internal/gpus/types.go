@@ -157,10 +157,12 @@ func AttentionDedupKey(item AttentionItem) string {
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
 // for /gpus/devices. For non-node-local DRA pool slices, NodeName is empty and
 // PoolName identifies the DRA pool. NodeReady and Unschedulable are omitted
-// when Node metadata is unavailable.
+// when Node metadata is unavailable. NodeUID is set only when the Node itself
+// was read, so a client can bind an action to the Node it saw.
 type DeviceRow struct {
 	ID             string                   `json:"id"`
 	NodeName       string                   `json:"nodeName"`
+	NodeUID        string                   `json:"nodeUid,omitempty"`
 	PoolName       string                   `json:"poolName,omitempty"`
 	SliceName      string                   `json:"sliceName,omitempty"`
 	NodeAccessible bool                     `json:"nodeAccessible"`

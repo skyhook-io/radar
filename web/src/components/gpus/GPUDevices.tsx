@@ -27,6 +27,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { GPUDeviceRowActions, useGPUDeviceActionDialog, type StartDeviceAction } from './GPUDeviceRowActions'
 
 const PAGE_SIZE = 50
 
@@ -35,7 +36,19 @@ export interface GPUDevicesProps {
   inspected: SelectedResource | null
 }
 
-export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
+// The review dialog lives outside the list, so it stays mounted, with its
+// state, when the list swaps to its empty or undiscovered screen.
+export function GPUDevices(props: GPUDevicesProps) {
+  const rowActions = useGPUDeviceActionDialog()
+  return (
+    <>
+      <GPUDevicesList {...props} onStartAction={rowActions.start} />
+      {rowActions.dialog}
+    </>
+  )
+}
+
+function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps & { onStartAction: StartDeviceAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const search = params.get('q') ?? ''
@@ -153,7 +166,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
-      width: '30%',
+      width: '28%',
       cell: (row) => {
         const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
         const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
@@ -199,7 +212,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Allocatable / Advertised',
-      width: '18%',
+      width: '17%',
       cell: (row) => (
         <UnitQuantityCell
           fact={row.allocatable}
@@ -222,7 +235,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Requested',
-      width: '18%',
+      width: '17%',
       cell: (row) => <UnitQuantityCell fact={row.requested} unitLabel={row.unitLabel} />,
     },
     {
@@ -291,6 +304,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           </div>
         )
       },
+    },
+    {
+      header: <span className="sr-only">Actions</span>,
+      width: '44px',
+      className: 'text-right',
+      cell: (row) => <GPUDeviceRowActions row={row} nodeReadOnly={Boolean(data?.nodeReadOnly)} onStart={onStartAction} />,
     },
   ]
 

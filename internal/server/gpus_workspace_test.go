@@ -273,6 +273,35 @@ func TestGPUsDevicesSearchAndPagination(t *testing.T) {
 	}
 }
 
+func TestGPUsDevicesNodeUIDOnlyWhenNodesReadable(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	node.UID = "uid-gpu-1"
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	pod := gpuTestPod("ml", "train-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, pod}, nil)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	readable := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	readable.SetCanI("list", "", "nodes", "", true)
+	readable.SetCanI("get", "", "nodes", "", true)
+	readable.SetCanI("list", "", "pods", "", true)
+	s.seedUserPerms("ops", nil, readable)
+	denied := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	denied.SetCanI("list", "", "nodes", "", false)
+	denied.SetCanI("list", "", "pods", "", false)
+	denied.SetCanI("list", "", "pods", "ml", true)
+	s.seedUserPerms("dev", nil, denied)
+
+	resp, raw := getGPUsJSONRaw[GPUDevicesResponse](t, s.handleGPUsDevices, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "ops"}))
+	if len(resp.Items) != 1 || resp.Items[0].NodeUID != "uid-gpu-1" || !strings.Contains(string(raw), `"nodeUid":"uid-gpu-1"`) {
+		t.Fatalf("readable node row must carry nodeUid, got %s", raw)
+	}
+	resp, raw = getGPUsJSONRaw[GPUDevicesResponse](t, s.handleGPUsDevices, requestWithUser(http.MethodGet, "/api/gpus/devices", &auth.User{Username: "dev"}))
+	if len(resp.Items) != 1 || strings.Contains(string(raw), "nodeUid") {
+		t.Fatalf("nodes-denied row must omit nodeUid, got %s", raw)
+	}
+}
+
 func TestGPUsWorkloadsExactPerHopOwnerRBAC(t *testing.T) {
 	controller := true
 	deploy := &appsv1.Deployment{

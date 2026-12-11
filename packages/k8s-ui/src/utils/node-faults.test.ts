@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { NODE_FAULT_CONDITIONS, getNodeFaultConditionTone } from './node-faults'
+import { NODE_FAULT_CONDITIONS, getNodeFaultConditionTone, nvsentinelQuarantineActive } from './node-faults'
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../pkg/health/testdata/node_faults.json', import.meta.url)), 'utf8'))
 
@@ -24,5 +24,20 @@ describe('node faults shared Go/TS table', () => {
     expect(getNodeFaultConditionTone({ type: 'AcceleratedHardwareReady', status: 'True' })).toBe('ok')
     expect(getNodeFaultConditionTone({ type: 'GpuMemWatch', status: 'Unknown' })).toBeUndefined()
     expect(getNodeFaultConditionTone({ type: 'SomethingElse', status: 'True' })).toBeUndefined()
+  })
+})
+
+// Same node states as TestNodeFaultReviewedActions in internal/k8s/node_fault_actions_test.go.
+describe('nvsentinelQuarantineActive', () => {
+  const quarantine = '{"checkName":"GpuMemWatch"}'
+  it.each([
+    ['no annotations', undefined, false],
+    ['an NVSentinel quarantine', { quarantineHealthEvent: quarantine }, true],
+    ['a dry-run quarantine', { quarantineHealthEvent: quarantine, quarantineHealthEventDryRun: 'True' }, false],
+    ['an empty quarantine list', { quarantineHealthEvent: '[]' }, false],
+    ['an empty value', { quarantineHealthEvent: '  ' }, false],
+    ['only a leftover cordon label', { other: 'x' }, false],
+  ])('%s', (_name, annotations, want) => {
+    expect(nvsentinelQuarantineActive(annotations as Record<string, string> | undefined)).toBe(want)
   })
 })

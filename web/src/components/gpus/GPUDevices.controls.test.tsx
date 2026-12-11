@@ -29,6 +29,12 @@ vi.mock('../../api/gpus', () => ({
   },
 }))
 
+// Row actions read through React Query; their behaviour is covered in GPUDeviceRowActions.test.tsx.
+vi.mock('./GPUDeviceRowActions', () => ({
+  useGPUDeviceActionDialog: () => ({ start: vi.fn(), dialog: null }),
+  GPUDeviceRowActions: () => null,
+}))
+
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const row = {
