@@ -86,6 +86,13 @@ func TestForceDeleteNeedsPatchToo(t *testing.T) {
 // ceiling checks with ceilingAllows.
 func refusingAPIServer(t *testing.T, ceilingAllows bool) *rest.Config {
 	t.Helper()
+	return refusingAPIServerFor(t, ceilingAllows, true)
+}
+
+// refusingAPIServerFor refuses every request. Its SelfSubjectAccessReviews
+// answer userAllows for a review sent as the user, ceilingAllows otherwise.
+func refusingAPIServerFor(t *testing.T, ceilingAllows, userAllows bool) *rest.Config {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews") {
@@ -93,6 +100,9 @@ func refusingAPIServer(t *testing.T, ceilingAllows bool) *rest.Config {
 			_ = json.NewDecoder(r.Body).Decode(&review)
 			review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SelfSubjectAccessReview"
 			review.Status.Allowed = ceilingAllows
+			if r.Header.Get("Impersonate-User") != "" {
+				review.Status.Allowed = userAllows
+			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(review)
 			return
@@ -168,6 +178,17 @@ func TestImpersonationRefusalsCarryErrorCodes(t *testing.T) {
 		})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
 		if body := decode(rec); rec.Code != http.StatusUnprocessableEntity || body["error_code"] != nil {
 			t.Fatalf("echo named: %d %v", rec.Code, body)
+		}
+	})
+
+	t.Run("the user's own denial leads when the ceiling refuses too", func(t *testing.T) {
+		setConstrainedImpersonation(t)
+		plain, apply := writeRefusalThroughRadar(t, refusingAPIServerFor(t, false, false), alice, flatten)
+		for _, rec := range []*httptest.ResponseRecorder{plain, apply} {
+			body := decode(rec)
+			if message, _ := body["error"].(string); body["error_code"] != nil || body["ceiling"] != nil || !strings.Contains(message, `User "alice" cannot delete resource "namespaces"`) {
+				t.Fatalf("both refuse: %d %v", rec.Code, body)
+			}
 		}
 	})
 

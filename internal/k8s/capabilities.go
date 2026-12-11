@@ -1190,8 +1190,8 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 
 // decideAs is canIAs plus, in constrained mode, the operator's ceiling: the
 // action is allowed only when both allow it, and the reason says which one
-// didn't. A ceiling refusal wins, since the action can't happen through
-// Radar whatever the user's own permissions.
+// didn't. When both refuse, the user's own denial leads: a grant would not
+// let them do it. A user check that failed leaves the ceiling's refusal.
 func decideAs(ctx context.Context, conn *Connection, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (allowed, apiErr bool, reason AccessReason) {
 	allowed, apiErr = canIAs(ctx, client, username, groups, namespace, group, resource, verb)
 	if !pkgauth.ConstrainedImpersonation() {
@@ -1211,12 +1211,12 @@ func decideAs(ctx context.Context, conn *Connection, client *kubernetes.Clientse
 			log.Printf("Warning: ceiling check failed for %s %s: %v", SanitizeForLog(verb), SanitizeForLog(resource), err)
 		}
 		return false, true, ReasonCheckFailed
+	case !apiErr && !allowed:
+		return false, false, ReasonUserDenied
 	case !ceiling:
 		return false, apiErr, ReasonRadarCeiling
 	case apiErr:
 		return false, true, ReasonCheckFailed
-	case !allowed:
-		return false, false, ReasonUserDenied
 	}
 	return true, false, ""
 }

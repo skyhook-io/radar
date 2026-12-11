@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -19,8 +20,10 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
@@ -355,7 +358,9 @@ func (t *constrainedTransport) RoundTrip(req *http.Request) (*http.Response, err
 // explainForbidden replaces a 403 with Radar's ceiling refusal when Radar's
 // own SelfSubjectAccessReview for the request's exact attributes says the
 // ceiling refused it. Otherwise, or when that check fails, the API server's
-// answer stands.
+// answer stands. When the user's own permissions refuse the request too,
+// their denial leads, as it does without a ceiling: a grant would not let
+// them do it.
 func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Response) *http.Response {
 	spec, what, ok := t.requestSpec(req)
 	if !ok {
@@ -371,6 +376,9 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
+	if t.userDenies(req, spec) {
+		return forbiddenResponse(req, userForbiddenStatus(req.Header.Get(transport.ImpersonateUserHeader), spec))
+	}
 	message := RadarCeilingMessage + ": Radar isn't allowed to " + what + "."
 	var details *metav1.StatusDetails
 	var needed *CeilingNeed
@@ -390,6 +398,74 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 		Details:  details,
 		Code:     http.StatusForbidden,
 	})
+}
+
+// userDenies asks, with a SelfSubjectAccessReview as the user, whether the
+// user's own permissions refuse spec. The API server stops at the ceiling, so
+// its 403 does not say. False when the user is allowed or the review gives no
+// clear answer, and the ceiling's refusal then stands.
+func (t *constrainedTransport) userDenies(req *http.Request, spec authv1.SelfSubjectAccessReviewSpec) bool {
+	body, err := json.Marshal(authv1.SelfSubjectAccessReview{
+		TypeMeta: metav1.TypeMeta{APIVersion: authv1.SchemeGroupVersion.String(), Kind: "SelfSubjectAccessReview"},
+		Spec:     spec,
+	})
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), userReviewTimeout)
+	defer cancel()
+	target := *req.URL
+	target.Path, target.RawPath, target.RawQuery = t.pathPrefix+"/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "", ""
+	review, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	// The credentials and the impersonation headers are already on req.
+	for name, values := range req.Header {
+		if name == "Authorization" || strings.HasPrefix(name, "Impersonate-") {
+			review.Header[name] = values
+		}
+	}
+	review.Header.Set("Content-Type", "application/json")
+	review.Header.Set("Accept", "application/json")
+	resp, err := t.next.RoundTrip(review)
+	if err != nil || resp == nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var answer authv1.SelfSubjectAccessReview
+	if resp.StatusCode/100 != 2 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer) != nil {
+		return false
+	}
+	return ReviewStatusReason(answer.Status) == ReasonUserDenied
+}
+
+const userReviewTimeout = 5 * time.Second
+
+// userForbiddenStatus is the refusal the API server gives a user whose own
+// permissions deny spec, in the API server's wording.
+func userForbiddenStatus(username string, spec authv1.SelfSubjectAccessReviewSpec) metav1.Status {
+	var resource schema.GroupResource
+	name := ""
+	message := ""
+	if a := spec.ResourceAttributes; a != nil {
+		resource, name = schema.GroupResource{Group: a.Group, Resource: a.Resource}, a.Name
+		kind := a.Resource
+		if a.Subresource != "" {
+			kind += "/" + a.Subresource
+		}
+		message = fmt.Sprintf("User %q cannot %s resource %q in API group %q", username, a.Verb, kind, a.Group)
+		if a.Namespace != "" {
+			message += fmt.Sprintf(" in the namespace %q", a.Namespace)
+		} else {
+			message += " at the cluster scope"
+		}
+	} else if a := spec.NonResourceAttributes; a != nil {
+		message = fmt.Sprintf("User %q cannot %s path %q", username, a.Verb, a.Path)
+	}
+	status := apierrors.NewForbidden(resource, name, errors.New(message)).Status()
+	status.TypeMeta = metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}
+	return status
 }
 
 // ceilingCapabilityCause is the StatusCause type that carries a refusal's

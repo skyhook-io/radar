@@ -53,6 +53,10 @@ func installReviewServer(t *testing.T, user, ceiling map[string]bool) func() [][
 			mu.Lock()
 			groupsSeen = append(groupsSeen, review.Spec.Groups)
 			mu.Unlock()
+			if review.Spec.User == "erin" {
+				http.Error(w, "authorizer unavailable", http.StatusInternalServerError)
+				return
+			}
 			a := review.Spec.ResourceAttributes
 			review.Status.Allowed = review.Spec.User != "bob" && (user[a.Verb+" "+resource(a)+" "+a.Namespace] || user[a.Verb+" "+resource(a)+" *"])
 			_ = json.NewEncoder(w).Encode(review)
@@ -171,7 +175,8 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 	if !shop.WorkloadWrites.Deployments || !shop.Exec || shop.WorkloadWrites.DaemonSets {
 		t.Fatalf("shop = %+v", shop)
 	}
-	if shop.Reasons["workloadWrites.daemonSets"] != ReasonRadarCeiling || shop.Reasons["podDebug"] != ReasonRadarCeiling {
+	// alice may not patch DaemonSets herself, so her own denial leads there.
+	if shop.Reasons["workloadWrites.daemonSets"] != ReasonUserDenied || shop.Reasons["podDebug"] != ReasonRadarCeiling {
 		t.Fatalf("shop reasons = %v", shop.Reasons)
 	}
 
@@ -190,6 +195,33 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 	}
 	if bob.Exec || bob.Reasons["exec"] != ReasonUserDenied {
 		t.Fatalf("bob exec = %v reason %q", bob.Exec, bob.Reasons["exec"])
+	}
+
+	// Neither the ceiling nor bob allows Deployment patches in other: bob's
+	// own denial leads, and no grant is named.
+	bob, err = CheckNamespaceCapabilitiesForUser(t.Context(), "bob", nil, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, named := bob.Needs["workloadWrites.deployments"]; bob.WorkloadWrites.Deployments || bob.Reasons["workloadWrites.deployments"] != ReasonUserDenied || named {
+		t.Fatalf("bob in other = %v reason %q needs %v", bob.WorkloadWrites.Deployments, bob.Reasons["workloadWrites.deployments"], bob.Needs)
+	}
+
+	// erin's own check fails. Where the ceiling refuses, its refusal stands;
+	// where it allows, the answer is unknown, never allowed.
+	erin, err := CheckNamespaceCapabilitiesForUser(t.Context(), "erin", nil, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if erin.WorkloadWrites.Deployments || erin.Reasons["workloadWrites.deployments"] != ReasonRadarCeiling {
+		t.Fatalf("erin in other = %v reason %q", erin.WorkloadWrites.Deployments, erin.Reasons["workloadWrites.deployments"])
+	}
+	erin, err = CheckNamespaceCapabilitiesForUser(t.Context(), "erin", nil, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if erin.WorkloadWrites.Deployments || erin.Reasons["workloadWrites.deployments"] != ReasonCheckFailed {
+		t.Fatalf("erin in shop = %v reason %q", erin.WorkloadWrites.Deployments, erin.Reasons["workloadWrites.deployments"])
 	}
 }
 

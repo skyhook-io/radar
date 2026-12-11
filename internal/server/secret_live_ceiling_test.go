@@ -39,10 +39,15 @@ func serveCeilingSecretAPI(t *testing.T, secrets map[string][]corev1.Secret, all
 				return
 			}
 			attrs := review.Spec.ResourceAttributes
-			api.mu.Lock()
-			api.requests = append(api.requests, secretAPIRequest{path: "ceiling:" + attrs.Namespace})
-			api.mu.Unlock()
-			review.Status.Allowed = attrs.Resource == "secrets" && slices.Contains(allowed, attrs.Namespace)
+			if r.Header.Get("Impersonate-User") != "" {
+				// The person's own review: they may read Secrets everywhere.
+				review.Status.Allowed = true
+			} else {
+				api.mu.Lock()
+				api.requests = append(api.requests, secretAPIRequest{path: "ceiling:" + attrs.Namespace})
+				api.mu.Unlock()
+				review.Status.Allowed = attrs.Resource == "secrets" && slices.Contains(allowed, attrs.Namespace)
+			}
 			review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SelfSubjectAccessReview"
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)

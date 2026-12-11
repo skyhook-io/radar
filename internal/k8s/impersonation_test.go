@@ -41,8 +41,10 @@ type ceilingAPIServer struct {
 	*httptest.Server
 	ceiling, user map[string]bool
 	probeStatus   atomic.Int32
-	mu            sync.Mutex
-	requests      []string
+	// userReviewFails makes the user's own SelfSubjectAccessReviews fail.
+	userReviewFails atomic.Bool
+	mu              sync.Mutex
+	requests        []string
 }
 
 func newCeilingAPIServer(t *testing.T, ceiling, user map[string]bool) *ceilingAPIServer {
@@ -85,6 +87,10 @@ func (s *ceilingAPIServer) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a := review.Spec.ResourceAttributes
+		if impersonated && s.userReviewFails.Load() {
+			writeStatus(http.StatusInternalServerError, "authorizer unavailable")
+			return
+		}
 		if impersonated {
 			review.Status.Allowed = s.user[tuple(a.Verb, a)]
 		} else {
@@ -187,6 +193,10 @@ func TestLegacyModeLeavesImpersonationUnchanged(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), RadarCeilingMessage) {
 		t.Fatalf("legacy err = %v", err)
 	}
+	// And sends no review of its own.
+	if got := srv.seen(); len(got) != 1 {
+		t.Fatalf("legacy refusal sent %v, want the delete alone", got)
+	}
 }
 
 func TestConstrainedTransportExplainsRefusals(t *testing.T) {
@@ -226,9 +236,64 @@ func TestConstrainedTransportExplainsRefusals(t *testing.T) {
 	}
 }
 
+// When the ceiling and the user's own permissions both refuse, the user's
+// denial leads. A user review that gives no answer leaves the ceiling's.
+func TestConstrainedTransportUserDenialLeads(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t,
+		map[string]bool{"delete deployments shop": true},
+		map[string]bool{"delete deployments shop": true, "delete deployments payments": true},
+	)
+	client := userClient(t, srv, alice)
+	ctx := context.Background()
+	userReviews := func() int {
+		n := 0
+		for _, r := range srv.seen() {
+			if strings.HasSuffix(r, "/selfsubjectaccessreviews") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Both allow: nothing is reviewed.
+	if err := client.AppsV1().Deployments("shop").Delete(ctx, "web", metav1.DeleteOptions{}); err != nil || userReviews() != 0 {
+		t.Fatalf("allowed delete: err %v, %d reviews", err, userReviews())
+	}
+
+	// Both refuse.
+	err := client.AppsV1().Deployments("other").Delete(ctx, "web", metav1.DeleteOptions{})
+	if !apierrors.IsForbidden(err) || apierrors.ReasonForError(err) != metav1.StatusReasonForbidden {
+		t.Fatalf("both refuse: %v", err)
+	}
+	if _, _, ok := RadarRefusal(err); ok {
+		t.Fatalf("both refuse classified as Radar's: %v", err)
+	}
+	if want := `deployments.apps "web" is forbidden: User "alice" cannot delete resource "deployments" in API group "apps" in the namespace "other"`; err.Error() != want {
+		t.Fatalf("both refuse message = %q, want %q", err.Error(), want)
+	}
+	// One review by Radar for the ceiling, one as the user.
+	if got := userReviews(); got != 2 {
+		t.Fatalf("both refuse sent %d reviews, want 2", got)
+	}
+
+	// Only the ceiling refuses.
+	err = client.AppsV1().Deployments("payments").Delete(ctx, "web", metav1.DeleteOptions{})
+	if need, ok := RadarCeilingNeed(err); AccessReasonForError(err) != ReasonRadarCeiling || !ok || need.String() != "edit in payments" {
+		t.Fatalf("ceiling only: %v (need %q)", err, need.String())
+	}
+
+	// The user's review fails: the ceiling's refusal stands.
+	srv.userReviewFails.Store(true)
+	err = client.AppsV1().Deployments("other").Delete(ctx, "db", metav1.DeleteOptions{})
+	if need, ok := RadarCeilingNeed(err); AccessReasonForError(err) != ReasonRadarCeiling || !ok || need.String() != "edit in other" {
+		t.Fatalf("user review failed: %v (need %q)", err, need.String())
+	}
+}
+
 func TestConstrainedTransportExplainsStreamRefusalsWithCreate(t *testing.T) {
 	setConstrained(t)
-	srv := newCeilingAPIServer(t, map[string]bool{"get pods shop": true}, map[string]bool{})
+	srv := newCeilingAPIServer(t, map[string]bool{"get pods shop": true}, map[string]bool{"create pods shop": true})
 	err := userClient(t, srv, alice).CoreV1().RESTClient().Get().
 		Namespace("shop").Resource("pods").Name("web").SubResource("exec").
 		Do(context.Background()).Error()
