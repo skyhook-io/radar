@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"math"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
@@ -208,44 +210,77 @@ func PriceIdleGPUs(gpus []IdleGPU, prices GPUPriceTable) ([]IdleGPURate, IdleGPU
 // from OpenCost's metrics, kept to this cluster by scope. A failed or partial
 // answer withholds every price (cost_unavailable), strict scope or not: a
 // missing series could hide the one that disagrees.
-// All reads evaluate at one instant. Each gauge is read as its maximum and
-// minimum per node: series that disagree leave that figure unknown, so
-// figures from different records never combine into a row no exporter
-// reported.
+// All reads evaluate at one instant, series by series. A series' identity is
+// its label set without the metric name, which tells one exporter's gauges
+// from another's. A node's figure is kept only when every identity reporting
+// any of that node's gauges reports it, with the same value; otherwise it is
+// unknown. Replicas that each report the whole row still read, and figures
+// from different records never combine into a row no exporter reported.
 func ComputeGPUPrices(ctx context.Context, client *prom.Client, scope StoreScope, currency string) GPUPriceTable {
 	if client == nil {
 		return WithheldGPUPrices(IdleGPUCostUnavailable, currency)
 	}
 	q := &costQuerier{client: client}
 	at := time.Now()
-	nodes := map[string]GPUNodePrice{}
-	for _, read := range []struct {
-		metric string
-		field  func(*GPUNodePrice) **float64
-	}{
-		{MetricNodeGPUHourlyCost, func(p *GPUNodePrice) **float64 { return &p.PerGPUHourly }},
-		{MetricNodeGPUCount, func(p *GPUNodePrice) **float64 { return &p.GPUCount }},
-		{MetricNodeTotalHourlyCost, func(p *GPUNodePrice) **float64 { return &p.NodeTotalHourly }},
-	} {
-		var bounds [2]map[string]float64
-		for i, agg := range []string{"max", "min"} {
-			result, err := q.QueryAt(ctx, nodeGaugeExpr(scope.Filter, agg, read.metric), at)
-			if err != nil {
-				log.Printf("[opencost] GPU price query failed: %v", err)
-				return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
-			}
-			bounds[i] = lastValuePerLabel(result, nil, "node")
+	metrics := []string{MetricNodeGPUHourlyCost, MetricNodeGPUCount, MetricNodeTotalHourlyCost}
+	type row [3]*float64
+	rows := map[string]map[string]*row{}
+	for i, metric := range metrics {
+		result, err := q.QueryAt(ctx, sel(scope.Filter, metric, ""), at)
+		if err != nil {
+			log.Printf("[opencost] GPU price query failed: %v", err)
+			return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
 		}
-		for node, high := range bounds[0] {
-			p := nodes[node]
-			if low, ok := bounds[1][node]; ok && low == high {
-				*read.field(&p) = &high
+		for _, s := range result.Series {
+			node := s.Labels["node"]
+			if node == "" || len(s.DataPoints) == 0 {
+				continue
 			}
-			nodes[node] = p
+			if rows[node] == nil {
+				rows[node] = map[string]*row{}
+			}
+			id := seriesIdentity(s.Labels)
+			if rows[node][id] == nil {
+				rows[node][id] = &row{}
+			}
+			v := s.DataPoints[len(s.DataPoints)-1].Value
+			rows[node][id][i] = &v
 		}
 	}
 	if q.incomplete {
 		return GPUPriceTable{Withheld: IdleGPUCostUnavailable, Currency: currency, ClusterScope: scope.ClusterScope}
 	}
+	nodes := map[string]GPUNodePrice{}
+	for node, byIdentity := range rows {
+		var figures row
+		for i := range metrics {
+			var kept *float64
+			for _, r := range byIdentity {
+				if r[i] == nil || (kept != nil && *kept != *r[i]) {
+					kept = nil
+					break
+				}
+				kept = r[i]
+			}
+			figures[i] = kept
+		}
+		nodes[node] = GPUNodePrice{PerGPUHourly: figures[0], GPUCount: figures[1], NodeTotalHourly: figures[2]}
+	}
 	return GPUPriceTable{Currency: currency, Nodes: nodes, ClusterScope: scope.ClusterScope}
+}
+
+// seriesIdentity is a series' label set without its metric name.
+func seriesIdentity(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		if k != "__name__" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "\xff" + labels[k] + "\xff")
+	}
+	return b.String()
 }

@@ -52,7 +52,7 @@ func TestGPUPricesJoinPricesAndDCGMInOneScope(t *testing.T) {
 		t.Errorf("metrics = %v, want %v", names, want)
 	}
 	queries := store.take()
-	if len(queries) != 6 {
+	if len(queries) != 3 {
 		t.Fatalf("queries = %q", queries)
 	}
 	for _, q := range queries {
@@ -75,7 +75,12 @@ func TestGPUPricesWithheldWhenTheScopeIsUnprovable(t *testing.T) {
 }
 
 func isPriceQuery(q string) bool {
-	return strings.HasPrefix(q, "max by (node) (") || strings.HasPrefix(q, "min by (node) (")
+	for _, metric := range pkgopencost.GPUPriceMetrics() {
+		if strings.HasPrefix(q, metric) {
+			return true
+		}
+	}
+	return false
 }
 
 var identityProbeTag = regexp.MustCompile(`"radar_metric", "([^"]+)"`)
@@ -153,7 +158,7 @@ func TestGPUPricesRefuseToJoinTwoClusters(t *testing.T) {
 				}
 				return
 			}
-			if table.Withheld != "" || table.Nodes["gpu-a"].PerGPUHourly == nil || len(store.prices) != 6 {
+			if table.Withheld != "" || table.Nodes["gpu-a"].PerGPUHourly == nil || len(store.prices) != 3 {
 				t.Fatalf("table = %+v, price queries = %q", table, store.prices)
 			}
 		})
@@ -207,25 +212,25 @@ func TestManagerGPUPricesMemo(t *testing.T) {
 	ctx := context.Background()
 
 	first := m.GPUPrices(ctx, "USD")
-	if first.Withheld != "" || store.count() != 6 {
+	if first.Withheld != "" || store.count() != 3 {
 		t.Fatalf("first read = %+v after %d price queries", first, store.count())
 	}
 	m.GPUPrices(ctx, "USD")
-	if store.count() != 6 {
+	if store.count() != 3 {
 		t.Fatalf("memoized read queried again: %d", store.count())
 	}
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 12 {
+	if store.count() != 6 {
 		t.Fatalf("another currency served from memory: %d", store.count())
 	}
 	client.Configure(url+"/", nil)
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 18 {
+	if store.count() != 9 {
 		t.Fatalf("new metrics configuration served from memory: %d", store.count())
 	}
 	m.Reset()
 	m.GPUPrices(ctx, "EUR")
-	if store.count() != 24 {
+	if store.count() != 12 {
 		t.Fatalf("new cost configuration served from memory: %d", store.count())
 	}
 }
@@ -311,7 +316,7 @@ func TestGPUPricesNotRememberedAcrossAReconfigurationDuringSelection(t *testing.
 	}
 	m.GPUPrices(context.Background(), "USD")
 	m.GPUPrices(context.Background(), "USD")
-	if store.count() != 12 {
+	if store.count() != 6 {
 		t.Fatalf("price queries = %d, want the second read to query again", store.count())
 	}
 }
