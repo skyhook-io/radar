@@ -45,7 +45,7 @@ import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../
 
 interface HomeViewProps {
   namespaces: string[]
-  onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
+  onNavigateToView: (view: ExtendedMainView | 'gpus', params?: Record<string, string>) => void
   onNavigateToIssue?: (issue: Issue) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToResource: (resource: SelectedResource) => void
@@ -254,7 +254,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                 )}
                 {capacityCardPossible && (
                   <BandItem>
-                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} />
+                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} onNavigateToGPUs={() => onNavigateToView('gpus')} />
                   </BandItem>
                 )}
                 {!checksDisabled && data.audit && (

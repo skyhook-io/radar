@@ -1,11 +1,13 @@
 import { Layers3 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
+import { CertaintyGlyph, StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
 import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useCapacityOverview } from '../../api/client'
+import { useGPUAdvisories } from '../../api/gpus'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
+import { advisoryWindowLabel, formatComputeQuietCount } from '../gpus/advisory'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
@@ -17,19 +19,23 @@ import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capa
 // bare clusters with no story keep a quiet Home.
 // Numbers the backend omitted (RBAC-denied / unobserved) render as "—",
 // never zero.
-export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
+export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () => void; onNavigateToGPUs?: () => void }) {
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const karpenterState = useCapabilitiesContext().karpenter?.state
   const mayHaveStory =
     !capacityDisabled &&
     (karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected')
   const { data } = useCapacityOverview({ enabled: mayHaveStory })
+  const accelerators = getAcceleratorResourceSummary(data?.summary.clusterScheduling?.allocatable?.resources)
+  const advisories = useGPUAdvisories({
+    enabled: mayHaveStory && Boolean(onNavigateToGPUs) && accelerators.some((e) => e.isGpu),
+  })
   if (!mayHaveStory || !data) return null
   const karpenterDenied = data.state === 'denied'
   const karpenterless = data.state === 'not_detected'
   if (!karpenterDenied && !karpenterless && data.state !== 'available') return null
-  const accelerators = getAcceleratorResourceSummary(data.summary.clusterScheduling?.allocatable?.resources)
   const hasAccelerators = accelerators.length > 0
+  const advisory = advisories.on ? advisories.data : undefined
   if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators)
     return null
 
@@ -74,11 +80,12 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
         { label: 'Nodes', value: absentAsDash(data.summary.nodeCount) },
       ]
 
+  // A div, not a button, so the GPU line can be a button of its own; the
+  // footer stays the keyboard path to Capacity.
   return (
-    <button
-      type="button"
+    <div
       onClick={onNavigate}
-      className="group h-[260px] rounded-xl bg-theme-surface shadow-theme-sm hover:-translate-y-1 hover:shadow-theme-md transition-all duration-200 text-left animate-fade-in-up"
+      className="group h-[260px] cursor-pointer rounded-xl bg-theme-surface shadow-theme-sm hover:-translate-y-1 hover:shadow-theme-md transition-all duration-200 text-left animate-fade-in-up"
     >
       <div className="flex flex-col h-full w-full">
         <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border/50">
@@ -116,13 +123,36 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
               ))}
             </div>
           )}
+          {advisory && advisory.computeQuietGpus > 0 && onNavigateToGPUs && (
+            <button
+              type="button"
+              data-gpu-advisory-line
+              onClick={(e) => {
+                e.stopPropagation()
+                onNavigateToGPUs()
+              }}
+              className="mt-1 flex items-center gap-1.5 text-[11px] text-theme-text-secondary hover:text-accent"
+            >
+              <StatusDot tone="neutral" size="xs" className="shrink-0" />
+              <span className="truncate">
+                {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
+                {advisoryWindowLabel(advisory)}
+              </span>
+              {advisory.lowerBound && (
+                <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so the count is at least this." />
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="px-5 py-2.5 border-t border-theme-border/50 text-[11px] text-theme-text-tertiary group-hover:text-theme-text-secondary transition-colors">
+        <button
+          type="button"
+          className="px-5 py-2.5 border-t border-theme-border/50 text-left text-[11px] text-theme-text-tertiary group-hover:text-theme-text-secondary transition-colors"
+        >
           Open Capacity →
-        </div>
+        </button>
       </div>
-    </button>
+    </div>
   )
 }
 
