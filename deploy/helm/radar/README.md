@@ -708,9 +708,12 @@ port-forwarding through that cluster's API server, so set `rbac.portForward: tru
 on the `rbacOnly` install. Without it, metrics show "port-forward denied". The
 install where the pod runs creates no RBAC, so setting it there does nothing.
 
-Constrained impersonation (`auth.impersonation.mode: constrained`) refuses
-`rbac.portForward: true`, so set it to `false` on the `rbacOnly` install. The
-integrations Radar reaches by port-forward then don't connect through discovery.
+For constrained impersonation, set `auth.impersonation.mode: constrained` on
+both installs: the `rbacOnly` install creates the ceiling, and the install where
+the pod runs tells Radar to use it. Put the grants on the `rbacOnly` install
+only. Constrained mode refuses `rbac.portForward: true`, so set it to `false` on
+the `rbacOnly` install. The integrations Radar reaches by port-forward then
+don't connect through discovery.
 
 ### Limit Radar to selected namespaces
 
@@ -796,7 +799,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | YAML edit, apply, delete | `edit` | Same |
 | Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
 | Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
-| Kueue Workload stop and resume | `operate` | Refused, naming `operate` and the namespace |
+| Kueue Workload stop and resume | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
 | Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
