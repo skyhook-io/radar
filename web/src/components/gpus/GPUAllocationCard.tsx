@@ -12,12 +12,21 @@ import {
 import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
   AcceleratorClass,
+  GPUAdvisoriesResponse,
+  GPUAdvisoryClassSplit,
   GPUStackComponent,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
 import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { PhysicalInventorySummary, SharingBadge } from './shared'
+import {
+  advisoryRuleSentence,
+  advisoryWindowLabel,
+  formatClassSplit,
+  formatComputeQuietCount,
+  formatNotJudgedReasons,
+} from './advisory'
 
 interface PrimaryGPUSummary {
   allocatable: number | null
@@ -188,6 +197,7 @@ function ClassAllocationRow({
   podsPartialOrDenied,
   podsCoverageText,
   attentionLowerBound,
+  advisorySplit,
   onClick,
 }: {
   row: AcceleratorClass
@@ -196,6 +206,7 @@ function ClassAllocationRow({
   podsPartialOrDenied: boolean
   podsCoverageText: string
   attentionLowerBound: boolean
+  advisorySplit?: GPUAdvisoryClassSplit
   onClick: () => void
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
@@ -464,6 +475,8 @@ function ClassAllocationRow({
         </div>
       </div>
 
+      {advisorySplit && <AdvisorySplitLine split={advisorySplit} />}
+
       {hasStatusBadges && (
         <div className="flex flex-wrap items-center gap-1.5">
           {row.attentionCount > 0 ? (
@@ -714,12 +727,52 @@ export function GPUStackStrip({
   )
 }
 
+// The advisory and the ledger are polled apart; a split is shown only as a
+// breakdown of the Requested on its row, never beside a different total.
+function matchingSplit(advisory: GPUAdvisoriesResponse | undefined, row: AcceleratorClass): GPUAdvisoryClassSplit | undefined {
+  const split = advisory?.classes.find((c) => c.classId === row.id)
+  return split && split.requested === row.requested.value ? split : undefined
+}
+
+// Requested stays the class's total; the advisory only says what its GPUs did.
+function AdvisorySplitLine({ split }: { split: GPUAdvisoryClassSplit }) {
+  const reasons = formatNotJudgedReasons(split.notJudgedByReason)
+  return (
+    <span data-advisory-split={split.classId} className="inline-flex flex-wrap items-center gap-1 text-[11px] tabular-nums text-theme-text-secondary">
+      <span>{formatClassSplit(split)}</span>
+      {reasons && <span className="text-theme-text-tertiary">({reasons})</span>}
+    </span>
+  )
+}
+
+function AdvisoryNote({ advisory, nodesDenied }: { advisory: GPUAdvisoriesResponse; nodesDenied: boolean }) {
+  const noNodes = advisory.classSplit === 'needs_node_access'
+  if (!noNodes && advisory.classes.length === 0) return null
+  const judgedAny = advisory.coverage.judged > 0 || advisory.computeQuietGpus > 0
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
+      {noNodes && (
+        <span className="text-theme-text-secondary">
+          {advisory.status === 'available' && judgedAny &&
+            `${formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for ${advisoryWindowLabel(advisory)}. `}
+          {nodesDenied
+            ? 'Splitting Requested by GPU activity needs permission to list Nodes.'
+            : 'Splitting Requested by GPU activity needs the Node list, and Radar has not read the Node list yet.'}
+        </span>
+      )}
+      <span>{advisoryRuleSentence(advisory)}.</span>
+    </div>
+  )
+}
+
 export interface GPUAllocationCardProps {
   data: GPUWorkspaceResponse
   pendingDemandBadge: ReactNode
   prometheusStatusNode: ReactNode
   onOpenClassRow: (row: AcceleratorClass) => void
   onInspect: (resource: SelectedResource) => void
+  /** The fleet efficiency advisory; absent while it is off or this Radar predates it. */
+  advisory?: GPUAdvisoriesResponse
 }
 
 export function GPUAllocationCard({
@@ -728,6 +781,7 @@ export function GPUAllocationCard({
   prometheusStatusNode,
   onOpenClassRow,
   onInspect,
+  advisory,
 }: GPUAllocationCardProps) {
   const [classesExpanded, setClassesExpanded] = useState(false)
 
@@ -964,6 +1018,7 @@ export function GPUAllocationCard({
               podsPartialOrDenied={podsIncomplete}
               podsCoverageText={podsCoverageText}
               attentionLowerBound={data.attentionLowerBound}
+              advisorySplit={matchingSplit(advisory, row)}
               onClick={() => onOpenClassRow(row)}
             />
           )
@@ -1011,6 +1066,8 @@ export function GPUAllocationCard({
           )
         })()}
       </div>
+
+      {advisory && <AdvisoryNote advisory={advisory} nodesDenied={nodesDenied} />}
 
       <GPUStackStrip
         stack={data.stack}

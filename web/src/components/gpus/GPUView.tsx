@@ -3,7 +3,7 @@ import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
 import { useRadarFeature } from '../../api/client'
 import { getApiBase } from '../../api/config'
-import { useGPUWorkspace } from '../../api/gpus'
+import { useGPUAdvisories, useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
@@ -52,6 +52,7 @@ function GPUViewContent({
   // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
   // own bounded endpoints without duplicating fleet-wide ledger or holder work.
   const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
+  const advisories = useGPUAdvisories({ enabled: isOverview && workspaceQuery.data?.discovered === true })
   const loadError = useRetriableLoadError(
     workspaceQuery,
     `${getApiBase()}\0${[...namespaces].sort().join(',')}`,
@@ -158,6 +159,7 @@ function GPUViewContent({
             namespaces={namespaces}
             onInspect={inspect}
             inspected={drawerTarget}
+            advisory={advisories.current}
           />
         ) : null}
       </>

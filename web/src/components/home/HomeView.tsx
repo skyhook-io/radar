@@ -15,6 +15,7 @@ import { useVulnerabilitiesRow } from './useVulnerabilitiesRow'
 import { useAPIResources } from '../../api/apiResources'
 import { hasVulnerabilityReports } from '../../api/vulnerabilities'
 import { CapacityCard } from './CapacityCard'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
@@ -69,6 +70,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
   // returns null otherwise — the outer gate only excludes states with nothing
   // to fetch against.
   const capabilities = useCapabilitiesContext()
+  const navigate = useWorkspaceNavigate()
   const costDisabled = useIsFeatureDisabled('cost')
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const checksDisabled = useIsFeatureDisabled('checks')
@@ -254,7 +256,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                 )}
                 {capacityCardPossible && (
                   <BandItem>
-                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} />
+                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} onNavigateToGPUs={() => navigate('/gpus')} />
                   </BandItem>
                 )}
                 {!checksDisabled && data.audit && (

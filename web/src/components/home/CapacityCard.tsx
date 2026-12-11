@@ -3,9 +3,11 @@ import { clsx } from 'clsx'
 import { StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
 import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useCapacityOverview } from '../../api/client'
+import { useGPUAdvisories, useGPUSidebarDiscovery } from '../../api/gpus'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
+import { advisoryWindowLabel, formatComputeQuietCount } from '../gpus/advisory'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
@@ -17,20 +19,29 @@ import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capa
 // bare clusters with no story keep a quiet Home.
 // Numbers the backend omitted (RBAC-denied / unobserved) render as "—",
 // never zero.
-export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
+export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () => void; onNavigateToGPUs?: () => void }) {
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const karpenterState = useCapabilitiesContext().karpenter?.state
   const mayHaveStory =
     !capacityDisabled &&
     (karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected')
   const { data } = useCapacityOverview({ enabled: mayHaveStory })
+  // The GPU discovery the sidebar already polls, so a cluster without GPUs
+  // never starts the server's fleet advisory read; it also counts GPU Pods
+  // for a caller who cannot list Nodes.
+  const gpuDiscovery = useGPUSidebarDiscovery({ enabled: mayHaveStory && Boolean(onNavigateToGPUs) })
+  const advisories = useGPUAdvisories({ enabled: gpuDiscovery.data?.discovered === true })
   if (!mayHaveStory || !data) return null
   const karpenterDenied = data.state === 'denied'
   const karpenterless = data.state === 'not_detected'
   if (!karpenterDenied && !karpenterless && data.state !== 'available') return null
   const accelerators = getAcceleratorResourceSummary(data.summary.clusterScheduling?.allocatable?.resources)
   const hasAccelerators = accelerators.length > 0
-  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators)
+  const advisory = advisories.current
+  const quietGPUs = advisory && onNavigateToGPUs ? advisory.computeQuietGpus : 0
+  // A caller without Node access sees no accelerator inventory, but may still
+  // see compute-quiet GPUs from their Pods.
+  if (karpenterless && (data.summary.managers?.length ?? 0) === 0 && data.groups.length === 0 && !hasAccelerators && quietGPUs === 0)
     return null
 
   const actions = data.summary.actions ?? []
@@ -74,13 +85,12 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
         { label: 'Nodes', value: absentAsDash(data.summary.nodeCount) },
       ]
 
+  // The card's action is a button stretched under the content, so the GPU
+  // line can be a button of its own beside it rather than nested in it.
   return (
-    <button
-      type="button"
-      onClick={onNavigate}
-      className="group h-[260px] rounded-xl bg-theme-surface shadow-theme-sm hover:-translate-y-1 hover:shadow-theme-md transition-all duration-200 text-left animate-fade-in-up"
-    >
-      <div className="flex flex-col h-full w-full">
+    <div className="group relative h-[260px] rounded-xl bg-theme-surface shadow-theme-sm hover:-translate-y-1 hover:shadow-theme-md transition-all duration-200 text-left animate-fade-in-up">
+      <button type="button" onClick={onNavigate} aria-label="Open Capacity" className="absolute inset-0 rounded-xl" />
+      <div className="pointer-events-none relative flex flex-col h-full w-full">
         <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border/50">
           <div className="flex items-center gap-2">
             <Layers3 className={clsx('h-4 w-4', headerTone)} />
@@ -116,13 +126,27 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
               ))}
             </div>
           )}
+          {advisory && quietGPUs > 0 && onNavigateToGPUs && (
+            <button
+              type="button"
+              data-gpu-advisory-line
+              onClick={onNavigateToGPUs}
+              className="pointer-events-auto mt-1 flex items-center gap-1.5 text-[11px] text-theme-text-secondary hover:text-accent"
+            >
+              <StatusDot tone="neutral" size="xs" className="shrink-0" />
+              <span className="truncate">
+                {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
+                {advisoryWindowLabel(advisory)}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="px-5 py-2.5 border-t border-theme-border/50 text-[11px] text-theme-text-tertiary group-hover:text-theme-text-secondary transition-colors">
           Open Capacity →
         </div>
       </div>
-    </button>
+    </div>
   )
 }
 
