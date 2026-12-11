@@ -14,19 +14,42 @@ export KUBECONFIG="$STATE_DIR/kubeconfig"
 NS=radar-gpu-demo
 STALE_AGE_SECONDS="${STALE_AGE_SECONDS:-1200}"
 RADAR_URL="${RADAR_URL:-http://localhost:9384}"
+# Opt-in extras, see the README's "Prices and 24h history". Unset keeps what the
+# cluster already runs.
+PRICES="${GPU_DEMO_PRICES:-}"
+HISTORY="${GPU_DEMO_HISTORY:-}"
+HISTORY_PROFILES="train-uid=busy idle-zero=quiet ts-a=steady ts-b=steady quiet-uid=quiet bursty-uid=bursty quiet-mismatch=quiet"
 
 kctl() { kubectl --kubeconfig "$KUBECONFIG" --context "$CTX" "$@"; }
 
 kind_config() {
   printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n  - role: control-plane\n'
-  for _ in 1 2 3 4 5; do printf '  - role: worker\n'; done
+  local workers=5
+  [ "$HISTORY" = 1 ] && workers=7
+  for _ in $(seq "$workers"); do printf '  - role: worker\n'; done
 }
 
-fake_gpu_nodes() {
+# Defaults an unset option to what the cluster already runs.
+resolve_options() {
+  if [ -z "$PRICES" ]; then
+    PRICES=0
+    if kctl -n monitoring get configmap dcgm-fixture -o 'jsonpath={.data.opencost\.prom}' 2>/dev/null | grep -q '^node_gpu_hourly_cost'; then PRICES=1; fi
+  fi
+  if [ -z "$HISTORY" ]; then
+    HISTORY=0
+    if kctl -n "$NS" get pod quiet-uid >/dev/null 2>&1; then HISTORY=1; fi
+  fi
+  if [ "$HISTORY" != 1 ] && kctl -n "$NS" get pod quiet-uid >/dev/null 2>&1; then
+    echo "This cluster runs the 24h history scenario, which cannot be turned off in place: run down, then up." >&2
+    exit 1
+  fi
+}
+
+fake_gpu_nodes() { # nodes.json
   local n
-  for n in $(jq -r '.[].node' "$FIXTURES/nodes.json"); do
+  for n in $(jq -r '.[].node' "$1"); do
     local spec
-    spec="$(jq -c --arg n "$n" '.[] | select(.node == $n)' "$FIXTURES/nodes.json")"
+    spec="$(jq -c --arg n "$n" '.[] | select(.node == $n)' "$1")"
     # shellcheck disable=SC2046
     kctl label node "$n" --overwrite radar.skyhook.io/synthetic=true "radar.skyhook.io/gpu-demo-case=$(jq -r .case <<<"$spec")" \
       $(jq -r '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$spec") >/dev/null
@@ -38,20 +61,26 @@ fake_gpu_nodes() {
     kctl patch node "$n" --subresource=status --type=merge \
       -p "$(jq -c '{status: {capacity: .capacity, allocatable: .capacity}}' <<<"$spec")" >/dev/null
   done
-  echo "Patched fake GPU capacity and labels onto 5 worker nodes."
+  echo "Patched fake GPU capacity and labels onto $(jq length "$1") worker nodes."
 }
 
 # Fills the real Pod UIDs and the stale timestamp into the exposition and
 # restarts the static server. Rerun whenever the demo Pods are recreated.
+# The opt-in files are served as comment-only stubs while their option is off.
 regen() {
-  local stale_ms out v4 legacy
+  local stale_ms out src
   stale_ms=$(( ($(date +%s) - STALE_AGE_SECONDS) * 1000 ))
   out="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf $(printf %q "$out")" EXIT
-  for f in dcgm-v4.prom dcgm-legacy.prom; do
+  for f in dcgm-v4.prom dcgm-legacy.prom dcgm-advisory.prom; do
     local text pod uid
-    text="$(sed "s/__STALE_TS_MS__/$stale_ms/g" "$FIXTURES/$f")"
+    src="$FIXTURES/$f"
+    if [ "$f" = dcgm-advisory.prom ]; then
+      src="$DEMO_DIR/advisory/$f"
+      [ "$HISTORY" = 1 ] || { echo "# GPU_DEMO_HISTORY is off." >"$out/$f"; continue; }
+    fi
+    text="$(sed "s/__STALE_TS_MS__/$stale_ms/g" "$src")"
     for pod in $(grep -o '__UID_[a-z0-9-]*__' <<<"$text" | sort -u | sed 's/^__UID_//; s/__$//'); do
       uid="$(kctl -n "$NS" get pod "$pod" -o jsonpath='{.metadata.uid}')"
       [ -n "$uid" ] || { echo "Pod $NS/$pod has no UID" >&2; exit 1; }
@@ -60,11 +89,62 @@ regen() {
     if grep -q '__[A-Z_]*__' <<<"$text"; then echo "Unfilled placeholder in $f" >&2; exit 1; fi
     printf '%s\n' "$text" >"$out/$f"
   done
-  v4="$out/dcgm-v4.prom"; legacy="$out/dcgm-legacy.prom"
-  kctl -n monitoring create configmap dcgm-fixture --from-file="$v4" --from-file="$legacy" --dry-run=client -o yaml | kctl apply -f - >/dev/null
+  if [ "$PRICES" = 1 ]; then
+    # OpenCost exports a price for every node the cluster has, and only those.
+    local nodes
+    nodes="$(kctl get nodes -o name | sed 's|^node/||' | paste -sd'|' -)"
+    grep -E "^#|node=\"($nodes)\"" "$DEMO_DIR/advisory/opencost.prom" >"$out/opencost.prom"
+  else
+    echo "# GPU_DEMO_PRICES is off." >"$out/opencost.prom"
+  fi
+  kctl -n monitoring create configmap dcgm-fixture --from-file="$out/dcgm-v4.prom" --from-file="$out/dcgm-legacy.prom" \
+    --from-file="$out/dcgm-advisory.prom" --from-file="$out/opencost.prom" --dry-run=client -o yaml | kctl apply -f - >/dev/null
   kctl -n monitoring rollout restart deployment/dcgm-fixture >/dev/null
   kctl -n monitoring rollout status deployment/dcgm-fixture --timeout=120s >/dev/null
   echo "Exposition regenerated: train-uid's pod_uid is the live UID; the stale GPU's samples are stamped ${STALE_AGE_SECONDS}s ago."
+  [ "$PRICES" = 1 ] && echo "Serving the SYNTHETIC OpenCost prices."
+  [ "$HISTORY" = 1 ] && backfill "$out"
+  return 0
+}
+
+# The advisory refuses a Pod created inside its 24h window, and the API server
+# stamps creationTimestamp itself, so the history Pods are rewritten straight
+# into the kind cluster's etcd with an older one. The API server reads JSON from
+# etcd as well as protobuf. Only ever do this to a throwaway cluster.
+backdate_pods() { # unix seconds
+  local ts etcd pod kv
+  ts="$(jq -rn --argjson t "$1" '$t | todate')"
+  etcd="$(kctl -n kube-system get pod -l component=etcd -o name | head -n 1)"
+  for kv in $HISTORY_PROFILES; do
+    pod="${kv%%=*}"
+    if [ "$(jq -rn --arg c "$(kctl -n "$NS" get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}')" '$c | fromdate')" -le "$1" ]; then continue; fi
+    kctl -n "$NS" get pod "$pod" -o json | jq -c --arg t "$ts" '.metadata.creationTimestamp = $t | del(.metadata.resourceVersion)' |
+      kctl -n kube-system exec -i "${etcd#pod/}" -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+        --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key put "/registry/pods/$NS/$pod" >/dev/null
+  done
+}
+
+# Writes 24h of SYNTHETIC history, one sample a minute, for the Pods in
+# HISTORY_PROFILES straight into Prometheus's TSDB, ending now, and backdates
+# those Pods to before it. Rerunning only adds the same samples again.
+backfill() { # dir with the filled expositions
+  local end start q n i
+  end=$(( $(date +%s) / 60 * 60 ))
+  start=$(( end - 86400 - 900 ))
+  backdate_pods $(( start - 60 ))
+  awk -v start="$start" -v end="$end" -v profiles="$HISTORY_PROFILES" -v instance=dcgm-fixture.monitoring.svc:9400 \
+    -f "$DEMO_DIR/advisory/backfill.awk" \
+    job=dcgm-v4 "$1/dcgm-v4.prom" job=dcgm-legacy "$1/dcgm-legacy.prom" job=dcgm-advisory "$1/dcgm-advisory.prom" |
+    kctl -n monitoring exec -i deploy/prometheus -c prometheus -- sh -c \
+      'f=/prometheus/backfill.om; cat >"$f" && promtool tsdb create-blocks-from openmetrics "$f" /prometheus >/dev/null; rc=$?; rm -f "$f"; exit $rc'
+  # Prometheus picks up new blocks on its next reload, within about a minute.
+  q='count_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{pod="quiet-uid"}[24h])'
+  for i in $(seq 36); do
+    n="$(prom_query "$q" | jq -r '.data.result[0].value[1] // 0')"
+    [ "$n" -ge 1440 ] && break
+    sleep 5
+  done
+  echo "Backfilled 24h of SYNTHETIC DCGM history (quiet-uid has $n samples in the last 24h); history Pods created no later than $(jq -rn --argjson t $(( start - 60 )) '$t | todate')."
 }
 
 # kind writes through a symlinked kubeconfig and kubectl runs a kubeconfig's exec
@@ -83,12 +163,21 @@ up() {
   else
     kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
   fi
-  fake_gpu_nodes
+  resolve_options
+  fake_gpu_nodes "$FIXTURES/nodes.json"
+  if [ "$HISTORY" = 1 ]; then
+    if ! kctl get node "${CLUSTER_NAME}-worker7" >/dev/null 2>&1; then
+      echo "The 24h history scenario needs two more workers, which kind adds only when it creates the cluster: run down, then GPU_DEMO_HISTORY=1 up." >&2
+      exit 1
+    fi
+    fake_gpu_nodes "$DEMO_DIR/advisory/nodes.json"
+  fi
   kctl apply -f "$DEMO_DIR/infra.yaml" >/dev/null
   kctl apply -f "$FIXTURES/pods.yaml" >/dev/null
+  [ "$HISTORY" = 1 ] && kctl apply -f "$DEMO_DIR/advisory/pods.yaml" >/dev/null
   kctl -n "$NS" wait pod --all --for=condition=Ready --timeout=180s >/dev/null
-  regen
   kctl -n monitoring rollout status deployment/prometheus --timeout=180s >/dev/null
+  regen
   printf 'Ready. Isolated kubeconfig: %s (context %s)\nWait ~30s for two scrapes, then: bash %s check\n' "$KUBECONFIG" "$CTX" "$0"
 }
 
@@ -128,6 +217,35 @@ check_prometheus() {
   expect "no DCGM series for ${w}5" "$(prom_count "$q")" 0
 }
 
+check_prices() {
+  local w=radar-gpu-metrics-demo-worker per='node_gpu_hourly_cost, node_gpu_count, node_total_hourly_cost'
+  echo "SYNTHETIC OpenCost prices:"
+  price() { prom_query "$1{node=\"$2\"}" | jq -r '.data.result[0].value[1] // "none"'; }
+  expect "$w ($per)" "$(price node_gpu_hourly_cost "$w") $(price node_gpu_count "$w") $(price node_total_hourly_cost "$w")" "4.1 4 19.2"
+  expect "${w}5 claims 2 GPUs (the Node has 1)" "$(price node_gpu_count "${w}5")" 2
+  expect "control-plane: a GPU price with no GPUs" "$(price node_gpu_hourly_cost "${CLUSTER_NAME}-control-plane") $(price node_gpu_count "${CLUSTER_NAME}-control-plane")" "0.95 0"
+  if [ "$HISTORY" = 1 ]; then
+    expect "${w}6 ($per)" "$(price node_gpu_hourly_cost "${w}6") $(price node_gpu_count "${w}6") $(price node_total_hourly_cost "${w}6")" "1.86 2 4.1"
+    expect "${w}7 claims 2 GPUs (the Node has 1)" "$(price node_gpu_count "${w}7")" 2
+  fi
+}
+
+check_history() {
+  local pod q day_ago
+  echo "SYNTHETIC 24h history:"
+  day_ago=$(( $(date +%s) - 86400 ))
+  for pod in quiet-uid bursty-uid quiet-mismatch train-uid idle-zero; do
+    q='DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{pod="'"$pod"'"}'
+    expect "$pod: a sample every minute for 24h" "$(prom_query "count_over_time($q[24h]) >= 1440" | jq '.data.result | length')" 1
+    expect "$pod: history starts before the window" \
+      "$(prom_query "min_over_time(timestamp($q)[25h:1m])" | jq --argjson d "$day_ago" '.data.result[0].value[1] | tonumber <= $d')" true
+    expect "$pod: created more than 24h ago" \
+      "$(kctl -n "$NS" get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}' | jq -R --argjson d "$day_ago" 'fromdate <= $d')" true
+  done
+  q='DCGM_FI_DEV_GPU_UTIL{pod="ts-a"}'
+  expect "ts-a (time-sliced): a sample every minute for 24h" "$(prom_query "count_over_time($q[24h]) >= 1440" | jq '.data.result | length')" 1
+}
+
 radar_get() { curl -fsS "$RADAR_URL/api/prometheus/gpu/$1"; }
 
 check_radar() {
@@ -138,8 +256,10 @@ check_radar() {
   fi
   echo "Radar GPU telemetry ($RADAR_URL):"
   r="$(radar_get cluster)"
+  local devices=6
+  [ "$HISTORY" = 1 ] && devices=9
   expect "cluster: status / schema / devices (stale GPU absent on instant reads)" \
-    "$(jq -r '"\(.status) \(.schema) \(.devices | length)"' <<<"$r")" "available mixed 6"
+    "$(jq -r '"\(.status) \(.schema) \(.devices | length)"' <<<"$r")" "available mixed $devices"
   pod_case() { # pod, jq projection, expected
     expect "Pod $1" "$(radar_get "workloads/Pod/$NS/$1" | jq -r "$2")" "$3"
   }
@@ -157,15 +277,40 @@ check_radar() {
   expect "node $w instant: stale GPU 3 absent" "$(radar_get "nodes/$w" | jq -r '[.devices[].gpu] | join(",")')" "0,1,2"
   expect "node $w range=1h: GPU 3 stale" \
     "$(radar_get "nodes/$w?range=1h" | jq -r '.devices[] | select(.gpu == "3") | "\(.fresh) \(.provenance)"')" "false device_only"
+  [ "$HISTORY" = 1 ] && check_radar_advisory
+  return 0
+}
+
+check_radar_advisory() {
+  local w=radar-gpu-metrics-demo-worker status
+  status="$(curl -sS -o /dev/null -w '%{http_code}' "$RADAR_URL/api/prometheus/gpu/nodes/${w}6/advisory")"
+  if [ "$status" != 200 ]; then
+    echo "The advisory route answered $status; skipped the advisory checks (start Radar with RADAR_GPU_ADVISORY=on)."
+    return
+  fi
+  echo "Radar GPU efficiency advisory:"
+  gpu_decision() { # node, gpu
+    radar_get "nodes/$1/advisory" | jq -r --arg g "$2" '.devices[] | select(.gpu == $g) | if .fire then "fire p95<5: \(.p95Percent < 5)" else .reason end'
+  }
+  expect "quiet-uid (${w}6 GPU 0)" "$(gpu_decision "${w}6" 0)" "fire p95<5: true"
+  expect "bursty-uid (${w}6 GPU 1): a 2h busy stretch" "$(gpu_decision "${w}6" 1)" "activity_above_threshold"
+  expect "quiet-mismatch (${w}7 GPU 0)" "$(gpu_decision "${w}7" 0)" "fire p95<5: true"
+  expect "train-uid (${w} GPU 0): busy" "$(gpu_decision "$w" 0)" "activity_above_threshold"
+  expect "idle-zero (${w} GPU 2): quiet, no pod_uid" "$(gpu_decision "$w" 2)" "no_pod_uid"
+  expect "ts-a/ts-b (${w}2 GPU 0): shared" "$(gpu_decision "${w}2" 0)" "time_sliced"
+  expect "Pod quiet-uid's own advisory" "$(radar_get "workloads/Pod/$NS/quiet-uid/advisory" | jq -r '[.devices[] | .fire] | join(",")')" "true"
 }
 
 case "${1:-help}" in up|regen|check|status|port-forward|down) state_dir_safe ;; esac
 
 case "${1:-help}" in
   up) up ;;
-  regen) regen ;;
+  regen) resolve_options; regen ;;
   check)
+    resolve_options
     check_prometheus
+    [ "$PRICES" = 1 ] && check_prices
+    [ "$HISTORY" = 1 ] && check_history
     check_radar
     [ "$FAILS" -eq 0 ] || { echo "$FAILS check(s) failed."; exit 1; }
     echo "All checks passed."

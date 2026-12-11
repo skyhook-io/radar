@@ -62,6 +62,15 @@ data:
         metrics_path: /dcgm-legacy.prom
         fallback_scrape_protocol: PrometheusText0.0.4
         static_configs: [{targets: ["dcgm-fixture.monitoring.svc:9400"]}]
+      # Comment-only stubs unless GPU_DEMO_HISTORY / GPU_DEMO_PRICES is on.
+      - job_name: dcgm-advisory
+        metrics_path: /dcgm-advisory.prom
+        fallback_scrape_protocol: PrometheusText0.0.4
+        static_configs: [{targets: ["dcgm-fixture.monitoring.svc:9400"]}]
+      - job_name: opencost
+        metrics_path: /opencost.prom
+        fallback_scrape_protocol: PrometheusText0.0.4
+        static_configs: [{targets: ["dcgm-fixture.monitoring.svc:9400"]}]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -75,6 +84,8 @@ spec:
   template:
     metadata:
       labels: {app: prometheus}
+      # Prometheus reads its config only at start: bump this when it changes.
+      annotations: {radar.skyhook.io/config-revision: "2"}
     spec:
       containers:
         - name: prometheus
