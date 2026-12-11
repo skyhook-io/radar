@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
+import type { GPUAdvisoriesResponse, GPUWorkspaceResponse } from '../../api/gpus'
+import { GPUOverview } from './GPUOverview'
+import { ADVISORY_CLASS, advisoryFixture } from './advisory.fixture'
+
+vi.mock('../../contexts/CapabilitiesContext', () => ({
+  useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
+}))
+
+const workspace: GPUWorkspaceResponse = {
+  context: 'test',
+  generatedAt: '2026-12-11T00:00:00Z',
+  discovered: true,
+  discoverySources: ['nodes', 'pods'],
+  coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+  physicalInventory: { total: { value: 8, certainty: 'exact' } },
+  classes: [{
+    id: ADVISORY_CLASS, family: 'gpu', vendor: 'NVIDIA', product: 'NVIDIA L4', sharing: 'exclusive',
+    resourceKey: 'nvidia.com/gpu', unit: 'gpu', unitLabel: 'GPUs',
+    nodes: { value: 2, certainty: 'exact' }, allocatable: { value: 8, certainty: 'exact' },
+    requested: { value: 7, certainty: 'exact' }, unallocated: { value: 1, certainty: 'exact' }, attentionCount: 0,
+  }],
+  attention: [], attentionTotal: 0, attentionLowerBound: false, deviceAttentionCount: 0, workloadAttentionCount: 0,
+  waiting: { unscheduledGpuPods: { value: 0, certainty: 'exact' } },
+  capacityDemandAccessible: false,
+}
+
+function text(advisory?: GPUAdvisoriesResponse, data: GPUWorkspaceResponse = workspace): string {
+  const html = renderToStaticMarkup(
+    <MemoryRouter initialEntries={['/gpus']}>
+      <GPUOverview data={data} dataUpdatedAt={Date.now()} isRefetchError={false} refetchError={null} namespaces={[]} onInspect={() => {}} inspected={null} advisory={advisory} />
+    </MemoryRouter>,
+  )
+  return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
+}
+
+describe('GPUOverview advisory split', () => {
+  it('splits each exclusive class under Requested, with the rule and no price', () => {
+    const t = text(advisoryFixture())
+    expect(t).toContain('7 requested')
+    expect(t).toContain('7 requested: 1 active · 2 compute-quiet · 4 not judged')
+    expect(t).toContain('Compute-quiet: graphics-engine activity p95 under 5% for 24h (DCGM)')
+    expect(t).not.toContain('$')
+  })
+
+  it('hedges every part of the split when the Pod read is partial', () => {
+    const advisory = advisoryFixture({ lowerBound: true })
+    advisory.classes = advisory.classes.map((c) => ({ ...c, lowerBound: true }))
+    expect(text(advisory)).toContain('≥7 requested: ≥1 active · ≥2 compute-quiet · ≥4 not judged')
+  })
+
+  it('gives a caller without Node access the count and why there is no split', () => {
+    const t = text(advisoryFixture({ classSplit: 'needs_node_access', classes: [], coverage: { judged: 2, total: null } }), {
+      ...workspace,
+      coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+    })
+    expect(t).toContain('2 GPUs compute-quiet for 24h')
+    expect(t).toContain('Splitting Requested by GPU activity needs permission to list Nodes')
+    expect(t).not.toContain('requested:')
+  })
+
+  it('shows nothing new while the advisory is off or the Radar predates it', () => {
+    const t = text(undefined)
+    expect(t).not.toContain('compute-quiet')
+    expect(t).not.toContain('Efficiency')
+  })
+})

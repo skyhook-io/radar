@@ -12,6 +12,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
+  GPUAdvisoriesResponse,
   GPUAttentionItem,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
@@ -22,6 +23,7 @@ import { coverageLabel } from '../workspace/coverage'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
+import { GPUEfficiencyGroup } from './GPUEfficiencyGroup'
 
 function waitingFragmentationNote(
   row: GPUAttentionItem,
@@ -86,6 +88,8 @@ export interface GPUNeedsAttentionCardProps {
   namespaces: string[]
   inspected: SelectedResource | null
   onInspect: (resource: SelectedResource) => void
+  /** The fleet efficiency advisory; absent while it is off or this Radar predates it. */
+  advisory?: GPUAdvisoriesResponse
 }
 
 export function GPUNeedsAttentionCard({
@@ -93,6 +97,7 @@ export function GPUNeedsAttentionCard({
   namespaces,
   inspected,
   onInspect,
+  advisory,
 }: GPUNeedsAttentionCardProps) {
   const [attentionExpanded, setAttentionExpanded] = useState(false)
   const location = useLocation()
@@ -555,6 +560,8 @@ export function GPUNeedsAttentionCard({
           </div>
         </div>
       )}
+
+      <GPUEfficiencyGroup advisory={advisory} />
     </section>
   )
 }
