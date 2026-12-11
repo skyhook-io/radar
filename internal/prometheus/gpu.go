@@ -436,6 +436,27 @@ func gpuViewScopeRequest(target GPUTarget, span time.Duration, at time.Time, cac
 	}
 }
 
+// GPUComputeViewMetrics are the DCGM compute metrics, anchored on this
+// cluster's GPU nodes, for a joined view that must prove other metrics
+// describe the same cluster as DCGM.
+func GPUComputeViewMetrics(cache *k8s.ResourceCache) []ViewMetric {
+	anchors := gpuNodeAnchors(cache, GPUTarget{Scope: GPUTargetScopeCluster})
+	var metrics []ViewMetric
+	for _, m := range dcgmMetrics {
+		if m.kind != dcgmKindCompute {
+			continue
+		}
+		metrics = append(metrics, ViewMetric{
+			Name:            m.name,
+			AnchorLabel:     dcgmNodeLabels[0],
+			AnchorAltLabels: dcgmNodeLabels[1:],
+			AnchorValues:    anchors,
+			Foreign:         NodeForeignCheckAny(dcgmNodeLabels[0], dcgmNodeLabels[1:]...),
+		})
+	}
+	return metrics
+}
+
 // gpuNodeAnchors prefers GPU-bearing nodes so large clusters (>50 nodes) do not
 // fill the anchor cap with CPU-only nodes, and always preserves an explicit
 // target Node even if it sorts past the 50-node cap.

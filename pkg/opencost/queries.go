@@ -32,6 +32,11 @@ func nodeGPUHourlyCostExpr(f prom.ClusterFilter) string {
 	return `sum(max by (node) (` + sel(f, MetricNodeGPUCount, "") + `) * on (node) max by (node) (` + sel(f, MetricNodeGPUHourlyCost, "") + `))`
 }
 
+// nodeGaugeExpr is one per-node OpenCost gauge, read as is; agg is max or min.
+func nodeGaugeExpr(f prom.ClusterFilter, agg, metric string) string {
+	return agg + ` by (node) (` + sel(f, metric, "") + `)`
+}
+
 // pv_hourly_cost is a per-GiB rate, so it has to be scaled by the volume size
 // to get the volume's hourly cost.
 func persistentVolumeHourlyCostExpr(f prom.ClusterFilter) string {
