@@ -23,6 +23,7 @@ BEGIN {
 
 {
   lb = index($0, "{"); rb = length($0)
+  if (lb == 0) next  # no labels, so no Pod
   while (substr($0, rb, 1) != "}") rb--
   name = substr($0, 1, lb - 1)
   labels = substr($0, lb + 1, rb - lb - 1)

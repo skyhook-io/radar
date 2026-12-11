@@ -94,8 +94,9 @@ RADAR_URL=http://localhost:9384 bash scripts/gpu-metrics-demo.sh check
 
 Both are off by default, and nothing in the cases above changes when they are
 on, except that the cluster route counts 9 devices instead of 6 with history.
-Each option, once on, stays on for later `up`, `regen` and `check` runs; set it
-to `0` to turn prices off. History can only be turned on when kind creates the
+Turn an option on with `up` (it also installs the scrape jobs on a cluster made
+before they existed). Once on, it stays on for later `up`, `regen` and `check`
+runs; set it to `0` to turn prices off. History can only be turned on when kind creates the
 cluster (it needs two more workers) and only turned off with `down`. The files
 live in `advisory/`.
 
