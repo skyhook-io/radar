@@ -180,7 +180,6 @@ there removes it.
      mode: proxy
    rbac:
      helm: true
-     secrets: true
      portForward: true
      metrics: true
      selfUpgrade: true
