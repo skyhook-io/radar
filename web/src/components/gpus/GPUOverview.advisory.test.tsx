@@ -65,9 +65,37 @@ describe('GPUOverview advisory split', () => {
   })
 
   it('never claims a count when nothing could be judged', () => {
-    const t = text(advisoryFixture({ status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], classSplit: 'needs_node_access', classes: [], coverage: { judged: 0, total: null } }))
+    const t = text(advisoryFixture({ status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], classSplit: 'needs_node_access', classes: [], coverage: { judged: 0, total: null } }), {
+      ...workspace,
+      coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+    })
     expect(t).not.toContain('0 GPUs compute-quiet')
     expect(t).toContain('Splitting Requested by GPU activity needs permission to list Nodes')
+  })
+
+  it('withholds a split whose total disagrees with the class row (another snapshot)', () => {
+    const advisory = advisoryFixture()
+    advisory.classes = advisory.classes.map((c) => ({ ...c, requested: 9, notJudged: 6 }))
+    const t = text(advisory)
+    expect(t).not.toContain('requested:')
+    expect(t).toContain('7 requested')
+  })
+
+  it('claims no zero count before any GPU was judged', () => {
+    const t = text(advisoryFixture({ classSplit: 'needs_node_access', classes: [], rows: [], computeQuietGpus: 0, coverage: { judged: 0, total: null } }), {
+      ...workspace,
+      coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+    })
+    expect(t).not.toContain('0 GPUs compute-quiet')
+  })
+
+  it('says the Node list is unread rather than denied while it syncs', () => {
+    const t = text(advisoryFixture({ classSplit: 'needs_node_access', classes: [], coverage: { judged: 2, total: null } }), {
+      ...workspace,
+      coverage: { nodes: { state: 'syncing' }, pods: { state: 'full' } },
+    })
+    expect(t).not.toContain('permission')
+    expect(t).toContain('Radar has not read the Node list')
   })
 
   it('shows nothing new while the advisory is off or the Radar predates it', () => {

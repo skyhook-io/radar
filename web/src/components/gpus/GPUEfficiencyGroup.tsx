@@ -24,8 +24,9 @@ import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 const PREVIEW_ROWS = 5
 
+// Rounded down, so a firing p95 never reads as the cutoff the rule excludes.
 function formatPercent(value: number): string {
-  return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)}%`
+  return `${value < 10 ? Math.floor(value * 10) / 10 : Math.floor(value)}%`
 }
 
 /**
