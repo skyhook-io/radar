@@ -124,7 +124,12 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 		}
 	}
 
-	trainer := byID["apps/Deployment/ml/trainer"]
+	for _, row := range rows.Items {
+		if w, ok := byID[row.ID]; ok && w.UID != row.UID {
+			t.Errorf("row %s: telemetry UID %q, row UID %q", row.ID, w.UID, row.UID)
+		}
+	}
+		trainer := byID["apps/Deployment/ml/trainer"]
 	if trainer.Reading == nil || *trainer.Reading.ComputeMeanPercent != 80 || trainer.Reading.Provenance != prometheuspkg.GPUProvenanceUIDVerified || trainer.SharedPods != 0 ||
 		trainer.ScheduledPods != 1 || trainer.ReadingPods != 1 || trainer.ExpectedDevices != 1 {
 		t.Errorf("trainer %+v", trainer)
@@ -136,6 +141,12 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 	tsA := byID["/Pod/ml/ts-a"]
 	if tsA.Reading != nil || tsA.SharedPods != 1 || tsA.ScheduledPods != 1 || tsA.ReadingPods != 0 || tsA.SharedDevices == nil || *tsA.SharedDevices.ComputeMeanPercent != 50 {
 		t.Errorf("ts-a: a Pod on a shared GPU gets no reading of its own, the device reading for a Node reader; got %+v", tsA)
+	}
+
+	// The Devices tab asks for Nodes only and gets no workload work.
+	nodesOnly := getGPUsJSON[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, httptest.NewRequest(http.MethodGet, "/api/gpus/telemetry?view=nodes", nil))
+	if len(nodesOnly.Nodes) != 2 || len(nodesOnly.Workloads) != 0 {
+		t.Errorf("view=nodes: %d nodes, %d workloads", len(nodesOnly.Nodes), len(nodesOnly.Workloads))
 	}
 
 	// The Namespace Picker narrows workloads; nodes stay cluster-wide.
@@ -191,11 +202,45 @@ func TestGPUsTelemetryMissingStatesNeverReadAsZero(t *testing.T) {
 		t.Errorf("no_dcgm_series: %s", body)
 	}
 
+	// A scope failure's note can name the store's partition labels.
+	stubGPUFleetRead(t, prometheuspkg.GPUTelemetryResponse{Status: prometheuspkg.GPUTelemetryScopeUnprovable, Reason: `cluster="secret-prod" did not match`,
+		ClusterScope: &prometheuspkg.ClusterScope{}})
+	_, body = getGPUsJSONRaw[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, httptest.NewRequest(http.MethodGet, "/api/gpus/telemetry", nil))
+	if strings.Contains(string(body), "secret-prod") || strings.Contains(string(body), "clusterScope") {
+		t.Errorf("scope details leaked: %s", body)
+	}
+
 	// A reading recorded for an earlier Pod of the same name is not this Pod's.
 	fleet.Devices[0].Pod.UID = "uid-earlier"
 	stubGPUFleetRead(t, fleet)
 	resp = getGPUsJSON[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, httptest.NewRequest(http.MethodGet, "/api/gpus/telemetry", nil))
 	if w, ok := telemetryByID(resp)["apps/Deployment/ml/trainer"]; !ok || w.Reading != nil || w.SharedPods != 0 {
 		t.Errorf("stale UID reading: want an entry without a reading, got %+v (present %v)", w, ok)
+	}
+}
+
+// Single-mode MIG Pods request slices under nvidia.com/gpu; they must not
+// raise the whole-GPU count a workload's physical readings are measured against.
+func TestGPUsTelemetryExpectedGPUsCountOnlyPhysicalPods(t *testing.T) {
+	controller := true
+	owner := &metav1.OwnerReference{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "infer", UID: "uid-sts", Controller: &controller}
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "infer", UID: "uid-sts"}}
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "2"}, map[string]string{"nvidia.com/gpu": "2"}, true)
+	gpu := map[string]string{"nvidia.com/gpu": "1"}
+	seedGPUsTestCluster(t, []runtime.Object{node, sts, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}},
+		gpuTestPod("ml", "infer-0", "gpu-1", corev1.PodRunning, gpu, owner),
+		gpuTestPod("ml", "infer-1", "gpu-1", corev1.PodRunning, gpu, owner),
+	}, nil)
+	pct := func(v float64) *float64 { return &v }
+	stubGPUFleetRead(t, prometheuspkg.GPUTelemetryResponse{Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUDeviceTelemetry{
+		{Node: "gpu-1", UUID: "GPU-0", Fresh: true, ComputePercent: pct(40), ReadingScope: prometheuspkg.GPUReadingScopePod, Provenance: prometheuspkg.GPUProvenanceUIDVerified,
+			Pod: &prometheuspkg.GPUPodRef{Namespace: "ml", Name: "infer-0", UID: "uid-ml-infer-0"}},
+		{Node: "gpu-1", UUID: "GPU-1", MIGInstanceID: "1", MIGProfile: "1g.5gb", Fresh: true, ComputePercent: pct(90), ReadingScope: prometheuspkg.GPUReadingScopePod, Provenance: prometheuspkg.GPUProvenanceUIDVerified,
+			Pod: &prometheuspkg.GPUPodRef{Namespace: "ml", Name: "infer-1", UID: "uid-ml-infer-1"}},
+	}})
+	resp := getGPUsJSON[GPUFleetTelemetryResponse](t, newTestServer(t).handleGPUsTelemetry, httptest.NewRequest(http.MethodGet, "/api/gpus/telemetry", nil))
+	w := telemetryByID(resp)["apps/StatefulSet/ml/infer"]
+	if w.Reading == nil || w.Reading.Devices != 1 || w.Reading.OtherUnitDevices != 1 || w.ExpectedDevices != 1 {
+		t.Errorf("want 1 physical GPU expected and the MIG slice counted apart, got %+v reading %+v", w, w.Reading)
 	}
 }

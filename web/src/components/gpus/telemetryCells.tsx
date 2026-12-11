@@ -25,7 +25,7 @@ export type TelemetryCell =
       silentPods?: number
       otherUnitDevices?: number
     }
-  | { state: 'shared'; device?: GPUReadingSummary }
+  | { state: 'shared'; device?: GPUReadingSummary; silentPods?: number }
 
 export interface FleetTelemetryInput {
   data?: GPUFleetTelemetryResponse
@@ -83,7 +83,10 @@ export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInpu
     // A row is one MIG profile; without one, only a Node with a single MIG
     // profile can be matched.
     const mig = forNode.filter((n) => n.unit !== 'physical_gpu')
-    const candidates = row.migProfile ? mig.filter((n) => n.migProfile === row.migProfile) : mig
+    let candidates = row.migProfile ? mig.filter((n) => n.migProfile === row.migProfile) : mig
+    if (row.migProfile && candidates.length === 0) {
+      candidates = mig.filter((n) => sameMIGProfile(n.migProfile, row.migProfile!))
+    }
     const profiles = new Set(candidates.map((n) => n.migProfile ?? ''))
     entry = profiles.size === 1
       ? candidates.find((n) => n.unit === 'mig_slice') ?? candidates.find((n) => n.unit === 'mig_compute_instance')
@@ -104,7 +107,8 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
   const state = fleetState(input)
   if (state) return state
   const entry = input.data!.workloads.find((w) => w.id === row.id)
-  if (!entry) {
+  // The two lists refresh apart; a same-name replacement is not the same workload.
+  if (!entry || (entry.uid && row.uid && entry.uid !== row.uid)) {
     return missing('No reading', 'Radar has no live reading for this workload yet.')
   }
   if (entry.reading) {
@@ -117,13 +121,26 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
       nameMatched: entry.reading.provenance === 'pod_label_only',
       sharedPods: entry.sharedPods,
       otherUnitDevices: entry.reading.otherUnitDevices,
-      silentPods: Math.max(0, entry.scheduledPods - entry.readingPods - (entry.sharedPods ?? 0)),
+      silentPods: silentPods(entry),
     }
   }
   if (entry.sharedPods) {
-    return { state: 'shared', device: entry.sharedDevices }
+    return { state: 'shared', device: entry.sharedDevices, silentPods: silentPods(entry) }
   }
   return missing('No reading', "DCGM Exporter attributes no GPU reading to this workload's Pods.")
+}
+
+function silentPods(entry: { scheduledPods: number; readingPods: number; sharedPods?: number }): number {
+  return Math.max(0, entry.scheduledPods - entry.readingPods - (entry.sharedPods ?? 0))
+}
+
+// DCGM and Kubernetes can name one MIG profile differently ("7g.79gb" vs
+// "7g.80gb"): same compute slices, memory within 1 GB.
+function sameMIGProfile(a: string | undefined, b: string): boolean {
+  const parse = (p: string) => /^(\d+)g\.(\d+)gb$/.exec(p.trim().toLowerCase())
+  const x = a ? parse(a) : null
+  const y = parse(b)
+  return Boolean(x && y && x[1] === y[1] && Math.abs(Number(x[2]) - Number(y[2])) <= 1)
 }
 
 function formatPercent(value: number): string {
@@ -143,7 +160,7 @@ function MissingValue({ label, reason }: { label: string; reason: string }) {
   )
 }
 
-function SharedValue({ device }: { device?: GPUReadingSummary }) {
+function SharedValue({ device, silentPods }: { device?: GPUReadingSummary; silentPods?: number }) {
   let detail = 'Readings on a shared GPU include other workloads, so Radar shows no number for this one.'
   if (device) {
     const parts: string[] = []
@@ -154,11 +171,14 @@ function SharedValue({ device }: { device?: GPUReadingSummary }) {
     if (parts.length > 0) detail += ` The whole GPU reads ${parts.join(', ')}.`
   }
   return (
-    <Tooltip content={detail}>
-      <span>
-        <Badge tone="note" size="sm">Shared GPU</Badge>
-      </span>
-    </Tooltip>
+    <div>
+      <Tooltip content={detail}>
+        <span>
+          <Badge tone="note" size="sm">Shared GPU</Badge>
+        </span>
+      </Tooltip>
+      {silentPods ? <Sub>{`${silentPods} ${silentPods === 1 ? 'Pod' : 'Pods'} without a reading`}</Sub> : null}
+    </div>
   )
 }
 
@@ -198,7 +218,7 @@ function NonReading({ cell }: { cell: Exclude<TelemetryCell, { state: 'reading' 
     case 'missing':
       return <MissingValue label={cell.label} reason={cell.reason} />
     case 'shared':
-      return <SharedValue device={cell.device} />
+      return <SharedValue device={cell.device} silentPods={cell.silentPods} />
   }
 }
 

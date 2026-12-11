@@ -13,6 +13,7 @@ import (
 	"github.com/skyhook-io/radar/internal/gpus"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // GPUWorkloadTelemetry is the live GPU reading of one /gpus/workloads row,
@@ -21,6 +22,9 @@ import (
 // DCGM attributes no GPU reading to its Pods.
 type GPUWorkloadTelemetry struct {
 	ID string `json:"id"`
+	// UID is the root's, as on the row, so a UI can refuse to join a reading
+	// to a same-name replacement.
+	UID types.UID `json:"uid,omitempty"`
 	// Reading covers only readings attributed to the workload's own Pods on
 	// GPUs they do not share.
 	Reading *prometheuspkg.GPUWorkloadReading `json:"reading,omitempty"`
@@ -43,10 +47,9 @@ type GPUWorkloadTelemetry struct {
 type GPUFleetTelemetryResponse struct {
 	// Status is the fleet read's telemetry state; nodes and workloads are
 	// empty unless it is "available", and missing data never reads as 0%.
-	Status       prometheuspkg.GPUTelemetryState `json:"status"`
-	Reason       string                          `json:"reason,omitempty"`
-	ClusterScope *prometheuspkg.ClusterScope     `json:"clusterScope,omitempty"`
-	EvaluatedAt  int64                           `json:"evaluatedAt"`
+	Status      prometheuspkg.GPUTelemetryState `json:"status"`
+	Reason      string                          `json:"reason,omitempty"`
+	EvaluatedAt int64                           `json:"evaluatedAt"`
 	// NodesWithheld is true when the caller cannot list Nodes: nodes is empty
 	// and shared GPUs carry no device reading.
 	NodesWithheld      bool                                  `json:"nodesWithheld,omitempty"`
@@ -88,16 +91,20 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
 		return
 	}
+	nodesOnly := r.URL.Query().Get("view") == "nodes"
 	snap.nodes, snap.nodesState, _ = s.readGPUNodes(r, snap.cache)
-	snap.pods, snap.podsState, _ = s.readGPUPods(r, snap.cache, snap.clusterScope)
-	budget := newSyncBudget(r.Context())
-	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
-	snap.resourceClaims, snap.resourceClaimsState, _ = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
-	snap.gpuClaimDrivers = gpus.GPUClaimDrivers(snap.resourceClaims)
-	roots, ok := s.resolveGPUPodRoots(r, snap)
-	if !ok {
-		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
-		return
+	var roots map[string]GPUWorkloadRef
+	if !nodesOnly {
+		snap.pods, snap.podsState, _ = s.readGPUPods(r, snap.cache, snap.clusterScope)
+		budget := newSyncBudget(r.Context())
+		budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
+		snap.resourceClaims, snap.resourceClaimsState, _ = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
+		snap.gpuClaimDrivers = gpus.GPUClaimDrivers(snap.resourceClaims)
+		roots, ok = s.resolveGPUPodRoots(r, snap)
+		if !ok {
+			s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+			return
+		}
 	}
 
 	fleet, err := gpuFleetTelemetryRead(r.Context())
@@ -113,10 +120,13 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodesWithheld := snap.nodesState == gpus.SourceDenied
+	if fleet.Status == prometheuspkg.GPUTelemetryScopeUnprovable {
+		// The resolver's note can name the store's partition labels and values.
+		fleet.Reason = "Radar could not prove these GPU metrics belong to this cluster."
+	}
 	resp := GPUFleetTelemetryResponse{
 		Status:             fleet.Status,
 		Reason:             fleet.Reason,
-		ClusterScope:       fleet.ClusterScope,
 		EvaluatedAt:        fleet.EvaluatedAt,
 		NodesWithheld:      nodesWithheld,
 		Nodes:              []prometheuspkg.GPUFleetNodeTelemetry{},
@@ -127,7 +137,9 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 		if !nodesWithheld {
 			resp.Nodes = prometheuspkg.GPUFleetNodes(fleet, snap.nodes)
 		}
-		resp.Workloads = projectGPUWorkloadTelemetry(snap, roots, selected, prometheuspkg.NewGPUFleetPodView(fleet), !nodesWithheld)
+		if !nodesOnly {
+			resp.Workloads = projectGPUWorkloadTelemetry(snap, roots, selected, prometheuspkg.NewGPUFleetPodView(fleet), !nodesWithheld)
+		}
 	}
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
@@ -144,6 +156,7 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		scheduled   int
 		readingPods int
 		expected    int64
+		uid         types.UID
 	}
 	byRoot := map[string]*agg{}
 	for _, pod := range snap.pods {
@@ -159,12 +172,12 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		// Same root and ID as aggregateGPUWorkloads, so rows join by ID.
 		root, ok := roots[pod.Namespace+"/"+pod.Name]
 		if !ok {
-			root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
+			root = GPUWorkloadRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, uid: pod.UID}
 		}
 		id := gpus.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
 		a := byRoot[id]
 		if a == nil {
-			a = &agg{}
+			a = &agg{uid: root.uid}
 			byRoot[id] = a
 		}
 		attributed, shared := view.For(pod.Namespace, pod.Name, pod.UID, pod.CreationTimestamp.Time)
@@ -172,7 +185,10 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		a.attributed = append(a.attributed, attributed...)
 		if len(attributed) > 0 {
 			a.readingPods++
-			a.expected += accelerators.EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"]
+			// Single-mode MIG Pods request slices under the same key.
+			if r := prometheuspkg.SummarizeGPUWorkloadReadings(attributed); r.Unit == prometheuspkg.GPUMeasurementUnitPhysicalGPU && r.OtherUnitDevices == 0 {
+				a.expected += accelerators.EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"]
+			}
 		} else if len(shared) > 0 {
 			a.sharedPods++
 			a.shared = append(a.shared, shared...)
@@ -182,6 +198,7 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 	for id, a := range byRoot {
 		entry := GPUWorkloadTelemetry{
 			ID:            id,
+			UID:           a.uid,
 			Reading:       prometheuspkg.SummarizeGPUWorkloadReadings(a.attributed),
 			SharedPods:    a.sharedPods,
 			ScheduledPods: a.scheduled,

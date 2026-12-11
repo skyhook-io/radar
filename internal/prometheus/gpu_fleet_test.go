@@ -144,9 +144,17 @@ func TestGPUFleetNodesKeepsMIGProfilesApart(t *testing.T) {
 	resp := GPUTelemetryResponse{Status: GPUTelemetryAvailable, Devices: []GPUDeviceTelemetry{
 		{Node: "mig-node", MIGInstanceID: "1", MIGComputeInstanceID: "0", MIGProfile: "1g.5gb", Fresh: true, ComputePercent: pct(10)},
 		{Node: "mig-node", MIGInstanceID: "2", MIGComputeInstanceID: "0", MIGProfile: "3g.20gb", Fresh: true, ComputePercent: pct(90)},
+		// The partitioned card's parent row kept compute its slices lack.
+		{Node: "mig-node", UUID: "GPU-P", Fresh: true, ComputePercent: pct(55)},
+		{Node: "mig-node", UUID: "GPU-P", MIGInstanceID: "3", MIGComputeInstanceID: "0", MIGProfile: "1g.5gb", Fresh: true},
 	}}
 	got := GPUFleetNodes(resp, []*corev1.Node{node})
-	if len(got) != 2 || got[0].MIGProfile != "1g.5gb" || *got[0].ComputeMeanPercent != 10 || got[1].MIGProfile != "3g.20gb" || *got[1].ComputeMeanPercent != 90 {
+	for _, n := range got {
+		if n.Unit == GPUMeasurementUnitPhysicalGPU {
+			t.Errorf("a partitioned card's parent row must not read as an unpartitioned GPU: %+v", n)
+		}
+	}
+	if len(got) != 2 || got[0].MIGProfile != "1g.5gb" || got[0].Devices != 2 || *got[0].ComputeMeanPercent != 10 || got[1].MIGProfile != "3g.20gb" || *got[1].ComputeMeanPercent != 90 {
 		t.Errorf("want one entry per MIG profile, got %+v", got)
 	}
 }

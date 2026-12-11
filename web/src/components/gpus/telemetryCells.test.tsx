@@ -100,6 +100,8 @@ describe('deviceTelemetryCell', () => {
     expect(text(cell)).toBe('35%1 MIG slice reporting|No reading')
     expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '2g.10gb' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
     expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'share', sharing: 'time_sliced', migProfile: '3g.20gb' }), ready(fleet())))).toBe('90%1 MIG slice reporting|No reading')
+    // DCGM's name for the profile differs from Kubernetes' by a GB.
+    expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '3g.21gb' }), ready(fleet()))).toMatchObject({ state: 'reading', summary: { computeMeanPercent: 90 } })
     // Two profiles and no profile on the row: never a mixed reading.
     expect(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice' }), ready(fleet()))).toMatchObject({ label: 'No readings' })
   })
@@ -155,7 +157,15 @@ describe('workloadTelemetryCell', () => {
   it('gives a Pod on a shared GPU no number of its own', () => {
     expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/ts-a' }), ready(fleet())))).toBe('Shared GPU|Shared GPU')
     expect(workloadTelemetryCell(workload({ id: '/Pod/ml/ts-a' }), ready(fleet()))).toMatchObject({ state: 'shared', device: { computeMeanPercent: 57 } })
-    expect(workloadTelemetryCell(workload({ id: '/Pod/ml/ts-b' }), ready(fleet()))).toEqual({ state: 'shared', device: undefined })
+    expect(workloadTelemetryCell(workload({ id: '/Pod/ml/ts-b' }), ready(fleet()))).toEqual({ state: 'shared', device: undefined, silentPods: 0 })
+    const mixed = fleet({ workloads: [{ id: '/Pod/ml/ts-b', sharedPods: 1, scheduledPods: 2, readingPods: 0 }] })
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/ts-b' }), ready(mixed)))).toBe('Shared GPU1 Pod without a reading|Shared GPU1 Pod without a reading')
+  })
+
+  it('never joins a reading to a same-name replacement', () => {
+    const data = fleet({ workloads: [{ id: 'apps/Deployment/ml/trainer', uid: 'old', reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent: 50, memoryDevices: 0 }, scheduledPods: 1, readingPods: 1 }] })
+    expect(workloadTelemetryCell(workload({ uid: 'new' }), ready(data))).toMatchObject({ state: 'missing', label: 'No reading' })
+    expect(workloadTelemetryCell(workload({ uid: 'old' }), ready(data))).toMatchObject({ state: 'reading' })
   })
 
   it('says why there is no reading', () => {

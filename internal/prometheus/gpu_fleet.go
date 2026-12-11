@@ -117,9 +117,20 @@ func GPUFleetNodes(resp GPUTelemetryResponse, nodes []*corev1.Node) []GPUFleetNo
 		node, profile string
 		unit          GPUMeasurementUnit
 	}
+	// A partitioned card's parent row can keep a metric its slices lack; it
+	// is not an unpartitioned GPU.
+	partitioned := map[string]bool{}
+	for _, d := range resp.Devices {
+		if d.UUID != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
+			partitioned[d.Node+"\x00"+d.UUID] = true
+		}
+	}
 	groups := map[key][]GPUDeviceTelemetry{}
 	for _, d := range resp.Devices {
 		if byName[d.Node] == nil {
+			continue
+		}
+		if gpuDeviceMeasurementUnit(d) == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+d.UUID] {
 			continue
 		}
 		k := key{node: d.Node, unit: gpuDeviceMeasurementUnit(d)}

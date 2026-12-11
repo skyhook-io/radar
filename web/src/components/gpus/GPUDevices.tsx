@@ -66,7 +66,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     limit: PAGE_SIZE,
     offset,
   })
-  const telemetry = useGPUFleetTelemetry()
+  const telemetry = useGPUFleetTelemetry([], { nodesOnly: true })
   const showTelemetry = telemetry.supported
 
   const clearClassFilter = () => {
