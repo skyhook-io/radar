@@ -6,7 +6,7 @@ import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transitio
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anchor, GitFork, BookOpen, ArrowUpCircle, Trash2, GitBranch, AlertTriangle, RotateCcw, Clock, GitCompare, ExternalLink, SlidersHorizontal, Eye, Loader2, Server } from 'lucide-react'
 import yaml from 'yaml'
-import { useNavigate } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
 import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
 import { ValuesDiffPreview } from './ValuesDiffPreview'
@@ -167,7 +167,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
 }
 
 function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'>) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [copied, setCopied] = useState<string | null>(null)
   const [selectedRevision, setSelectedRevision] = useState<number | undefined>(undefined)

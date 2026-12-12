@@ -60,7 +60,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useWorkspaceNavigate } from "../workspace/useWorkspaceNavigate";
 import { Badge, Collapse, CollapseChevron, gitOpsRouteForOwner, useDisclosure, type GitOpsOwnerRef, type GitOpsWrite } from "@skyhook-io/k8s-ui";
 import { useResource } from "../../api/client";
 import { getApiBase } from "../../api/config";
@@ -1114,7 +1114,7 @@ export function InvestigationView({
     run.group || undefined,
     { enabled: applyDialogOpen, cacheScope: getApiBase() },
   );
-  const navigateRouter = useNavigate();
+  const navigateRouter = useWorkspaceNavigate();
   const {
     owner: applyOwner,
     ownerVerified: applyOwnerVerified,

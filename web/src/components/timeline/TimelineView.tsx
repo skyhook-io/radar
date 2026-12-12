@@ -1,5 +1,6 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import type { ReactNode } from 'react'
 import { Network, AlertTriangle, Boxes, X } from 'lucide-react'
 import {
@@ -379,7 +380,7 @@ export function TimelineView({ namespaces, onResourceClick, initialViewMode, ini
 
   // App-group name → the Applications page's deep link (?app=<AppRow.key>),
   // mirroring resource-name navigation.
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const handleAppClick = useCallback((appKey: string) => {
     navigate(`/applications?app=${encodeURIComponent(appKey)}`)
   }, [navigate])
