@@ -21,6 +21,7 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	promclient "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -278,7 +279,7 @@ func (c *CarettaSource) resultFromPods(pods []corev1.Pod, result *DetectionResul
 // GetFlows retrieves flows from Caretta via Prometheus metrics
 func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsResponse, error) {
 	if opts.NoReconnect {
-		ctx = withCarettaNoReconnect(ctx)
+		ctx = promclient.WithoutReconnect(withCarettaNoReconnect(ctx))
 	}
 	if err := c.metrics.settingsError(); err != nil {
 		return nil, err

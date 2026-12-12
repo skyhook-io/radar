@@ -1232,7 +1232,13 @@ func isMetricsOrProbePort(port int) bool {
 func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edgeAcc) {
 	inbound := make(map[string][]string)
 	outbound := make(map[string][]string)
+	hasUndirected := make(map[string]bool)
 	for _, acc := range edgesMap {
+		if acc.edge.DirectionUnknown {
+			hasUndirected[acc.edge.Source] = true
+			hasUndirected[acc.edge.Target] = true
+			continue
+		}
 		inbound[acc.edge.Target] = append(inbound[acc.edge.Target], acc.edge.Source)
 		outbound[acc.edge.Source] = append(outbound[acc.edge.Source], acc.edge.Target)
 	}
@@ -1241,6 +1247,9 @@ func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edge
 		changed := false
 		for id, n := range nodesByID {
 			if n.Layer != LayerData && n.Layer != LayerExternal && n.Layer != LayerWorker {
+				continue
+			}
+			if hasUndirected[id] {
 				continue
 			}
 			callers := inbound[id]
@@ -1278,13 +1287,32 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 		maxContractionProduct = 64
 		maxContractedEdges    = 500
 	)
-	outEdges := make(map[string][]*edgeAcc)
+	type adjHop struct {
+		peer string
+		acc  *edgeAcc
+	}
+	adj := make(map[string][]adjHop)
 	inCount := make(map[string]int)
 	outCount := make(map[string]int)
-	for _, acc := range edgesMap {
-		outEdges[acc.edge.Source] = append(outEdges[acc.edge.Source], acc)
+	// Deterministic edge order so adjacency traversal is reproducible across runs.
+	edgeKeys := make([]string, 0, len(edgesMap))
+	for k := range edgesMap {
+		edgeKeys = append(edgeKeys, k)
+	}
+	sort.Strings(edgeKeys)
+	for _, k := range edgeKeys {
+		acc := edgesMap[k]
+		adj[acc.edge.Source] = append(adj[acc.edge.Source], adjHop{peer: acc.edge.Target, acc: acc})
 		outCount[acc.edge.Source]++
 		inCount[acc.edge.Target]++
+		// Undirected links (DirectionUnknown, e.g. Beyla alphabetically-ordered pairs)
+		// must be traversable from either endpoint so hiding an intermediary never drops
+		// an A -- proxy -- B dependency based on stored endpoint sort order.
+		if acc.edge.DirectionUnknown {
+			adj[acc.edge.Target] = append(adj[acc.edge.Target], adjHop{peer: acc.edge.Source, acc: acc})
+			outCount[acc.edge.Target]++
+			inCount[acc.edge.Source]++
+		}
 	}
 
 	// Deterministic node order so budget cap is reproducible across runs.
@@ -1306,35 +1334,50 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 	}
 	var toAdd []candidate
 	seenPair := make(map[string]bool)
+	hasExistingOrSeen := func(a, b string, dirUnknown bool) bool {
+		fwd := a + "->" + b
+		if edgesMap[fwd] != nil || seenPair[fwd] {
+			return true
+		}
+		if dirUnknown {
+			rev := b + "->" + a
+			if edgesMap[rev] != nil || seenPair[rev] {
+				return true
+			}
+		}
+		return false
+	}
 
 	for _, srcID := range srcIDs {
 		if len(toAdd) >= maxContractedEdges {
 			break
 		}
 		// 1-hop and 2-hop walk through low-fanout platform bridges only.
-		for _, e1 := range outEdges[srcID] {
+		for _, h1 := range adj[srcID] {
 			if len(toAdd) >= maxContractedEdges {
 				break
 			}
-			mid1 := nodesByID[e1.edge.Target]
+			e1 := h1.acc
+			mid1 := nodesByID[h1.peer]
 			if mid1 == nil || mid1.Layer != LayerPlatform {
 				continue
 			}
 			if inCount[mid1.ID]*outCount[mid1.ID] > maxContractionProduct {
 				continue
 			}
-			for _, e2 := range outEdges[mid1.ID] {
+			for _, h2 := range adj[mid1.ID] {
 				if len(toAdd) >= maxContractedEdges {
 					break
 				}
-				dst := nodesByID[e2.edge.Target]
+				e2 := h2.acc
+				dst := nodesByID[h2.peer]
 				if dst == nil || dst.ID == srcID {
 					continue
 				}
 				if dst.Layer != LayerPlatform {
-					pair := srcID + "->" + dst.ID
-					if edgesMap[pair] == nil && !seenPair[pair] {
-						seenPair[pair] = true
+					dirUnknown := e1.edge.DirectionUnknown || e2.edge.DirectionUnknown
+					if !hasExistingOrSeen(srcID, dst.ID, dirUnknown) {
+						seenPair[srcID+"->"+dst.ID] = true
 						toAdd = append(toAdd, candidate{
 							src:              srcID,
 							dst:              dst.ID,
@@ -1342,7 +1385,7 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 							proto:            firstNonEmpty(e2.edge.Protocol, e1.edge.Protocol),
 							port:             firstNonZero(e2.edge.Port, e1.edge.Port),
 							evidence:         fmt.Sprintf("Inferred path via hidden platform node %s", mid1.Name),
-							directionUnknown: e1.edge.DirectionUnknown || e2.edge.DirectionUnknown,
+							directionUnknown: dirUnknown,
 						})
 					}
 					continue
@@ -1351,17 +1394,18 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 					continue
 				}
 				// 2nd platform hop
-				for _, e3 := range outEdges[dst.ID] {
+				for _, h3 := range adj[dst.ID] {
 					if len(toAdd) >= maxContractedEdges {
 						break
 					}
-					dst2 := nodesByID[e3.edge.Target]
-					if dst2 == nil || dst2.ID == srcID || dst2.Layer == LayerPlatform {
+					e3 := h3.acc
+					dst2 := nodesByID[h3.peer]
+					if dst2 == nil || dst2.ID == srcID || dst2.ID == mid1.ID || dst2.Layer == LayerPlatform {
 						continue
 					}
-					pair := srcID + "->" + dst2.ID
-					if edgesMap[pair] == nil && !seenPair[pair] {
-						seenPair[pair] = true
+					dirUnknown := e1.edge.DirectionUnknown || e2.edge.DirectionUnknown || e3.edge.DirectionUnknown
+					if !hasExistingOrSeen(srcID, dst2.ID, dirUnknown) {
+						seenPair[srcID+"->"+dst2.ID] = true
 						toAdd = append(toAdd, candidate{
 							src:              srcID,
 							dst:              dst2.ID,
@@ -1369,7 +1413,7 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 							proto:            firstNonEmpty(e3.edge.Protocol, e2.edge.Protocol, e1.edge.Protocol),
 							port:             firstNonZero(e3.edge.Port, e2.edge.Port),
 							evidence:         fmt.Sprintf("Inferred path via %s -> %s", mid1.Name, dst.Name),
-							directionUnknown: e1.edge.DirectionUnknown || e2.edge.DirectionUnknown || e3.edge.DirectionUnknown,
+							directionUnknown: dirUnknown,
 						})
 					}
 				}
@@ -1379,7 +1423,7 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 
 	for _, c := range toAdd {
 		key := c.src + "->" + c.dst
-		if edgesMap[key] != nil {
+		if edgesMap[key] != nil || (c.directionUnknown && edgesMap[c.dst+"->"+c.src] != nil) {
 			continue
 		}
 		// Contracted transitive paths through hidden intermediaries are always

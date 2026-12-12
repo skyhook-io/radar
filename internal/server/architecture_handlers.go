@@ -545,7 +545,7 @@ func enrichSnapshotWithTraffic(
 	if !idle || active == "" {
 		return
 	}
-	if info := manager.GetConnectionInfo(); info == nil || !info.Connected {
+	if info := manager.GetConnectionInfoPassive(); info == nil || !info.Connected {
 		snap.TrafficSource = active
 		snap.TrafficStatus = "not_connected"
 		return

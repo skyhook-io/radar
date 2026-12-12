@@ -248,6 +248,14 @@ func (s *BeylaSource) ConnectionInfo() *portforward.ConnectionInfo {
 	return connectionInfoFromPromStatus(client.GetStatus())
 }
 
+func (s *BeylaSource) connectionInfoPassive() *portforward.ConnectionInfo {
+	client, _ := s.metrics.clientForOperation()
+	if client == nil {
+		return &portforward.ConnectionInfo{Connected: false}
+	}
+	return connectionInfoFromPromStatus(client.GetStatusPassive())
+}
+
 func (s *BeylaSource) Close() error { return nil }
 
 func (s *BeylaSource) Detect(ctx context.Context) (*DetectionResult, error) {

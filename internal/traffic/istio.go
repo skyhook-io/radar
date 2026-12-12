@@ -868,6 +868,14 @@ func (s *IstioSource) ConnectionInfo() *portforward.ConnectionInfo {
 	return connectionInfoFromPromStatus(client.GetStatus())
 }
 
+func (s *IstioSource) connectionInfoPassive() *portforward.ConnectionInfo {
+	client, err := s.getPrometheusClient()
+	if err != nil {
+		return &portforward.ConnectionInfo{Connected: false}
+	}
+	return connectionInfoFromPromStatus(client.GetStatusPassive())
+}
+
 // connectionInfoFromPromStatus maps the shared Prometheus client's status into
 // traffic connection info — used by the sources whose data path is that client.
 func connectionInfoFromPromStatus(status prom.Status) *portforward.ConnectionInfo {

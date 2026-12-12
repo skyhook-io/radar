@@ -594,7 +594,9 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 		WorkloadInput{Kind: "Deployment", Namespace: "app", Name: "caller-c", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/c:1"}}},
 	)
 	hubFlows = append(hubFlows,
-		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-a", DestKind: "Workload", DestNamespace: "kube-system", DestWorkload: "tiny-proxy", Protocol: "tcp", Port: 8080, Connections: 10, DirectionUnknown: true},
+		// Reversed stored order on an undirected Beyla hop (tiny-proxy -> caller-a with DirectionUnknown)
+		// must still contract caller-a -- tiny-proxy -- callee-b without dropping the shortcut.
+		FlowInput{SourceKind: "Workload", SourceNamespace: "kube-system", SourceWorkload: "tiny-proxy", DestKind: "Workload", DestNamespace: "app", DestWorkload: "caller-a", Protocol: "tcp", Port: 8080, Connections: 10, DirectionUnknown: true},
 		FlowInput{SourceKind: "Workload", SourceNamespace: "kube-system", SourceWorkload: "tiny-proxy", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
 		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-c", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
 	)

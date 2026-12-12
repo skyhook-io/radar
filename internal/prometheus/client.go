@@ -379,6 +379,16 @@ func (c *Client) CheckStatus(ctx context.Context) prom.Status {
 
 // GetStatus returns the current Prometheus connection status.
 func (c *Client) GetStatus() prom.Status {
+	return c.getStatus(true)
+}
+
+// GetStatusPassive returns the current Prometheus connection status without
+// queuing background relay health probes (used by strictly read-only callers).
+func (c *Client) GetStatusPassive() prom.Status {
+	return c.getStatus(false)
+}
+
+func (c *Client) getStatus(probeRelay bool) prom.Status {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.retired {
@@ -392,7 +402,7 @@ func (c *Client) GetStatus() prom.Status {
 	}
 
 	if c.relay != nil {
-		src := c.relay.status(c.lifetime)
+		src := c.relay.status(c.lifetime, probeRelay)
 		// An unavailable relay source reports not connected, so status
 		// never says "Connected" while every chart fails; Address and
 		// Source still say which backend it is and why.

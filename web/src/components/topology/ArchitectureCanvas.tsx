@@ -2960,7 +2960,7 @@ export function ArchitectureCanvas({
           </span>
           <button
             type="button"
-            onClick={() => refetch()}
+            onClick={handleManualRefresh}
             className="text-[11px] font-medium text-accent-text hover:underline shrink-0"
           >
             Retry
@@ -3011,7 +3011,7 @@ export function ArchitectureCanvas({
               </p>
               <button
                 type="button"
-                onClick={() => refetch()}
+                onClick={handleManualRefresh}
                 className="btn-brand px-3 py-1.5 text-xs"
               >
                 Retry

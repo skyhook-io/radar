@@ -164,11 +164,11 @@ describe('deriveArchView', () => {
     expect(emptyView.visibleNodes).toEqual([])
 
     // Hiding an intermediary whose incoming and outgoing edges are BOTH observed still produces 'inferred'
-    // and propagates directionUnknown when either hop has unknown direction.
+    // and propagates directionUnknown even when the undirected hop is stored in reversed endpoint order.
     const obsGraph: ArchGraph = {
       ...sampleGraph,
       edges: [
-        { id: 'web->api', source: 'wl/shop/Deployment/web', target: 'wl/shop/Deployment/api', kind: 'observed', protocol: 'HTTP', directionUnknown: true },
+        { id: 'api->web', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/web', kind: 'observed', protocol: 'HTTP', directionUnknown: true },
         { id: 'api->db', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/db', kind: 'observed', protocol: 'PostgreSQL' },
       ],
     }
@@ -177,7 +177,11 @@ describe('deriveArchView', () => {
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
       showPlatformNodes: false,
     })
-    const edge = contractedView.visibleEdges.find((e) => e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db')
+    const edge = contractedView.visibleEdges.find(
+      (e) =>
+        (e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db') ||
+        (e.source === 'wl/shop/Deployment/db' && e.target === 'wl/shop/Deployment/web'),
+    )
     expect(edge?.contracted).toBe(true)
     expect(edge?.kind).toBe('inferred')
     expect(edge?.directionUnknown).toBe(true)

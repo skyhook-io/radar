@@ -136,22 +136,36 @@ export function deriveArchView(
   // through it so hiding a hub can never synthesize thousands of spurious edges.
   const MAX_CONTRACTION_PRODUCT = 64
   const MAX_CONTRACTED_EDGES = 500
-  const outBySrc = new Map<string, ArchEdge[]>()
+  const adjByNode = new Map<string, Array<{ peer: string; edge: ArchEdge }>>()
   const visibleInToSuppressed = new Map<string, number>()
   const visibleOutFromSuppressed = new Map<string, number>()
+  const pushAdj = (from: string, peer: string, edge: ArchEdge) => {
+    const list = adjByNode.get(from) ?? []
+    list.push({ peer, edge })
+    adjByNode.set(from, list)
+  }
   for (const e of rawEdges) {
     if (e.contracted) continue
-    const list = outBySrc.get(e.source) ?? []
-    list.push(e)
-    outBySrc.set(e.source, list)
+    pushAdj(e.source, e.target, e)
+    // Undirected links (directionUnknown) must be traversable from either endpoint so
+    // hiding an intermediary never drops an A -- mid -- B link based on stored endpoint order.
+    if (e.directionUnknown) {
+      pushAdj(e.target, e.source, e)
+    }
     const src = byId.get(e.source)
     const dst = byId.get(e.target)
     if (src && dst) {
       if (!isNodeSuppressed(src) && isNodeSuppressed(dst)) {
         visibleInToSuppressed.set(dst.id, (visibleInToSuppressed.get(dst.id) ?? 0) + 1)
+        if (e.directionUnknown) {
+          visibleOutFromSuppressed.set(dst.id, (visibleOutFromSuppressed.get(dst.id) ?? 0) + 1)
+        }
       }
       if (isNodeSuppressed(src) && !isNodeSuppressed(dst)) {
         visibleOutFromSuppressed.set(src.id, (visibleOutFromSuppressed.get(src.id) ?? 0) + 1)
+        if (e.directionUnknown) {
+          visibleInToSuppressed.set(src.id, (visibleInToSuppressed.get(src.id) ?? 0) + 1)
+        }
       }
     }
   }
@@ -160,20 +174,24 @@ export function deriveArchView(
   for (const src of allNodes) {
     if (contractedAdded >= MAX_CONTRACTED_EDGES) break
     if (isNodeSuppressed(src)) continue
-    for (const e1 of outBySrc.get(src.id) ?? []) {
+    for (const h1 of adjByNode.get(src.id) ?? []) {
       if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-      const mid1 = byId.get(e1.target)
+      const e1 = h1.edge
+      const mid1 = byId.get(h1.peer)
       if (!mid1 || !isNodeSuppressed(mid1)) continue
       const inDeg = visibleInToSuppressed.get(mid1.id) ?? 0
       const outDeg = visibleOutFromSuppressed.get(mid1.id) ?? 0
       if (inDeg * outDeg > MAX_CONTRACTION_PRODUCT) continue
-      for (const e2 of outBySrc.get(mid1.id) ?? []) {
+      for (const h2 of adjByNode.get(mid1.id) ?? []) {
         if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-        const dst = byId.get(e2.target)
+        const e2 = h2.edge
+        const dst = byId.get(h2.peer)
         if (!dst || dst.id === src.id) continue
         if (!isNodeSuppressed(dst)) {
           const id = `${src.id}->${dst.id}`
-          if (!edgeMap.has(id)) {
+          const revId = `${dst.id}->${src.id}`
+          const dirUnknown = Boolean(e1.directionUnknown || e2.directionUnknown)
+          if (!edgeMap.has(id) && (!dirUnknown || !edgeMap.has(revId))) {
             // Contracted transitive paths through hidden intermediaries are always
             // 'inferred': separately observing A->mid and mid->B does not prove A->B.
             edgeMap.set(id, {
@@ -185,7 +203,7 @@ export function deriveArchView(
               port: e2.port || e1.port,
               via: [mid1.name],
               contracted: true,
-              ...(e1.directionUnknown || e2.directionUnknown ? { directionUnknown: true } : {}),
+              ...(dirUnknown ? { directionUnknown: true } : {}),
               evidence: [`Inferred path via hidden ${mid1.name}`],
             })
             contractedAdded++
