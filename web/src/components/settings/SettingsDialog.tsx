@@ -1010,6 +1010,7 @@ export function SettingsDialog({
                 <AIUnavailableNotice
                   setupState={diag.setupState}
                   cliOverride={diag.cliOverride}
+                  sharedListener={diag.sharedListener}
                   checkingAgents={diag.checkingAgents}
                   agentsCheckFailed={diag.agentsCheckFailed}
                   recheckAgents={diag.recheckAgents}
@@ -1452,7 +1453,7 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
     },
     {
       id: 'ai', icon: Sparkles, label: 'AI investigations',
-      ...aiOverviewStatus(aiAvailable, diag.setupState, diag.cliOverride, diag.agentsCheckFailed),
+      ...aiOverviewStatus(aiAvailable, diag.setupState, diag.cliOverride, diag.agentsCheckFailed, diag.sharedListener),
       detail: aiAvailable ? agentLabel : undefined,
     },
   ]
@@ -1515,6 +1516,7 @@ function aiOverviewStatus(
   setupState: DiagnoseSetup,
   cliOverride: boolean,
   checkFailed: boolean,
+  sharedListener: boolean,
 ): Pick<OverviewRow, 'tone' | 'value'> {
   if (aiAvailable) return { tone: 'ok', value: 'Ready' }
   if (cliOverride && (setupState === 'needs-install' || setupState === 'needs-restart')) {
@@ -1526,7 +1528,7 @@ function aiOverviewStatus(
     case 'needs-restart':
       return { tone: 'warn', value: 'Not available right now' }
     case 'off':
-      return { tone: 'off', value: 'Not available in this deployment' }
+      return { tone: 'off', value: sharedListener ? 'Off while Radar listens on the network' : 'Not available in this deployment' }
     default:
       return { tone: 'off', value: 'No agent CLI' }
   }
@@ -1551,12 +1553,14 @@ function OverviewStatus({ tone }: { tone: OverviewTone }) {
 function AIUnavailableNotice({
   setupState,
   cliOverride,
+  sharedListener,
   checkingAgents,
   agentsCheckFailed,
   recheckAgents,
 }: {
   setupState: DiagnoseSetup
   cliOverride: boolean
+  sharedListener: boolean
   checkingAgents: boolean
   agentsCheckFailed: boolean
   recheckAgents: () => Promise<void>
@@ -1589,6 +1593,12 @@ function AIUnavailableNotice({
     return agentsCheckFailed && !checkingAgents
       ? panel("Couldn't check for agent CLIs", 'Try again.', checkAgain)
       : panel('Checking…')
+  }
+  if (setupState === 'off' && sharedListener) {
+    return panel(
+      'Off while Radar listens on the network',
+      'The agent runs commands on the machine running Radar, so anyone who can reach Radar could use it. On that machine, restart Radar without --listen-address and open it at localhost.',
+    )
   }
   if (setupState === 'off') {
     return panel(

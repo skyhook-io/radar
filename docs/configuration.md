@@ -224,8 +224,8 @@ The check sees the `Host` Radar receives. A proxy without authentication in
 front of Radar must pass the browser's original `Host` through, or itself accept
 only the hostnames you serve Radar at: a catch-all proxy that rewrites every
 request to `Host: radar` or an IP address hides a rebound hostname from Radar.
-The host local terminal is unavailable on a shared listener even if a client
-sends a loopback `Host` value.
+The host local terminal and local AI investigations are unavailable on a shared
+listener even if a client sends a loopback `Host` value.
 
 The Docker image and Helm chart set `0.0.0.0` explicitly because their HTTP
 listener must be reachable through a published container port or Kubernetes
@@ -348,6 +348,11 @@ then in these install directories:
 |----|-------------|
 | macOS, Linux | `~/.local/bin`, `~/.claude/local`, `~/.opencode/bin`, `~/.volta/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/bin` |
 | Windows | `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%LOCALAPPDATA%\cursor-agent`, `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, `%USERPROFILE%\.local\bin` |
+
+Investigations need Radar listening on this machine alone, as it does by
+default: on a shared `--listen-address` they are off, because the agent runs
+commands on the machine Radar runs on. For the same reason, Radar Hub users who
+reach this Radar through Hub can't start or open its local investigations.
 
 Radar picks up a newly installed CLI automatically, or when you click **Check
 again** in AI investigations. The startup output has an `AI investigations`
