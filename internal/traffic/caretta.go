@@ -282,16 +282,33 @@ func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsR
 	}
 	c.mu.RLock()
 	connected := c.isConnected
+	var roEndpoint carettaEndpoint
+	if opts.NoReconnect && !c.closed && c.prometheusAddr != "" && c.reconnectAfter.IsZero() && (c.forward == nil || c.forward.Alive()) {
+		roEndpoint = carettaEndpoint{c.prometheusAddr + c.metricsBasePath, c.forward}
+	}
 	c.mu.RUnlock()
 
-	if !connected {
-		result, err := c.Detect(ctx)
-		if err != nil || !result.Available {
-			return nil, fmt.Errorf("Caretta not available: %s", result.Message)
+	var endpoint carettaEndpoint
+	if opts.NoReconnect {
+		if !connected || roEndpoint.url == "" {
+			return &FlowsResponse{
+				Source:      "caretta",
+				Timestamp:   time.Now(),
+				Flows:       []Flow{},
+				Warning:     "Not connected to Caretta yet.",
+				WarningKind: WarningTransient,
+			}, nil
 		}
+		endpoint = roEndpoint
+	} else {
+		if !connected {
+			result, err := c.Detect(ctx)
+			if err != nil || !result.Available {
+				return nil, fmt.Errorf("Caretta not available: %s", result.Message)
+			}
+		}
+		endpoint = c.metricsEndpoint(ctx)
 	}
-
-	endpoint := c.metricsEndpoint(ctx)
 	if endpoint.url == "" {
 		log.Printf("[caretta] Prometheus not found, returning empty flows")
 		c.mu.RLock()

@@ -184,7 +184,8 @@ func BuildArchitectureGraph(
 		call.err = builtErr
 		archMemoMu.Lock()
 		delete(archInflight, memoKey)
-		if builtErr == nil && builtGraph != nil {
+		if builtErr == nil && builtGraph != nil &&
+			(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
 			if len(archMemoData) >= archMaxMemoItems {
 				t := time.Now()
 				for k, v := range archMemoData {
@@ -510,8 +511,10 @@ func BuildArchitectureGraph(
 
 	// Opportunistically enrich with observed live traffic if a source is already
 	// connected on the cluster (strict short timeout so clusters without traffic stay fast).
+	// Use context.WithoutCancel so a cancelled first caller cannot poison singleflight
+	// waiters with a failed traffic query.
 	if includeTraffic {
-		enrichSnapshotWithTraffic(ctx, conn, allowedNS, namespaces, since, &snap)
+		enrichSnapshotWithTraffic(context.WithoutCancel(ctx), conn, allowedNS, namespaces, since, &snap)
 	}
 
 	builtGraph = architecture.Build(snap)
@@ -530,35 +533,22 @@ func enrichSnapshotWithTraffic(
 	if manager == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
-	defer cancel()
-
-	// Use RecentSources so we don't trigger expensive re-detection on every click.
-	sources, err := manager.RecentSources(ctx, 5*time.Minute)
-	if err != nil || sources == nil {
+	// Read-only guarantee: NEVER trigger cold source detection (which can probe or
+	// port-forward Prometheus/Beyla) and NEVER open or replace a relay/Goldmane
+	// port-forward from GET /api/architecture or read-only MCP tools. Only consume
+	// live flows when an active traffic source is ALREADY selected and connected.
+	active, idle := manager.ActiveSourceNameIfIdle()
+	if !idle || active == "" {
 		return
 	}
-	active := sources.Active
-	if active == "" {
-		// Pick the first available native source if any.
-		for _, src := range sources.Detected {
-			if src.Status == "available" {
-				active = src.Name
-				break
-			}
-		}
-	}
-	if active == "" {
-		return
-	}
-	// Read-only guarantee: NEVER open or replace a relay or Prometheus port-forward
-	// from GET /api/architecture or read-only MCP tools. Only consume live flows when
-	// the active traffic source ALREADY has an established connection.
 	if info := manager.GetConnectionInfo(); info == nil || !info.Connected {
 		snap.TrafficSource = active
 		snap.TrafficStatus = "not_connected"
 		return
 	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancel()
 
 	if since <= 0 {
 		since = 15 * time.Minute
@@ -567,6 +557,7 @@ func enrichSnapshotWithTraffic(
 		Since:       since,
 		Limit:       2000,
 		ExcludeHost: true,
+		NoReconnect: true,
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
@@ -595,12 +586,11 @@ func enrichSnapshotWithTraffic(
 	// (e.g. Stripe, Datadog, AWS S3 on :443) do not collapse into one "world" edge.
 	localFlows := make([]traffic.Flow, len(flows))
 	for i, f := range flows {
-		if f.Source.Kind == traffic.EndpointKindExternal {
-			if f.Source.DNSName != "" {
-				f.Source.Name = f.Source.DNSName
-			} else if f.Source.IP != "" && (f.Source.Name == "" || f.Source.Name == "world") {
-				f.Source.Name = f.Source.IP
-			}
+		// For External sources (e.g. inbound internet visitors in Hubble labeled "world"),
+		// keep "world" intact unless DNS attribution exists so builder.go filters raw
+		// visitor client IPs instead of turning each internet visitor into an External node.
+		if f.Source.Kind == traffic.EndpointKindExternal && f.Source.DNSName != "" {
+			f.Source.Name = f.Source.DNSName
 		}
 		if f.Destination.Kind == traffic.EndpointKindExternal {
 			if f.Destination.DNSName != "" {
@@ -1156,6 +1146,19 @@ func collectArgoRollouts(
 				})
 			}
 		}
+		var explicitServices []string
+		seenExplicit := map[string]bool{}
+		for _, path := range [][]string{
+			{"spec", "strategy", "canary", "canaryService"},
+			{"spec", "strategy", "canary", "stableService"},
+			{"spec", "strategy", "blueGreen", "activeService"},
+			{"spec", "strategy", "blueGreen", "previewService"},
+		} {
+			if svcName, _, _ := unstructured.NestedString(r.Object, path...); svcName != "" && !seenExplicit[svcName] {
+				seenExplicit[svcName] = true
+				explicitServices = append(explicitServices, svcName)
+			}
+		}
 		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
 		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
 		managedBy, mKind, mName := extractManagedBy(r)
@@ -1163,6 +1166,7 @@ func collectArgoRollouts(
 			Kind:                   "Rollout",
 			Namespace:              ns,
 			Name:                   r.GetName(),
+			ExplicitServices:       explicitServices,
 			Labels:                 r.GetLabels(),
 			Annotations:            r.GetAnnotations(),
 			PodLabels:              podLabels,

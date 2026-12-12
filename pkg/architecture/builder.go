@@ -132,7 +132,9 @@ func Build(snap Snapshot) *Graph {
 	// Determine which workloads are selected by which Services using an O(W+S)
 	// label-inverted index (avoids O(W*S) scans on 1000+ workload clusters).
 	svcsByNSLabel := make(map[string][]int)
+	svcByNSName := make(map[string]int, len(snap.Services))
 	for i, svc := range snap.Services {
+		svcByNSName[svc.Namespace+"/"+svc.Name] = i
 		if len(svc.Selector) == 0 {
 			continue
 		}
@@ -158,9 +160,6 @@ func Build(snap Snapshot) *Graph {
 		if len(podLabels) == 0 {
 			podLabels = w.Labels
 		}
-		if len(podLabels) == 0 {
-			continue
-		}
 		seenSvc := map[int]bool{}
 		for k, v := range podLabels {
 			for _, svcIdx := range svcsByNSLabel[w.Namespace+"\x00"+k+"="+v] {
@@ -172,6 +171,14 @@ func Build(snap Snapshot) *Graph {
 					seenSvc[svcIdx] = true
 					workloadServices[wKey] = append(workloadServices[wKey], svc)
 				}
+			}
+		}
+		// Strategy-declared Services (e.g. Argo Rollouts canary/stable/active/preview)
+		// carry live rollouts-pod-template-hash selectors absent from the static template.
+		for _, svcName := range w.ExplicitServices {
+			if svcIdx, ok := svcByNSName[w.Namespace+"/"+svcName]; ok && !seenSvc[svcIdx] {
+				seenSvc[svcIdx] = true
+				workloadServices[wKey] = append(workloadServices[wKey], snap.Services[svcIdx])
 			}
 		}
 		sort.Slice(workloadServices[wKey], func(i, j int) bool {
@@ -462,7 +469,7 @@ func Build(snap Snapshot) *Graph {
 		}
 
 		svcs := workloadServices[wFullKey]
-		exposed := len(svcs) > 0
+		exposed := len(svcs) > 0 || len(w.ExplicitServices) > 0
 		nodeID := fmt.Sprintf("wl/%s/%s/%s", w.Namespace, w.Kind, w.Name)
 		override := matchOverride(snap.LayerOverrides, w.Namespace, w.Kind, w.Name)
 		layer, tech, firstParty, reason := classifyWorkload(w, exposed, scraperNSCount[w.Namespace+"/"+w.Name], override)
@@ -512,6 +519,11 @@ func Build(snap Snapshot) *Graph {
 		nodeWorkloads[nodeID] = []WorkloadInput{w}
 		for _, s := range svcs {
 			serviceToNodes[s.Namespace+"/"+s.Name] = appendUnique(serviceToNodes[s.Namespace+"/"+s.Name], nodeID)
+		}
+		for _, svcName := range w.ExplicitServices {
+			if svcName != "" {
+				serviceToNodes[w.Namespace+"/"+svcName] = appendUnique(serviceToNodes[w.Namespace+"/"+svcName], nodeID)
+			}
 		}
 	}
 
@@ -1280,11 +1292,12 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 	sort.Strings(srcIDs)
 
 	type candidate struct {
-		src, dst string
-		via      []string
-		proto    string
-		port     int
-		evidence string
+		src, dst         string
+		via              []string
+		proto            string
+		port             int
+		evidence         string
+		directionUnknown bool
 	}
 	var toAdd []candidate
 	seenPair := make(map[string]bool)
@@ -1318,12 +1331,13 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 					if edgesMap[pair] == nil && !seenPair[pair] {
 						seenPair[pair] = true
 						toAdd = append(toAdd, candidate{
-							src:      srcID,
-							dst:      dst.ID,
-							via:      []string{mid1.Name},
-							proto:    firstNonEmpty(e2.edge.Protocol, e1.edge.Protocol),
-							port:     firstNonZero(e2.edge.Port, e1.edge.Port),
-							evidence: fmt.Sprintf("Inferred path via hidden platform node %s", mid1.Name),
+							src:              srcID,
+							dst:              dst.ID,
+							via:              []string{mid1.Name},
+							proto:            firstNonEmpty(e2.edge.Protocol, e1.edge.Protocol),
+							port:             firstNonZero(e2.edge.Port, e1.edge.Port),
+							evidence:         fmt.Sprintf("Inferred path via hidden platform node %s", mid1.Name),
+							directionUnknown: e1.edge.DirectionUnknown || e2.edge.DirectionUnknown,
 						})
 					}
 					continue
@@ -1344,12 +1358,13 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 					if edgesMap[pair] == nil && !seenPair[pair] {
 						seenPair[pair] = true
 						toAdd = append(toAdd, candidate{
-							src:      srcID,
-							dst:      dst2.ID,
-							via:      []string{mid1.Name, dst.Name},
-							proto:    firstNonEmpty(e3.edge.Protocol, e2.edge.Protocol, e1.edge.Protocol),
-							port:     firstNonZero(e3.edge.Port, e2.edge.Port),
-							evidence: fmt.Sprintf("Inferred path via %s -> %s", mid1.Name, dst.Name),
+							src:              srcID,
+							dst:              dst2.ID,
+							via:              []string{mid1.Name, dst.Name},
+							proto:            firstNonEmpty(e3.edge.Protocol, e2.edge.Protocol, e1.edge.Protocol),
+							port:             firstNonZero(e3.edge.Port, e2.edge.Port),
+							evidence:         fmt.Sprintf("Inferred path via %s -> %s", mid1.Name, dst.Name),
+							directionUnknown: e1.edge.DirectionUnknown || e2.edge.DirectionUnknown || e3.edge.DirectionUnknown,
 						})
 					}
 				}
@@ -1366,15 +1381,16 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 		// EdgeInferred: separately observing A->proxy and proxy->B does not prove A->B.
 		edgesMap[key] = &edgeAcc{
 			edge: Edge{
-				ID:         key,
-				Source:     c.src,
-				Target:     c.dst,
-				Kind:       EdgeInferred,
-				Protocol:   c.proto,
-				Port:       c.port,
-				Evidence:   []string{c.evidence},
-				Via:        c.via,
-				Contracted: true,
+				ID:               key,
+				Source:           c.src,
+				Target:           c.dst,
+				Kind:             EdgeInferred,
+				Protocol:         c.proto,
+				Port:             c.port,
+				Evidence:         []string{c.evidence},
+				Via:              c.via,
+				Contracted:       true,
+				DirectionUnknown: c.directionUnknown,
 			},
 			ev: map[string]bool{c.evidence: true},
 		}

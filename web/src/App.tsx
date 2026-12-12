@@ -678,20 +678,49 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [drawerInitialTab, setDrawerInitialTab] = useState<'detail' | 'yaml'>('detail')
   const [selectedHelmRelease, setSelectedHelmRelease] = useState<SelectedHelmRelease | null>(null)
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(getInitialState().topologyMode)
-  // Sync topologyMode when client-side navigation supplies a remembered ?mode= param,
-  // and remap legacy ?mode=traffic -> architecture only when the connected Radar supports it.
+  // Sync topologyMode ONLY when the URL's ?mode= changes or when entering the topology
+  // route (deep link, remembered viewMemory URL, or browser Back/Forward). Never overwrite
+  // a manual button click before the URL writer effect commits the new query string.
   const urlTopologyMode = searchParams.get('mode') as TopologyMode | null
+  const prevUrlTopologyRef = useRef<{ mainView: typeof mainView; mode: TopologyMode | null }>({
+    mainView,
+    mode: urlTopologyMode,
+  })
+  const pendingTopologyModeFromUrlRef = useRef<TopologyMode | null>(null)
   useEffect(() => {
-    if (mainView !== 'topology') return
-    if (urlTopologyMode && ['resources', 'traffic', 'architecture', 'fleet'].includes(urlTopologyMode)) {
+    const prev = prevUrlTopologyRef.current
+    prevUrlTopologyRef.current = { mainView, mode: urlTopologyMode }
+
+    if (mainView !== 'topology') {
+      pendingTopologyModeFromUrlRef.current = null
+      return
+    }
+    if (pendingTopologyModeFromUrlRef.current === topologyMode) {
+      pendingTopologyModeFromUrlRef.current = null
+    }
+
+    const enteredTopology = prev.mainView !== 'topology'
+    const urlModeChanged = prev.mode !== urlTopologyMode
+    if (enteredTopology || urlModeChanged) {
+      const validUrlMode =
+        urlTopologyMode && ['resources', 'traffic', 'architecture', 'fleet'].includes(urlTopologyMode)
+          ? urlTopologyMode
+          : null
       const resolved: TopologyMode =
-        urlTopologyMode === 'traffic' && archFeature.support === 'supported'
-          ? 'architecture'
-          : urlTopologyMode
+        validUrlMode === null
+          ? 'resources'
+          : validUrlMode === 'traffic' && archFeature.support === 'supported'
+            ? 'architecture'
+            : validUrlMode
       if (resolved !== topologyMode) {
+        pendingTopologyModeFromUrlRef.current = resolved
         setTopologyMode(resolved)
       }
-    } else if (archFeature.support === 'supported' && topologyMode === 'traffic') {
+      return
+    }
+
+    // Legacy ?mode=traffic remap once feature support finishes loading.
+    if (archFeature.support === 'supported' && topologyMode === 'traffic') {
       setTopologyMode('architecture')
     }
   }, [mainView, urlTopologyMode, archFeature.support, topologyMode])
@@ -1812,6 +1841,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
+    if (
+      mainView === 'topology' &&
+      pendingTopologyModeFromUrlRef.current !== null &&
+      pendingTopologyModeFromUrlRef.current !== topologyMode
+    ) {
+      return
+    }
     // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
     // changed both pathname and ?namespaces= in the same commit, let the URL→state
     // effect below adopt the destination's namespaces instead of overwriting the

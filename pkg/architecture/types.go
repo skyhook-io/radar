@@ -231,6 +231,7 @@ type WorkloadInput struct {
 	HelmChart              string
 	HelmRelease            string
 	MountedConfigMaps      []string // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
+	ExplicitServices       []string // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
 	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
 	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
 }

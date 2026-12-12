@@ -1963,31 +1963,34 @@ export function ArchitectureCanvas({
   })
 
   // Freeze the presented snapshot while Paused (even if an in-flight response lands
-  // or deferred_ready triggers an invalidation). Manual Refresh explicitly updates it,
-  // and resuming immediately applies/fetches the latest snapshot.
-  const [frozenGraph, setFrozenGraph] = useState<ArchGraph | undefined>(undefined)
-  const manualRefreshNonceRef = useRef(0)
+  // or deferred_ready triggers an invalidation). Key by cluster+namespace scope so
+  // switching namespace/cluster while Paused shows the newly selected scope instead of
+  // stale data. Manual Refresh explicitly updates it, and resuming immediately refetches.
+  const scopeKey = `${apiBase}|${clusterKey ?? ''}|${nsKey}`
+  const [frozenSnapshot, setFrozenSnapshot] = useState<{ scopeKey: string; graph: ArchGraph } | undefined>(undefined)
   const prevPausedRef = useRef(topologyPaused)
   useEffect(() => {
     if (topologyPaused && !prevPausedRef.current) {
-      setFrozenGraph(liveGraph)
+      setFrozenSnapshot(liveGraph ? { scopeKey, graph: liveGraph } : undefined)
     } else if (!topologyPaused && prevPausedRef.current) {
-      setFrozenGraph(undefined)
+      setFrozenSnapshot(undefined)
       void refetch()
+    } else if (topologyPaused && liveGraph && frozenSnapshot?.scopeKey !== scopeKey) {
+      setFrozenSnapshot({ scopeKey, graph: liveGraph })
     }
     prevPausedRef.current = topologyPaused
-  }, [topologyPaused, liveGraph, refetch])
+  }, [topologyPaused, liveGraph, scopeKey, frozenSnapshot?.scopeKey, refetch])
 
   const handleManualRefresh = useCallback(() => {
-    manualRefreshNonceRef.current++
     void refetch().then((res) => {
       if (topologyPaused && res.data) {
-        setFrozenGraph(res.data)
+        setFrozenSnapshot({ scopeKey, graph: res.data })
       }
     })
-  }, [refetch, topologyPaused])
+  }, [refetch, topologyPaused, scopeKey])
 
-  const graph = topologyPaused ? (frozenGraph ?? liveGraph) : liveGraph
+  const activeFrozen = frozenSnapshot?.scopeKey === scopeKey ? frozenSnapshot.graph : undefined
+  const graph = topologyPaused ? (activeFrozen ?? liveGraph) : liveGraph
 
   const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
     clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },

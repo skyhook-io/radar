@@ -185,6 +185,7 @@ export function deriveArchView(
               port: e2.port || e1.port,
               via: [mid1.name],
               contracted: true,
+              ...(e1.directionUnknown || e2.directionUnknown ? { directionUnknown: true } : {}),
               evidence: [`Inferred path via hidden ${mid1.name}`],
             })
             contractedAdded++

@@ -594,7 +594,7 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 		WorkloadInput{Kind: "Deployment", Namespace: "app", Name: "caller-c", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/c:1"}}},
 	)
 	hubFlows = append(hubFlows,
-		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-a", DestKind: "Workload", DestNamespace: "kube-system", DestWorkload: "tiny-proxy", Protocol: "tcp", Port: 8080, Connections: 10},
+		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-a", DestKind: "Workload", DestNamespace: "kube-system", DestWorkload: "tiny-proxy", Protocol: "tcp", Port: 8080, Connections: 10, DirectionUnknown: true},
 		FlowInput{SourceKind: "Workload", SourceNamespace: "kube-system", SourceWorkload: "tiny-proxy", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
 		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-c", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
 	)
@@ -612,11 +612,40 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 	}
 	hubGraph := Build(Snapshot{TrafficSource: "hubble", Workloads: hubWls, Flows: hubFlows})
 	contracted := findEdge(hubGraph, "caller-a", "callee-b")
-	if contracted == nil || !contracted.Contracted || contracted.Kind != EdgeInferred {
-		t.Fatalf("expected contracted platform bridge edge to be EdgeInferred (not EdgeObserved), got %+v", contracted)
+	if contracted == nil || !contracted.Contracted || contracted.Kind != EdgeInferred || !contracted.DirectionUnknown {
+		t.Fatalf("expected contracted platform bridge edge to be EdgeInferred with DirectionUnknown=true, got %+v", contracted)
 	}
 	if badContracted := findEdge(hubGraph, "src-00", "dst-00"); badContracted != nil {
 		t.Fatalf("expected 15x15=225 > 64 platform hub NOT to synthesize quadratic contracted edges, got %+v", badContracted)
+	}
+
+	// 5. Argo Rollout strategy-declared Services (whose live selector includes
+	//    rollouts-pod-template-hash absent from static template labels) still wire routes.
+	twoReady := 2
+	rolloutGraph := Build(Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:             "Rollout",
+				Namespace:        "app",
+				Name:             "checkout",
+				PodLabels:        map[string]string{"app": "checkout"},
+				ExplicitServices: []string{"checkout-stable", "checkout-canary"},
+				Status:           "healthy",
+				ReadyReplicas:    2,
+				DesiredReplicas:  2,
+				Containers:       []ContainerInput{{Name: "c", Image: "acme/checkout:v2", Ports: []int{8080}}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "app", Name: "checkout-stable", Selector: map[string]string{"app": "checkout", "rollouts-pod-template-hash": "abc123"}, ReadyEndpoints: &twoReady},
+		},
+		Entries: []EntryInput{
+			{Kind: "Ingress", Namespace: "app", Name: "checkout-ing", Hosts: []string{"checkout.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "checkout-stable", Port: 80}}},
+		},
+	})
+	rolloutEdge := findEdge(rolloutGraph, "checkout.example.com", "checkout")
+	if rolloutEdge == nil || rolloutEdge.Kind != EdgeConfig {
+		t.Fatalf("expected Ingress -> Argo Rollout edge via ExplicitServices, got %+v", rolloutEdge)
 	}
 }
 

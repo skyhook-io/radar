@@ -191,6 +191,10 @@ type FlowOptions struct {
 	// A source may use it to fetch less; the result still has to be filtered
 	// with Match.Matches, since a source's own filters can be coarser.
 	Match *FlowMatch
+	// NoReconnect prevents read-only callers (such as Architecture or MCP) from
+	// starting, replacing, or re-probing port-forwards/connections when the active
+	// source is not already connected or encounters a transient read error.
+	NoReconnect bool
 }
 
 // Excludes reports whether a flow falls under ExcludeNamespaces or ExcludeHost.

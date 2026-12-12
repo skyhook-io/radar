@@ -164,10 +164,11 @@ describe('deriveArchView', () => {
     expect(emptyView.visibleNodes).toEqual([])
 
     // Hiding an intermediary whose incoming and outgoing edges are BOTH observed still produces 'inferred'
+    // and propagates directionUnknown when either hop has unknown direction.
     const obsGraph: ArchGraph = {
       ...sampleGraph,
       edges: [
-        { id: 'web->api', source: 'wl/shop/Deployment/web', target: 'wl/shop/Deployment/api', kind: 'observed', protocol: 'HTTP' },
+        { id: 'web->api', source: 'wl/shop/Deployment/web', target: 'wl/shop/Deployment/api', kind: 'observed', protocol: 'HTTP', directionUnknown: true },
         { id: 'api->db', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/db', kind: 'observed', protocol: 'PostgreSQL' },
       ],
     }
@@ -179,5 +180,6 @@ describe('deriveArchView', () => {
     const edge = contractedView.visibleEdges.find((e) => e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db')
     expect(edge?.contracted).toBe(true)
     expect(edge?.kind).toBe('inferred')
+    expect(edge?.directionUnknown).toBe(true)
   })
 })
