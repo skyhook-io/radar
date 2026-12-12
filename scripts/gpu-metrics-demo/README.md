@@ -7,7 +7,9 @@ DCGM. Five kind workers get GPU capacity and NVIDIA/HAMi labels patched in,
 pause-container Pods request those GPUs and are really scheduled, and a static
 file server plays dcgm-exporter for Prometheus to scrape. Nodes, Pods and the
 server carry the label `radar.skyhook.io/synthetic=true` and an annotation
-saying so; the exposition files start with a `# SYNTHETIC` comment.
+saying so; the exposition files start with a `# SYNTHETIC` comment. Two opt-in
+extras add made-up OpenCost prices and 24h of made-up history, so the GPU
+efficiency advisory can fire locally ([below](#prices-and-24h-history-opt-in)).
 
 ```sh
 bash scripts/gpu-metrics-demo.sh up            # make gpu-metrics-demo
@@ -44,7 +46,8 @@ label, so GPU routes report `clusterScope.state: unlabeled` (single unlabeled
 store), not a verified cluster.
 
 `check` always verifies the raw series in Prometheus; it verifies Radar's routes
-only when `RADAR_URL` (default `http://localhost:9384`) answers.
+only when `RADAR_URL` (default `http://localhost:9384`) answers, and the
+advisory routes only when Radar runs with `RADAR_GPU_ADVISORY=on`.
 
 ## The cases
 
@@ -80,6 +83,77 @@ What each node carries, and why the engine classifies it that way:
   HAMi's scheduler would set. The Pod requests only `nvidia.com/gpu` — HAMi's
   `gpumem`/`gpucores` requests need HAMi's scheduler, which is not installed.
 - `worker5`: a normal one-GPU node and a running GPU Pod, no series at all.
+
+## Prices and 24h history (opt-in)
+
+```sh
+GPU_DEMO_PRICES=1 GPU_DEMO_HISTORY=1 make gpu-metrics-demo   # or: ... bash scripts/gpu-metrics-demo.sh up
+RADAR_GPU_ADVISORY=on ./radar --kubeconfig "${RADAR_GPU_DEMO_STATE:-${TMPDIR:-/tmp}/radar-gpu-metrics-demo}/kubeconfig" --port 9384 --no-browser
+RADAR_URL=http://localhost:9384 bash scripts/gpu-metrics-demo.sh check
+```
+
+Both are off by default, and nothing in the cases above changes when they are
+on, except that the cluster route counts 9 devices instead of 6 with history.
+Turn an option on with `up` (it also installs the scrape jobs on a cluster made
+before they existed). Once on, it stays on for later `up`, `regen` and `check`
+runs; set it to `0` to turn prices off. History can only be turned on when kind creates the
+cluster (it needs two more workers) and only turned off with `down`. The files
+live in `advisory/`.
+
+**`GPU_DEMO_PRICES=1`: SYNTHETIC OpenCost prices.** The static server also serves
+`opencost.prom`, made-up prices under OpenCost's metric names, scraped as job
+`opencost`: `node_gpu_hourly_cost` (the price of **one** GPU, never to be divided
+by the count), `node_gpu_count` and `node_total_hourly_cost`, per node, for the
+nodes the cluster has. Two disagreements are deliberate:
+
+| Node | Price per GPU | `node_gpu_count` | Node total | Why |
+|---|---|---|---|---|
+| `worker` | 4.10 | 4 | 19.20 | priced, count matches |
+| `worker5` | 0.70 | **2** | 1.80 | the Node has 1 GPU: count mismatch |
+| `worker6` (history) | 1.86 | 2 | 4.10 | priced, count matches; holds a firing GPU |
+| `worker7` (history) | 3.40 | **2** | 7.30 | the Node has 1 GPU: count mismatch on a firing GPU |
+| `control-plane` | 0.95 | 0 | 0.10 | OpenCost prices GPUs on every node, GPU or not |
+
+`worker2`–`worker4` are priced with counts that match their physical GPUs.
+These are not real prices. The file also carries `node_cpu_hourly_cost`,
+`node_ram_hourly_cost` and a small CPU and memory allocation per demo Pod:
+Radar picks Prometheus as its cost source only when allocation series exist, and
+without one every GPU price would be withheld. Radar's Cost page therefore shows
+the demo cluster too (38.02 an hour with history, all of it made up).
+
+**`GPU_DEMO_HISTORY=1`: 24h of SYNTHETIC DCGM history.** The advisory
+(`pkg/gpuadvisory`) fires only for one Pod, verified by `pod_uid`, alone on a
+whole physical GPU, measured at least once every 10 minutes for 24 hours with a
+time-weighted p95 of graphics activity under 5%, and Radar also refuses a Pod
+created less than 24 hours ago. History mode makes that possible in minutes:
+
+- kind creates two more workers: `worker6` (2 exclusive L40S) and `worker7`
+  (1 exclusive A100 80GB), with the Pods `quiet-uid`, `bursty-uid` and
+  `quiet-mismatch`, whose series carry `pod_uid` (`advisory/dcgm-advisory.prom`,
+  job `dcgm-advisory`).
+- `regen` generates one sample a minute for the 24h15m before now, for the Pods
+  below (`advisory/backfill.awk`), and writes it into a freshly restarted Prometheus with
+  `promtool tsdb create-blocks-from openmetrics`. Prometheus loads the blocks
+  within a minute; the live scrape continues each series from there.
+- It rewrites those Pods' `creationTimestamp` to before the history, straight in
+  the kind cluster's etcd (the API server always stamps its own on create and
+  never lets it change). This is why the scenario only exists in a throwaway
+  cluster.
+
+| Pod | Node, GPU | History | Advisory (node and Pod routes) |
+|---|---|---|---|
+| `quiet-uid` | `worker6` GPU 0 | 2–3%, a 4-minute burst to 30% every 4h | **fires**, p95 3% |
+| `bursty-uid` | `worker6` GPU 1 | quiet, except 65% from 5h to 3h before `regen` | `activity_above_threshold`: p95 judges the whole day, not now |
+| `quiet-mismatch` | `worker7` GPU 0 | like `quiet-uid` | **fires**; its node's OpenCost count disagrees |
+| `train-uid` | `worker` GPU 0 | 75–83% | `activity_above_threshold` |
+| `idle-zero` | `worker` GPU 2 | 0–1%, the same bursts | `no_pod_uid`: quiet, but the exporter sends no `pod_uid` |
+| `ts-a`, `ts-b` | `worker2` GPU 0 | the live 61% | `time_sliced`: a shared GPU is never judged |
+
+The window slides: `bursty-uid` starts firing once less than 5% of the window is
+busy, about 20 hours after `regen`. With history on, `regen` restarts Prometheus
+(its storage is an `emptyDir`) and writes a fresh day into the empty store, so
+rerun it to reset the scenario, after recreating any history Pod (the old
+history carries the old UID), or after anything else restarted Prometheus.
 
 ## Fixture and constraints
 

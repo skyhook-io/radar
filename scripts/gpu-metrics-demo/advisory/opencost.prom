@@ -1,0 +1,81 @@
+# SYNTHETIC OpenCost exposition for Radar's gpu-metrics demo; these are made-up prices, not a quote from any provider.
+# Served only with GPU_DEMO_PRICES=1. Names and meaning follow OpenCost's pkg/costmodel/metrics.go: node_gpu_hourly_cost is the
+# price of ONE GPU (exported on every node, GPU or not), node_gpu_count the node's GPU count, node_total_hourly_cost the whole node.
+# worker5 and worker7 claim 2 GPUs where the Node has 1: the count-mismatch case. The allocation series exist so Radar selects
+# Prometheus as its cost source. Lines for nodes the cluster lacks are dropped by regen.
+# HELP node_gpu_hourly_cost node_gpu_hourly_cost hourly cost for each gpu on this node
+# TYPE node_gpu_hourly_cost gauge
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-control-plane",instance_type="synthetic-cpu",region="synthetic",arch="amd64"} 0.95
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker",instance_type="synthetic-h100x4",region="synthetic",arch="amd64"} 4.10
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker2",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1.01
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker3",instance_type="synthetic-a100-40gb",region="synthetic",arch="amd64"} 2.75
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker4",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1.01
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker5",instance_type="synthetic-l4",region="synthetic",arch="amd64"} 0.70
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker6",instance_type="synthetic-l40sx2",region="synthetic",arch="amd64"} 1.86
+node_gpu_hourly_cost{node="radar-gpu-metrics-demo-worker7",instance_type="synthetic-a100-80gb",region="synthetic",arch="amd64"} 3.40
+# HELP node_gpu_count node_gpu_count count of gpu on this node
+# TYPE node_gpu_count gauge
+node_gpu_count{node="radar-gpu-metrics-demo-control-plane",instance_type="synthetic-cpu",region="synthetic",arch="amd64"} 0
+node_gpu_count{node="radar-gpu-metrics-demo-worker",instance_type="synthetic-h100x4",region="synthetic",arch="amd64"} 4
+node_gpu_count{node="radar-gpu-metrics-demo-worker2",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1
+node_gpu_count{node="radar-gpu-metrics-demo-worker3",instance_type="synthetic-a100-40gb",region="synthetic",arch="amd64"} 1
+node_gpu_count{node="radar-gpu-metrics-demo-worker4",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1
+node_gpu_count{node="radar-gpu-metrics-demo-worker5",instance_type="synthetic-l4",region="synthetic",arch="amd64"} 2
+node_gpu_count{node="radar-gpu-metrics-demo-worker6",instance_type="synthetic-l40sx2",region="synthetic",arch="amd64"} 2
+node_gpu_count{node="radar-gpu-metrics-demo-worker7",instance_type="synthetic-a100-80gb",region="synthetic",arch="amd64"} 2
+# HELP node_total_hourly_cost node_total_hourly_cost Total node cost per hour
+# TYPE node_total_hourly_cost gauge
+node_total_hourly_cost{node="radar-gpu-metrics-demo-control-plane",instance_type="synthetic-cpu",region="synthetic",arch="amd64"} 0.10
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker",instance_type="synthetic-h100x4",region="synthetic",arch="amd64"} 19.20
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker2",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1.21
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker3",instance_type="synthetic-a100-40gb",region="synthetic",arch="amd64"} 3.10
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker4",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 1.21
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker5",instance_type="synthetic-l4",region="synthetic",arch="amd64"} 1.80
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker6",instance_type="synthetic-l40sx2",region="synthetic",arch="amd64"} 4.10
+node_total_hourly_cost{node="radar-gpu-metrics-demo-worker7",instance_type="synthetic-a100-80gb",region="synthetic",arch="amd64"} 7.30
+# HELP node_cpu_hourly_cost node_cpu_hourly_cost hourly cost for each cpu on this node
+# TYPE node_cpu_hourly_cost gauge
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-control-plane",instance_type="synthetic-cpu",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker",instance_type="synthetic-h100x4",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker2",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker3",instance_type="synthetic-a100-40gb",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker4",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker5",instance_type="synthetic-l4",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker6",instance_type="synthetic-l40sx2",region="synthetic",arch="amd64"} 0.031
+node_cpu_hourly_cost{node="radar-gpu-metrics-demo-worker7",instance_type="synthetic-a100-80gb",region="synthetic",arch="amd64"} 0.031
+# HELP node_ram_hourly_cost node_ram_hourly_cost hourly cost for each gb of ram on this node
+# TYPE node_ram_hourly_cost gauge
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-control-plane",instance_type="synthetic-cpu",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker",instance_type="synthetic-h100x4",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker2",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker3",instance_type="synthetic-a100-40gb",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker4",instance_type="synthetic-a10g",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker5",instance_type="synthetic-l4",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker6",instance_type="synthetic-l40sx2",region="synthetic",arch="amd64"} 0.004
+node_ram_hourly_cost{node="radar-gpu-metrics-demo-worker7",instance_type="synthetic-a100-80gb",region="synthetic",arch="amd64"} 0.004
+# HELP container_cpu_allocation container_cpu_allocation Percent of a single CPU used in a minute
+# TYPE container_cpu_allocation gauge
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="train-uid"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="infer-name"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="idle-zero"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker2",namespace="radar-gpu-demo",pod="ts-a"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker2",namespace="radar-gpu-demo",pod="ts-b"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker3",namespace="radar-gpu-demo",pod="mig-slice"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker4",namespace="radar-gpu-demo",pod="hami-vgpu"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker5",namespace="radar-gpu-demo",pod="no-exporter"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker6",namespace="radar-gpu-demo",pod="quiet-uid"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker6",namespace="radar-gpu-demo",pod="bursty-uid"} 0.1
+container_cpu_allocation{container="main",node="radar-gpu-metrics-demo-worker7",namespace="radar-gpu-demo",pod="quiet-mismatch"} 0.1
+# HELP container_memory_allocation_bytes container_memory_allocation_bytes Bytes of RAM used
+# TYPE container_memory_allocation_bytes gauge
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="train-uid"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="infer-name"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker",namespace="radar-gpu-demo",pod="idle-zero"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker2",namespace="radar-gpu-demo",pod="ts-a"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker2",namespace="radar-gpu-demo",pod="ts-b"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker3",namespace="radar-gpu-demo",pod="mig-slice"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker4",namespace="radar-gpu-demo",pod="hami-vgpu"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker5",namespace="radar-gpu-demo",pod="no-exporter"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker6",namespace="radar-gpu-demo",pod="quiet-uid"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker6",namespace="radar-gpu-demo",pod="bursty-uid"} 134217728
+container_memory_allocation_bytes{container="main",node="radar-gpu-metrics-demo-worker7",namespace="radar-gpu-demo",pod="quiet-mismatch"} 134217728

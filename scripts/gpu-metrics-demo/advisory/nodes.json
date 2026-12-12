@@ -1,0 +1,30 @@
+[
+  {
+    "node": "radar-gpu-metrics-demo-worker6",
+    "case": "advisory",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "2",
+      "nvidia.com/gpu.product": "NVIDIA-L40S",
+      "nvidia.com/gpu.memory": "46068",
+      "nvidia.com/gpu.replicas": "1",
+      "nvidia.com/gpu.sharing-strategy": "none"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/gpu": "2"}
+  },
+  {
+    "node": "radar-gpu-metrics-demo-worker7",
+    "case": "advisory-price-mismatch",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "1",
+      "nvidia.com/gpu.product": "NVIDIA-A100-80GB-PCIe",
+      "nvidia.com/gpu.memory": "81920",
+      "nvidia.com/gpu.replicas": "1",
+      "nvidia.com/gpu.sharing-strategy": "none"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/gpu": "1"}
+  }
+]
