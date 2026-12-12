@@ -89,6 +89,13 @@ describe('Home Active Issues row', () => {
     const html = render({ issues: [issue] })
     expect(html).toMatch(/class="sr-only">: CrashLoopBackOff - The selected Pod keeps crashing</)
   })
+
+  it('shows what the cluster said under a few issues, and keeps it on hover for a long list', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ ...issue, id: `i${i}`, name: `pg-${i}` }))
+    const visible = (html: string) => (html.match(/line-clamp-2[^>]*>The selected Pod keeps crashing</g) ?? []).length
+    expect(visible(render({ issues: many(8) }))).toBe(8)
+    expect(visible(render({ issues: many(9) }))).toBe(0)
+  })
 })
 
 describe('Home Active Issues warning events line', () => {
