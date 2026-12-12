@@ -1,4 +1,5 @@
 import { useLocation } from 'react-router-dom'
+import { Bot } from 'lucide-react'
 import { PageArtFrame, PaneLoader } from '@skyhook-io/k8s-ui'
 import { useAPIResources } from '../../api/apiResources'
 import { useCapabilities, useRadarFeature } from '../../api/client'
@@ -9,25 +10,27 @@ import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
 import { refToSelectedResource } from '../../utils/navigation'
 import { WorkspaceFrame } from '../workspace/WorkspaceFrame'
-import { RefreshFailedNotice, ScreenBody } from '../workspace/layout'
+import { RefreshFailedNotice, ScreenBody, ScreenEmptyState } from '../workspace/layout'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { KagentAgentsTable, KagentMCPServers, KagentModels } from './KagentLists'
 import { KagentOverview } from './KagentOverview'
 import { CoverageNotice, KagentGate, useKagentRuntime } from './shared'
-import { KAGENT_KINDS, kagentPath, parseKagentRoute } from './routes'
+import { KAGENT_KINDS, LEGACY_KAGENT_AGENTS_PATH, LEGACY_KAGENT_GROUP, kagentPath, parseKagentRoute } from './routes'
 import { KagentDetailPage } from './KagentDetailPage'
+import { kagentAgentsServed } from './useKagentSidebarWorkspace'
 
 export function KagentView({ namespaces, onOpenResource }: WorkspaceScreenProps) {
   const route = parseKagentRoute(useLocation().pathname)
   const { connection } = useConnection()
   const feature = useRadarFeature('kagentWorkspace')
   const { isPending: checking } = useCapabilities()
-  const query = useKagentWorkspace(namespaces, !route.detail)
+  const { data: apiResources } = useAPIResources()
+  const legacyOnly = !kagentAgentsServed(apiResources) && kagentAgentsServed(apiResources, LEGACY_KAGENT_GROUP)
+  const query = useKagentWorkspace(namespaces, !route.detail && !legacyOnly)
   const runtime = useKagentRuntime(
     namespaces,
-    !route.detail && (route.screen === 'overview' || route.screen === 'agents') && feature.support === 'supported',
+    !legacyOnly && !route.detail && (route.screen === 'overview' || route.screen === 'agents') && feature.support === 'supported',
   )
-  const { data: apiResources } = useAPIResources()
   const sidebars = useIntegrationSidebars({ apiResources, namespaces })
   const compact = useMediaQuery('(max-width: 1300px)')
   const navigate = useWorkspaceNavigate()
@@ -45,16 +48,27 @@ export function KagentView({ namespaces, onOpenResource }: WorkspaceScreenProps)
         : route.screen === 'mcpservers'
           ? 'remotemcpservers'
           : undefined)
-  if (feature.support === 'unknown' && checking)
+  if (!legacyOnly && feature.support === 'unknown' && checking)
     return <PaneLoader label="Checking kagent workspace support…" className="flex-1" />
   return (
     <WorkspaceFrame
       namespaces={namespaces}
       categoryWorkspaces={sidebars}
       compactNavigation={compact}
-      selectedKind={plural ? { name: plural, kind: KAGENT_KINDS[plural].kind, group: 'api.kagent.dev' } : null}
+      selectedKind={!legacyOnly && plural ? { name: plural, kind: KAGENT_KINDS[plural].kind, group: 'api.kagent.dev' } : null}
     >
-      {route.detail ? (
+      {legacyOnly ? (
+        <ScreenEmptyState
+          icon={Bot}
+          title="kagent workspace requires kagent 1.x"
+          detail="Radar detected the older kagent.dev API. The workspace supports api.kagent.dev, used by kagent 1.x. You can browse the installed resources from the sidebar."
+          action={
+            <button type="button" onClick={() => navigate(LEGACY_KAGENT_AGENTS_PATH)} className="btn-secondary mt-3 px-3 py-1.5 text-sm">
+              Open Agents
+            </button>
+          }
+        />
+      ) : route.detail ? (
         <KagentDetailPage target={route.detail} onOpenResource={onOpenResource} />
       ) : (
         <KagentGate
