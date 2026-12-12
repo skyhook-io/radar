@@ -116,6 +116,7 @@ type Client struct {
 
 	cache       *k8s.ResourceCache
 	scans       *RightsizingScanManager
+	gpuFleet    *gpuFleet
 	unsubscribe func()
 
 	// K8s clients for discovery
@@ -185,6 +186,7 @@ func NewClient(client kubernetes.Interface, config *rest.Config, contextName str
 		mcpHTTPClient: newMCPHTTPClient(),
 	}
 	c.scans = c.newRightsizingScanManager()
+	c.gpuFleet = c.newGPUFleet()
 	if cache != nil {
 		c.unsubscribe = cache.SubscribeObservedChanges(c.observeCacheChange)
 	}

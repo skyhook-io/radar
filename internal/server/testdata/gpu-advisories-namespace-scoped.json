@@ -1,0 +1,72 @@
+{
+  "classSplit": "available",
+  "classes": [
+    {
+      "active": 1,
+      "classId": "gpu/nvidia/nvidia-l4/exclusive/nvidia.com-gpu/caaf2c10",
+      "computeQuiet": 1,
+      "lowerBound": true,
+      "notJudged": 4,
+      "notJudgedByReason": {
+        "no_pod_uid": 1,
+        "no_reading": 1,
+        "not_evaluated": 1,
+        "serving": 1
+      },
+      "requested": 6
+    }
+  ],
+  "computeQuietGpus": 1,
+  "context": "in-cluster",
+  "coverage": {
+    "judged": 2,
+    "oldestEvaluatedAt": 1700086280,
+    "total": 6
+  },
+  "fleet": {
+    "nodesFailing": 0,
+    "nodesWaiting": 2
+  },
+  "generatedAt": "\u003cgeneratedAt\u003e",
+  "lowerBound": true,
+  "mode": "on",
+  "refreshIntervalSeconds": 600,
+  "rows": [
+    {
+      "computeQuietGpus": 1,
+      "gpus": [
+        {
+          "computeMetricFamily": "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+          "evaluatedAt": 1700086280,
+          "fire": true,
+          "gpu": "0",
+          "modelName": "NVIDIA L4",
+          "node": "gpu-1",
+          "p50Percent": 0,
+          "p95Percent": 1.2,
+          "pod": {
+            "name": "trainer-abc-0",
+            "namespace": "ml",
+            "uid": "uid-ml-trainer-abc-0"
+          },
+          "sharing": "exclusive",
+          "uuid": "GPU-a",
+          "windowEnd": 1700086280,
+          "windowStart": 1699999880
+        }
+      ],
+      "workload": {
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "trainer",
+        "namespace": "ml"
+      },
+      "workloadId": "apps/Deployment/ml/trainer"
+    }
+  ],
+  "rowsTotal": 1,
+  "selectedNamespaces": [],
+  "status": "available",
+  "thresholdPercent": 5,
+  "windowSeconds": 86400
+}

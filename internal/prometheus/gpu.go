@@ -377,6 +377,18 @@ type gpuTelemetryOptions struct {
 	// queryLimit, when set, runs the read's Prometheus queries concurrently,
 	// at most cap(queryLimit) at a time; nil runs them one after another.
 	queryLimit chan struct{}
+	// pass, when set, is cluster scope and DCGM presence already resolved
+	// once for every node of a fleet advisory pass, so the read skips both.
+	pass *gpuPassSetup
+	// gpuPods, when set, is the GPU Pod index a fleet pass built once for
+	// all its Node reads, instead of listing every Pod per Node.
+	gpuPods map[string][]*corev1.Pod
+}
+
+// gpuPassSetup is what one fleet advisory pass resolves once for all nodes.
+type gpuPassSetup struct {
+	view    ViewScope
+	present []dcgmMetricSpec
 }
 
 // errNoScrapeTimes means Prometheus answered the readings but not their scrape
@@ -540,8 +552,11 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		span = opts.end.Sub(opts.start) + chartImplicitLookback
 		probeAt = opts.end
 	}
-	view, err := ResolveChartScope(ctx, deps.resolve, gpuViewScopeRequest(target, span, probeAt, deps.cache))
-	if err != nil {
+	var view ViewScope
+	var err error
+	if opts.pass != nil {
+		view = opts.pass.view
+	} else if view, err = ResolveChartScope(ctx, deps.resolve, gpuViewScopeRequest(target, span, probeAt, deps.cache)); err != nil {
 		return resp, err
 	}
 	resp.ClusterScope = ClusterScopeOf(view)
@@ -569,7 +584,12 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		}
 	}
 
-	presentMetrics, anyDCGM, err := detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	presentMetrics, anyDCGM := []dcgmMetricSpec(nil), false
+	if opts.pass != nil {
+		presentMetrics, anyDCGM = opts.pass.present, true
+	} else {
+		presentMetrics, anyDCGM, err = detectPresentDCGMMetrics(ctx, deps.q, view, opts)
+	}
 	if err != nil {
 		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, err) || errors.Is(err, errDiscoverySuperseded) {
 			return resp, err
@@ -764,7 +784,12 @@ func wildcardDCGMScopeFilter(view ViewScope) string {
 }
 
 func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions) (present []dcgmMetricSpec, anyDCGM bool, err error) {
-	parts := make([]string, 0, len(dcgmMetrics))
+	return detectPresentDCGMMetricsOf(ctx, q, view, opts, dcgmMetrics)
+}
+
+// detectPresentDCGMMetricsOf is detectPresentDCGMMetrics over specs only.
+func detectPresentDCGMMetricsOf(ctx context.Context, q gpuQuerier, view ViewScope, opts gpuTelemetryOptions, specs []dcgmMetricSpec) (present []dcgmMetricSpec, anyDCGM bool, err error) {
+	parts := make([]string, 0, len(specs))
 	window := ""
 	wildcardWindow := ""
 	if opts.useRange {
@@ -772,7 +797,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 		window = promSeconds(fullSpan)
 		wildcardWindow = promSeconds(min(fullSpan, gpuWildcardPresenceMaxWindow))
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		sel := vectorSelector(spec.name, view.Filter(spec.name))
 		expr := "count(" + sel + ")"
 		if window != "" {
@@ -790,7 +815,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q gpuQuerier, view ViewScope,
 			found[name] = true
 		}
 	}
-	for _, spec := range dcgmMetrics {
+	for _, spec := range specs {
 		if found[spec.name] {
 			present = append(present, spec)
 		}
@@ -1013,7 +1038,10 @@ func normalizeDCGMSeries(
 ) ([]GPUDeviceTelemetry, GPUTelemetrySchema, bool, bool) {
 	exportedTargets := detectExportedPodTargets(rawByMetric)
 	liveNodes := liveNodeSet(cache)
-	gpuPodsByNode, podCacheErr := indexGPUPodsByNode(cache)
+	gpuPodsByNode, podCacheErr := opts.gpuPods, error(nil)
+	if gpuPodsByNode == nil {
+		gpuPodsByNode, podCacheErr = indexGPUPods(cache)
+	}
 
 	devicesByKey := map[string]*rawDeviceObservation{}
 	for _, spec := range dcgmMetrics {
@@ -2126,6 +2154,9 @@ func podRequestsAnyGPU(pod *corev1.Pod) bool {
 }
 
 var errPodListerUnavailable = errors.New("pod lister unavailable")
+
+// indexGPUPods is indexGPUPodsByNode; tests count its calls.
+var indexGPUPods = indexGPUPodsByNode
 
 func indexGPUPodsByNode(cache *k8s.ResourceCache) (map[string][]*corev1.Pod, error) {
 	if cache == nil || cache.Pods() == nil || !cache.KindCoversNamespace("pods", "") {

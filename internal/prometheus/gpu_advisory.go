@@ -383,8 +383,16 @@ func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []is
 // collectNodeGPUAdvisory reads every GPU on the node over the advisory window
 // with the node GPU route's Pod redaction, and evaluates each one.
 func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time) (GPUAdvisoryResponse, error) {
+	return collectNodeGPUAdvisoryWith(ctx, deps, target, access, now, gpuTelemetryOptions{})
+}
+
+// collectNodeGPUAdvisoryWith is collectNodeGPUAdvisory with a fleet pass's
+// shared setup and query limiter in opts. A nil access.CanGet names no
+// workloads.
+func collectNodeGPUAdvisoryWith(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time, opts gpuTelemetryOptions) (GPUAdvisoryResponse, error) {
 	canReadPod := podReadableInCache(deps.cache, access.CanReadPod)
-	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, gpuTelemetryOptions{canReadNode: true, canReadPod: canReadPod}, now)
+	opts.canReadNode, opts.canReadPod = true, canReadPod
+	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, opts, now)
 	if err != nil || resp.Status != GPUTelemetryAvailable {
 		return resp, err
 	}
@@ -401,7 +409,7 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 			dev.attributed = currentPodSamples(dev.attributed, *dev.Pod, cachedPod(deps.cache, dev.Pod.Namespace, dev.Pod.Name))
 		}
 		d := evaluateGPUDevice(dev, deps.cache, now)
-		if d.Fire && d.Pod != nil {
+		if d.Fire && d.Pod != nil && access.CanGet != nil {
 			d.Workload = gpuPodWorkload(deps.cache, d.Pod, canReadPod, access.CanGet)
 		}
 		resp.Devices = append(resp.Devices, d)
@@ -437,7 +445,9 @@ func readGPUAdvisoryWindow(ctx context.Context, deps gpuDeps, target GPUTarget, 
 	step := gpuadvisory.ExpectedSampleInterval
 	end := now.Truncate(step)
 	opts.rangeName, opts.useRange, opts.perSample = "24h", true, true
-	opts.queryLimit = make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	if opts.queryLimit == nil {
+		opts.queryLimit = make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	}
 	opts.start, opts.end, opts.step, opts.now = end.Add(-gpuadvisory.Window), end, step, now
 	tel, err := collectGPUTelemetry(ctx, deps, target, opts)
 	resp := newGPUAdvisoryResponse(target, now)
