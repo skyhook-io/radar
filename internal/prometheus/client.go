@@ -458,6 +458,20 @@ func (c *Client) HasRelay() bool {
 	return c.relay != nil
 }
 
+type noReconnectKey struct{}
+
+// WithoutReconnect marks a context as strictly read-only: EnsureConnected uses an
+// existing live connection without tearing it down, probing, or starting discovery,
+// and transport failures do not schedule background rediscovery.
+func WithoutReconnect(ctx context.Context) context.Context {
+	return context.WithValue(withoutFailureReport(ctx), noReconnectKey{}, true)
+}
+
+func isNoReconnect(ctx context.Context) bool {
+	v, _ := ctx.Value(noReconnectKey{}).(bool)
+	return v
+}
+
 // EnsureConnected attempts to discover and connect to Prometheus if not
 // already connected. Returns the base URL and base path, or an error.
 func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
@@ -474,6 +488,13 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 	manual := c.manualURL != ""
 	relay := c.relay != nil
 	c.mu.RUnlock()
+
+	if isNoReconnect(ctx) {
+		if base != "" && (forward == nil || forward.Alive()) {
+			return base, bp, nil
+		}
+		return "", "", fmt.Errorf("prometheus not connected")
+	}
 
 	// A relay reports its own failures per request; probing it here would
 	// spend the relay's request budget on every query.

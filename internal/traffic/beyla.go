@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/portforward"
+	promclient "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -455,6 +456,9 @@ type l4LabelPresence struct {
 }
 
 func (s *BeylaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsResponse, error) {
+	if opts.NoReconnect {
+		ctx = promclient.WithoutReconnect(ctx)
+	}
 	scopes, err := s.resolveScopes(ctx, rateWindowFor(opts.Since))
 	if err != nil {
 		return scopeCheckFailed("beyla"), nil

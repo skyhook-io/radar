@@ -24,6 +24,7 @@ import { clsx } from 'clsx'
 import {
   Activity,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Blocks,
   Boxes,
@@ -1969,6 +1970,14 @@ export function ArchitectureCanvas({
   const scopeKey = `${apiBase}|${clusterKey ?? ''}|${nsKey}`
   const [frozenSnapshot, setFrozenSnapshot] = useState<{ scopeKey: string; graph: ArchGraph } | undefined>(undefined)
   const prevPausedRef = useRef(topologyPaused)
+  const latestPausedRef = useRef(topologyPaused)
+  latestPausedRef.current = topologyPaused
+  const scopeEpochRef = useRef(0)
+  const latestScopeKeyRef = useRef(scopeKey)
+  if (latestScopeKeyRef.current !== scopeKey) {
+    latestScopeKeyRef.current = scopeKey
+    scopeEpochRef.current++
+  }
   useEffect(() => {
     if (topologyPaused && !prevPausedRef.current) {
       setFrozenSnapshot(liveGraph ? { scopeKey, graph: liveGraph } : undefined)
@@ -1982,12 +1991,19 @@ export function ArchitectureCanvas({
   }, [topologyPaused, liveGraph, scopeKey, frozenSnapshot?.scopeKey, refetch])
 
   const handleManualRefresh = useCallback(() => {
+    const reqScope = scopeKey
+    const reqEpoch = scopeEpochRef.current
     void refetch().then((res) => {
-      if (topologyPaused && res.data) {
-        setFrozenSnapshot({ scopeKey, graph: res.data })
+      if (
+        latestPausedRef.current &&
+        latestScopeKeyRef.current === reqScope &&
+        scopeEpochRef.current === reqEpoch &&
+        res.data
+      ) {
+        setFrozenSnapshot({ scopeKey: reqScope, graph: res.data })
       }
     })
-  }, [refetch, topologyPaused, scopeKey])
+  }, [refetch, scopeKey])
 
   const activeFrozen = frozenSnapshot?.scopeKey === scopeKey ? frozenSnapshot.graph : undefined
   const graph = topologyPaused ? (activeFrozen ?? liveGraph) : liveGraph
@@ -2348,17 +2364,20 @@ export function ArchitectureCanvas({
     [onOpenResource],
   )
 
-  // Look up inbound/outbound connections for selected node
+  // Look up inbound/outbound/undirected connections for selected node
   const selectedConnections = useMemo(() => {
-    if (!selectedNode || !derived) return { inbound: [], outbound: [] }
+    if (!selectedNode || !derived) return { inbound: [], outbound: [], undirected: [] }
     const byId = new Map(derived.visibleNodes.map((n) => [n.id, n]))
     const inbound = derived.visibleEdges
-      .filter((e) => e.target === selectedNode.id)
+      .filter((e) => e.target === selectedNode.id && !e.directionUnknown)
       .map((e) => ({ edge: e, peer: byId.get(e.source) }))
     const outbound = derived.visibleEdges
-      .filter((e) => e.source === selectedNode.id)
+      .filter((e) => e.source === selectedNode.id && !e.directionUnknown)
       .map((e) => ({ edge: e, peer: byId.get(e.target) }))
-    return { inbound, outbound }
+    const undirected = derived.visibleEdges
+      .filter((e) => (e.source === selectedNode.id || e.target === selectedNode.id) && Boolean(e.directionUnknown))
+      .map((e) => ({ edge: e, peer: byId.get(e.source === selectedNode.id ? e.target : e.source) }))
+    return { inbound, outbound, undirected }
   }, [selectedNode, derived])
 
   const filteredOverviewDomains = useMemo(() => {
@@ -3283,7 +3302,8 @@ export function ArchitectureCanvas({
 
                   {/* Connections */}
                   {(selectedConnections.inbound.length > 0 ||
-                    selectedConnections.outbound.length > 0) && (
+                    selectedConnections.outbound.length > 0 ||
+                    selectedConnections.undirected.length > 0) && (
                     <div className="space-y-2">
                       {selectedConnections.inbound.length > 0 && (
                         <div className="space-y-1">
@@ -3334,6 +3354,41 @@ export function ArchitectureCanvas({
                                 <div className="flex items-center justify-between gap-2 min-w-0">
                                   <TruncatedText
                                     text={peer?.name ?? edge.target}
+                                    className="text-[11px] font-medium text-theme-text-primary"
+                                  />
+                                  <Tooltip content={km.tip} position="left" wrapperClassName="shrink-0">
+                                    <Badge tone={edge.kind === 'observed' ? 'accent1' : 'structural'} size="sm">
+                                      {km.short}
+                                    </Badge>
+                                  </Tooltip>
+                                </div>
+                                {edge.evidence?.[0] && (
+                                  <div className="text-[10px] text-theme-text-tertiary break-words">
+                                    {edge.evidence[0]}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {selectedConnections.undirected.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-theme-text-secondary">
+                            Connected — direction unconfirmed ({selectedConnections.undirected.length})
+                          </div>
+                          {selectedConnections.undirected.map(({ edge, peer }) => {
+                            const km = edgeKindDisplay(edge.kind)
+                            const peerFallback = edge.source === selectedNode.id ? edge.target : edge.source
+                            return (
+                              <div
+                                key={edge.id}
+                                className="rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <TruncatedText
+                                    text={peer?.name ?? peerFallback}
                                     className="text-[11px] font-medium text-theme-text-primary"
                                   />
                                   <Tooltip content={km.tip} position="left" wrapperClassName="shrink-0">
@@ -3448,7 +3503,11 @@ export function ArchitectureCanvas({
                       {derived?.visibleNodes.find((n) => n.id === selectedEdge.source)?.name ??
                         selectedEdge.source}
                     </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-theme-text-tertiary" />
+                    {selectedEdge.directionUnknown ? (
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-theme-text-tertiary" />
+                    ) : (
+                      <ArrowRight className="w-3.5 h-3.5 text-theme-text-tertiary" />
+                    )}
                     <span>
                       {derived?.visibleNodes.find((n) => n.id === selectedEdge.target)?.name ??
                         selectedEdge.target}

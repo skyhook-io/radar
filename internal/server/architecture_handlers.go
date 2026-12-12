@@ -175,6 +175,12 @@ func BuildArchitectureGraph(
 	archInflight[memoKey] = call
 	archMemoMu.Unlock()
 
+	// Detach the shared singleflight build from the leader's request cancellation
+	// so a disconnected first caller cannot leave coalesced waiters with partial CRD
+	// reads or failed traffic enrichment. Each waiter still honors its own ctx.Done().
+	buildCtx, buildCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer buildCancel()
+
 	var (
 		builtGraph *architecture.Graph
 		builtErr   error
@@ -364,10 +370,10 @@ func BuildArchitectureGraph(
 	}
 
 	// Collect Gateway API routes, Istio VirtualServices, Traefik IngressRoutes, Contour HTTPProxies & Knative Services.
-	collectDynamicEntries(ctx, cache, allowedNS, &snap)
+	collectDynamicEntries(buildCtx, cache, allowedNS, &snap)
 
 	// Collect Operator Data CRs (CloudNativePG Cluster, Strimzi Kafka, Altinity ClickHouse).
-	collectOperatorDataCRs(ctx, cache, allowedNS, &snap)
+	collectOperatorDataCRs(buildCtx, cache, allowedNS, &snap)
 
 	// Build memoized RBAC index checker (best-effort; nil if RBAC informers aren't readable)
 	// to detect custom cluster-wide operators/controllers regardless of namespace or image.
@@ -473,7 +479,7 @@ func BuildArchitectureGraph(
 
 	// Collect Argo Rollouts (argoproj.io) so Rollout-backed services appear cleanly
 	// as first-class workloads instead of falling through to unmatched Service targets.
-	collectArgoRollouts(ctx, cache, allowedNS, hpaTargets, saOpCheck, &snap)
+	collectArgoRollouts(buildCtx, cache, allowedNS, hpaTargets, saOpCheck, &snap)
 
 	// Resolve ONLY ConfigMaps actually referenced by collected workloads (Secrets are NEVER read).
 	// Avoids iterating thousands of unrelated Helm/operator ConfigMaps on large clusters.
@@ -511,10 +517,8 @@ func BuildArchitectureGraph(
 
 	// Opportunistically enrich with observed live traffic if a source is already
 	// connected on the cluster (strict short timeout so clusters without traffic stay fast).
-	// Use context.WithoutCancel so a cancelled first caller cannot poison singleflight
-	// waiters with a failed traffic query.
 	if includeTraffic {
-		enrichSnapshotWithTraffic(context.WithoutCancel(ctx), conn, allowedNS, namespaces, since, &snap)
+		enrichSnapshotWithTraffic(buildCtx, conn, allowedNS, namespaces, since, &snap)
 	}
 
 	builtGraph = architecture.Build(snap)
@@ -664,6 +668,11 @@ func enrichSnapshotWithTraffic(
 		} else {
 			snap.TrafficStatus = "active"
 		}
+	} else if resp.WarningKind == traffic.WarningTransient || (resp.Warning != "" && resp.WarningKind == "") {
+		// Transient query/connection warnings returned inside FlowsResponse (empty
+		// WarningKind is also transient per pkg/traffic/types.go) should retry rather
+		// than caching "none" in the short memo.
+		snap.TrafficStatus = "error"
 	} else {
 		snap.TrafficStatus = "none"
 	}

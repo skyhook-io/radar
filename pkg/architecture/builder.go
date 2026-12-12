@@ -469,7 +469,7 @@ func Build(snap Snapshot) *Graph {
 		}
 
 		svcs := workloadServices[wFullKey]
-		exposed := len(svcs) > 0 || len(w.ExplicitServices) > 0
+		exposed := len(svcs) > 0 || (snap.ServicesUnavailable && len(w.ExplicitServices) > 0)
 		nodeID := fmt.Sprintf("wl/%s/%s/%s", w.Namespace, w.Kind, w.Name)
 		override := matchOverride(snap.LayerOverrides, w.Namespace, w.Kind, w.Name)
 		layer, tech, firstParty, reason := classifyWorkload(w, exposed, scraperNSCount[w.Namespace+"/"+w.Name], override)
@@ -520,9 +520,14 @@ func Build(snap Snapshot) *Graph {
 		for _, s := range svcs {
 			serviceToNodes[s.Namespace+"/"+s.Name] = appendUnique(serviceToNodes[s.Namespace+"/"+s.Name], nodeID)
 		}
-		for _, svcName := range w.ExplicitServices {
-			if svcName != "" {
-				serviceToNodes[w.Namespace+"/"+svcName] = appendUnique(serviceToNodes[w.Namespace+"/"+svcName], nodeID)
+		// Only synthesize unverified strategy Service names when the Service inventory
+		// itself is unavailable; when Services are complete, missing/deleted strategy
+		// Services must remain unresolved so routes report "No backend" honestly.
+		if snap.ServicesUnavailable {
+			for _, svcName := range w.ExplicitServices {
+				if svcName != "" {
+					serviceToNodes[w.Namespace+"/"+svcName] = appendUnique(serviceToNodes[w.Namespace+"/"+svcName], nodeID)
+				}
 			}
 		}
 	}

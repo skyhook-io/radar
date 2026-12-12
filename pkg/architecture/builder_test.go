@@ -641,11 +641,15 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 		},
 		Entries: []EntryInput{
 			{Kind: "Ingress", Namespace: "app", Name: "checkout-ing", Hosts: []string{"checkout.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "checkout-stable", Port: 80}}},
+			{Kind: "Ingress", Namespace: "app", Name: "missing-ing", Hosts: []string{"missing.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "checkout-canary", Port: 80}}},
 		},
 	})
 	rolloutEdge := findEdge(rolloutGraph, "checkout.example.com", "checkout")
 	if rolloutEdge == nil || rolloutEdge.Kind != EdgeConfig {
-		t.Fatalf("expected Ingress -> Argo Rollout edge via ExplicitServices, got %+v", rolloutEdge)
+		t.Fatalf("expected Ingress -> Argo Rollout edge via existing ExplicitServices, got %+v", rolloutEdge)
+	}
+	if missingEdge := findEdge(rolloutGraph, "missing.example.com", "checkout"); missingEdge != nil {
+		t.Fatalf("expected missing strategy Service NOT to draw a configured route when Services inventory is complete, got %+v", missingEdge)
 	}
 }
 
