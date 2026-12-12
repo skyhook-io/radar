@@ -772,6 +772,16 @@ describe('D4 resource actions HTTP client', () => {
     // 3. Unknown or removed write dispatch values are normalized to unknown/none even on HTTP 409 with retry: reapprove or known codes.
     for (const payload of [
       { code: 'future_ambiguous', message: 'Write may have landed.', retry: 'reapprove', dispatch: 'partially_applied' },
+      {
+        code: 'partially_applied',
+        message: 'drain of Node worker-1 is incomplete',
+        retry: 'reapprove',
+        dispatch: 'partial',
+        partial: {
+          remaining: [{ object: { apiVersion: 'v1', kind: 'Pod', namespace: 'shop', name: 'web-2', uid: 'u2' }, state: 'pdb_blocked' }],
+          remainingTotal: 1,
+        },
+      },
       { code: 'execution_conflict', message: 'Write already applied.', retry: 'none', dispatch: 'applied' },
       { code: 'connection_changed', message: 'Connection lost after write.', retry: 'none', dispatch: 'unknown' },
     ]) {

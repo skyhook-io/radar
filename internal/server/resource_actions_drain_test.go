@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -97,5 +98,68 @@ func TestMountedD4NodeDrainAccessChecksEvictionPerNamespace(t *testing.T) {
 	mu.Unlock()
 	if got := access(); got != pkgactions.AccessDenied {
 		t.Fatalf("access with eviction denied in shop = %q, want denied", got)
+	}
+}
+
+func TestMountedD4NodeDrainReportsAPartialDrain(t *testing.T) {
+	bare := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "bare", UID: "bare-uid"},
+		Spec:       corev1.PodSpec{NodeName: "worker-1"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	node := func(unschedulable bool) corev1.Node {
+		return corev1.Node{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Node"},
+			ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1", ResourceVersion: "7"},
+			Spec:       corev1.NodeSpec{Unschedulable: unschedulable},
+		}
+	}
+	s := setupTypedAndDynamicK8sRoundTripStub(t, func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			var sar authv1.SelfSubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&sar)
+			sar.APIVersion, sar.Kind = authv1.SchemeGroupVersion.String(), "SelfSubjectAccessReview"
+			sar.Status.Allowed = true
+			_ = json.NewEncoder(w).Encode(sar)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes/worker-1":
+			_ = json.NewEncoder(w).Encode(node(false))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/nodes/worker-1":
+			_ = json.NewEncoder(w).Encode(node(true))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods":
+			_ = json.NewEncoder(w).Encode(&corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{bare}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})
+
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/drain/preview", `{"target":{"name":"worker-1"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/drain/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "drain-partial-1", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("execute status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	e := decodeD4Error(t, rec)
+	if e.Code != pkgactions.ErrCodePartiallyApplied || e.Dispatch != pkgactions.DispatchPartial || e.Retry != pkgactions.RetryReapprove ||
+		e.ExecutionID != "drain-partial-1" || !strings.Contains(e.Message, "left in place: shop/bare") {
+		t.Fatalf("error = %+v", e)
+	}
+	if e.Partial == nil || e.Partial.RemainingTotal != 1 || len(e.Partial.Remaining) != 1 {
+		t.Fatalf("partial = %+v", e.Partial)
+	}
+	got := e.Partial.Remaining[0]
+	if got.Object != (pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "bare", UID: "bare-uid"}) ||
+		got.State != pkgactions.RemainingLeftInPlace || got.Reason == "" {
+		t.Fatalf("remaining = %+v", got)
 	}
 }
