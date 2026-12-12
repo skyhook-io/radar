@@ -344,7 +344,7 @@ function GitOpsTreeToolbar({
             className={clsx(
               'rounded-md px-2.5 py-1 text-xs transition-colors',
               preset === value
-                ? 'bg-accent text-on-brand'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
             )}
           >

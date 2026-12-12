@@ -168,7 +168,7 @@ export function TopologyControls({
           onClick={() => onViewModeChange('resources')}
           className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
             viewMode === 'resources'
-              ? 'bg-accent text-on-brand'
+              ? 'bg-skyhook-600 text-on-brand'
               : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
           }`}
         >
@@ -201,7 +201,7 @@ export function TopologyControls({
             onClick={() => onViewModeChange('traffic')}
             className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
               viewMode === 'traffic'
-                ? 'bg-accent text-on-brand'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
           >
@@ -213,7 +213,7 @@ export function TopologyControls({
             onClick={() => onViewModeChange('fleet')}
             className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
               viewMode === 'fleet'
-                ? 'bg-accent text-on-brand'
+                ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
             title="Cluster API fleet view — shows only CAPI resources and nodes"
