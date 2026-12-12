@@ -384,7 +384,9 @@ export function ProblemsPanel({
               />
             ) : (
               <div className="divide-y divide-theme-border">
-                {issues.map((issue) => {
+                {issues.map((issue, _i, all) => {
+                  // A few issues have room for what the cluster said; a long list keeps it on hover.
+                  const showMessages = all.length <= ISSUE_MESSAGE_LINES_UP_TO
                   const ref = subjectRef(issue)
                   const partialUnknown = issue.onset_coverage?.unknown ?? 0
                   const partialOnset = Boolean(issue.first_seen && partialUnknown > 0)
@@ -410,7 +412,7 @@ export function ProblemsPanel({
                     <div key={issue.id} className="group relative">
                       <button
                         type="button"
-                        className="w-full flex items-center gap-2 px-3 py-1.5 group-hover:bg-theme-hover group-has-[:focus-visible]:bg-theme-hover transition-colors text-left"
+                        className="w-full flex items-start gap-2 px-3 py-1.5 group-hover:bg-theme-hover group-has-[:focus-visible]:bg-theme-hover transition-colors text-left"
                         onClick={() => {
                           recordUsageEvent({ type: 'ui', name: 'issue_action:open' })
                           if (onNavigateToIssue) {
@@ -425,7 +427,7 @@ export function ProblemsPanel({
                           })
                         }}
                       >
-                        <StatusDot tone={issue.severity === 'critical' ? 'unhealthy' : 'degraded'} className="shrink-0" />
+                        <StatusDot tone={issue.severity === 'critical' ? 'unhealthy' : 'degraded'} className="mt-[5px] shrink-0" />
                         {/* Exactly two lines at any width: what is wrong, then which object.
                             Nothing wraps; the namespace gives way before the name, and the
                             name loses its middle, where generated names repeat themselves. */}
@@ -440,6 +442,7 @@ export function ProblemsPanel({
                             <span className="flex min-w-0 shrink text-theme-text-secondary"><MiddleEllipsis text={issue.name} /></span>
                             {issue.namespace && <span className="min-w-0 shrink-[8] truncate text-[10px] text-theme-text-tertiary">{issue.namespace}</span>}
                           </div>
+                          {showMessages && issue.message && <div className="mt-0.5 line-clamp-2 whitespace-normal break-words text-[11px] leading-4 text-theme-text-tertiary">{issue.message}</div>}
                         </div>
                         </Tooltip>
                         {/* The tooltip is pointer-only; keyboard and screen-reader users get the reason here. */}
@@ -478,6 +481,8 @@ export function ProblemsPanel({
     </div>
   )
 }
+
+const ISSUE_MESSAGE_LINES_UP_TO = 8
 
 function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; title: string; body: ReactNode; action?: ReactNode }) {
   return (
