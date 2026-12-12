@@ -225,7 +225,7 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 	// while still letting name searches return the withheld object without leaking the diff.
 	secretSourceRes, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{
 		Include:              IncludeRaw,
-		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 	secretSourceCEL, err := Search(context.Background(), p, Parse("kind:ClusterReport"), Options{
 		Include:              IncludeRaw,
 		Filter:               fVisible,
-		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 	}
 	nameRes, err := Search(context.Background(), p, Parse("kind:ClusterReport prof--sveltos--spoke-a"), Options{
 		Include:              IncludeRaw,
-		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestSearchSveltosReportOrderingExistenceBeforeCountAndIdentityBeforeProject
 		},
 		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			projected[u.GetName()]++
-			return k8score.RedactSveltosReportCopy(u, nil)
+			return k8score.RedactSveltosClusterReportWithCopy(u, nil)
 		},
 	})
 	if err != nil {
@@ -326,7 +326,7 @@ func TestSearchSveltosReportOrderingExistenceBeforeCountAndIdentityBeforeProject
 		},
 		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
 			projected[u.GetName()]++
-			return k8score.RedactSveltosReportCopy(u, nil)
+			return k8score.RedactSveltosClusterReportWithCopy(u, nil)
 		},
 	})
 	if err != nil {

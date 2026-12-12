@@ -130,7 +130,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		return normTargets[key]
 	}
 
-	idx := NewEvidenceIndex(in.Summaries, nil, nil, in.SveltosClusters, in.CAPIClusters)
+	idx := newEvidenceIndex(in.Summaries, nil, nil, in.SveltosClusters, in.CAPIClusters)
 
 	type relDedupKey struct {
 		targetKey       string
@@ -158,7 +158,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		all = append(all, rel)
 	}
 
-	relationVerificationFor := func(ref Ref, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationVerification {
+	relationVerificationFor := func(ref Ref, resolved resolvedRegistration, profile *unstructured.Unstructured) JoinRelationVerification {
 		if resolved.UIDMismatch {
 			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "registration_uid_mismatch"}
 		}
@@ -195,7 +195,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 				Namespace: p.GetNamespace(),
 				Name:      p.GetName(),
 			}
-			membership := SelectProfileMembership(p, idx.OwnedSummaries(p), idx.Registrations, in.TargetNamespaceAllowed)
+			membership := selectProfileMembership(p, idx.OwnedSummaries(p), idx.Registrations, in.TargetNamespaceAllowed)
 
 			if wantKind[JoinMembershipActive] {
 				for _, m := range membership.Active {

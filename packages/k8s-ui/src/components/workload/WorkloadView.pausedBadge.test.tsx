@@ -87,6 +87,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
         resource={dryRunProfile}
         sveltos={{
           profile: {
+            kind: 'ClusterProfile' as const, namespace: '', name: 'platform', uid: 'uid-platform',
             matchingCount: 2,
             syncMode: 'DryRun',
             paused: false,
@@ -115,6 +116,7 @@ describe('Sveltos dry-run header and drawer GitOps link placement', () => {
       dryRunProfile,
       {
         profile: {
+          kind: 'ClusterProfile' as const, namespace: '', name: 'platform', uid: 'uid-platform',
           matchingCount: 2,
           syncMode: 'DryRun',
           paused: false,

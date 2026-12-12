@@ -34,7 +34,7 @@ import {
   isSveltosDetailRouteTarget,
   gitOpsOwnerFromRelationships,
   resolveSveltosDetailPath,
-  sveltosTargetParam,
+  sveltosTargetUrlParam,
   type SveltosDetailNavigation,
   isDiagnoseKind,
   isRolloutKind,
@@ -1159,7 +1159,7 @@ export function WorkloadView({
           group: detailTarget.group,
           namespace: detailTarget.namespace,
           name: detailTarget.name,
-          target: detailTarget.target ? sveltosTargetParam(detailTarget.target) : undefined,
+          target: detailTarget.target ? sveltosTargetUrlParam(detailTarget.target) : undefined,
         })
         if (onHostNavigate) {
           onHostNavigate(url)

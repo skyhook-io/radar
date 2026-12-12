@@ -69,14 +69,14 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		t.Fatalf("CAPI config name = %q, want capi--prod", got)
 	}
 
-	guardrails, guardrailsState := ResolveAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
+	guardrails, guardrailsState := resolveAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
 	if guardrailsState != AppliedStateRecorded || guardrails == nil || len(guardrails.Resources.Items) != 2 ||
 		guardrails.Resources.Items[0].Kind != "Namespace" || guardrails.Resources.Items[0].Name != "platform-guardrails" ||
 		guardrails.Resources.Items[1].Kind != "ConfigMap" || guardrails.Resources.Items[1].Namespace != "platform-guardrails" || guardrails.Resources.Items[1].Name != "guardrails" {
 		t.Fatalf("guardrails applied = %+v (state=%q)", guardrails, guardrailsState)
 	}
 
-	podinfo, podinfoState := ResolveAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
+	podinfo, podinfoState := resolveAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
 	if podinfoState != AppliedStateRecorded || podinfo == nil || len(podinfo.Charts.Items) != 1 ||
 		podinfo.Charts.Items[0].StorageNamespace != "podinfo" || podinfo.Charts.Items[0].ReleaseName != "podinfo" || podinfo.Charts.Items[0].ChartVersion != "6.17.0" {
 		t.Fatalf("podinfo applied = %+v (state=%q)", podinfo, podinfoState)
@@ -94,12 +94,12 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		t.Fatalf("core AppliedResource omitted explicit group: %s", wire)
 	}
 
-	teamA, teamAState := ResolveAppliedForProfile(cfg, findByName(t, ps, "team-a"))
+	teamA, teamAState := resolveAppliedForProfile(cfg, findByName(t, ps, "team-a"))
 	if teamAState != AppliedStateRecorded || teamA == nil || len(teamA.Resources.Items) != 1 {
 		t.Fatalf("team-a applied = %+v (state=%q)", teamA, teamAState)
 	}
 
-	allGroups := ReadAppliedGroups(cfg)
+	allGroups := readAppliedGroups(cfg)
 	if len(allGroups) < 3 {
 		t.Fatalf("expected >=3 applied groups in spoke-a ClusterConfiguration, got %d", len(allGroups))
 	}
@@ -109,7 +109,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		// 1. recorded-empty group (podinfo-upgrade-preview exists in spoke-a config with 0 resources/charts)
 		emptyGroupProf := findByName(t, cps, "podinfo-upgrade-preview").DeepCopy()
 		_ = unstructured.SetNestedField(emptyGroupProf.Object, "Continuous", "spec", "syncMode")
-		grp, st := ResolveAppliedForProfile(cfg, emptyGroupProf)
+		grp, st := resolveAppliedForProfile(cfg, emptyGroupProf)
 		if st != AppliedStateRecorded || grp == nil || len(grp.Resources.Items) != 0 || len(grp.Charts.Items) != 0 {
 			t.Fatalf("recorded-empty = (%+v, %q), want non-nil group with state=recorded", grp, st)
 		}
@@ -117,7 +117,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		// 2. ownerMismatch: recreated profile with same name/kind but different UID
 		recreated := findByName(t, cps, "platform-guardrails").DeepCopy()
 		recreated.SetUID("brand-new-uid")
-		grp, st = ResolveAppliedForProfile(cfg, recreated)
+		grp, st = resolveAppliedForProfile(cfg, recreated)
 		if st != AppliedStateOwnerMismatch || grp != nil {
 			t.Fatalf("ownerMismatch = (%+v, %q), want (nil, ownerMismatch)", grp, st)
 		}
@@ -146,7 +146,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		missingProf := findByName(t, cps, "platform-guardrails").DeepCopy()
 		missingProf.SetName("never-applied-profile")
 		missingProf.SetUID("never-uid")
-		grp, st = ResolveAppliedForProfile(cfg, missingProf)
+		grp, st = resolveAppliedForProfile(cfg, missingProf)
 		if st != AppliedStateNoProfileGroup || grp != nil {
 			t.Fatalf("noProfileGroup = (%+v, %q), want (nil, noProfileGroup)", grp, st)
 		}
@@ -310,7 +310,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			t.Fatalf("previous+failed plan = %+v", prev)
 		}
 
-		groups, _ := groupPlansByOutline([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}})
+		groups, _ := groupPlansByOutline([]targetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}})
 		if len(groups) != 2 {
 			t.Fatalf("expected 2 distinct plan groups, got %d", len(groups))
 		}
@@ -353,7 +353,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("groups targets by visible action/ref outline and omits per-target diffs", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		groups, trunc := groupPlansByOutline([]TargetPlan{
+		groups, trunc := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
 			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
 		})
@@ -375,7 +375,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
-		outlineGroups, _ := groupPlansByOutline([]TargetPlan{
+		outlineGroups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: planA},
 			{Target: spokeRef("spoke-b"), Plan: planB},
 		})
@@ -386,8 +386,8 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			t.Fatalf("grouped outline must omit per-target diff/note, got %+v", outlineGroups[0].Entries.Items[0])
 		}
 		// Selected target retains its own bounded diff.
-		boundedA, _, truncA := boundPlan(planA, MaxPlanTotalDiffBytes, nil)
-		if !truncA || !boundedA.Entries.Items[0].DiffTruncated || len(boundedA.Entries.Items[0].Diff) > MaxPlanDiffBytes {
+		boundedA, _, truncA := boundPlan(planA, maxPlanTotalDiffBytes, nil)
+		if !truncA || !boundedA.Entries.Items[0].DiffTruncated || len(boundedA.Entries.Items[0].Diff) > maxPlanDiffBytes {
 			t.Fatalf("selected target diff not capped at 8 KiB: len=%d trunc=%v", len(boundedA.Entries.Items[0].Diff), truncA)
 		}
 	})
@@ -475,7 +475,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 
 		pA := ReadPlanWithOptions(tq, repA, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
 		pB := ReadPlanWithOptions(tq, repB, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
-		groups, _ := groupPlansByOutline([]TargetPlan{
+		groups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: pA},
 			{Target: spokeRef("spoke-b"), Plan: pB},
 		})
@@ -626,7 +626,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			ReportsRead:         fleetRead,
 			ReportsFullRead:     fleetRead,
 			Limit:               1,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("expected graceful planOverview degradation instead of error: %v", err)
@@ -675,7 +675,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       cfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail tight applied budget: %v", err)
@@ -728,7 +728,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       cfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail early large group: %v", err)
@@ -766,7 +766,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       hugeCfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail many groups: %v", err)
@@ -1454,7 +1454,7 @@ func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage},
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage},
 				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "template render error"},
 			},
 		},
@@ -1570,7 +1570,7 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 		ReportsRead:         allRead,
 		ReportsFullRead:     allRead,
 		IncludePlanOverview: true,
-		ByteBudget:          MinByteBudget,
+		ByteBudget:          minByteBudget,
 	}
 	first, err := BuildProfileDetail(baseIn)
 	if err != nil {
@@ -1602,7 +1602,7 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 
 func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntryWithheldReason(t *testing.T) {
 	entryRef := PlanEntryRef{Kind: "ConfigMap", Namespace: "apps", Name: "cfg"}
-	directPlan := TargetPlan{
+	directPlan := targetPlan{
 		Target: Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-a", Name: "spoke-a"},
 		Plan: Plan{
 			State:        PlanStateReported,
@@ -1615,7 +1615,7 @@ func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntr
 			}),
 		},
 	}
-	d1WithheldPlan := TargetPlan{
+	d1WithheldPlan := targetPlan{
 		Target: Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
 		Plan: Plan{
 			State:           PlanStateReported,
@@ -1630,8 +1630,8 @@ func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntr
 		},
 	}
 
-	gAB, _ := groupPlansByOutline([]TargetPlan{directPlan, d1WithheldPlan})
-	gBA, _ := groupPlansByOutline([]TargetPlan{d1WithheldPlan, directPlan})
+	gAB, _ := groupPlansByOutline([]targetPlan{directPlan, d1WithheldPlan})
+	gBA, _ := groupPlansByOutline([]targetPlan{d1WithheldPlan, directPlan})
 	for label, groups := range map[string][]PlanGroup{"direct-first": gAB, "withheld-first": gBA} {
 		if len(groups) != 1 || len(groups[0].Targets.Items) != 2 {
 			t.Fatalf("%s: groups = %+v, want 1 merged group with 2 targets", label, groups)

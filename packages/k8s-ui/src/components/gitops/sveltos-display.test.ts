@@ -21,8 +21,8 @@ import {
   sveltosProfileApiPath,
   sveltosProfileOnClusterWorkloadHealth,
   sveltosRollupSyncBucket,
-  sveltosTargetApiKey,
-  sveltosTargetParam,
+  sveltosTargetServerKey,
+  sveltosTargetUrlParam,
   sveltosHeaderLink,
   type SveltosProfileSummary,
 } from './sveltos-display'
@@ -30,8 +30,8 @@ import {
 describe('sveltos-display', () => {
   it('preserves observed health with partial coverage when eligibility is unknown', () => {
     const row = {
-      profile: { kind: 'ClusterProfile', namespace: '', name: 'platform' },
-      delivery: { ref: { kind: 'SveltosCluster', name: 'spoke-a' }, state: 'unknown', healthEligibility: 'unknown' },
+      profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' },
+      delivery: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', name: 'spoke-a' }, state: 'unknown', healthEligibility: 'unknown' },
     } as const
     expect(sveltosProfileOnClusterWorkloadHealth(row)).toMatchObject({ level: 'unknown', coverageStatus: 'partial' })
     expect(sveltosProfileOnClusterWorkloadHealth({
@@ -148,10 +148,10 @@ describe('sveltos-display', () => {
     const sveltosRef = { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
     const capiRef = { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace: 'fleet', name: 'prod' }
 
-    expect(sveltosTargetParam(sveltosRef)).toBe('fleet/spoke-a')
-    expect(sveltosTargetParam(capiRef)).toBe('capi:fleet/prod')
-    expect(sveltosTargetApiKey(sveltosRef)).toBe('sveltos/fleet/spoke-a')
-    expect(sveltosTargetApiKey(capiRef)).toBe('capi/fleet/prod')
+    expect(sveltosTargetUrlParam(sveltosRef)).toBe('fleet/spoke-a')
+    expect(sveltosTargetUrlParam(capiRef)).toBe('capi:fleet/prod')
+    expect(sveltosTargetServerKey(sveltosRef)).toBe('sveltos/fleet/spoke-a')
+    expect(sveltosTargetServerKey(capiRef)).toBe('capi/fleet/prod')
 
     expect(parseSveltosTargetParam('fleet/spoke-a')).toEqual({
       type: 'sveltos',
@@ -319,6 +319,7 @@ describe('sveltosHeaderLink', () => {
 
     expect(sveltosHeaderLink({
       profile: {
+        kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
         matchingCount: 1,
         syncMode: 'DryRun',
         paused: false,

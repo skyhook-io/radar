@@ -162,16 +162,16 @@ func buildEligibilityChecks(reg *unstructured.Unstructured) ([]TargetingCheck, T
 	return checks, eligVerdict
 }
 
-// ExplainTargeting evaluates why a ClusterProfile or Profile does or does not
+// explainTargeting evaluates why a ClusterProfile or Profile does or does not
 // target a cluster, comparing Radar's evaluation against Sveltos' recorded
 // status.matchingClusters.
-func ExplainTargeting(in TargetingInput) TargetExplanation {
+func explainTargeting(in targetingInput) TargetExplanation {
 	cluster := in.Cluster
 	if cluster.Group == "" {
 		cluster.Group = normalizeTargetKey(cluster.Key()).Group
 	}
 	if in.Profile == nil {
-		msg := clipDiagnostic(in.Redact, "Profile is unreadable", MaxDiagnosticBytes)
+		msg := clipDiagnostic(in.Redact, "Profile is unreadable", maxDiagnosticBytes)
 		return TargetExplanation{
 			Ref:      cluster,
 			Verdict:  VerdictUnknown,
@@ -214,7 +214,7 @@ func ExplainTargeting(in TargetingInput) TargetExplanation {
 }
 
 func (idx *clusterTargetingIndex) recordedFor(profile *unstructured.Unstructured, knownRecorded *RecordedTargeting) (RecordedTargeting, bool) {
-	profilePaused := IsPaused(profile)
+	profilePaused := isPaused(profile)
 	if knownRecorded != nil {
 		return *knownRecorded, profilePaused
 	}
@@ -330,7 +330,7 @@ func (idx *clusterTargetingIndex) explainFull(
 	redact func(string) string,
 ) TargetExplanation {
 	if profile == nil {
-		msg := clipDiagnostic(redact, "Profile is unreadable", MaxDiagnosticBytes)
+		msg := clipDiagnostic(redact, "Profile is unreadable", maxDiagnosticBytes)
 		return TargetExplanation{
 			Ref:      idx.cluster,
 			Verdict:  VerdictUnknown,
@@ -345,13 +345,13 @@ func (idx *clusterTargetingIndex) explainFull(
 	var deliveryCopy *TargetSummary
 	if delivery != nil {
 		d := *delivery
-		d.Reason = clipDiagnostic(redact, d.Reason, MaxDiagnosticBytes)
+		d.Reason = clipDiagnostic(redact, d.Reason, maxDiagnosticBytes)
 		deliveryCopy = &d
 	}
-	summaryPaused := summary != nil && IsPaused(summary)
+	summaryPaused := summary != nil && isPaused(summary)
 
 	redactCheck := func(c TargetingCheck) TargetingCheck {
-		c.Text = clipDiagnostic(redact, c.Text, MaxDiagnosticBytes)
+		c.Text = clipDiagnostic(redact, c.Text, maxDiagnosticBytes)
 		c.Key = clipDiagnostic(redact, c.Key, maxSpecStringBytes)
 		c.Set = clipDiagnostic(redact, c.Set, maxSpecStringBytes)
 		c.Ref = clipDiagnostic(redact, c.Ref, maxSpecStringBytes)
@@ -359,7 +359,7 @@ func (idx *clusterTargetingIndex) explainFull(
 	}
 
 	if profile.GetDeletionTimestamp() != nil {
-		msg := clipDiagnostic(redact, terminatingProfileReason, MaxDiagnosticBytes)
+		msg := clipDiagnostic(redact, terminatingProfileReason, maxDiagnosticBytes)
 		return TargetExplanation{
 			Ref:           idx.cluster,
 			Verdict:       VerdictNoMatch,
@@ -393,7 +393,7 @@ func (idx *clusterTargetingIndex) explainFull(
 		return TargetExplanation{
 			Ref:           idx.cluster,
 			Verdict:       VerdictUnknown,
-			Reason:        clipDiagnostic(redact, invalidSelectorReason, MaxDiagnosticBytes),
+			Reason:        clipDiagnostic(redact, invalidSelectorReason, maxDiagnosticBytes),
 			Checks:        newPage(invalidChecks),
 			Recorded:      recorded,
 			Disagreement:  false,

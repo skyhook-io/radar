@@ -44,7 +44,7 @@ function readProfileDetail(client: QueryClient, key: readonly unknown[]): Svelto
 }
 
 function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfileDetail {
-  const defaultItems: SveltosProfileDetail['targets']['items'] = [
+  const defaultItems: NonNullable<SveltosProfileDetail['targets']>['items'] = [
     {
       ref: targetRef,
       state: 'delivered',
@@ -268,14 +268,14 @@ it.each([
 
 it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTarget, and envelopeTruncated note', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const spokeA: SveltosProfileDetail['targets']['items'][number] = {
+  const spokeA: NonNullable<SveltosProfileDetail['targets']>['items'][number] = {
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
     state: 'failed',
     reason: 'Resources: namespace "canary-missing-ns" not found',
     summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'canary-config-sveltos-spoke-a' },
     features: [{ featureID: 'Resources', status: 'Failed · retrying', failing: true, retrying: true, failureMessage: 'namespace "canary-missing-ns" not found' }],
   }
-  const spokeB: SveltosProfileDetail['targets']['items'][number] = {
+  const spokeB: NonNullable<SveltosProfileDetail['targets']>['items'][number] = {
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
     state: 'notStarted',
     reason: 'No ClusterSummary yet',
@@ -459,7 +459,7 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
 
 it('disables paging while a target filter shows placeholder data', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): SveltosProfileDetail['targets']['items'][number] => ({
+  const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): NonNullable<SveltosProfileDetail['targets']>['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state,
     reason,
@@ -593,15 +593,16 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     planOverview: { items: [
       {
         groupingBasis: 'action_outline',
+        state: 'reported',
         summary: '1 update',
-        entries: { items: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }], total: 1 },
+        entries: { items: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }], total: 1 },
         targets: { items: [targetRef, { ...targetRef, name: 'spoke-b' }], total: 2 },
       },
     ], total: 1 },
     planUnavailableCount: 0,
   }
   const spokeAWithPlan = {
-    ...dryDetail.targets.items[0],
+    ...dryDetail.targets!.items[0],
     plan: {
       state: 'reported' as const,
       detail: 'full' as const,
@@ -614,8 +615,8 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     ...dryDetail,
     selectedTarget: { ref: targetRef, membership: 'active', target: spokeAWithPlan },
     targets: {
-      ...dryDetail.targets,
-      items: [spokeAWithPlan, dryDetail.targets.items[1]],
+      ...dryDetail.targets!,
+      items: [spokeAWithPlan, dryDetail.targets!.items[1]],
     },
   }
 
@@ -1445,7 +1446,7 @@ it('closes an open confirmation dialog when the API base or profile UID changes'
 
 it('issues one scoped fresh read after pause without sticky query hints, and surfaces a Reload banner if that read fails', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets']['items'][number] => ({
+  const makeTarget = (name: string, state: 'failed' | 'delivered'): NonNullable<SveltosProfileDetail['targets']>['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state,
     features: [],
@@ -2577,7 +2578,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
           modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
+          summaryRef: { group: 'config.projectsveltos.io', kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
         {
@@ -2585,7 +2586,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
           modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
+          summaryRef: { group: 'config.projectsveltos.io', kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
       ],
@@ -2649,7 +2650,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
 
 it('replaces accumulated target pages on pageReset and keeps Show more available for the fresh cursor', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string): SveltosProfileDetail['targets']['items'][number] => ({
+  const makeTarget = (name: string): NonNullable<SveltosProfileDetail['targets']>['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state: 'delivered',
     features: [{ featureID: 'Resources', status: 'Provisioned' }],

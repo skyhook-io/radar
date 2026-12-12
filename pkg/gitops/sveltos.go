@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
+// Sveltos identifiers and pause write outcome values.
 const (
 	SveltosConfigGroup                       = "config.projectsveltos.io"
 	SveltosPauseAnnotation                   = "profile.projectsveltos.io/paused"
@@ -71,11 +72,13 @@ func (e SveltosKindEntry) Served(resolve FluxGVRResolver) SveltosKindEntry {
 	return e
 }
 
+// SveltosPauseOptions binds a pause write to the reviewed object identity and version.
 type SveltosPauseOptions struct {
 	ExpectedResourceVersion string
 	ExpectedUID             string
 }
 
+// SveltosPauseOutcome reports the write result and the resulting reconciliation state.
 type SveltosPauseOutcome struct {
 	Outcome                string `json:"outcome"`
 	UID                    string `json:"uid,omitempty"`
@@ -117,6 +120,7 @@ func SveltosProfilePauseState(profile *unstructured.Unstructured) (state, label 
 	return "active", "", paused, annPresent
 }
 
+// SveltosPauseResult holds the pause outcome and the profile read back from Kubernetes.
 type SveltosPauseResult struct {
 	OperationResult
 	UID                    string

@@ -277,7 +277,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     const scopedRow = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
       delivery: {
-        ...canaryConfig.delivery,
+        ...canaryConfig.delivery!,
         scope: 'selectedTargets',
         breakdown: undefined,
         reason: "Resources: health check 'canary-ready' failed",
@@ -292,7 +292,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     const haltedAndDrifted = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
       delivery: {
-        ...canaryConfig.delivery,
+        ...canaryConfig.delivery!,
         warnings: ['rollout_halted'],
         rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
         driftTargets: 2,

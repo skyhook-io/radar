@@ -31,8 +31,8 @@ import {
   firstSveltosReasonLine,
   sveltosActiveCleanupBehaviorLabel,
   sveltosClusterConnectionStatus,
-  sveltosTargetApiKey,
-  sveltosTargetParam,
+  sveltosTargetServerKey,
+  sveltosTargetUrlParam,
   type SveltosClusterDetail,
   sveltosProfileOnClusterWorkloadHealth,
   sveltosRegistrationWorkloadHealth,
@@ -88,7 +88,7 @@ function profileRouteTarget(
     group: SVELTOS_CONFIG_GROUP,
     namespace,
     name,
-    target: sveltosTargetParam(target),
+    target: sveltosTargetUrlParam(target),
   }
 }
 
@@ -240,7 +240,7 @@ export function SveltosClusterDetailView({
 }: SveltosClusterDetailViewProps) {
   const { namespace = '', name } = target
   const capi = target.kind === 'Cluster'
-  const targetApiKey = sveltosTargetApiKey(target)
+  const targetApiKey = sveltosTargetServerKey(target)
   const [tab, setTab] = useState<SveltosClusterDetailTab>('Profiles')
   const [labelsOpen, setLabelsOpen] = useState(false)
   const labelsDisclosure = useDisclosure(labelsOpen)

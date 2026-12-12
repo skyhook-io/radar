@@ -179,8 +179,8 @@ type sveltosDeliveryEvidence struct {
 }
 
 // loadSveltosDeliveryEvidence is the single adapter that loads the secondary
-// Kubernetes objects planned by pkg/sveltos.PlanDeliveryEvidence or
-// PlanDeliveryEvidenceForCluster under the caller's authorization.
+// Kubernetes objects planned by pkg/sveltos.PlanDeliveryEvidenceForScope or
+// PlanDeliveryEvidenceForClusterScope under the caller's authorization.
 func loadSveltosDeliveryEvidence(
 	ctx context.Context,
 	readAuth SveltosReadAuth,
@@ -693,7 +693,7 @@ func ReadSveltosProfileDetailWithOptions(
 
 // ReadSveltosClustersRollup evaluates per-cluster delivery rollups for
 // already-authorized SveltosCluster registrations using the same profile and
-// summary readers and pkg/sveltos.BuildClusterRows path as GET /api/sveltos/overview?include=registrations.
+// summary readers and registration rollup as GET /api/sveltos/overview?include=registrations.
 func ReadSveltosClustersRollup(
 	ctx context.Context,
 	readAuth SveltosReadAuth,

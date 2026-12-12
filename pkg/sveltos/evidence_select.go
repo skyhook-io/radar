@@ -10,25 +10,25 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// EvidenceIndex indexes caller-authorized informer objects by
+// evidenceIndex indexes caller-authorized informer objects by
 // (ownerProfileUID, targetKey) / targetKey so Overview, Profile Detail,
 // Cluster Detail, Join Inventory, MCP, and Issues select identical evidence.
-type EvidenceIndex struct {
+type evidenceIndex struct {
 	SummariesByOwner map[string][]*unstructured.Unstructured
 	ReportsByOwner   map[string]map[TargetKey]*unstructured.Unstructured
 	ConfigsByTarget  map[TargetKey]*unstructured.Unstructured
 	Registrations    map[TargetKey]*unstructured.Unstructured
 }
 
-// NewEvidenceIndex builds a shared indexed view of Sveltos secondary objects.
-func NewEvidenceIndex(
+// newEvidenceIndex builds a shared indexed view of Sveltos secondary objects.
+func newEvidenceIndex(
 	summaries []*unstructured.Unstructured,
 	reports []*unstructured.Unstructured,
 	configs []*unstructured.Unstructured,
 	sveltosClusters []*unstructured.Unstructured,
 	capiClusters []*unstructured.Unstructured,
-) *EvidenceIndex {
-	idx := &EvidenceIndex{
+) *evidenceIndex {
+	idx := &evidenceIndex{
 		SummariesByOwner: indexSummaries(summaries),
 		Registrations:    indexRegistrations(sveltosClusters, capiClusters),
 	}
@@ -42,7 +42,7 @@ func NewEvidenceIndex(
 }
 
 // OwnedSummaries returns ClusterSummaries owned by profile's exact UID.
-func (idx *EvidenceIndex) OwnedSummaries(profile *unstructured.Unstructured) []*unstructured.Unstructured {
+func (idx *evidenceIndex) OwnedSummaries(profile *unstructured.Unstructured) []*unstructured.Unstructured {
 	if idx == nil || profile == nil {
 		return nil
 	}
@@ -54,7 +54,7 @@ func (idx *EvidenceIndex) OwnedSummaries(profile *unstructured.Unstructured) []*
 }
 
 // OwnedReports returns ClusterReports owned by profile's exact UID keyed by TargetKey.
-func (idx *EvidenceIndex) OwnedReports(profile *unstructured.Unstructured) map[TargetKey]*unstructured.Unstructured {
+func (idx *evidenceIndex) OwnedReports(profile *unstructured.Unstructured) map[TargetKey]*unstructured.Unstructured {
 	if idx == nil || profile == nil || len(idx.ReportsByOwner) == 0 {
 		return nil
 	}
@@ -66,14 +66,14 @@ func (idx *EvidenceIndex) OwnedReports(profile *unstructured.Unstructured) map[T
 }
 
 // ConfigForTarget returns the ClusterConfiguration for target key, if present.
-func (idx *EvidenceIndex) ConfigForTarget(key TargetKey) *unstructured.Unstructured {
+func (idx *evidenceIndex) ConfigForTarget(key TargetKey) *unstructured.Unstructured {
 	if idx == nil || len(idx.ConfigsByTarget) == 0 {
 		return nil
 	}
 	return idx.ConfigsByTarget[normalizeTargetKey(key)]
 }
 
-// ResolvedRegistration binds a recorded target reference to its live
+// resolvedRegistration binds a recorded target reference to its live
 // registration object when present and UID-compatible.
 //
 // Rules:
@@ -84,7 +84,7 @@ func (idx *EvidenceIndex) ConfigForTarget(key TargetKey) *unstructured.Unstructu
 //   - If the recorded ref carries no UID (e.g. a ClusterSummary spec target or
 //     synthetic ref without uid), Object and UID are adopted from the live
 //     registration when present (leaving UID empty if neither side has one).
-type ResolvedRegistration struct {
+type resolvedRegistration struct {
 	Object      *unstructured.Unstructured
 	UID         string
 	RecordedUID string
@@ -92,14 +92,14 @@ type ResolvedRegistration struct {
 	UIDMismatch bool
 }
 
-// ResolveRegistration resolves a target reference against live registrations
+// resolveRegistration resolves a target reference against live registrations
 // while honoring any recorded UID.
-func ResolveRegistration(ref Ref, regs map[TargetKey]*unstructured.Unstructured) ResolvedRegistration {
+func resolveRegistration(ref Ref, regs map[TargetKey]*unstructured.Unstructured) resolvedRegistration {
 	var reg *unstructured.Unstructured
 	if len(regs) > 0 {
 		reg = regs[normalizeTargetKey(ref.Key())]
 	}
-	res := ResolvedRegistration{
+	res := resolvedRegistration{
 		RecordedUID: ref.UID,
 	}
 	if reg != nil {
@@ -119,12 +119,12 @@ func ResolveRegistration(ref Ref, regs map[TargetKey]*unstructured.Unstructured)
 	return res
 }
 
-// SummaryPredatesRegistration reports whether summary was created before
+// summaryPredatesRegistration reports whether summary was created before
 // liveReg and has no positive post-recreation reconciliation evidence.
 // Upstream Sveltos reuses an existing ClusterSummary by profile and cluster
 // name/type across registration recreation and leaves feature status intact
 // when the spec is unchanged.
-func SummaryPredatesRegistration(liveReg, summary *unstructured.Unstructured) bool {
+func summaryPredatesRegistration(liveReg, summary *unstructured.Unstructured) bool {
 	if liveReg == nil || summary == nil {
 		return false
 	}
@@ -159,9 +159,9 @@ func SummaryPredatesRegistration(liveReg, summary *unstructured.Unstructured) bo
 	return !hasFeature
 }
 
-// AppliedGroupPredatesRegistration reports whether a ClusterConfiguration group
+// appliedGroupPredatesRegistration reports whether a ClusterConfiguration group
 // predates the current registration with no positive post-recreation evidence.
-func AppliedGroupPredatesRegistration(
+func appliedGroupPredatesRegistration(
 	liveReg, cfg, summary *unstructured.Unstructured,
 	grp AppliedEvidence,
 ) bool {
@@ -208,7 +208,7 @@ func AppliedGroupPredatesRegistration(
 			if summary == nil {
 				return true
 			}
-			return SummaryPredatesRegistration(liveReg, summary)
+			return summaryPredatesRegistration(liveReg, summary)
 		}
 	}
 	return false
@@ -225,68 +225,68 @@ func latestAppliedGroupTimestamp(grp AppliedEvidence) string {
 	return best
 }
 
-// ActiveTargetMember is one authorized active target in a profile's membership.
-type ActiveTargetMember struct {
+// activeTargetMember is one authorized active target in a profile's membership.
+type activeTargetMember struct {
 	Key            TargetKey
 	Ref            Ref
 	Summary        *unstructured.Unstructured
-	Registration   ResolvedRegistration
+	Registration   resolvedRegistration
 	ProfileFailure string
 }
 
-// RemovalPreviewMember is one authorized unmatched DryRun preview summary.
-type RemovalPreviewMember struct {
+// removalPreviewMember is one authorized unmatched DryRun preview summary.
+type removalPreviewMember struct {
 	Key          TargetKey
 	Ref          Ref
 	Summary      *unstructured.Unstructured
-	Registration ResolvedRegistration
+	Registration resolvedRegistration
 }
 
-// CleanupMember is one authorized cleanup summary (unmatched or deleting).
+// cleanupMember is one authorized cleanup summary (unmatched or deleting).
 // A target that matched again while its prior summary is still deleting appears
 // in both Active (recorded intent) and Cleanup (concurrent cleanup evidence).
-type CleanupMember struct {
+type cleanupMember struct {
 	Key            TargetKey
 	Ref            Ref
 	Summary        *unstructured.Unstructured
-	Registration   ResolvedRegistration
+	Registration   resolvedRegistration
 	Matched        bool
 	Unmatched      bool
 	Cleaning       bool
 	ProfileFailure string
 }
 
-// ProfileMembership is the single authorization-aware membership and evidence
+// profileMembership is the single authorization-aware membership and evidence
 // selection for one ClusterProfile or Profile shared by join-inventory,
 // delivery evaluation, profile detail, and selectedTarget.
-type ProfileMembership struct {
-	Active                 []ActiveTargetMember
-	RemovalPreviews        []RemovalPreviewMember
-	Cleanup                []CleanupMember
+type profileMembership struct {
+	Active                 []activeTargetMember
+	RemovalPreviews        []removalPreviewMember
+	Cleanup                []cleanupMember
 	HasClusterPausedTarget bool
 	HasNonRetriableFailure bool
 }
 
-// SelectProfileMembership projects a profile's recorded targets, owned
+// selectProfileMembership projects a profile's recorded targets, owned
 // summaries, failures, and live registrations through targetAllowed before
 // any downstream evaluation, counts, reasons, or revisions are computed.
 //
 // Namespaced Profiles are constrained to their own namespace (matching
 // upstream addon-controller/controllers/profile_utils.go:55,999).
-func SelectProfileMembership(
+func selectProfileMembership(
 	profile *unstructured.Unstructured,
 	owned []*unstructured.Unstructured,
 	regs map[TargetKey]*unstructured.Unstructured,
 	targetAllowed func(ns string) bool,
-) ProfileMembership {
+) profileMembership {
 	if !isProfileObject(profile) {
-		return ProfileMembership{}
+		return profileMembership{}
 	}
 
 	namespaced := profile.GetKind() == "Profile"
 	profileNS := profile.GetNamespace()
 	dryRun := nestedString(profile.Object, "spec", "syncMode") == "DryRun"
-	paused := IsPaused(profile)
+	paused := isPaused(profile)
 	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
 
 	allowNS := func(ns string) bool {
@@ -345,7 +345,7 @@ func SelectProfileMembership(
 	byTarget := make(map[TargetKey]*unstructured.Unstructured)
 	dryRunRemovals := make(map[TargetKey]*unstructured.Unstructured)
 	dryRunRemovalRefs := make(map[TargetKey]Ref)
-	cleanupMembers := make([]CleanupMember, 0)
+	cleanupMembers := make([]cleanupMember, 0)
 	var hasClusterPausedTarget, hasNonRetriableFailure bool
 
 	for _, s := range owned {
@@ -396,8 +396,8 @@ func SelectProfileMembership(
 			if matched {
 				pf = profileFailures[key]
 			}
-			resolved := ResolveRegistration(memberRef, regs)
-			cleanupMembers = append(cleanupMembers, CleanupMember{
+			resolved := resolveRegistration(memberRef, regs)
+			cleanupMembers = append(cleanupMembers, cleanupMember{
 				Key:            key,
 				Ref:            memberRef,
 				Summary:        s,
@@ -417,11 +417,11 @@ func SelectProfileMembership(
 		}
 	}
 
-	active := make([]ActiveTargetMember, 0, len(targetOrder))
+	active := make([]activeTargetMember, 0, len(targetOrder))
 	for _, key := range targetOrder {
 		ref := targets[key]
-		resolved := ResolveRegistration(ref, regs)
-		active = append(active, ActiveTargetMember{
+		resolved := resolveRegistration(ref, regs)
+		active = append(active, activeTargetMember{
 			Key:            key,
 			Ref:            ref,
 			Summary:        byTarget[key],
@@ -441,11 +441,11 @@ func SelectProfileMembership(
 			cmp.Compare(a.Kind, b.Kind),
 		)
 	})
-	removals := make([]RemovalPreviewMember, 0, len(removalKeys))
+	removals := make([]removalPreviewMember, 0, len(removalKeys))
 	for _, key := range removalKeys {
 		ref := dryRunRemovalRefs[key]
-		resolved := ResolveRegistration(ref, regs)
-		removals = append(removals, RemovalPreviewMember{
+		resolved := resolveRegistration(ref, regs)
+		removals = append(removals, removalPreviewMember{
 			Key:          key,
 			Ref:          ref,
 			Summary:      dryRunRemovals[key],
@@ -453,7 +453,7 @@ func SelectProfileMembership(
 		})
 	}
 
-	return ProfileMembership{
+	return profileMembership{
 		Active:                 active,
 		RemovalPreviews:        removals,
 		Cleanup:                cleanupMembers,

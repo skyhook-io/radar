@@ -87,21 +87,35 @@ const (
 
 // DeliveryRollupCounts holds canonical target/profile counts for one DeliveryRollup.
 type DeliveryRollupCounts struct {
-	Total     int `json:"total"`
+	// Total counts target or profile deliveries in this scope, excluding cleanup records.
+	Total int `json:"total"`
+	// Delivered counts deliveries with provisioned features and no blocking conflict.
 	Delivered int `json:"delivered,omitempty"`
 	// Failed counts failed and conflicting deliveries.
-	Failed                   int `json:"failed,omitempty"`
-	Waiting                  int `json:"waiting,omitempty"`
-	Progressing              int `json:"progressing,omitempty"`
-	Blocked                  int `json:"blocked,omitempty"`
-	WouldConflict            int `json:"wouldConflict,omitempty"`
-	DryRun                   int `json:"dryRun,omitempty"`
-	Paused                   int `json:"paused,omitempty"`
-	Cleanup                  int `json:"cleanup,omitempty"`
-	RemovalPreview           int `json:"removalPreview,omitempty"`
-	Unread                   int `json:"unread,omitempty"`
-	AwaitingStatus           int `json:"awaitingStatus,omitempty"`
-	HealthEligible           int `json:"healthEligible,omitempty"`
+	Failed int `json:"failed,omitempty"`
+	// Waiting counts deliveries waiting for their rollout wave.
+	Waiting int `json:"waiting,omitempty"`
+	// Progressing counts provisioning deliveries and deliveries still on a previous version.
+	Progressing int `json:"progressing,omitempty"`
+	// Blocked counts deliveries blocked by a dependency.
+	Blocked int `json:"blocked,omitempty"`
+	// WouldConflict counts dry-run deliveries that report a conflict.
+	WouldConflict int `json:"wouldConflict,omitempty"`
+	// DryRun counts deliveries in the dryRun state.
+	DryRun int `json:"dryRun,omitempty"`
+	// Paused counts deliveries in the paused state.
+	Paused int `json:"paused,omitempty"`
+	// Cleanup counts observed cleanup records.
+	Cleanup int `json:"cleanup,omitempty"`
+	// RemovalPreview counts deliveries for unmatched targets pending dry-run removal.
+	RemovalPreview int `json:"removalPreview,omitempty"`
+	// Unread counts unknown deliveries where ClusterSummary reads did not cover the target namespace.
+	Unread int `json:"unread,omitempty"`
+	// AwaitingStatus counts notStarted deliveries and unknown deliveries without a known ClusterSummary read gap.
+	AwaitingStatus int `json:"awaitingStatus,omitempty"`
+	// HealthEligible counts deliveries eligible for workload health grading.
+	HealthEligible int `json:"healthEligible,omitempty"`
+	// HealthEligibilityUnknown counts deliveries whose eligibility could not be verified.
 	HealthEligibilityUnknown int `json:"healthEligibilityUnknown,omitempty"`
 }
 
@@ -124,9 +138,9 @@ type DeliveryRollup struct {
 	LastApplied     string               `json:"lastApplied,omitempty"`
 }
 
-// ScopedRolloutContext explains out-of-scope rollout state when a profile row is
+// scopedRolloutContext explains out-of-scope rollout state when a profile row is
 // scoped to selectedTargets. Every name and count is strictly caller-authorized.
-type ScopedRolloutContext struct {
+type scopedRolloutContext struct {
 	RolloutHalted   bool
 	RolloutHaltedBy []Ref
 	WaitingTargets  int
@@ -140,8 +154,8 @@ type ModeNoteInfo struct {
 	Text string `json:"text"`
 }
 
-// ModeNote returns the sync-mode note for DryRun and OneTime profiles.
-func ModeNote(syncMode string) *ModeNoteInfo {
+// modeNote returns the sync-mode note for DryRun and OneTime profiles.
+func modeNote(syncMode string) *ModeNoteInfo {
 	switch syncMode {
 	case "DryRun":
 		return &ModeNoteInfo{Code: "dry_run", Text: dryRunLabel}
@@ -181,8 +195,8 @@ func profileSourceKinds(profile *unstructured.Unstructured) ([]string, int) {
 	return kinds, total
 }
 
-// DeliveryUrgencyRank returns the worst-first sort rank of u.
-func DeliveryUrgencyRank(u DeliveryUrgency) int {
+// deliveryUrgencyRank returns the worst-first sort rank of u.
+func deliveryUrgencyRank(u DeliveryUrgency) int {
 	switch u {
 	case DeliveryUrgencyCritical:
 		return 0
@@ -199,10 +213,10 @@ func DeliveryUrgencyRank(u DeliveryUrgency) int {
 	}
 }
 
-// HealthEligibilityInput holds the delivery and applied evidence evaluated by
-// TargetHealthEligibility. Both delivery rollups and POST /api/sveltos/applied
+// healthEligibilityInput holds the delivery and applied evidence evaluated by
+// targetHealthEligibility. Both delivery rollups and POST /api/sveltos/applied
 // evaluate eligibility through this single rule.
-type HealthEligibilityInput struct {
+type healthEligibilityInput struct {
 	Profile            *unstructured.Unstructured
 	ProfileDryRun      bool
 	Summary            *unstructured.Unstructured
@@ -215,12 +229,12 @@ type HealthEligibilityInput struct {
 	HasRecordedMembers bool
 }
 
-// TargetHealthEligibility classifies whether a target delivery is eligible for
+// targetHealthEligibility classifies whether a target delivery is eligible for
 // spoke workload health grading. DryRun, cleaning/unmatched, and historical
 // pre-recreation evidence take precedence; eligibility requires active
 // membership plus either recorded applied members or positive Summary
 // deployment status (Provisioned feature) when summaries are covered.
-func TargetHealthEligibility(in HealthEligibilityInput) HealthEligibility {
+func targetHealthEligibility(in healthEligibilityInput) HealthEligibility {
 	if in.ProfileDryRun || in.DryRunRemoval ||
 		(in.Profile != nil && nestedString(in.Profile.Object, "spec", "syncMode") == "DryRun") ||
 		SummarySyncMode(in.Summary) == "DryRun" {
@@ -258,12 +272,12 @@ func summaryHasDeploymentEvidence(summary *unstructured.Unstructured) bool {
 	return false
 }
 
-// BuildProfileDeliveryRollup computes the single Go-derived DeliveryRollup for
+// buildProfileDeliveryRollup computes the single Go-derived DeliveryRollup for
 // a profile (unscoped when filterTargets is empty, or scoped to filterTargets).
 // Returns (rollup, profileContext, matched). When filterTargets is non-empty
 // and the profile has no matched targets, cleanup records, or uncovered visible
 // filter target namespaces, matched is false.
-func BuildProfileDeliveryRollup(
+func buildProfileDeliveryRollup(
 	profile *unstructured.Unstructured,
 	d Delivery,
 	filterTargets map[TargetKey]bool,
@@ -271,7 +285,7 @@ func BuildProfileDeliveryRollup(
 	targetAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
-) (DeliveryRollup, *ScopedRolloutContext, bool) {
+) (DeliveryRollup, *scopedRolloutContext, bool) {
 	dryRun := d.SyncMode == "DryRun"
 	scoped := len(filterTargets) > 0
 	scope := DeliveryScopeAll
@@ -352,7 +366,7 @@ func BuildProfileDeliveryRollup(
 		summariesRead:       summariesRead,
 	})
 
-	var profileCtx *ScopedRolloutContext
+	var profileCtx *scopedRolloutContext
 	if scoped {
 		profileCtx = buildScopedProfileContext(d, activeTargets, normAllowed, summariesRead, targetAllowed, rolloutSCRead, rolloutCAPIRead)
 	}
@@ -368,7 +382,7 @@ func buildScopedProfileContext(
 	targetAllowed func(ns string) bool,
 	rolloutSCRead ScopeRead,
 	rolloutCAPIRead ScopeRead,
-) *ScopedRolloutContext {
+) *scopedRolloutContext {
 	scopedHasWaiting := false
 	for _, td := range scopedTargets {
 		if td.Detail.State == StateWaiting {
@@ -428,7 +442,7 @@ func buildScopedProfileContext(
 		return nil
 	}
 
-	return &ScopedRolloutContext{
+	return &scopedRolloutContext{
 		RolloutHalted:   fullRolloutHalted && len(haltedVisible) > 0,
 		RolloutHaltedBy: haltedVisible,
 		WaitingTargets:  waitingVisible,
@@ -437,9 +451,9 @@ func buildScopedProfileContext(
 	}
 }
 
-// BuildRegistrationDeliveryRollup computes the Go-derived DeliveryRollup and
+// buildRegistrationDeliveryRollup computes the Go-derived DeliveryRollup and
 // healthEligibleProfiles count for one registered cluster row.
-func BuildRegistrationDeliveryRollup(
+func buildRegistrationDeliveryRollup(
 	entries []clusterProfileEntry,
 	partial bool,
 	profilesPartial bool,
@@ -515,7 +529,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		}
 		if st != StateCleanup {
 			counts.Total++
-			if rank := StateRank(st); rank < worstRank {
+			if rank := stateRank(st); rank < worstRank {
 				worstRank = rank
 				worstState = st
 			}
@@ -567,7 +581,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		}
 		elig := td.Detail.HealthEligibility
 		if elig == "" {
-			elig = TargetHealthEligibility(HealthEligibilityInput{
+			elig = targetHealthEligibility(healthEligibilityInput{
 				ProfileDryRun:    p.dryRun || td.Detail.State == StateDryRun || td.Detail.State == StateWouldConflict,
 				Summary:          td.Summary,
 				SummariesCovered: p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) || (p.summariesRead.Covers == nil && td.Summary != nil),
@@ -719,13 +733,13 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 
 	var reason string
 	if len(p.targets) == 1 {
-		reason = truncateDiagnostic(firstReasonLine(p.targets[0].Detail.Reason), MaxDiagnosticBytes)
+		reason = truncateDiagnostic(firstReasonLine(p.targets[0].Detail.Reason), maxDiagnosticBytes)
 	} else if len(p.targets) == 0 && len(p.cleanup) == 1 {
-		reason = truncateDiagnostic(firstReasonLine(p.cleanup[0].Reason), MaxDiagnosticBytes)
+		reason = truncateDiagnostic(firstReasonLine(p.cleanup[0].Reason), maxDiagnosticBytes)
 	} else if bucket == DeliveryBucketFailed || bucket == DeliveryBucketWarning {
 		for _, td := range p.targets {
 			if (td.Detail.State == StateFailed || td.Detail.State == StateConflict || td.Detail.State == StateWouldConflict || td.Detail.State == StateBlocked) && td.Detail.Reason != "" {
-				reason = truncateDiagnostic(firstReasonLine(td.Detail.Reason), MaxDiagnosticBytes)
+				reason = truncateDiagnostic(firstReasonLine(td.Detail.Reason), maxDiagnosticBytes)
 				break
 			}
 		}

@@ -89,6 +89,7 @@ it.each([true, undefined])('loads Sveltos profiles with installation discovery %
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed,
+    scope: 'all',
     counts: { clusterProfiles: 2, profiles: 0, registrations: 0, },
     profiles: { items: [
       {
@@ -242,6 +243,7 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
+    scope: 'all',
     counts: { clusterProfiles: 42, profiles: 0, registrations: 0, },
     profiles: { items: [
       {
@@ -323,6 +325,7 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
+    scope: 'all',
     counts: { clusterProfiles: 1, profiles: 0, registrations: 0, },
     profiles: { items: [{
       kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
@@ -426,6 +429,7 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
   return {
     context: 'eks-mgmt',
     installed: true,
+    scope: 'all',
     counts: { clusterProfiles: 1, profiles: 0, registrations: 2, },
     profiles: { items: [
       {
@@ -516,7 +520,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     context: 'eks-mgmt',
     registration: overview.registrations!.items[1],
     profiles: { items: [
-      { profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: overview.registrations!.items[1].ref, state: 'failed', reason: 'chart failed' },     },
+      { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: overview.registrations!.items[1].ref, state: 'failed', reason: 'chart failed' },     },
     ], total: 1 },
     coverage: overview.coverage,
   }

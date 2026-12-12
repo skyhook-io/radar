@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// SpecReadsSecret reports whether a Sveltos profile spec (ClusterProfile/Profile
+// specReadsSecret reports whether a Sveltos profile spec (ClusterProfile/Profile
 // spec or ClusterSummary spec.clusterProfileSpec) references a core Kubernetes
 // Secret as a content source whose values can flow into rendered manifests,
 // patches, or Helm/Kustomize values.
@@ -16,7 +16,7 @@ import (
 // query metrics endpoints, as well as target selectors on patches and drift
 // exclusions, are excluded because they cannot inject Secret content into
 // deployed resources.
-func SpecReadsSecret(spec map[string]any) bool {
+func specReadsSecret(spec map[string]any) bool {
 	if len(spec) == 0 {
 		return false
 	}
@@ -32,9 +32,9 @@ func ProfileReadsSecret(obj *unstructured.Unstructured) bool {
 	}
 	switch {
 	case isProfileObject(obj):
-		return SpecReadsSecret(nestedMap(obj.Object, "spec"))
+		return specReadsSecret(nestedMap(obj.Object, "spec"))
 	case isSummaryObject(obj):
-		return SpecReadsSecret(nestedMap(obj.Object, "spec", "clusterProfileSpec"))
+		return specReadsSecret(nestedMap(obj.Object, "spec", "clusterProfileSpec"))
 	default:
 		return false
 	}

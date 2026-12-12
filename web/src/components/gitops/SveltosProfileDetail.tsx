@@ -4,7 +4,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   SveltosProfileDetailView,
   kindToPluralWithGroup,
-  sveltosTargetParam,
+  sveltosTargetUrlParam,
   type SelectedResource,
   type SveltosRef,
   type SveltosProfileDetailHost,
@@ -113,11 +113,12 @@ export function SveltosProfileDetail({
         }
       : undefined,
     resolveResourceLink: resource => {
-      if (resource.deploymentType !== 'Local') return undefined
+      const { kind } = resource.ref
+      if (!kind || resource.deploymentType !== 'Local') return undefined
       return {
         onClick: () =>
           onOpenResource({
-            kind: kindToPluralWithGroup(resource.ref.kind, resource.ref.group ?? ''),
+            kind: kindToPluralWithGroup(kind, resource.ref.group),
             namespace: resource.ref.namespace ?? '',
             name: resource.ref.name,
             group: resource.ref.group,
@@ -152,7 +153,7 @@ export function SveltosProfileDetail({
       }
     },
     useTargetEvidence: (profile, target, { enabled, dryRun }) => {
-      const evidenceQuery = useSveltosTargetEvidence(profile.kind, profile.namespace, profile.name, sveltosTargetParam(target), {
+      const evidenceQuery = useSveltosTargetEvidence(profile.kind, profile.namespace, profile.name, sveltosTargetUrlParam(target), {
         enabled,
         namespaces,
       })
@@ -243,7 +244,7 @@ export function SveltosProfileDetail({
       selectedTargetEnvelope={detail?.selectedTarget}
       onSelectTarget={(ref: SveltosRef) => {
         const next = new URLSearchParams(searchParams)
-        next.set('target', sveltosTargetParam(ref))
+        next.set('target', sveltosTargetUrlParam(ref))
         setSearchParams(next)
       }}
       loading={detailQuery.isLoading}

@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
+import type { SveltosDetailRouteTarget, SveltosManagerEvidence } from '@skyhook-io/k8s-ui';
 
 /**
  * Per-cluster destinations an embedded host can take over with its own
@@ -26,19 +27,9 @@ export interface CrossClusterManager {
   clusterSummary: { namespace: string; name: string };
   registeredAs: { namespace: string; name: string };
   match: 'exact' | 'inferred' | 'annotated';
-  evidence: 'provisioned' | 'managing' | 'conflict' | 'failed' | 'dryRun' | 'paused' | 'removing';
+  evidence: SveltosManagerEvidence;
   message?: string;
   href: string;
-}
-
-export interface GitOpsDetailRouteTarget {
-  kind: string;
-  group?: string;
-  namespace?: string;
-  name: string;
-  target?: string;
-  tab?: string;
-  hash?: string;
 }
 
 export interface NavCustomization {
@@ -103,7 +94,7 @@ export interface NavCustomization {
    * Applies to Sveltos targets only; Argo CD and Flux links keep Radar's
    * built-in routes and navigation context (`namespaces`, `ai-run`).
    */
-  resolveGitOpsDetailRoute?: (target: GitOpsDetailRouteTarget) => string;
+  resolveGitOpsDetailRoute?: (target: SveltosDetailRouteTarget) => string;
   /**
    * Optional smooth navigator for host-owned URLs. When the host takes a
    * destination over (`fleetTakeoverHref`, `crossClusterCompareHref`), Radar

@@ -8,13 +8,14 @@ import {
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
   isSveltosDetailRouteTarget,
+  type SveltosDetailRouteTarget,
   sveltosClusterGitOpsPath,
   sveltosProfileGitOpsPath,
   type GitOpsOwnerRef,
   type SveltosRef,
   type SveltosHostLink,
 } from '@skyhook-io/k8s-ui'
-import { useNavCustomization, type GitOpsDetailRouteTarget } from '../../context/NavCustomization'
+import { useNavCustomization } from '../../context/NavCustomization'
 import { withCrossViewParams } from '../../utils/navigation'
 
 export function gitOpsDetailPath(kind: string, namespace: string, name: string): string {
@@ -53,7 +54,7 @@ const PLURAL_PORTAL_KINDS = new Set([
 ])
 
 export function defaultGitOpsDetailPath(
-  target: GitOpsDetailRouteTarget,
+  target: SveltosDetailRouteTarget,
   currentParams?: URLSearchParams,
 ): string | null {
   const kindLower = target.kind.toLowerCase()
@@ -107,7 +108,7 @@ export function useGitOpsDetailNav() {
   const searchString = searchParams.toString()
 
   const resolveHref = useCallback(
-    (target: GitOpsDetailRouteTarget): string | undefined => {
+    (target: SveltosDetailRouteTarget): string | undefined => {
       if (resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(target)) {
         return resolveGitOpsDetailRoute(target)
       }
@@ -118,7 +119,7 @@ export function useGitOpsDetailNav() {
   )
 
   const navigateToDetail = useCallback(
-    (target: GitOpsDetailRouteTarget, options?: { investigationRunID?: string | null }) => {
+    (target: SveltosDetailRouteTarget, options?: { investigationRunID?: string | null }) => {
       if (resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(target)) {
         const url = resolveGitOpsDetailRoute(target)
         if (onHostNavigate) onHostNavigate(url)
@@ -141,7 +142,7 @@ export function useGitOpsDetailNav() {
   )
 
   const detailLink = useCallback(
-    (target: GitOpsDetailRouteTarget): SveltosHostLink | undefined => {
+    (target: SveltosDetailRouteTarget): SveltosHostLink | undefined => {
       const href = resolveHref(target)
       if (!href) return undefined
       return {

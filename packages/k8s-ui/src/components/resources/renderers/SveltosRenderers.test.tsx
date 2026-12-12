@@ -123,6 +123,7 @@ describe('SveltosRenderers', () => {
 
   it('renders drawer facts from resourceReadResponse.sveltos for profile, summary, and cluster', () => {
     const profileFacts: SveltosProfileDrawerFacts = {
+      kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
       matchingCount: 2,
       syncMode: 'DryRun',
       modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
@@ -202,6 +203,7 @@ describe('SveltosRenderers', () => {
         data={{ apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`, kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
         sveltos={{
           profile: {
+            kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
             matchingCount: 2,
             syncMode: 'Continuous',
             paused: false,
@@ -334,6 +336,7 @@ describe('SveltosRenderers', () => {
       <SveltosProfileRenderer
         data={{ kind }}
         facts={{
+          kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
           matchingCount: 0,
           syncMode: 'Continuous',
           paused: true,
@@ -351,6 +354,7 @@ describe('SveltosRenderers', () => {
 
   it('renders Go pauseState labels for Profile Paused, ClusterProfile Pause requested, Resume requested, and Suspended', () => {
     const baseProfile: SveltosProfileDrawerFacts = {
+      kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
       matchingCount: 0,
       syncMode: 'Continuous',
       paused: true,
@@ -424,6 +428,7 @@ describe('SveltosRenderers', () => {
     }
     expect(getResourceStatus('clusterprofiles', profileObj, {
       profile: {
+        kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
         matchingCount: 2,
         syncMode: 'Continuous',
         paused: false,
@@ -435,6 +440,7 @@ describe('SveltosRenderers', () => {
 
     expect(getResourceStatus('clusterprofiles', profileObj, {
       profile: {
+        kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
         matchingCount: 2,
         syncMode: 'DryRun',
         paused: false,
@@ -446,6 +452,7 @@ describe('SveltosRenderers', () => {
 
     expect(getResourceStatus('clusterprofiles', profileObj, {
       profile: {
+        kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
         matchingCount: 2,
         syncMode: 'Continuous',
         paused: true,
@@ -460,11 +467,13 @@ describe('SveltosRenderers', () => {
   it('renders ClusterProfile compact inspector with mode, pause state, and source summary', () => {
     const facts: SveltosProfileDrawerFacts = {
       source: { count: 3, kinds: ['Helm', 'PolicyRef', 'Kustomization'] },
+      kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
       matchingCount: 6,
       syncMode: 'ContinuousWithDriftDetection',
       paused: false,
       pauseAnnotationPresent: false,
       pauseState: 'active',
+      specSummary: {},
       detailTarget: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'canary-config' },
       detailLabel: 'Open in GitOps',
     }
@@ -648,12 +657,12 @@ describe('SveltosRenderers', () => {
 
       groups: { items: [
         {
-          profile: { kind: 'ClusterProfile', name: 'podinfo' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'podinfo' },
           appliedState: 'recorded',
           charts: { items: [{ storageNamespace: 'podinfo', releaseName: 'podinfo',  chartVersion: '6.17.0' }], total: 1 },
         },
         {
-          profile: { kind: 'Profile', namespace: 'fleet', name: 'team-a' },
+          profile: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'fleet', name: 'team-a' },
           appliedState: 'recorded',
           resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'app', name: 'cfg' } }], total: 1 },
         },
@@ -697,7 +706,7 @@ describe('SveltosRenderers', () => {
         detail: 'full',
         previewState: 'changes',
         summary: '1 upgrade · 2 updates',
-        actionCounts: { update: 3 },
+        actionCounts: { create: 0, update: 3, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
         withheldReasons: ['helm_values', 'secret_object'],
         entriesExcludedNoAction: 2,
         entries: { items: [
@@ -705,7 +714,7 @@ describe('SveltosRenderers', () => {
             source: 'helm',
             category: 'helmRelease',
             action: 'Upgrade',
-            ref: { kind: 'Helm release', namespace: 'podinfo', name: 'podinfo', chartName: 'podinfo/podinfo', releaseName: 'podinfo', releaseNamespace: 'podinfo' },
+            ref: { group: '', kind: 'Helm release', namespace: 'podinfo', name: 'podinfo', chartName: 'podinfo/podinfo', releaseName: 'podinfo', releaseNamespace: 'podinfo' },
             version: '6.18.0',
             withheldReason: 'helm_values',
           },
@@ -758,7 +767,7 @@ describe('SveltosRenderers', () => {
           entries: { items: [], total: 3 },
           ...reportFacts.plan!,
           previewState: 'changes',
-          actionCounts: { update: 1, other: 2 },
+          actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, noAction: 0, other: 2 },
         },
       },
     })).toMatchObject({ text: '1 change', level: 'neutral' })
@@ -769,7 +778,7 @@ describe('SveltosRenderers', () => {
           entries: { items: [], total: 5 },
           ...reportFacts.plan!,
           previewState: 'changes',
-          actionCounts: { create: 1, update: 1, delete: 2, other: 1 },
+          actionCounts: { create: 1, update: 1, delete: 2, conflict: 0, error: 0, noAction: 0, other: 1 },
         },
       },
     })).toMatchObject({ text: '4 changes', level: 'neutral' })
@@ -794,7 +803,7 @@ describe('SveltosRenderers', () => {
       report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other' } },
     })).toMatchObject({ text: 'Unrecognized action', level: 'unknown' })
     expect(getResourceStatus('clusterreports', sveltosReport, {
-      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other', actionCounts: { other: 2 } } },
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other', actionCounts: { create: 0, update: 0, delete: 0, conflict: 0, error: 0, noAction: 0, other: 2 } } },
     })).toMatchObject({ text: '2 unrecognized actions', level: 'unknown' })
 
     // Structure-only ClusterReport shows the exact structureReason copy
@@ -1141,23 +1150,23 @@ describe('SveltosRenderers', () => {
 
 
               groups: { items: [
-                { profile: { kind: 'ClusterProfile', name: 'empty-1' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-1' }, appliedState: 'recorded' },
                 {
-                  profile: { kind: 'ClusterProfile', name: 'real-helm' },
+                  profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'real-helm' },
                   appliedState: 'recorded',
                   charts: { items: [{ storageNamespace: 'apps', releaseName: 'web',  chartVersion: '1.0.0' }], total: 1 },
                 },
-                { profile: { kind: 'ClusterProfile', name: 'empty-2' }, appliedState: 'recorded' },
-                { profile: { kind: 'ClusterProfile', name: 'empty-3' }, appliedState: 'recorded' },
-                { profile: { kind: 'ClusterProfile', name: 'empty-4' }, appliedState: 'recorded' },
-                { profile: { kind: 'ClusterProfile', name: 'empty-5' }, appliedState: 'recorded' },
-                { profile: { kind: 'ClusterProfile', name: 'empty-6' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-2' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-3' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-4' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-5' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-6' }, appliedState: 'recorded' },
                 {
-                  profile: { kind: 'ClusterProfile', name: 'real-res' },
+                  profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'real-res' },
                   appliedState: 'recorded',
                   resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }], total: 1 },
                 },
-                { profile: { kind: 'ClusterProfile', name: 'empty-7' }, appliedState: 'recorded' },
+                { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'empty-7' }, appliedState: 'recorded' },
               ], total: 9 },
             }}
             onNavigate={ref => navigated.push({ kind: ref.kind, name: ref.name })}
@@ -1230,12 +1239,14 @@ describe('SveltosRenderers', () => {
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'guardrails-next' } }}
         facts={{
+          kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
           matchingCount: 2,
           syncMode: 'DryRun',
           modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
           paused: false,
           pauseAnnotationPresent: false,
           pauseState: 'active',
+          specSummary: {},
         }}
       />,
     )
@@ -1251,8 +1262,8 @@ describe('SveltosRenderers', () => {
           hasStatus: true,
 
           groups: { items: [
-            { profile: { kind: 'ClusterProfile', name: 'p1' }, appliedState: 'recorded',   resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' } }], total: 1 }, },
-            { profile: { kind: 'ClusterProfile', name: 'p2' }, appliedState: 'recorded' },
+            { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'p1' }, appliedState: 'recorded',   resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' } }], total: 1 }, },
+            { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'p2' }, appliedState: 'recorded' },
           ], total: 2 },
         }}
       />,

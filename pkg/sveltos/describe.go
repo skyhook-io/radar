@@ -58,7 +58,7 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 		target = &ref
 	}
 	plan := ReadPlanWithOptions(nil, u, target, nil, opts)
-	plan, _, _ = boundPlan(plan, MaxPlanTotalDiffBytes, opts.Redact)
+	plan, _, _ = boundPlan(plan, maxPlanTotalDiffBytes, opts.Redact)
 
 	var detailTarget *Ref
 	var detailLabel string
@@ -126,7 +126,7 @@ func clusterDetailTarget(ref Ref) *Ref {
 func describeProfile(u *unstructured.Unstructured, redact func(string) string) *ProfileDrawerFacts {
 	syncMode := nestedString(u.Object, "spec", "syncMode")
 	pauseAnn := PauseAnnotationPresent(u)
-	paused := IsPaused(u)
+	paused := isPaused(u)
 	pauseState, reconLabel := profilePauseState(u)
 	matching := nestedSlice(u.Object, "status", "matchingClusters")
 	sourceKinds, sourceCount := profileSourceKinds(u)
@@ -148,7 +148,7 @@ func describeProfile(u *unstructured.Unstructured, redact func(string) string) *
 			Kind: u.GetKind(), Namespace: u.GetNamespace(), Name: u.GetName(), UID: string(u.GetUID()),
 			TargetsNotEvaluated:    targetsNotEvaluated,
 			SyncMode:               syncMode,
-			ModeNote:               ModeNote(syncMode),
+			ModeNote:               modeNote(syncMode),
 			Source:                 ProfileSource{Kinds: sourceKinds, Count: sourceCount},
 			Paused:                 paused,
 			PauseAnnotationPresent: pauseAnn,
@@ -191,7 +191,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	helmReleases, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
 	summaryFailure := nestedString(u.Object, "status", "failureMessage")
 	cleaning := isSummaryCleaning(u)
-	paused := IsPaused(u)
+	paused := isPaused(u)
 	pausedPending := summaryPausedWithPendingWork(u, pendingFeatures, effective)
 	failed := isTargetFailed("", summaryFailure, effective, helmReleases, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, pausedPending, "", "", cleaning, effective)
@@ -210,8 +210,8 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	return &SummaryDrawerFacts{
 		TargetDiagnostics: TargetDiagnostics{
 			PendingFeatures: pendingFeatures,
-			ModeNote:        ModeNote(syncMode),
-			Dependencies:    clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
+			ModeNote:        modeNote(syncMode),
+			Dependencies:    clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), maxDiagnosticBytes),
 			Features:        features,
 			HelmReleases:    helmReleases,
 		},
@@ -221,10 +221,10 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 		StateLabel:       targetStateLabel(state),
 		Cleaning:         cleaning,
 		Paused:           paused,
-		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), maxDiagnosticBytes),
 
 		StopMatchingBehavior:     truncateDiagnostic(nestedString(specCopy, "stopMatchingBehavior"), maxSpecStringBytes),
-		FailureMessage:           clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		FailureMessage:           clipDiagnostic(redact, summaryFailure, maxDiagnosticBytes),
 		IsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
 
 		DetailTarget: detailTarget,
@@ -239,8 +239,8 @@ func describeConfiguration(u *unstructured.Unstructured, redact func(string) str
 		target = &ref
 	}
 	hasStatus := nestedMap(u.Object, "status") != nil
-	rawGroups := ReadAppliedGroups(u)
-	bounded, _ := boundClusterAppliedGroups(rawGroups, MaxClusterAppliedResources, MaxClusterAppliedCharts, redact)
+	rawGroups := readAppliedGroups(u)
+	bounded, _ := boundClusterAppliedGroups(rawGroups, maxClusterAppliedResources, maxClusterAppliedCharts, redact)
 
 	var detailTarget *Ref
 	var detailLabel string

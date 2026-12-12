@@ -34,6 +34,7 @@ var fleetLevelRanks = map[FleetLevel]int{
 	FleetUnhealthy: 4, FleetDegraded: 3, FleetProgressing: 2, FleetHealthy: 1, FleetNeutral: 0,
 }
 
+// FleetLevelRank ranks observed health levels from best to worst.
 func FleetLevelRank(l FleetLevel) int {
 	if r, ok := fleetLevelRanks[l]; ok {
 		return r
@@ -41,6 +42,7 @@ func FleetLevelRank(l FleetLevel) int {
 	return -1
 }
 
+// WorseFleetLevel returns the less healthy of two observed levels.
 func WorseFleetLevel(a, b FleetLevel) FleetLevel {
 	if a == "" || (b != "" && FleetLevelRank(b) > FleetLevelRank(a)) {
 		return b
@@ -48,6 +50,7 @@ func WorseFleetLevel(a, b FleetLevel) FleetLevel {
 	return a
 }
 
+// ClaimAttribution describes how strongly recorded evidence binds a member to a manager.
 type ClaimAttribution string
 
 const (
@@ -56,6 +59,7 @@ const (
 	ClaimContradictory ClaimAttribution = "contradictory"
 )
 
+// WorkloadGrade carries a workload verdict and the evidence used to explain it.
 type WorkloadGrade struct {
 	Level        FleetLevel
 	Reason       string
@@ -72,6 +76,7 @@ func verdictGrade(v Verdict, rp RolloutPhase) WorkloadGrade {
 	return WorkloadGrade{Level: lvl, Reason: v.Reason, Message: v.Message, RolloutPhase: rp}
 }
 
+// GradeWorkloadWithPods grades a workload using its state and active pod evidence.
 func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
 	if obj == nil {
 		return WorkloadGrade{Level: FleetUnknown}
@@ -273,6 +278,7 @@ func IsControlledBy(obj metav1.Object, ownerUID types.UID, ownerKind string) boo
 	return ctrl != nil && ctrl.UID == ownerUID && (ownerKind == "" || ctrl.Kind == ownerKind)
 }
 
+// ActiveReplicaSetsForDeployment selects ReplicaSets still contributing to the Deployment.
 func ActiveReplicaSetsForDeployment(dep *appsv1.Deployment, owned []*appsv1.ReplicaSet) []*appsv1.ReplicaSet {
 	if dep == nil || len(owned) == 0 {
 		return nil
@@ -307,6 +313,7 @@ func ActiveReplicaSetsForDeployment(dep *appsv1.Deployment, owned []*appsv1.Repl
 	return active
 }
 
+// ActiveReplicaSetsForRollout selects ReplicaSets for the active, stable, or still-scaled revisions.
 func ActiveReplicaSetsForRollout(rollout *unstructured.Unstructured, owned []*appsv1.ReplicaSet) []*appsv1.ReplicaSet {
 	if rollout == nil || len(owned) == 0 {
 		return nil
@@ -330,6 +337,7 @@ func ActiveReplicaSetsForRollout(rollout *unstructured.Unstructured, owned []*ap
 	return active
 }
 
+// ActiveOrLatestJobsForCronJob selects active Jobs, or the most recent finished Job.
 func ActiveOrLatestJobsForCronJob(cj *batchv1.CronJob, owned []*batchv1.Job) []*batchv1.Job {
 	if cj == nil || len(owned) == 0 {
 		return nil
@@ -370,12 +378,14 @@ func ActiveOrLatestJobsForCronJob(cj *batchv1.CronJob, owned []*batchv1.Job) []*
 	return []*batchv1.Job{latest}
 }
 
+// RollupMemberRef identifies a workload in its cluster, including the observed UID when available.
 type RollupMemberRef struct {
 	resourceid.Ref
 	ClusterID string `json:"clusterId,omitempty"`
 	UID       string `json:"uid,omitempty"`
 }
 
+// RollupMemberClaim records a manager’s attribution to a member and the evidence behind it.
 type RollupMemberClaim struct {
 	ClaimID        string           `json:"claimId"`
 	Source         string           `json:"source"`
@@ -386,8 +396,10 @@ type RollupMemberClaim struct {
 	ManagerID      string           `json:"-"`
 }
 
+// CollectionState describes whether Radar can establish a member’s existence from collection.
 type CollectionState string
 
+// Collection states explain how much a member read can establish.
 const (
 	CollectionSynced              CollectionState = "synced"
 	CollectionUnsynced            CollectionState = "unsynced"
@@ -397,6 +409,7 @@ const (
 	CollectionDiscoveryIncomplete CollectionState = "discoveryIncomplete"
 )
 
+// RollupMember combines collection, health, and attribution evidence for one member.
 type RollupMember struct {
 	Ref             RollupMemberRef     `json:"ref"`
 	KindClass       KindClass           `json:"kindClass"`
@@ -409,8 +422,10 @@ type RollupMember struct {
 	Claims          []RollupMemberClaim `json:"claims"`
 }
 
+// BoolPtr returns a pointer to an observed boolean value.
 func BoolPtr(v bool) *bool { return &v }
 
+// WorstWorkload identifies the least healthy graded workload and its observation.
 type WorstWorkload struct {
 	resourceid.Ref
 	UID       string     `json:"uid,omitempty"`
@@ -420,6 +435,7 @@ type WorstWorkload struct {
 	ClusterID string     `json:"clusterId,omitempty"`
 }
 
+// UnverifiedHealthRollup summarizes health of members with unverified attribution.
 type UnverifiedHealthRollup struct {
 	Level      FleetLevel     `json:"level"`
 	Checked    int            `json:"checked"`
@@ -428,6 +444,7 @@ type UnverifiedHealthRollup struct {
 	Worst      *WorstWorkload `json:"worst,omitempty"`
 }
 
+// FleetHealthRollup summarizes observed workload health and gaps in attribution or grading.
 type FleetHealthRollup struct {
 	Level                FleetLevel              `json:"level"`
 	UnknownReason        string                  `json:"unknownReason,omitempty"`

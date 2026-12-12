@@ -42,7 +42,7 @@ func TestEvaluateManagersFromFixture(t *testing.T) {
 			namespace:    "podinfo",
 			release:      "podinfo-preview",
 			wantEvidence: map[string]ManagerEvidence{"podinfo-upgrade-preview": EvidenceDryRun},
-			wantMessage:  DryRunMessage,
+			wantMessage:  dryRunMessage,
 		},
 		{
 			name:         "release failure on spoke-b",
@@ -58,7 +58,7 @@ func TestEvaluateManagersFromFixture(t *testing.T) {
 			namespace:    "podinfo",
 			release:      "podinfo-preview",
 			wantEvidence: map[string]ManagerEvidence{"podinfo-upgrade-preview": EvidenceDryRun},
-			wantMessage:  DryRunMessage,
+			wantMessage:  dryRunMessage,
 		},
 	}
 
@@ -625,7 +625,7 @@ func TestEvaluateManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessa
 		"metadata":   map[string]any{"name": "helm-app", "uid": "cp-helm"},
 		"spec":       map[string]any{"syncMode": "Continuous"},
 	}}
-	longSecret := "helm upgrade failed: password=super-secret-value " + strings.Repeat("x", MaxDiagnosticBytes+200)
+	longSecret := "helm upgrade failed: password=super-secret-value " + strings.Repeat("x", maxDiagnosticBytes+200)
 	sum := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": ConfigGroup + "/v1beta1",
 		"kind":       "ClusterSummary",
@@ -675,8 +675,8 @@ func TestEvaluateManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessa
 	if strings.Contains(gotFailed[0].Message, "super-secret-value") || !strings.Contains(gotFailed[0].Message, "[REDACTED]") {
 		t.Fatalf("manager message was not redacted: %q", gotFailed[0].Message)
 	}
-	if len(gotFailed[0].Message) > MaxDiagnosticBytes {
-		t.Fatalf("manager message length = %d, want <= %d", len(gotFailed[0].Message), MaxDiagnosticBytes)
+	if len(gotFailed[0].Message) > maxDiagnosticBytes {
+		t.Fatalf("manager message length = %d, want <= %d", len(gotFailed[0].Message), maxDiagnosticBytes)
 	}
 
 	gotOK, _ := EvaluateManagers(ManagersInput{

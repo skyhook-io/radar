@@ -296,8 +296,9 @@ function appliedSummary(resourcesCount: number, chartsCount: number): string {
   ].filter(Boolean).join(' · ') || 'nothing'
 }
 
-function formatPlanGroupHeadline(summary: string, targetCount: number): string {
+function formatPlanGroupHeadline(summary: string | undefined, targetCount: number): string {
   const clusterPhrase = pluralize(targetCount, 'cluster')
+  if (!summary) return `Dry-run plan for ${clusterPhrase}`
   if (/^no changes reported$/i.test(summary)) {
     return `No changes reported on ${clusterPhrase}`
   }
@@ -367,7 +368,7 @@ export function SveltosTargetEvidence({
           : plan && (
             <div className="space-y-1.5">
               <p className="font-medium text-theme-text-primary">
-                Dry-run plan: {plan.summary}
+                {plan.summary ? `Dry-run plan: ${plan.summary}` : 'Dry-run plan'}
                 {pending.length > 0 && (
                   <span className="font-normal text-theme-text-secondary">
                     {' · '}Sveltos hasn't reported {pending.join(' and ')} for this cluster yet

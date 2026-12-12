@@ -1484,7 +1484,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 		seedSyncedCNPGWorkspace(t, SveltosTestAPIResources(), cp)
 
 		prevBudget := sveltosProfileDetailByteBudget
-		sveltosProfileDetailByteBudget = sveltos.MinByteBudget
+		sveltosProfileDetailByteBudget = (4 << 10)
 		t.Cleanup(func() { sveltosProfileDetailByteBudget = prevBudget })
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
@@ -2805,7 +2805,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		t.Cleanup(srv.Stop)
 
 		prevBudget := sveltosProfileDetailByteBudget
-		sveltosProfileDetailByteBudget = sveltos.MinByteBudget
+		sveltosProfileDetailByteBudget = (4 << 10)
 		t.Cleanup(func() { sveltosProfileDetailByteBudget = prevBudget })
 
 		wTrim := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/team-quotas?include=evidence,plan-overview", "", "", "same-origin")
@@ -2819,8 +2819,8 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if strings.Contains(wTrim.Body.String(), `"items":null`) {
 			t.Fatalf("trimmed page must encode an empty items array: %s", wTrim.Body.String())
 		}
-		if !trimmed.EvidenceTruncated || len(wTrim.Body.Bytes()) > sveltos.MinByteBudget+1 {
-			t.Fatalf("expected graceful evidence trim within %dB: truncated=%v len=%d", sveltos.MinByteBudget, trimmed.EvidenceTruncated, len(wTrim.Body.Bytes()))
+		if !trimmed.EvidenceTruncated || len(wTrim.Body.Bytes()) > (4<<10)+1 {
+			t.Fatalf("expected graceful evidence trim within %dB: truncated=%v len=%d", (4 << 10), trimmed.EvidenceTruncated, len(wTrim.Body.Bytes()))
 		}
 
 		prevBuild := buildSveltosProfileDetail

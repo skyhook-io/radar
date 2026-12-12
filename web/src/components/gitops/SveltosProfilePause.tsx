@@ -22,13 +22,13 @@ import { connectionHeaderValue } from '../../api/connectionBinding'
 import { useGitOpsActionCapabilities } from '../../api/client'
 import {
   useSveltosProfilePause,
-  type SveltosProfilePauseResult,
+  type SveltosPauseOutcome,
 } from '../../api/resourceActions'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
-export type { SveltosProfilePauseResult }
+export type { SveltosPauseOutcome }
 
 const PAUSE_PATH = `metadata.annotations["${SVELTOS_PAUSE_ANNOTATION}"]`
 const GUARDED_WRITES: GitOpsWrite[] = [{ scope: 'metadata', paths: [PAUSE_PATH] }]
@@ -85,7 +85,7 @@ export function sveltosOverviewToPauseData(profile: SveltosProfileSummary): Svel
   }
 }
 
-export function sveltosPauseOutcomeMessage(pause: boolean, outcome: SveltosProfilePauseResult['outcome']): string {
+export function sveltosPauseOutcomeMessage(pause: boolean, outcome: SveltosPauseOutcome['outcome']): string {
   if (outcome === 'alreadyInDesiredState') {
     return pause ? 'Profile was already paused.' : 'Profile was already resumed.'
   }
@@ -104,7 +104,7 @@ export interface SveltosProfilePauseProps {
    */
   apiBase?: string
   /** Called after a pause/resume write succeeds so a host can invalidate its own queries. */
-  onWritten?: (result: SveltosProfilePauseResult) => void
+  onWritten?: (result: SveltosPauseOutcome) => void
   /** Skip automatic active profile-detail refetch when the caller issues its own scoped fresh read. */
   skipProfileRefetch?: boolean
   /** Skip automatic active overview refetch when the caller settles overview rows from its own fresh read. */
@@ -188,7 +188,7 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
 export interface SveltosProfilePauseDialogProps {
   reviewed: ReviewedSveltosProfile
   changed: boolean
-  onWritten?: (result: SveltosProfilePauseResult) => void
+  onWritten?: (result: SveltosPauseOutcome) => void
   skipProfileRefetch?: boolean
   skipOverviewRefetch?: boolean
   onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
@@ -238,7 +238,7 @@ function SveltosProfilePauseDialogInner({
 }) {
   const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase, connectionId: boundConnectionId } = reviewed
   const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, delivery, hasClusterPausedTarget, hasNonRetriableFailure } = profile
-  const targetCount = delivery.counts.total
+  const targetCount = delivery?.counts.total
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten, skipProfileRefetch, skipOverviewRefetch })
@@ -288,7 +288,7 @@ function SveltosProfilePauseDialogInner({
     : undefined
 
   const notes: string[] = []
-  const recordedTargets = targetsNotEvaluated ? undefined : `Last recorded targets · ${pluralize(targetCount, 'cluster')}`
+  const recordedTargets = targetsNotEvaluated || targetCount === undefined ? undefined : `Last recorded targets · ${pluralize(targetCount, 'cluster')}`
   let effect: string
   if (pause) {
     effect = 'Pausing stops profile reconciliation. Profile edits and changes to which clusters match wait until you resume.'

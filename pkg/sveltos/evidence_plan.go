@@ -16,9 +16,9 @@ type DeliveryEvidencePlan struct {
 	DryRunReportNamespaces   []string
 }
 
-// PlanDeliveryEvidence computes the secondary evidence namespaces required to
+// planDeliveryEvidence computes the secondary evidence namespaces required to
 // evaluate delivery for profiles within requestedNS (nil means all namespaces).
-func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []string) DeliveryEvidencePlan {
+func planDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []string) DeliveryEvidencePlan {
 	return PlanDeliveryEvidenceForScope(profiles, requestedNS, nil)
 }
 
@@ -102,9 +102,9 @@ func PlanDeliveryEvidenceForScope(
 	return plan
 }
 
-// PlanDeliveryEvidenceForCluster computes the secondary evidence namespaces
+// planDeliveryEvidenceForCluster computes the secondary evidence namespaces
 // required to evaluate delivery on target across profiles.
-func PlanDeliveryEvidenceForCluster(target Ref, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
+func planDeliveryEvidenceForCluster(target Ref, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
 	return PlanDeliveryEvidenceForClusterScope(target, profiles, nil)
 }
 

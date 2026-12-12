@@ -149,9 +149,9 @@ func TestF1_NamespacedProfileRefsWithoutNamespace(t *testing.T) {
 	_ = unstructured.SetNestedField(dryProfile.Object, "DryRun", "spec", "syncMode")
 	_ = unstructured.SetNestedField(drySummary.Object, "DryRun", "spec", "clusterProfileSpec", "syncMode")
 	_ = unstructured.SetNestedSlice(drySummary.Object, []any{
-		map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": DryRunMessage},
-		map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage},
-		map[string]any{"featureID": "Kustomize", "status": "Failed", "failureMessage": DryRunMessage},
+		map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": dryRunMessage},
+		map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage},
+		map[string]any{"featureID": "Kustomize", "status": "Failed", "failureMessage": dryRunMessage},
 	}, "status", "featureSummaries")
 	report := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": ConfigGroup + "/v1beta1",
@@ -379,14 +379,14 @@ func TestF2_PausedTargetsPendingFeaturesAndSummaryAnnotation(t *testing.T) {
 				"annotations": map[string]any{PauseAnnotation: "true"},
 			},
 		}}
-		if IsPaused(sumWithProfileAnn) {
-			t.Fatal("IsPaused(ClusterSummary with profile.projectsveltos.io/paused) = true, want false")
+		if isPaused(sumWithProfileAnn) {
+			t.Fatal("isPaused(ClusterSummary with profile.projectsveltos.io/paused) = true, want false")
 		}
 
 		sumWithCAPIAnn := sumWithProfileAnn.DeepCopy()
 		sumWithCAPIAnn.SetAnnotations(map[string]string{CAPIPauseAnnotation: "true"})
-		if !IsPaused(sumWithCAPIAnn) {
-			t.Fatal("IsPaused(ClusterSummary with cluster.x-k8s.io/paused) = false, want true")
+		if !isPaused(sumWithCAPIAnn) {
+			t.Fatal("isPaused(ClusterSummary with cluster.x-k8s.io/paused) = false, want true")
 		}
 	})
 
@@ -466,7 +466,7 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": DryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": dryRunMessage},
 			},
 		},
 	}}
@@ -490,7 +490,7 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": DryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": dryRunMessage},
 			},
 		},
 	}}

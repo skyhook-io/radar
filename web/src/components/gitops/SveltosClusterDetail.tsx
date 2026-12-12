@@ -4,7 +4,7 @@ import {
   SveltosClusterDetailView,
   kindToPluralWithGroup,
   sveltosClusterType,
-  sveltosTargetParam,
+  sveltosTargetUrlParam,
   type ResourceCoverage,
   type SelectedResource,
   type SveltosClusterDetailHost,
@@ -61,11 +61,12 @@ export function SveltosClusterDetail({
     resolveDetailLink: detailLink,
     onNavigateDetail: navigateToDetail,
     resolveResourceLink: resource => {
-      if (!onOpenResource || resource.deploymentType !== 'Local') return undefined
+      const { kind } = resource.ref
+      if (!kind || !onOpenResource || resource.deploymentType !== 'Local') return undefined
       return {
         onClick: () =>
           onOpenResource({
-            kind: kindToPluralWithGroup(resource.ref.kind, resource.ref.group ?? ''),
+            kind: kindToPluralWithGroup(kind, resource.ref.group),
             namespace: resource.ref.namespace ?? '',
             name: resource.ref.name,
             group: resource.ref.group,
@@ -102,7 +103,7 @@ export function SveltosClusterDetail({
       }
     },
     useTargetEvidence: (profile, targetRef, { enabled, dryRun }) => {
-      const evidenceQuery = useSveltosTargetEvidence(profile.kind, profile.namespace, profile.name, sveltosTargetParam(targetRef), {
+      const evidenceQuery = useSveltosTargetEvidence(profile.kind, profile.namespace, profile.name, sveltosTargetUrlParam(targetRef), {
         enabled,
       })
       return {

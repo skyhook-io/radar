@@ -24,11 +24,11 @@ func ClusterConfigurationName(ref Ref) string {
 	return "sveltos--" + ref.Name
 }
 
-// ClusterReportName returns Sveltos' canonical ClusterReport name for a profile
+// clusterReportName returns Sveltos' canonical ClusterReport name for a profile
 // and target cluster ("<name>--sveltos--<cluster>" for ClusterProfiles,
 // "p--<name>--sveltos--<cluster>" for namespaced Profiles, using "capi" for
 // Cluster API targets).
-func ClusterReportName(profileKind, profileName string, ref Ref) string {
+func clusterReportName(profileKind, profileName string, ref Ref) string {
 	if profileName == "" || ref.Name == "" {
 		return ""
 	}
@@ -153,11 +153,11 @@ func matchConfigGroupOwner(pg parsedAppliedGroup, wantUID string) OwnerBinding {
 	}
 }
 
-// ReadAppliedGroups extracts all per-profile applied object and Helm release
+// readAppliedGroups extracts all per-profile applied object and Helm release
 // groups recorded in a Sveltos ClusterConfiguration's status, attaching each
 // group's owning profile UID from the group record or single unambiguous
 // configuration ownerReference when present.
-func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedEvidence {
+func readAppliedGroups(config *unstructured.Unstructured) []AppliedEvidence {
 	parsed := parseConfigAppliedGroups(config)
 	if len(parsed) == 0 {
 		return nil
@@ -169,11 +169,11 @@ func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedEvidence {
 	return out
 }
 
-// ResolveAppliedForProfile joins config to profile using kind/namespace/name
+// resolveAppliedForProfile joins config to profile using kind/namespace/name
 // and verifies profile UID ownership whenever both sides record an unambiguous
 // UID. It distinguishes missing configuration, missing profile group, owner UID
 // mismatch, and a recorded (possibly empty) group.
-func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedEvidence, AppliedState) {
+func resolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedEvidence, AppliedState) {
 	if config == nil {
 		return nil, AppliedStateNoConfiguration
 	}
@@ -381,7 +381,7 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 				m = make(map[TargetKey]*unstructured.Unstructured)
 				byOwner[uid] = m
 			}
-			canonicalName := ClusterReportName(owner.Kind, owner.Name, ref)
+			canonicalName := clusterReportName(owner.Kind, owner.Name, ref)
 			if cur := m[key]; cur == nil || compareReportPreference(rep, cur, canonicalName) < 0 {
 				m[key] = rep
 			}
@@ -542,6 +542,7 @@ func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string)
 // Helm-values diffs and passes remaining diffs and messages through opts.Redact.
 // When WithholdSecretSource is true at PlanDetailFull, every non-empty diff and
 // Sveltos message is replaced with a uniform withheld reason.
+// ReadPlanWithOptions projects a report into a plan using the supplied visibility options.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
 	target *Ref,
@@ -789,7 +790,7 @@ func isDryRunRemovalPreviewSummary(profile, summary *unstructured.Unstructured) 
 	if isSummaryCleaning(summary) {
 		return false
 	}
-	if IsPaused(profile) && !hasNonNilField(profile.Object, "status", "matchingClusters") {
+	if isPaused(profile) && !hasNonNilField(profile.Object, "status", "matchingClusters") {
 		return false
 	}
 	ref, ok := SummaryTarget(summary)
@@ -1002,8 +1003,8 @@ func stripPlanToOutline(plan Plan) (Plan, bool) {
 		out.Entries.Total = len(out.Entries.Items)
 	}
 	src := out.Entries.Items
-	if len(src) > MaxPlanEntriesPerTarget {
-		src = src[:MaxPlanEntriesPerTarget]
+	if len(src) > maxPlanEntriesPerTarget {
+		src = src[:maxPlanEntriesPerTarget]
 		truncated = true
 	}
 	if len(src) > 0 {
@@ -1026,7 +1027,7 @@ func stripPlanToOutline(plan Plan) (Plan, bool) {
 // groupPlansByOutline groups targets by their visible action/ref outline.
 // Concrete per-target diffs and notes are omitted from grouped entries so
 // differing targets sharing an outline never cross-display another target's diff.
-func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
+func groupPlansByOutline(items []targetPlan) ([]PlanGroup, bool) {
 	if len(items) == 0 {
 		return []PlanGroup{}, false
 	}
@@ -1117,21 +1118,21 @@ func boundPlan(plan Plan, remainingDiff int, redact func(string) string) (Plan, 
 		out.Entries.Total = len(out.Entries.Items)
 	}
 	srcEntries := out.Entries.Items
-	if len(srcEntries) > MaxPlanEntriesPerTarget {
-		srcEntries = srcEntries[:MaxPlanEntriesPerTarget]
+	if len(srcEntries) > maxPlanEntriesPerTarget {
+		srcEntries = srcEntries[:maxPlanEntriesPerTarget]
 		truncated = true
 	}
 	if len(srcEntries) > 0 {
 		bounded := make([]PlanEntry, len(srcEntries))
 		for i, e := range srcEntries {
 			if e.Note != "" {
-				e.Note = clipDiagnostic(redact, e.Note, MaxDiagnosticBytes)
+				e.Note = clipDiagnostic(redact, e.Note, maxDiagnosticBytes)
 			}
 			if e.Diff != "" {
 				if redact != nil {
 					e.Diff = redact(e.Diff)
 				}
-				capBytes := min(MaxPlanDiffBytes, remainingDiff)
+				capBytes := min(maxPlanDiffBytes, remainingDiff)
 				if capBytes <= 0 {
 					e.Diff = ""
 					e.DiffTruncated = true

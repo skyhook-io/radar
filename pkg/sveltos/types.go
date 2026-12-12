@@ -16,56 +16,54 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// API groups and pause markers identify Sveltos objects and their managed clusters.
 const (
 	ConfigGroup         = "config.projectsveltos.io"
 	ClusterGroup        = "lib.projectsveltos.io"
 	CAPIGroup           = "cluster.x-k8s.io"
 	PauseAnnotation     = "profile.projectsveltos.io/paused"
 	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
-	DryRunMessage       = "mode is DryRun. Nothing is reconciled"
+	dryRunMessage       = "mode is DryRun. Nothing is reconciled"
 
 	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
 	DefaultByteBudget = 2 << 20
-	// MinByteBudget is the minimum byte budget enforced by BuildProfileDetail (4 KiB).
-	MinByteBudget = 4 << 10
-	// MaxProblemTargets is the maximum number of non-delivered targets embedded per profile in Overview.
-	MaxProblemTargets = 10
+	// minByteBudget is the minimum byte budget enforced by BuildProfileDetail (4 KiB).
+	minByteBudget = 4 << 10
 	// DefaultTargetsLimit is the default page size for BuildProfileDetail.
 	DefaultTargetsLimit = 50
 	// MaxTargetsLimit is the maximum page size for BuildProfileDetail.
 	MaxTargetsLimit = 200
-	// MaxDiagnosticBytes caps repeated diagnostic strings (reasons, failure messages, annotations).
-	MaxDiagnosticBytes = 4096
-	// MaxSpecSummaryItems caps each SpecSummary list, selector collection, and profile dependency list.
-	MaxSpecSummaryItems = 50
-	// MaxEnvelopeAnnotations caps the number of annotations included in ProfileDetail.
-	MaxEnvelopeAnnotations = 50
-	// MaxEnvelopeLabels caps the number of labels included in ProfileDetail.
-	MaxEnvelopeLabels = 50
+	// maxDiagnosticBytes caps repeated diagnostic strings (reasons, failure messages, annotations).
+	maxDiagnosticBytes = 4096
+	// maxSpecSummaryItems caps each SpecSummary list, selector collection, and profile dependency list.
+	maxSpecSummaryItems = 50
+	// maxEnvelopeAnnotations caps the number of annotations included in ProfileDetail.
+	maxEnvelopeAnnotations = 50
+	// maxEnvelopeLabels caps the number of labels included in ProfileDetail.
+	maxEnvelopeLabels = 50
 	// MaxAutoEvidenceTargets is the largest target count for which include=evidence
 	// without an explicit target auto-attaches per-target applied/plan evidence.
 	MaxAutoEvidenceTargets = 10
 	// MaxExplainTargets is the maximum number of clusters accepted by ?explain=.
 	MaxExplainTargets = 10
-	// MaxAppliedResourcesPerTarget caps applied resources per target on ProfileDetail.
-	MaxAppliedResourcesPerTarget = 500
-	// MaxAppliedChartsPerTarget caps applied Helm charts per target on ProfileDetail.
-	MaxAppliedChartsPerTarget = 200
-	// MaxClusterAppliedResources caps total applied resources across groups on ClusterDetail.
-	MaxClusterAppliedResources = 2000
-	// MaxClusterAppliedCharts caps total applied Helm charts across groups on ClusterDetail.
-	MaxClusterAppliedCharts = 500
-	// MaxPlanEntriesPerTarget caps dry-run plan entries per target or plan group.
-	MaxPlanEntriesPerTarget = 500
-	// MaxPlanDiffBytes caps each individual unified diff string in a dry-run plan (8 KiB).
-	MaxPlanDiffBytes = 8 << 10
-	// MaxPlanTotalDiffBytes caps total unified diff bytes across a response (256 KiB).
-	MaxPlanTotalDiffBytes = 256 << 10
+	// maxAppliedResourcesPerTarget caps applied resources per target on ProfileDetail.
+	maxAppliedResourcesPerTarget = 500
+	// maxAppliedChartsPerTarget caps applied Helm charts per target on ProfileDetail.
+	maxAppliedChartsPerTarget = 200
+	// maxClusterAppliedResources caps total applied resources across groups on ClusterDetail.
+	maxClusterAppliedResources = 2000
+	// maxClusterAppliedCharts caps total applied Helm charts across groups on ClusterDetail.
+	maxClusterAppliedCharts = 500
+	// maxPlanEntriesPerTarget caps dry-run plan entries per target or plan group.
+	maxPlanEntriesPerTarget = 500
+	// maxPlanDiffBytes caps each individual unified diff string in a dry-run plan (8 KiB).
+	maxPlanDiffBytes = 8 << 10
+	// maxPlanTotalDiffBytes caps total unified diff bytes across a response (256 KiB).
+	maxPlanTotalDiffBytes = 256 << 10
 )
 
-// ErrDetailTooLarge is returned by BuildOverview, BuildProfileDetail, and
-// BuildClusterDetail when the required minimum response exceeds the byte budget.
-var ErrDetailTooLarge = errors.New("profile detail exceeds byte budget")
+// ErrDetailTooLarge means the minimum response exceeds its byte budget.
+var ErrDetailTooLarge = errors.New("Sveltos response exceeds byte budget")
 
 const dryRunLabel = "Dry run · nothing applied"
 
@@ -106,9 +104,9 @@ var StateOrder = []TargetState{
 	StateDelivered,
 }
 
-// StateRank returns the worst-first sort rank of state. StateCleanup ranks
+// stateRank returns the worst-first sort rank of state. StateCleanup ranks
 // immediately after StateOrder; unrecognized or empty states rank last.
-func StateRank(state TargetState) int {
+func stateRank(state TargetState) int {
 	if idx := slices.Index(StateOrder, state); idx >= 0 {
 		return idx
 	}
@@ -160,8 +158,8 @@ type TargetingCheck struct {
 	Ref    string           `json:"ref,omitempty"`
 }
 
-// TargetingInput feeds ExplainTargeting.
-type TargetingInput struct {
+// targetingInput feeds explainTargeting.
+type targetingInput struct {
 	Profile             *unstructured.Unstructured
 	Cluster             Ref
 	Registration        *unstructured.Unstructured
@@ -254,6 +252,7 @@ func (s ScopeRead) gapCodeFor(ns string, cov *resourceapi.Coverage) readreason.C
 // unrecognized/incompatible scope or read type, is partial or narrowed on
 // all_namespaces, or when a namespace list was capped (Names omitted), Covers
 // returns false so absence is reported as unknown rather than assumed empty.
+// ScopeReadFromCoverage derives namespace read evidence from collection coverage.
 func ScopeReadFromCoverage(cov *resourceapi.Coverage) ScopeRead {
 	never := func(string) bool { return false }
 	if cov == nil || cov.Read == nil {
@@ -370,8 +369,6 @@ type HelmTarget struct {
 	ReleaseName      string `json:"releaseName"`
 }
 
-// SourceSummary summarizes the kinds of payload sources configured on a profile.
-
 // ProfileSource summarizes a profile's chart or referenced ConfigMap/Secret source.
 type ProfileSource struct {
 	Kinds         []string `json:"kinds,omitempty"`
@@ -409,10 +406,7 @@ type DestinationIdentity struct {
 	UnresolvedReason string   `json:"unresolvedReason,omitempty"`
 }
 
-// DeliveryCounts aggregates matched-target delivery states and cleanup records.
-
-// TargetSummary is the compact per-target record used in problemTargets[],
-// projectedTargets[], and target lists.
+// TargetSummary describes delivery for one target, including observed cleanup.
 type TargetSummary struct {
 	Ref                  Ref               `json:"ref"`
 	State                TargetState       `json:"state"`
@@ -464,9 +458,9 @@ type ProfileSummary struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-// RegistrationConnection is the single connection verdict for a SveltosCluster
+// registrationConnection is the single connection verdict for a SveltosCluster
 // or CAPI Cluster registration.
-type RegistrationConnection struct {
+type registrationConnection struct {
 	Ready            *bool
 	Connected        bool
 	Disconnected     bool
@@ -507,6 +501,7 @@ type RegistrationRow struct {
 	Destination *DestinationIdentity `json:"destination,omitempty"`
 }
 
+// RegistrationProfileCounts holds the observed profile counts and their completeness for a registration.
 type RegistrationProfileCounts struct {
 	ProfileCount           int  `json:"profileCount"`
 	HealthEligibleProfiles int  `json:"healthEligibleProfiles"`
@@ -514,9 +509,9 @@ type RegistrationProfileCounts struct {
 	UnevaluatedProfiles    int  `json:"unevaluatedProfiles"`
 }
 
-// ClusterRowsInput feeds BuildClusterRows to build registration rows with
+// clusterRowsInput feeds buildClusterRows to build registration rows with
 // per-cluster delivery rollups.
-type ClusterRowsInput struct {
+type clusterRowsInput struct {
 	ClusterProfiles              []*unstructured.Unstructured
 	Profiles                     []*unstructured.Unstructured
 	Summaries                    []*unstructured.Unstructured
@@ -577,7 +572,7 @@ type ClusterDetailInput struct {
 	ClusterSetsRead               ScopeRead
 	Coverage                      map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ClusterDetail JSON size. Defaults to
-	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
+	// DefaultByteBudget when <= 0 and is floored at minByteBudget.
 	ByteBudget int
 	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
 	Redact func(string) string
@@ -619,6 +614,7 @@ type ClusterDetail struct {
 	TargetingDisagreementsTotalIsLowerBound bool `json:"-"`
 }
 
+// DestinationTarget identifies a registration for destination resolution.
 type DestinationTarget struct {
 	PullMode                 bool
 	Endpoint                 string
@@ -754,7 +750,7 @@ type ProfileDetailInput struct {
 	SiblingProfilesRead      ScopeRead
 	Coverage                 map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
-	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
+	// DefaultByteBudget when <= 0 and is floored at minByteBudget.
 	ByteBudget int
 	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
 	Redact func(string) string
@@ -770,6 +766,7 @@ type LabelSelectorRequirement struct {
 	Values   Page[string] `json:"values,omitzero"`
 }
 
+// LabelMatch is one key/value match in a profile selector.
 type LabelMatch struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
@@ -874,6 +871,7 @@ type PendingFeature struct {
 	ItemsTruncated bool          `json:"itemsTruncated,omitempty"`
 }
 
+// TargetDiagnostics holds feature and Helm reconciliation evidence for a summary.
 type TargetDiagnostics struct {
 	PendingFeatures []PendingFeature    `json:"pendingFeatures,omitempty"`
 	ModeNote        *ModeNoteInfo       `json:"modeNote,omitempty"`
@@ -915,7 +913,6 @@ const (
 	MembershipUnverified     TargetMembership = "unverified"
 )
 
-// TargetPage is the cursor-paginated targets envelope on ProfileDetail.
 // Page reports the number of observed rows before response bounds.
 type Page[T any] struct {
 	Items      []T    `json:"items"`
@@ -924,6 +921,7 @@ type Page[T any] struct {
 	Reset      bool   `json:"reset,omitempty"`
 }
 
+// Truncated reports whether fewer than Total rows are present on this page.
 func (p Page[T]) Truncated() bool {
 	return len(p.Items) < p.Total
 }
@@ -997,9 +995,8 @@ const (
 )
 
 // AppliedResource describes one Kubernetes resource recorded in a ClusterConfiguration.
-// Group is always serialized explicitly ("" means the core API group).
-// DeploymentType is "Local" or "Remote" when Sveltos recorded it, and empty
-// (unknown) when Sveltos did not record a deployment type.
+// Ref.Group is always serialized explicitly ("" means the core API group).
+// An unrecorded deployment type is projected as "Remote".
 type AppliedResource struct {
 	Ref             `json:"ref"`
 	LastAppliedTime string `json:"lastAppliedTime,omitempty"`
@@ -1027,10 +1024,12 @@ type AppliedEvidence struct {
 	UnavailableCode readreason.Code       `json:"unavailableCode,omitempty"`
 }
 
+// Truncated reports whether either applied member page omits observed rows.
 func (e AppliedEvidence) Truncated() bool {
 	return e.Resources.Truncated() || e.Charts.Truncated()
 }
 
+// AppliedEvidenceTruncated reports whether applied groups or their members were clipped.
 func (d ClusterDetail) AppliedEvidenceTruncated() bool {
 	if d.Applied.Truncated() {
 		return true
@@ -1164,6 +1163,7 @@ type PlanEntry struct {
 // failing closed because the owning profile cannot be resolved or the exact
 // check budget was exhausted) or full (diffs and secret-redacted messages,
 // with per-entry withheld reasons where needed).
+// PlanDetailLevel describes how much report content is visible to the caller.
 type PlanDetailLevel string
 
 const (
@@ -1192,21 +1192,24 @@ type Plan struct {
 	UnavailableCode readreason.Code `json:"unavailableCode,omitempty"`
 }
 
-// TargetPlan pairs a target cluster reference with its evaluated Plan for plan grouping.
-type TargetPlan struct {
+// targetPlan pairs a target cluster reference with its evaluated Plan for plan grouping.
+type targetPlan struct {
 	Target Ref
 	Plan   Plan
 }
 
-// PlanGroupBasisActionOutline identifies PlanGroups grouped by visible action/ref outline.
-const PlanGroupBasisActionOutline = "action_outline"
+// PlanGroupingBasis identifies the evidence shared by targets in a plan group.
+type PlanGroupingBasis string
+
+// PlanGroupBasisActionOutline groups targets by their visible actions and references.
+const PlanGroupBasisActionOutline PlanGroupingBasis = "action_outline"
 
 // PlanGroup groups targets whose visible action/ref plan outlines match.
 // Concrete per-target diffs are fetched on the selected target.
 type PlanGroup struct {
 	Plan
-	GroupingBasis string    `json:"groupingBasis,omitempty"`
-	Targets       Page[Ref] `json:"targets"`
+	GroupingBasis PlanGroupingBasis `json:"groupingBasis,omitempty"`
+	Targets       Page[Ref]         `json:"targets"`
 }
 
 // DriftResourceRef identifies one drifted resource recorded in feature driftHistory.
@@ -1354,11 +1357,11 @@ func PauseAnnotationPresent(obj *unstructured.Unstructured) bool {
 	return ok
 }
 
-// IsPaused reports whether a ClusterProfile, Profile, or ClusterSummary is paused.
+// isPaused reports whether a ClusterProfile, Profile, or ClusterSummary is paused.
 // Profiles pause via profile.projectsveltos.io/paused or status.reconciliationSuspended;
 // ClusterSummaries pause via cluster.x-k8s.io/paused or status.reconciliationSuspended
 // (addon-controller ignores profile.projectsveltos.io/paused on ClusterSummary).
-func IsPaused(obj *unstructured.Unstructured) bool {
+func isPaused(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
 	}
@@ -1405,12 +1408,6 @@ func SummaryTarget(summary *unstructured.Unstructured) (Ref, bool) {
 	default:
 		return Ref{}, false
 	}
-}
-
-// ProfilePauseState classifies a ClusterProfile or Profile pause state from
-// metadata annotations and status.reconciliationSuspended.
-func ProfilePauseState(profile *unstructured.Unstructured) (PauseState, string) {
-	return profilePauseState(profile)
 }
 
 func profilePauseState(profile *unstructured.Unstructured) (PauseState, string) {

@@ -57,7 +57,7 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 			spokeACfg = c
 		}
 	}
-	grp, st := ResolveAppliedForProfile(spokeACfg, podinfo)
+	grp, st := resolveAppliedForProfile(spokeACfg, podinfo)
 	ev, _ := boundAppliedEvidence(grp, st, 100, 100, nil)
 	if len(ev.Charts.Items) != 1 || strings.Contains(ev.Charts.Items[0].RepoURL, "s3cr3t-pass") || !strings.Contains(ev.Charts.Items[0].RepoURL, "[REDACTED]") {
 		t.Fatalf("existing applied detail leaked repoURL credential: %+v", ev.Charts.Items)
@@ -590,7 +590,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 			}
 
 			// 1. Board rows: recreated reg B must not receive A's failed delivery, and must be partial.
-			rows := BuildClusterRows(ClusterRowsInput{
+			rows := buildClusterRows(clusterRowsInput{
 				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
 				SveltosClusters: sveltosRegs, CAPIClusters: capiRegs,
 				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,

@@ -15,7 +15,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"featureID":           "Helm",
 		"status":              "Provisioning",
 		"consecutiveFailures": int64(3),
-		"failureMessage":      DryRunMessage,
+		"failureMessage":      dryRunMessage,
 	}, true)
 	if benignRetry.Failing || benignRetry.Retrying || benignRetry.DisplayStatus != "Dry run" {
 		t.Fatalf("benign DryRun retry = %+v", benignRetry)
@@ -24,7 +24,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 	benignNonRetriable := EffectiveFeatureState(map[string]any{
 		"featureID":      "Helm",
 		"status":         "FailedNonRetriable",
-		"failureMessage": DryRunMessage,
+		"failureMessage": dryRunMessage,
 	}, true)
 	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
 		t.Fatalf("benign DryRun FailedNonRetriable = %+v", benignNonRetriable)
@@ -193,10 +193,10 @@ func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T)
 }
 
 func TestDiagnosticRedactionRunsBeforeClipping(t *testing.T) {
-	// Place a secret across the truncation cut point (MaxDiagnosticBytes - len(diagnosticTruncatedSuffix))
+	// Place a secret across the truncation cut point (maxDiagnosticBytes - len(diagnosticTruncatedSuffix))
 	// so clipping before redaction would leave a leaked prefix like "password=exa".
 	secret := "password=example-password"
-	longMsg := strings.Repeat("a", MaxDiagnosticBytes-len(diagnosticTruncatedSuffix)-12) + secret
+	longMsg := strings.Repeat("a", maxDiagnosticBytes-len(diagnosticTruncatedSuffix)-12) + secret
 	redact := func(s string) string {
 		return strings.ReplaceAll(s, secret, "password= [REDACTED]")
 	}

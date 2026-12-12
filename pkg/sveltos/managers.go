@@ -119,8 +119,8 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 					break
 				}
 			}
-			resolved := ResolveRegistration(resolveRef, regs)
-			if resolved.UIDMismatch || (resolved.Object != nil && SummaryPredatesRegistration(resolved.Object, sum)) {
+			resolved := resolveRegistration(resolveRef, regs)
+			if resolved.UIDMismatch || (resolved.Object != nil && summaryPredatesRegistration(resolved.Object, sum)) {
 				partial = true
 				continue
 			}
@@ -144,7 +144,7 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 				},
 				RegisteredAs: ref,
 				Evidence:     evidence,
-				Message:      clipDiagnostic(in.Redact, message, MaxDiagnosticBytes),
+				Message:      clipDiagnostic(in.Redact, message, maxDiagnosticBytes),
 			})
 		}
 	}
@@ -281,7 +281,7 @@ func classifyManagerEvidence(
 	switch {
 	case dryRun:
 		return EvidenceDryRun, message
-	case IsPaused(profile):
+	case isPaused(profile):
 		return EvidencePaused, message
 	case release.status == "Conflict":
 		return EvidenceConflict, cmp.Or(release.failureMessage, message)

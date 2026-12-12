@@ -29,6 +29,7 @@ export function SveltosTargetLink({
   target: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>
   onNavigate?: Navigate
 }) {
+  if (!target.kind) return <span>{target.namespace}/{target.name}</span>
   return (
     <ResourceLink
       name={target.name}

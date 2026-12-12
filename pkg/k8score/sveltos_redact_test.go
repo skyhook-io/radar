@@ -117,7 +117,7 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 	entries[2].(map[string]any)["message"] = "webhook rejected token=sk-secret123"
 	_ = unstructured.SetNestedSlice(in.Object, entries, "status", "resourceReports")
 
-	structCopy := ProjectSveltosReportStructureCopy(in)
+	structCopy := ProjectSveltosClusterReportStructureCopy(in)
 	for _, list := range append(append([]string{}, sveltosReportEntryLists...), "releaseReports") {
 		for _, m := range reportMessages(t, structCopy, list) {
 			if m != "" {
@@ -126,10 +126,10 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 		}
 	}
 	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
-		t.Errorf("ProjectSveltosReportStructureCopy mutated input: %q", orig)
+		t.Errorf("ProjectSveltosClusterReportStructureCopy mutated input: %q", orig)
 	}
 
-	fullCopy := RedactSveltosReportCopy(in, func(s string) string {
+	fullCopy := RedactSveltosClusterReportWithCopy(in, func(s string) string {
 		return strings.ReplaceAll(s, "sk-secret123", "[REDACTED]")
 	})
 	got := reportMessages(t, fullCopy, "resourceReports")
@@ -143,7 +143,7 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 		t.Errorf("non-diff Secret message not redacted: %q", got[2])
 	}
 
-	secretSourceCopy := RedactSveltosReportSecretSourceCopy(in)
+	secretSourceCopy := RedactSveltosClusterReportSecretSourceCopy(in)
 	ssGot := reportMessages(t, secretSourceCopy, "resourceReports")
 	if ssGot[0] != SveltosSecretSourceWithheld {
 		t.Errorf("ConfigMap diff not withheld under secretSource: %q", ssGot[0])
@@ -162,6 +162,6 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 		t.Errorf("Helm status message not withheld under secretSource: %q", ssRel[1])
 	}
 	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
-		t.Errorf("RedactSveltosReportSecretSourceCopy mutated input: %q", orig)
+		t.Errorf("RedactSveltosClusterReportSecretSourceCopy mutated input: %q", orig)
 	}
 }

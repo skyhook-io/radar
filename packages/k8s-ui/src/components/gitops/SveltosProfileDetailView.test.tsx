@@ -150,7 +150,7 @@ describe('SveltosProfileDetailView', () => {
         namespace=""
         name="podinfo"
         detail={detail}
-        targets={detail.targets.items}
+        targets={detail.targets!.items}
         limit={50}
         query=""
         onQueryChange={() => {}}
@@ -169,7 +169,7 @@ describe('SveltosProfileDetailView', () => {
     const detail = makeProfileDetail({
       paused: true,
       pauseState: 'paused',
-      delivery: { ...base.delivery, bucket: 'paused', state: 'paused', badgeLabel: 'Paused' },
+      delivery: { ...base.delivery!, bucket: 'paused', state: 'paused', badgeLabel: 'Paused' },
     })
     const page = document.createElement('div')
     page.innerHTML = renderToStaticMarkup(
@@ -178,7 +178,7 @@ describe('SveltosProfileDetailView', () => {
         namespace=""
         name="podinfo"
         detail={detail}
-        targets={detail.targets.items}
+        targets={detail.targets!.items}
         limit={50}
         query=""
         onQueryChange={() => {}}
@@ -214,7 +214,7 @@ describe('SveltosProfileDetailView', () => {
         evidenceCalls.push({ name: target.name, isOpen: opts.isOpen, enabled: opts.enabled })
         return {
           target: {
-            ...detail.targets.items[0],
+            ...detail.targets!.items[0],
             applied: {
               appliedState: 'recorded',
               resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' }], total: 1 },
@@ -238,7 +238,7 @@ describe('SveltosProfileDetailView', () => {
             namespace=""
             name="podinfo"
             detail={detail}
-            targets={detail.targets.items}
+            targets={detail.targets!.items}
             limit={50}
             query=""
             onQueryChange={() => {}}
@@ -323,6 +323,7 @@ describe('SveltosProfileDetailView', () => {
         groups: enabled
           ? [{
               groupingBasis: 'action_outline',
+              state: 'reported',
               previewState: 'wouldConflict',
               summary: '1 conflict',
               entries: { items: [{ source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'ops', name: 'guardrails' } }], total: 1 },
@@ -345,7 +346,7 @@ describe('SveltosProfileDetailView', () => {
             namespace=""
             name="guardrails-next"
             detail={dryDetail}
-            targets={[dryDetail.targets.items[0]]}
+            targets={[dryDetail.targets!.items[0]]}
             limit={50}
             query=""
             onQueryChange={() => {}}
@@ -398,7 +399,7 @@ describe('SveltosProfileDetailView', () => {
       },
       stateCounts: {  failed: 1, },
       targets: {
-        items: [makeProfileDetail().targets.items[0]],
+        items: [makeProfileDetail().targets!.items[0]],
         total: 1,
       },
     })
@@ -416,7 +417,7 @@ describe('SveltosProfileDetailView', () => {
             namespace=""
             name="podinfo"
             detail={lowerBoundDetail}
-            targets={lowerBoundDetail.targets.items}
+            targets={lowerBoundDetail.targets!.items}
             limit={50}
             query=""
             onQueryChange={() => {}}

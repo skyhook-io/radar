@@ -7,7 +7,7 @@ import { AlertBanner } from '../ui/drawer-components'
 
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
 import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailCrumb, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
-import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights'
+import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'

@@ -35,8 +35,8 @@ import {
   sveltosPauseLabel,
   sveltosRolloutWaitingSentence,
   sveltosSyncModeLabel,
-  sveltosTargetApiKey,
-  sveltosTargetParam,
+  sveltosTargetServerKey,
+  sveltosTargetUrlParam,
   type SveltosRef,
   type SveltosProfileDetail,
   type SveltosSelectedTarget,
@@ -174,6 +174,7 @@ function ProfileGlanceStrip({
   onSelectStateFilter: (next: SveltosTargetState | undefined) => void
 }) {
   const { delivery } = detail
+  if (!delivery) return null
   const isDryRun = detail.syncMode === 'DryRun'
   const stateCounts = detail.stateCounts ?? {}
   const total = delivery.counts.total
@@ -378,7 +379,7 @@ export function SveltosProfileDetailView({
 
   const rawYaml = host.loadRawYaml((activeTab === 'YAML' || (activeTab === 'Config' && specYamlOpen)) && Boolean(detail))
 
-  const totalTargetCount = detail?.delivery.counts.total ?? 0
+  const totalTargetCount = detail?.delivery?.counts.total ?? 0
   const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && totalTargetCount > 0)
   const planOverview = host.usePlanOverview(planOverviewEnabled)
 
@@ -414,7 +415,7 @@ export function SveltosProfileDetailView({
     group: SVELTOS_CONFIG_GROUP,
     namespace,
     name: dependency,
-    target: target ? sveltosTargetParam(target) : undefined,
+    target: target ? sveltosTargetUrlParam(target) : undefined,
   })
 
   const dependencyLink = (dependency: string, target?: SveltosRef) =>
@@ -467,17 +468,17 @@ export function SveltosProfileDetailView({
   )
 
   const manager = detail?.relationships?.ownership?.manager
-  const worstState = detail?.delivery.state
+  const worstState = detail?.delivery?.state
   const pauseLabel = detail ? sveltosPauseLabel(detail.pauseState, detail.reconciliationLabel) : undefined
-  const unreconciledDrift = detail?.delivery.driftTargets ?? 0
-  const rolloutHaltedBy = detail?.delivery.rolloutHaltedBy
-  const cleanupTotal = detail ? detail.cleanup.total : 0
+  const unreconciledDrift = detail?.delivery?.driftTargets ?? 0
+  const rolloutHaltedBy = detail?.delivery?.rolloutHaltedBy
+  const cleanupTotal = detail?.cleanup?.total ?? 0
   const title = namespace ? `${namespace}/${name}` : name
 
   const deliveryIncomplete = Boolean(
-    detail && detail.delivery.certainty !== 'exact',
+    detail?.delivery && detail.delivery.certainty !== 'exact',
   )
-  const rollupBadgeLabel = detail?.delivery.badgeLabel
+  const rollupBadgeLabel = detail?.delivery?.badgeLabel
   const showingRollupBadge = Boolean(rollupBadgeLabel && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
   const showingStateBadge = Boolean(!showingRollupBadge && worstState && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
   const visibleDeliveryLabel = showingRollupBadge
@@ -485,7 +486,7 @@ export function SveltosProfileDetailView({
     : (showingStateBadge && worstState ? SVELTOS_STATE_LABEL[worstState] : undefined)
   const headerBadges = detail ? (
     <>
-      {showingRollupBadge && rollupBadgeLabel && (
+      {showingRollupBadge && rollupBadgeLabel && detail.delivery && (
         <Badge severity={detail.delivery.badgeSeverity} size="sm">{rollupBadgeLabel}</Badge>
       )}
       {showingStateBadge && worstState && (
@@ -619,7 +620,7 @@ export function SveltosProfileDetailView({
   ) : undefined
 
   const tabItems = useMemo<readonly GitOpsDetailTabItem<SveltosProfileDetailTab>[]>(() => {
-    const targetCount = detail && !detail.targetsNotEvaluated
+    const targetCount = detail?.delivery && !detail.targetsNotEvaluated
       ? (detail.delivery.certainty === 'unknown' && totalTargetCount === 0
           ? 'Unknown'
           : deliveryIncomplete
@@ -670,16 +671,16 @@ export function SveltosProfileDetailView({
     <SveltosTargetList
       heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
       targets={targets}
-      targetsTotal={targetsTotalProp ?? detail.targets.total}
+      targetsTotal={targetsTotalProp ?? detail.targets?.total}
       counts={detail.stateCounts}
       countsLowerBound={deliveryIncomplete}
       limit={limit}
-      cleanup={detail.cleanup.items}
-      cleanupTotal={detail.cleanup.total}
+      cleanup={detail.cleanup?.items ?? []}
+      cleanupTotal={cleanupTotal}
       cleanupTruncated={sveltosPageTruncated(detail.cleanup)}
-      removalPreviews={removalPreviewsProp ?? detail.removalPreviews.items}
-      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviews.total}
-      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? Boolean(detail.removalPreviews.nextCursor)}
+      removalPreviews={removalPreviewsProp ?? detail.removalPreviews?.items}
+      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviews?.total}
+      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? Boolean(detail.removalPreviews?.nextCursor)}
       removalPreviewsHasMore={!isPlaceholderData && removalPreviewsHasMore}
       onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
       loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
@@ -734,7 +735,7 @@ export function SveltosProfileDetailView({
         }
         const meta = host.resolveTargetMeta?.(ref, target)
         if (meta?.renderName) return meta.renderName(ref, target)
-        if (isSveltosClusterTarget(ref)) {
+        if (ref.kind && isSveltosClusterTarget(ref)) {
           const clusterLink = host.resolveDetailLink?.({
             kind: ref.kind,
             group: ref.group,
@@ -800,7 +801,7 @@ export function SveltosProfileDetailView({
   ) : null
 
   const renderRolloutHaltedMessage = (haltedRefs: SveltosRef[]) => {
-    const waitingCount = detail?.stateCounts?.waiting ?? detail?.delivery.counts.waiting ?? 0
+    const waitingCount = detail?.stateCounts?.waiting ?? detail?.delivery?.counts.waiting ?? 0
     return (
       <span>
         Updates are failing on{' '}
@@ -868,7 +869,7 @@ export function SveltosProfileDetailView({
         toolLabel="Sveltos"
         kindLabel={expectedKind}
         afterChip={afterChip}
-        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
+        freshness={detail?.delivery?.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}
         footer={headerFooter}
@@ -1085,8 +1086,8 @@ function SveltosProfileTargetingPanel({
     return candidatesState.candidates
       .filter(ref => isSveltosClusterTarget(ref))
       .map(ref => ({
-        apiKey: sveltosTargetApiKey(ref),
-        label: sveltosTargetParam(ref),
+        apiKey: sveltosTargetServerKey(ref),
+        label: sveltosTargetUrlParam(ref),
         ref,
       }))
   }, [candidatesState.candidates, candidatesState.error])

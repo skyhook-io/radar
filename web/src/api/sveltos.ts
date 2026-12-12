@@ -415,7 +415,7 @@ export function useSveltosProfileDetail(
       return result
     },
     getNextPageParam: lastPage =>
-      lastPage.targets.nextCursor,
+      lastPage.targets?.nextCursor,
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
@@ -437,21 +437,21 @@ export function useSveltosProfileDetail(
     if (!pages?.length) {
       return { detail: undefined, targets: [] as SveltosTargetDetail[], targetsTotal: 0, pageReset: false }
     }
-    const active = activePagesSinceReset(pages, page => Boolean(page.targets.reset))
+    const active = activePagesSinceReset(pages, page => Boolean(page.targets?.reset))
     const latest = active[active.length - 1]
     const mergedTargets = dedupeItems(
-      active.flatMap(page => page.targets.items),
+      active.flatMap(page => page.targets?.items ?? []),
       item => sveltosClusterKey(item.ref),
     )
     return {
       detail: latest,
       targets: mergedTargets,
-      targetsTotal: latest.targets.total,
-      pageReset: Boolean(latest.targets.reset),
+      targetsTotal: latest.targets?.total,
+      pageReset: Boolean(latest.targets?.reset),
     }
   }, [query.data?.pages])
 
-  const firstRemovalCursor = detail?.removalPreviews.nextCursor || undefined
+  const firstRemovalCursor = detail?.removalPreviews?.nextCursor || undefined
   const firstRemovalCursorRef = useRef<string | undefined>(firstRemovalCursor)
   firstRemovalCursorRef.current = firstRemovalCursor
 
@@ -473,25 +473,25 @@ export function useSveltosProfileDetail(
       const path = sveltosProfileApiPath(kind, namespace, name)
       return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
     },
-    getNextPageParam: lastPage => lastPage.removalPreviews.nextCursor || undefined,
+    getNextPageParam: lastPage => lastPage.removalPreviews?.nextCursor || undefined,
     enabled: false,
     staleTime: 15_000,
     retry: retrySveltosQuery,
   })
 
   const { removalPreviews, removalPreviewsTotal, removalPreviewsTruncated, hasMoreRemovalPreviews } = useMemo(() => {
-    const baseItems = detail?.removalPreviews.items ?? []
+    const baseItems = detail?.removalPreviews?.items ?? []
     const extraPages = removalQuery.data?.pages ?? []
     const merged = dedupeItems(
-      [...baseItems, ...extraPages.flatMap(page => page.removalPreviews.items)],
+      [...baseItems, ...extraPages.flatMap(page => page.removalPreviews?.items ?? [])],
       item => sveltosClusterKey(item.ref),
     )
     const latestRemoval = extraPages[extraPages.length - 1] ?? detail
-    const total = latestRemoval?.removalPreviews.total ?? merged.length
+    const total = latestRemoval?.removalPreviews?.total ?? merged.length
     const hasMore = extraPages.length > 0
       ? Boolean(removalQuery.hasNextPage)
       : Boolean(firstRemovalCursor)
-    const truncated = Boolean(latestRemoval?.removalPreviews.nextCursor) || hasMore
+    const truncated = Boolean(latestRemoval?.removalPreviews?.nextCursor) || hasMore
     return {
       removalPreviews: merged,
       removalPreviewsTotal: total,

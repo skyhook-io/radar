@@ -4,8 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { GitOpsRow } from '@skyhook-io/k8s-ui'
-import type { ArgoSyncOpts } from '@skyhook-io/k8s-ui/components/gitops/SyncOptionsDialog'
+import type { ArgoSyncOpts, GitOpsRow } from '@skyhook-io/k8s-ui'
 import { GitOpsView } from './GitOpsView'
 
 const harness = vi.hoisted(() => ({ sync: vi.fn(), confirm: undefined as undefined | ((opts: ArgoSyncOpts) => void) }))

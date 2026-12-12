@@ -10,20 +10,13 @@ import (
 )
 
 const (
-	// ClusterNotReadyGrace suppresses brief SveltosCluster startup flaps when
+	// clusterNotReadyGrace suppresses brief SveltosCluster startup flaps when
 	// status.ready is false without a Down connection or failureMessage.
-	ClusterNotReadyGrace = 60 * time.Second
-	// DriftDetectedGrace gives Sveltos a reconcile window to self-heal detected
+	clusterNotReadyGrace = 60 * time.Second
+	// driftDetectedGrace gives Sveltos a reconcile window to self-heal detected
 	// drift before raising SveltosDriftDetected.
-	DriftDetectedGrace = 5 * time.Minute
+	driftDetectedGrace = 5 * time.Minute
 )
-
-// DependencyBlockers returns the subset of dependsOn profile names mentioned in
-// a ClusterSummary's status.dependencies text, or all of dependsOn when no
-// individual name appears.
-func DependencyBlockers(dependencies string, dependsOn []string) []string {
-	return dependencyBlockers(meaningfulDependencies(dependencies), dependsOn)
-}
 
 // ObjectFinding is one live operational issue derived from a single Sveltos
 // object without cross-object joins.
@@ -107,7 +100,7 @@ func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time, redact f
 		}}
 	case c.Ready != nil && !*c.Ready:
 		created := u.GetCreationTimestamp().Time
-		if !created.IsZero() && now.Sub(created) < ClusterNotReadyGrace {
+		if !created.IsZero() && now.Sub(created) < clusterNotReadyGrace {
 			return nil
 		}
 		return []ObjectFinding{{
@@ -123,7 +116,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 	var out []ObjectFinding
 	subject := summarySubject(u)
 
-	summaryFailure := clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes)
+	summaryFailure := clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), maxDiagnosticBytes)
 	if summaryFailure != "" {
 		out = append(out, ObjectFinding{
 			Reason:  "SveltosSummaryFailure",
@@ -152,7 +145,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 		if ef.NonRetriable {
 			message = fmt.Sprintf("%s: %s delivery failed and Sveltos will not retry it.", subject, id)
 		}
-		if detail := clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes); detail != "" {
+		if detail := clipDiagnostic(redact, ef.FailureMessage, maxDiagnosticBytes); detail != "" {
 			message += " " + detail
 		}
 		if id == "Helm" {
@@ -170,7 +163,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 			continue
 		}
 		detectedAt, ok := parseTimestamp(fd.Drift.LastDetected)
-		if !ok || now.IsZero() || now.Sub(detectedAt) < DriftDetectedGrace {
+		if !ok || now.IsZero() || now.Sub(detectedAt) < driftDetectedGrace {
 			continue
 		}
 		id := fd.FeatureID
@@ -198,7 +191,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 		}
 		out = append(out, ObjectFinding{
 			Reason:      "SveltosDriftDetected",
-			Message:     clipDiagnostic(redact, msg, MaxDiagnosticBytes),
+			Message:     clipDiagnostic(redact, msg, maxDiagnosticBytes),
 			Fingerprint: "drift/" + id,
 		})
 	}

@@ -13,38 +13,46 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// Applied batch limits bound requests, pages, and encoded responses.
 const (
 	MaxAppliedBatchTargets       = 250
 	MaxAppliedBatchPairs         = 1000
-	DefaultAppliedBatchLimit     = 100
+	defaultAppliedBatchLimit     = 100
 	MaxAppliedBatchLimit         = 250
 	MaxAppliedBatchRequestBytes  = 256 << 10
 	MaxAppliedBatchResponseBytes = 1 << 20
 )
 
+// OwnerBinding reports whether applied evidence binds to the requested profile UID.
 type OwnerBinding string
 
+// Owner binding values describe the evidence for profile identity.
 const (
 	OwnerBindingBound      OwnerBinding = "bound"
 	OwnerBindingUnverified OwnerBinding = "unverified"
 	OwnerBindingMismatch   OwnerBinding = "mismatch"
 )
 
+// AppliedPairClipping reports how a pair was shortened to fit the byte limit.
 type AppliedPairClipping string
 
+// Clipping values distinguish shortened evidence from an oversized pair placeholder.
 const (
 	AppliedPairTruncated AppliedPairClipping = "pair_truncated"
 	AppliedItemTooLarge  AppliedPairClipping = "item_too_large"
 )
 
+// AppliedPairEvidenceLimitation identifies a gap in evidence for a target and profile pair.
 type AppliedPairEvidenceLimitation string
 
+// Evidence limitations can persist even when the relevant kinds were readable.
 const (
 	AppliedRegistrationAbsent      AppliedPairEvidenceLimitation = "registration_absent"
 	AppliedPredatesRegistration    AppliedPairEvidenceLimitation = "applied_predates_registration"
 	AppliedStorageNamespaceMissing AppliedPairEvidenceLimitation = "storage_namespace_missing"
 )
 
+// AppliedPairCoverage describes access, evidence limitations, and clipping for one pair.
 type AppliedPairCoverage struct {
 	Status              resourceapi.CoverageStatus      `json:"status"`
 	ReadGaps            map[string]readreason.Code      `json:"readGaps,omitempty"`
@@ -52,6 +60,7 @@ type AppliedPairCoverage struct {
 	Clipping            AppliedPairClipping             `json:"clipping,omitempty"`
 }
 
+// AppliedBatchItem carries applied evidence and verification for one target and profile pair.
 type AppliedBatchItem struct {
 	AppliedEvidence
 	Target Ref `json:"target"`
@@ -64,12 +73,14 @@ type AppliedBatchItem struct {
 	LastApplied string              `json:"lastApplied,omitempty"`
 }
 
+// AppliedBatchPairRequest identifies a target and profile whose applied evidence is requested.
 type AppliedBatchPairRequest struct {
 	Target    TargetKey
 	TargetUID string
 	Profile   Ref
 }
 
+// AppliedPairKey returns the stable sort and seek key for a requested pair.
 func AppliedPairKey(req AppliedBatchPairRequest) string {
 	t := normalizeTargetKey(req.Target)
 	ns := req.Profile.Namespace
@@ -81,6 +92,7 @@ func AppliedPairKey(req AppliedBatchPairRequest) string {
 		req.Profile.UID + "\x00" + req.TargetUID
 }
 
+// AppliedBatchInput supplies pairs, caller-scoped reads, and paging bounds for applied evidence.
 type AppliedBatchInput struct {
 	Pairs []AppliedBatchPairRequest
 
@@ -103,6 +115,7 @@ type AppliedBatchInput struct {
 	AfterPairKey           string
 }
 
+// AppliedBatchResult carries whole pairs and the seek position for the next page.
 type AppliedBatchResult struct {
 	Total       int
 	Items       []AppliedBatchItem
@@ -123,9 +136,9 @@ type appliedIndex struct {
 	configs       map[TargetKey]indexedConfig
 	regs          map[TargetKey]*unstructured.Unstructured
 	profiles      map[appliedProfileKey]*unstructured.Unstructured
-	evIdx         *EvidenceIndex
+	evIdx         *evidenceIndex
 	summaries     map[string]map[TargetKey]*unstructured.Unstructured
-	memberships   map[appliedProfileKey]ProfileMembership
+	memberships   map[appliedProfileKey]profileMembership
 	targetAllowed func(ns string) bool
 }
 
@@ -158,7 +171,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 		}
 		return min(v, hi)
 	}
-	pairLimit := clamp(in.PairLimit, DefaultAppliedBatchLimit, MaxAppliedBatchLimit)
+	pairLimit := clamp(in.PairLimit, defaultAppliedBatchLimit, MaxAppliedBatchLimit)
 	byteBudget := in.ByteBudget
 	if byteBudget <= 0 {
 		byteBudget = MaxAppliedBatchResponseBytes - (8 << 10)
@@ -320,7 +333,7 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 	for _, p := range pairs {
 		wanted[p.Target] = true
 	}
-	evIdx := NewEvidenceIndex(in.Summaries, nil, in.Configurations, in.SveltosClusters, in.CAPIClusters)
+	evIdx := newEvidenceIndex(in.Summaries, nil, in.Configurations, in.SveltosClusters, in.CAPIClusters)
 
 	configs := make(map[TargetKey]indexedConfig, len(wanted))
 	for tk, cfg := range evIdx.ConfigsByTarget {
@@ -369,16 +382,16 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		profiles:      profiles,
 		evIdx:         evIdx,
 		summaries:     summaries,
-		memberships:   make(map[appliedProfileKey]ProfileMembership),
+		memberships:   make(map[appliedProfileKey]profileMembership),
 		targetAllowed: in.TargetNamespaceAllowed,
 	}
 }
 
-func (idx *appliedIndex) membershipFor(pk appliedProfileKey, profile *unstructured.Unstructured) ProfileMembership {
+func (idx *appliedIndex) membershipFor(pk appliedProfileKey, profile *unstructured.Unstructured) profileMembership {
 	if m, ok := idx.memberships[pk]; ok {
 		return m
 	}
-	m := SelectProfileMembership(profile, idx.evIdx.OwnedSummaries(profile), idx.regs, idx.targetAllowed)
+	m := selectProfileMembership(profile, idx.evIdx.OwnedSummaries(profile), idx.regs, idx.targetAllowed)
 	idx.memberships[pk] = m
 	return m
 }
@@ -415,7 +428,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 	targetVisible := idx.targetAllowed == nil || idx.targetAllowed(tk.Namespace)
 	if ev.profile != nil && !ev.profUIDMismatch {
 		mem := idx.membershipFor(pk, ev.profile)
-		checkMemberReg := func(resolved ResolvedRegistration) {
+		checkMemberReg := func(resolved resolvedRegistration) {
 			if resolved.UIDMismatch {
 				ev.regMismatch = true
 				ev.regVerified = false
@@ -464,7 +477,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 			}
 		}
 		if !foundMember && targetVisible {
-			targetsNotEvaluated := IsPaused(ev.profile) && !hasNonNilField(ev.profile.Object, "status", "matchingClusters")
+			targetsNotEvaluated := isPaused(ev.profile) && !hasNonNilField(ev.profile.Object, "status", "matchingClusters")
 			if !targetsNotEvaluated {
 				ev.unmatchedCleanup = true
 			}
@@ -482,7 +495,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 	}
 
 	if !ev.regMismatch && ev.liveReg != nil && ev.summary != nil {
-		ev.summaryPredatesReg = SummaryPredatesRegistration(ev.liveReg, ev.summary)
+		ev.summaryPredatesReg = summaryPredatesRegistration(ev.liveReg, ev.summary)
 	}
 
 	if ev.cfgCovered = in.ConfigurationsRead.coversNamespace(tk.Namespace); ev.cfgCovered {
@@ -491,7 +504,7 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 		ev.cfgUID = cfg.uid
 		ev.pg, ev.groupFound = cfg.groups[pk]
 		if ev.groupFound {
-			ev.appliedPredatesReg = AppliedGroupPredatesRegistration(ev.liveReg, ev.cfg, ev.summary, ev.pg.group)
+			ev.appliedPredatesReg = appliedGroupPredatesRegistration(ev.liveReg, ev.cfg, ev.summary, ev.pg.group)
 		}
 	}
 	return ev
@@ -575,7 +588,7 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 
 	historical := ev.appliedPredatesReg || ev.summaryPredatesReg
 	item.Historical = historical
-	item.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+	item.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
 		Profile:            ev.profile,
 		Summary:            ev.summary,
 		SummariesCovered:   ev.sumCovered,

@@ -37,8 +37,8 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		},
 	}}
 
-	t.Run("PlanDeliveryEvidence with requestedNS scopes secondary reads strictly to requested namespaces", func(t *testing.T) {
-		plan := PlanDeliveryEvidence([]*unstructured.Unstructured{rolloutCP, dryCP}, []string{"production"})
+	t.Run("planDeliveryEvidence with requestedNS scopes secondary reads strictly to requested namespaces", func(t *testing.T) {
+		plan := planDeliveryEvidence([]*unstructured.Unstructured{rolloutCP, dryCP}, []string{"production"})
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
 		}
@@ -53,9 +53,9 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		}
 	})
 
-	t.Run("PlanDeliveryEvidenceForCluster includes visible active wave namespaces and skips hidden ones", func(t *testing.T) {
+	t.Run("planDeliveryEvidenceForCluster includes visible active wave namespaces and skips hidden ones", func(t *testing.T) {
 		targetB := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "production", Name: "b"}
-		plan := PlanDeliveryEvidenceForCluster(targetB, []*unstructured.Unstructured{rolloutCP, dryCP})
+		plan := planDeliveryEvidenceForCluster(targetB, []*unstructured.Unstructured{rolloutCP, dryCP})
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
 		}

@@ -282,18 +282,18 @@ func TestEffectiveFeatureState(t *testing.T) {
 		},
 		{
 			name:        "dry run benign failure message normalized to Dry run",
-			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
+			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
 			dryRun:      true,
 			wantDisplay: "Dry run",
 			wantFailMsg: "",
 		},
 		{
 			name:        "dry run message on non-dry-run profile is still a failure",
-			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage},
+			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage},
 			dryRun:      false,
 			wantDisplay: "Failed",
 			wantFailing: true,
-			wantFailMsg: DryRunMessage,
+			wantFailMsg: dryRunMessage,
 		},
 		{
 			name:        "dry run raw-object Provisioning without retry failure normalizes to Dry run",
@@ -500,7 +500,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		if preview.Targets[0].Detail.Features[0].Status != "Dry run" {
 			t.Fatalf("dry run feature status = %q", preview.Targets[0].Detail.Features[0].Status)
 		}
-		if got := ModeNote("OneTime"); got == nil || got.Code != "one_time" || got.Text != "OneTime: later spec changes are not applied" {
+		if got := modeNote("OneTime"); got == nil || got.Code != "one_time" || got.Text != "OneTime: later spec changes are not applied" {
 			t.Fatalf("OneTime ModeNote = %+v", got)
 		}
 
@@ -528,7 +528,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		for _, annVal := range []string{"true", ""} {
 			paused := findByName(t, cps, "podinfo")
 			paused.SetAnnotations(map[string]string{PauseAnnotation: annVal})
-			if !IsPaused(paused) || !PauseAnnotationPresent(paused) {
+			if !isPaused(paused) || !PauseAnnotationPresent(paused) {
 				t.Fatalf("annotation %q should mark profile paused", annVal)
 			}
 			d := ReadDeliveryWithOptions(paused, summaries, fleetRead, DeliveryOptions{})
@@ -908,20 +908,20 @@ func TestHelmTargets(t *testing.T) {
 	}}
 
 	// With summary: reads summary.spec.clusterProfileSpec (not profile.spec) + helmReleaseSummaries, deduped.
-	got := HelmTargets(profile, summary)
+	got := helmTargets(profile, summary)
 	want := []HelmTarget{
 		{ReleaseNamespace: "podinfo", ReleaseName: "podinfo.v1"},
 		{ReleaseNamespace: "podinfo", ReleaseName: "spoke-a"},
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("HelmTargets(profile, summary) = %+v, want %+v", got, want)
+		t.Fatalf("helmTargets(profile, summary) = %+v, want %+v", got, want)
 	}
 
 	// Without summary: falls back to profile.spec, filtering templated & invalid entries.
-	gotNoSum := HelmTargets(profile, nil)
+	gotNoSum := helmTargets(profile, nil)
 	wantNoSum := []HelmTarget{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo"}}
 	if !slices.Equal(gotNoSum, wantNoSum) {
-		t.Fatalf("HelmTargets(profile, nil) = %+v, want %+v", gotNoSum, wantNoSum)
+		t.Fatalf("helmTargets(profile, nil) = %+v, want %+v", gotNoSum, wantNoSum)
 	}
 }
 

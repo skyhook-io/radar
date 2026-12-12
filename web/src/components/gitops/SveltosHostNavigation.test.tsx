@@ -1,3 +1,4 @@
+import type { SveltosDetailRouteTarget } from '@skyhook-io/k8s-ui'
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
@@ -10,7 +11,7 @@ import {
   type SveltosClusterDetail as SveltosClusterDetailData,
   type SveltosProfileDetail as SveltosProfileDetailData,
 } from '@skyhook-io/k8s-ui'
-import { NavCustomizationProvider, type GitOpsDetailRouteTarget } from '../../context/NavCustomization'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { defaultGitOpsDetailPath, useGitOpsDetailNav } from './gitops-navigation'
 import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
@@ -113,7 +114,7 @@ const clusterDetail: SveltosClusterDetailData = {
     },
   },
   profiles: { items: [
-    { profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'delivered' },    },
+    { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'delivered' },    },
   ], total: 1 },
   coverage: {},
 }
@@ -122,12 +123,12 @@ const clusterAppliedDetail: SveltosClusterDetailData = {
   ...clusterDetail,
   applied: { items: [
     {
-      profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+      profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
       appliedState: 'recorded',
       resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' }], total: 1 },
     },
     {
-      profile: { kind: 'Profile', namespace: 'fleet', name: 'empty-prof' },
+      profile: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'fleet', name: 'empty-prof' },
       appliedState: 'recorded',
       resources: { items: [], total: 0 },
       charts: { items: [], total: 0 },
@@ -153,7 +154,7 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
     })
 
     const onHostNavigate = vi.fn()
-    const resolveGitOpsDetailRoute = vi.fn((t: GitOpsDetailRouteTarget) => {
+    const resolveGitOpsDetailRoute = vi.fn((t: SveltosDetailRouteTarget) => {
       const qs = new URLSearchParams()
       if (t.target) qs.set('target', t.target)
       const suffix = qs.toString() ? `?${qs}` : ''
@@ -235,7 +236,7 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
 
   it('keeps Argo CD and Flux routes, namespaces, and ai-run context intact when resolveGitOpsDetailRoute is installed', async () => {
     const onHostNavigate = vi.fn()
-    const resolveGitOpsDetailRoute = vi.fn((t: GitOpsDetailRouteTarget) => `/hub/sveltos/${t.kind}/${t.namespace || '_'}/${t.name}`)
+    const resolveGitOpsDetailRoute = vi.fn((t: SveltosDetailRouteTarget) => `/hub/sveltos/${t.kind}/${t.namespace || '_'}/${t.name}`)
 
     let navApi: ReturnType<typeof useGitOpsDetailNav> | undefined
     function Harness() {
@@ -331,7 +332,7 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
     })
 
     const onHostNavigate = vi.fn()
-    const resolveGitOpsDetailRoute = vi.fn((t: GitOpsDetailRouteTarget) => {
+    const resolveGitOpsDetailRoute = vi.fn((t: SveltosDetailRouteTarget) => {
       const qs = new URLSearchParams()
       if (t.target) qs.set('target', t.target)
       const suffix = qs.toString() ? `?${qs}` : ''

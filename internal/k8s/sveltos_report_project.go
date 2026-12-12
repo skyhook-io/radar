@@ -125,21 +125,21 @@ func (p *SveltosReportProjector) ProjectWithPlanOptions(ctx context.Context, u *
 	case ReportAccessDenied:
 		return nil, sveltos.ReadPlanOptions{}, decision
 	case ReportAccessFullRedacted:
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets),
+		return k8score.RedactSveltosClusterReportWithCopy(u, aicontext.RedactSecrets),
 			sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets},
 			decision
 	default: // ReportAccessSummaryD1
 		switch p.resolveOwnerState(ctx, u) {
 		case reportOwnerPlain:
-			return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets),
+			return k8score.RedactSveltosClusterReportWithCopy(u, aicontext.RedactSecrets),
 				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets},
 				decision
 		case reportOwnerSecretSource:
-			return k8score.RedactSveltosReportSecretSourceCopy(u),
+			return k8score.RedactSveltosClusterReportSecretSourceCopy(u),
 				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, WithholdSecretSource: true, Redact: aicontext.RedactSecrets},
 				decision
 		default:
-			return k8score.ProjectSveltosReportStructureCopy(u),
+			return k8score.ProjectSveltosClusterReportStructureCopy(u),
 				sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure, StructureReason: sveltos.PlanStructureOwnerUnresolved},
 				decision
 		}

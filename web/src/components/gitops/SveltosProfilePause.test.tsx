@@ -282,6 +282,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
     const overview: SveltosOverview = {
       context: 'mgmt',
       installed: true,
+      scope: 'all',
       counts: { clusterProfiles: 1, profiles: 0, registrations: 0, },
       profiles: { items: [
         {

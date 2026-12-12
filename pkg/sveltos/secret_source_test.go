@@ -354,8 +354,8 @@ func TestSpecReadsSecret(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := SpecReadsSecret(tt.spec); got != tt.want {
-				t.Errorf("SpecReadsSecret() = %v, want %v", got, tt.want)
+			if got := specReadsSecret(tt.spec); got != tt.want {
+				t.Errorf("specReadsSecret() = %v, want %v", got, tt.want)
 			}
 		})
 	}

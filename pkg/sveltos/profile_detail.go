@@ -33,8 +33,8 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	budget := in.ByteBudget
 	if budget <= 0 {
 		budget = DefaultByteBudget
-	} else if budget < MinByteBudget {
-		budget = MinByteBudget
+	} else if budget < minByteBudget {
+		budget = minByteBudget
 	}
 
 	limit := in.Limit
@@ -44,7 +44,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		limit = MaxTargetsLimit
 	}
 
-	ctx := truncateDiagnostic(in.Context, MaxDiagnosticBytes)
+	ctx := truncateDiagnostic(in.Context, maxDiagnosticBytes)
 	if in.Profile == nil {
 		detail := ProfileDetail{
 			Context: ctx,
@@ -63,7 +63,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
 		candidates, total, _ := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
 		pauseState, reconciliationLabel := profilePauseState(in.Profile)
-		paused := IsPaused(in.Profile)
+		paused := isPaused(in.Profile)
 		detail := ProfileDetail{
 			Context: ctx,
 			ProfileSummary: ProfileSummary{
@@ -91,10 +91,10 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		return finalizeProfileDetail(detail, budget)
 	}
 
-	idx := NewEvidenceIndex(in.Summaries, in.Reports, in.Configurations, in.SveltosClusters, in.CAPIClusters)
+	idx := newEvidenceIndex(in.Summaries, in.Reports, in.Configurations, in.SveltosClusters, in.CAPIClusters)
 	owned := idx.OwnedSummaries(in.Profile)
 	ownedReports := idx.OwnedReports(in.Profile)
-	membership := SelectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed))
+	membership := selectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed))
 	d := readDeliveryIndexed(
 		in.Profile,
 		owned,
@@ -107,7 +107,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		in.RolloutCAPIClustersRead,
 		in.Redact,
 	)
-	rollup, _, _ := BuildProfileDeliveryRollup(
+	rollup, _, _ := buildProfileDeliveryRollup(
 		in.Profile,
 		d,
 		nil,
@@ -173,7 +173,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 		}
 		if selExtraDelivery != nil {
-			selMem := SelectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, func(ns string) bool { return ns == selKey.Namespace }))
+			selMem := selectProfileMembership(in.Profile, owned, idx.Registrations, combineNamespaceFilters(in.TargetNamespaceAllowed, func(ns string) bool { return ns == selKey.Namespace }))
 			for _, rp := range selMem.RemovalPreviews {
 				if rp.Key == *selKey {
 					summaryByKey[rp.Key] = rp.Summary
@@ -214,18 +214,18 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				if td.Detail.Ref.UID != "" {
 					ref.UID = td.Detail.Ref.UID
 				}
-				resolved := ResolveRegistration(ref, idx.Registrations)
+				resolved := resolveRegistration(ref, idx.Registrations)
 				reg = resolved.Object
 				if ref.UID == "" {
 					ref.UID = resolved.UID
 				}
 			} else {
 				summaryObj = summaryByKey[k]
-				resolved := ResolveRegistration(ref, idx.Registrations)
+				resolved := resolveRegistration(ref, idx.Registrations)
 				reg = resolved.Object
 				ref.UID = resolved.UID
 			}
-			expl := ExplainTargeting(TargetingInput{
+			expl := explainTargeting(targetingInput{
 				Profile:             in.Profile,
 				Cluster:             ref,
 				Registration:        reg,
@@ -299,7 +299,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			Redact: planRedact,
 		}
 	}
-	remainingDiffBudget := MaxPlanTotalDiffBytes
+	remainingDiffBudget := maxPlanTotalDiffBytes
 	var evidenceTruncated bool
 	targetReport := func(key TargetKey, ref Ref, summary *unstructured.Unstructured) *unstructured.Unstructured {
 		return reportForTarget(in.Profile, ownedReports, key, ref, summary)
@@ -330,13 +330,13 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			return
 		}
 		if cfg := idx.ConfigForTarget(key); cfg != nil {
-			grp, appliedState := ResolveAppliedForProfile(cfg, in.Profile)
+			grp, appliedState := resolveAppliedForProfile(cfg, in.Profile)
 			var liveReg *unstructured.Unstructured
 			if !td.Detail.StaleRegistration {
-				liveReg = ResolveRegistration(ref, idx.Registrations).Object
+				liveReg = resolveRegistration(ref, idx.Registrations).Object
 			}
-			appliedHistorical := grp != nil && AppliedGroupPredatesRegistration(liveReg, cfg, td.Summary, *grp)
-			ev, trunc := boundAppliedEvidence(grp, appliedState, MaxAppliedResourcesPerTarget, MaxAppliedChartsPerTarget, in.Redact)
+			appliedHistorical := grp != nil && appliedGroupPredatesRegistration(liveReg, cfg, td.Summary, *grp)
+			ev, trunc := boundAppliedEvidence(grp, appliedState, maxAppliedResourcesPerTarget, maxAppliedChartsPerTarget, in.Redact)
 			if trunc {
 				evidenceTruncated = true
 			}
@@ -356,7 +356,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			} else if !historical && grp != nil && td.Detail.LastApplied == "" {
 				td.Detail.LastApplied = latestAppliedGroupTimestamp(*grp)
 			}
-			td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+			td.Detail.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
 				Profile:            in.Profile,
 				ProfileDryRun:      dryRun,
 				Summary:            td.Summary,
@@ -377,7 +377,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
 				UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
 			}
-			td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+			td.Detail.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
 				ProfileDryRun: dryRun,
 				Summary:       td.Summary,
 				Cleaning:      td.Detail.Cleaning,
@@ -413,7 +413,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	var planOverview []PlanGroup
 	var planUnavailableCount int
 	if in.IncludePlanOverview && dryRun {
-		planItems := make([]TargetPlan, 0, len(d.Targets))
+		planItems := make([]targetPlan, 0, len(d.Targets))
 		for _, td := range d.Targets {
 			if td.Detail.State == StateCleanup {
 				continue
@@ -421,12 +421,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			ref := td.Detail.Ref
 			key := normalizeTargetKey(ref.Key())
 			if rep := targetReport(key, ref, td.Summary); rep != nil {
-				planItems = append(planItems, TargetPlan{
+				planItems = append(planItems, targetPlan{
 					Target: ref,
 					Plan:   ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary)),
 				})
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
-				planItems = append(planItems, TargetPlan{
+				planItems = append(planItems, targetPlan{
 					Target: ref,
 					Plan:   ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary)),
 				})
@@ -569,7 +569,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 			if tIdx := slices.IndexFunc(selActiveTargets, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); tIdx >= 0 {
 				tCopy := selActiveTargets[tIdx]
-				resolved := ResolveRegistration(tCopy.Ref, idx.Registrations)
+				resolved := resolveRegistration(tCopy.Ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{
 					Ref:               ref,
@@ -581,7 +581,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				}
 			} else if rpIdx := slices.IndexFunc(selRemovalPreviews, func(t TargetDetail) bool { return normalizeTargetKey(t.Ref.Key()) == pk }); rpIdx >= 0 {
 				rpCopy := selRemovalPreviews[rpIdx]
-				resolved := ResolveRegistration(rpCopy.Ref, idx.Registrations)
+				resolved := resolveRegistration(rpCopy.Ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{
 					Ref:               ref,
@@ -591,7 +591,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					Targeting:         explPtr,
 				}
 			} else if concurrentCleanup != nil {
-				resolved := ResolveRegistration(concurrentCleanup.Ref, idx.Registrations)
+				resolved := resolveRegistration(concurrentCleanup.Ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{
 					Ref:               ref,
@@ -601,7 +601,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					Targeting:         explPtr,
 				}
 			} else if !d.TargetsNotEvaluated && summaryCoversCandidateNamespace(in.Profile, pk.Namespace, in.SummariesRead) {
-				resolved := ResolveRegistration(ref, idx.Registrations)
+				resolved := resolveRegistration(ref, idx.Registrations)
 				ref.UID = resolved.UID
 				selectedTarget = &SelectedTarget{
 					Ref:        ref,
@@ -610,7 +610,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				}
 			} else {
 				overview.Partial = true
-				resolved := ResolveRegistration(ref, idx.Registrations)
+				resolved := resolveRegistration(ref, idx.Registrations)
 				ref.UID = resolved.UID
 				var selCov map[string]*resourceapi.Coverage
 				if cov := coverage["clustersummaries"]; cov != nil {
@@ -713,18 +713,18 @@ func boundOverviewEnvelope(overview *ProfileSummary, truncated *[]string) {
 	overview.Source.RepositoryURL = truncateDiagnostic(overview.Source.RepositoryURL, maxSpecStringBytes)
 	overview.Source.ChartName = truncateDiagnostic(overview.Source.ChartName, maxSpecStringBytes)
 	overview.Source.ChartVersion = truncateDiagnostic(overview.Source.ChartVersion, maxSpecStringBytes)
-	overview.Source.Label = truncateDiagnostic(overview.Source.Label, MaxDiagnosticBytes)
+	overview.Source.Label = truncateDiagnostic(overview.Source.Label, maxDiagnosticBytes)
 
 	if len(overview.Labels) > 0 {
 		var cut bool
-		overview.Labels, cut = capStringMap(overview.Labels, MaxEnvelopeLabels, maxSpecStringBytes)
+		overview.Labels, cut = capStringMap(overview.Labels, maxEnvelopeLabels, maxSpecStringBytes)
 		if cut {
 			*truncated = append(*truncated, "labels")
 		}
 	}
 	if len(overview.DependsOn) > 0 {
 		var cut bool
-		overview.DependsOn, cut = capStringSlice(overview.DependsOn, MaxSpecSummaryItems, maxSpecStringBytes)
+		overview.DependsOn, cut = capStringSlice(overview.DependsOn, maxSpecSummaryItems, maxSpecStringBytes)
 		if cut {
 			*truncated = append(*truncated, "dependsOn")
 		}
@@ -761,13 +761,13 @@ func extractAnnotations(profile *unstructured.Unstructured, redact func(string) 
 		}
 		return cmp.Compare(a, b)
 	})
-	truncated := len(keys) > MaxEnvelopeAnnotations
+	truncated := len(keys) > maxEnvelopeAnnotations
 	if truncated {
-		keys = keys[:MaxEnvelopeAnnotations]
+		keys = keys[:maxEnvelopeAnnotations]
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
-		out[k] = clipDiagnostic(redact, rawAnn[k], MaxDiagnosticBytes)
+		out[k] = clipDiagnostic(redact, rawAnn[k], maxDiagnosticBytes)
 	}
 	return out, truncated
 }
@@ -903,7 +903,7 @@ func selectExplainCandidates(
 }
 
 func targetDetailSeekKey(t TargetDetail) string {
-	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", StateRank(t.State), t.Ref.Namespace, t.Ref.Name, t.Ref.Kind)
+	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", stateRank(t.State), t.Ref.Namespace, t.Ref.Name, t.Ref.Kind)
 }
 
 func boundProfileDetail(
@@ -1108,7 +1108,7 @@ func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) P
 			continue
 		}
 		total++
-		if len(out) < MaxSpecSummaryItems {
+		if len(out) < maxSpecSummaryItems {
 			out = append(out, v)
 		}
 	}
@@ -1121,7 +1121,7 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 	}
 	spec := nestedMap(profile.Object, "spec")
 	summary := SpecSummary{
-		SuspensionReason: clipDiagnostic(redact, nestedString(profile.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+		SuspensionReason: clipDiagnostic(redact, nestedString(profile.Object, "status", "suspensionReason"), maxDiagnosticBytes),
 	}
 	if spec == nil {
 		return summary, nil
@@ -1142,7 +1142,7 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 			if len(raw) > 0 {
 				ls.MatchLabels.Total = len(raw)
 				keys := slices.Sorted(maps.Keys(raw))
-				for _, key := range keys[:min(len(keys), MaxSpecSummaryItems)] {
+				for _, key := range keys[:min(len(keys), maxSpecSummaryItems)] {
 					ls.MatchLabels.Items = append(ls.MatchLabels.Items, LabelMatch{Key: key, Value: truncateDiagnostic(raw[key], maxSpecStringBytes)})
 				}
 			}
@@ -1174,7 +1174,7 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 
 	if rawSetRefs := nestedStringSlice(spec, "setRefs"); len(rawSetRefs) > 0 {
 		summary.SetRefs.Total = len(rawSetRefs)
-		summary.SetRefs.Items, _ = capStringSlice(rawSetRefs, MaxSpecSummaryItems, maxSpecStringBytes)
+		summary.SetRefs.Items, _ = capStringSlice(rawSetRefs, maxSpecSummaryItems, maxSpecStringBytes)
 	}
 
 	summary.HelmCharts = collectSpecMaps(nestedSlice(spec, "helmCharts"), func(m map[string]any) (HelmChartSummary, bool) {

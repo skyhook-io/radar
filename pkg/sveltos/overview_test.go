@@ -616,26 +616,26 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if detail.Annotations[PauseAnnotation] != "true" || detail.Annotations["argocd.argoproj.io/tracking-id"] == "" {
 			t.Fatalf("priority pause/write-guard annotations were lost: %v", detail.Annotations)
 		}
-		if len(detail.Context) > MaxDiagnosticBytes || !strings.HasSuffix(detail.Context, diagnosticTruncatedSuffix) {
-			t.Fatalf("Context was not capped at MaxDiagnosticBytes: len=%d", len(detail.Context))
+		if len(detail.Context) > maxDiagnosticBytes || !strings.HasSuffix(detail.Context, diagnosticTruncatedSuffix) {
+			t.Fatalf("Context was not capped at maxDiagnosticBytes: len=%d", len(detail.Context))
 		}
-		if len(detail.SpecSummary.SuspensionReason) > MaxDiagnosticBytes || len(detail.Delivery.Reason) > MaxDiagnosticBytes {
+		if len(detail.SpecSummary.SuspensionReason) > maxDiagnosticBytes || len(detail.Delivery.Reason) > maxDiagnosticBytes {
 			t.Fatalf("diagnostic strings not capped: susp=%d reason=%d", len(detail.SpecSummary.SuspensionReason), len(detail.Delivery.Reason))
 		}
-		if len(detail.Annotations) != MaxEnvelopeAnnotations || len(detail.Labels) != MaxEnvelopeLabels || len(detail.DependsOn) != MaxSpecSummaryItems {
+		if len(detail.Annotations) != maxEnvelopeAnnotations || len(detail.Labels) != maxEnvelopeLabels || len(detail.DependsOn) != maxSpecSummaryItems {
 			t.Fatalf("envelope caps mismatch: ann=%d labels=%d dependsOn=%d", len(detail.Annotations), len(detail.Labels), len(detail.DependsOn))
 		}
 
 		// SpecSummary per-list caps and totals.
 		ss := detail.SpecSummary
 		if ss.ClusterSelector == nil ||
-			len(ss.ClusterSelector.MatchLabels.Items) != MaxSpecSummaryItems || ss.ClusterSelector.MatchLabels.Total != listLen ||
-			len(ss.ClusterSelector.MatchExpressions.Items) != MaxSpecSummaryItems || ss.ClusterSelector.MatchExpressions.Total != listLen ||
-			len(ss.ClusterRefs.Items) != MaxSpecSummaryItems || ss.ClusterRefs.Total != listLen ||
-			len(ss.SetRefs.Items) != MaxSpecSummaryItems || ss.SetRefs.Total != listLen ||
-			len(ss.HelmCharts.Items) != MaxSpecSummaryItems || ss.HelmCharts.Total != listLen ||
-			len(ss.PolicyRefs.Items) != MaxSpecSummaryItems || ss.PolicyRefs.Total != listLen ||
-			len(ss.KustomizationRefs.Items) != MaxSpecSummaryItems || ss.KustomizationRefs.Total != listLen {
+			len(ss.ClusterSelector.MatchLabels.Items) != maxSpecSummaryItems || ss.ClusterSelector.MatchLabels.Total != listLen ||
+			len(ss.ClusterSelector.MatchExpressions.Items) != maxSpecSummaryItems || ss.ClusterSelector.MatchExpressions.Total != listLen ||
+			len(ss.ClusterRefs.Items) != maxSpecSummaryItems || ss.ClusterRefs.Total != listLen ||
+			len(ss.SetRefs.Items) != maxSpecSummaryItems || ss.SetRefs.Total != listLen ||
+			len(ss.HelmCharts.Items) != maxSpecSummaryItems || ss.HelmCharts.Total != listLen ||
+			len(ss.PolicyRefs.Items) != maxSpecSummaryItems || ss.PolicyRefs.Total != listLen ||
+			len(ss.KustomizationRefs.Items) != maxSpecSummaryItems || ss.KustomizationRefs.Total != listLen {
 			t.Fatalf("SpecSummary caps/totals mismatch: %+v", ss)
 		}
 
@@ -859,13 +859,13 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 			Profile:       emptyCP,
 			SummariesRead: allRead,
 			Coverage:      map[string]*resourceapi.Coverage{"clustersummaries": hugeCov},
-			ByteBudget:    MinByteBudget,
+			ByteBudget:    minByteBudget,
 		})
 		if !errors.Is(err, ErrDetailTooLarge) {
 			t.Fatalf("expected ErrDetailTooLarge for oversized required coverage, got %v", err)
 		}
 
-		// A 2 MiB Context string is capped at MaxDiagnosticBytes, so it succeeds within DefaultByteBudget.
+		// A 2 MiB Context string is capped at maxDiagnosticBytes, so it succeeds within DefaultByteBudget.
 		dBigCtx, err := BuildProfileDetail(ProfileDetailInput{
 			Context:       strings.Repeat("x", DefaultByteBudget),
 			Profile:       emptyCP,
@@ -875,18 +875,18 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected capped Context to fit DefaultByteBudget, got %v", err)
 		}
-		if len(dBigCtx.Context) > MaxDiagnosticBytes {
-			t.Fatalf("Context len = %d, want <= %d", len(dBigCtx.Context), MaxDiagnosticBytes)
+		if len(dBigCtx.Context) > maxDiagnosticBytes {
+			t.Fatalf("Context len = %d, want <= %d", len(dBigCtx.Context), maxDiagnosticBytes)
 		}
 
-		// Budgets below MinByteBudget are floored at MinByteBudget rather than supporting tiny artificial budgets.
+		// Budgets below minByteBudget are floored at minByteBudget rather than supporting tiny artificial budgets.
 		if _, err := BuildProfileDetail(ProfileDetailInput{
 			Context:       "ctx",
 			Profile:       emptyCP,
 			SummariesRead: allRead,
 			ByteBudget:    100,
 		}); err != nil {
-			t.Fatalf("expected budget below MinByteBudget to floor at MinByteBudget, got %v", err)
+			t.Fatalf("expected budget below minByteBudget to floor at minByteBudget, got %v", err)
 		}
 	})
 }
@@ -1016,7 +1016,7 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 		Summaries:      sums,
 		SummariesRead:  allRead,
 		SelectedTarget: &pinFormer,
-		ByteBudget:     MinByteBudget,
+		ByteBudget:     minByteBudget,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1025,8 +1025,8 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wire) > MinByteBudget {
-		t.Fatalf("encoded %d bytes exceeded budget %d", len(wire), MinByteBudget)
+	if len(wire) > minByteBudget {
+		t.Fatalf("encoded %d bytes exceeded budget %d", len(wire), minByteBudget)
 	}
 	if detail.Targets.NextCursor != "" {
 		t.Fatalf("cleanup truncation must keep matched-target HasMore=false and NextCursor empty")

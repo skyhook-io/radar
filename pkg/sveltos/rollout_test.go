@@ -498,7 +498,7 @@ func TestReadDeliveryFull5kWaveWith5kWaiting(t *testing.T) {
 			break
 		}
 	}
-	if !strings.HasPrefix(waitingReason, "Waiting for a rollout slot: Sveltos is updating spoke-00000") || len(waitingReason) > MaxDiagnosticBytes {
+	if !strings.HasPrefix(waitingReason, "Waiting for a rollout slot: Sveltos is updating spoke-00000") || len(waitingReason) > maxDiagnosticBytes {
 		t.Fatalf("unexpected clipped waiting reason (len=%d): %q", len(waitingReason), waitingReason)
 	}
 }
@@ -681,7 +681,7 @@ func TestCAPIV1Beta1WaitingTargetStaysEligibleForRollout(t *testing.T) {
 		t.Fatalf("v1beta1 CAPI waiting target = state:%q pos:%q, want waiting/waiting", waitState, waitPos)
 	}
 	// Selector explanation still stays conservative for pre-v1beta2 CAPI clusters.
-	exp := ExplainTargeting(TargetingInput{
+	exp := explainTargeting(targetingInput{
 		Profile:             profile,
 		Cluster:             Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
 		Registration:        regWait,

@@ -679,7 +679,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				if opts.ProjectSveltosReport != nil {
 					projectedReport = opts.ProjectSveltosReport(u)
 				} else {
-					projectedReport = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+					projectedReport = k8score.RedactSveltosClusterReportWithCopy(u, aicontext.RedactSecrets)
 				}
 				return projectedReport
 			}
@@ -735,7 +735,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 						hitObject = matchObject
 					}
 				} else if len(q.Tokens) > 0 || opts.Filter != nil {
-					matchObject = k8score.ProjectSveltosReportStructureCopy(u)
+					matchObject = k8score.ProjectSveltosClusterReportStructureCopy(u)
 				}
 			}
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {

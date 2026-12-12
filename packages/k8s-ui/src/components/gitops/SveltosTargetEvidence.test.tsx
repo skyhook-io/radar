@@ -21,7 +21,7 @@ const quotasPlan: SveltosPlan = {
   state: 'reported',
   previewState: 'changes',
   summary: '2 updates',
-  actionCounts: { update: 2 },
+  actionCounts: { create: 0, update: 2, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
   withheldReasons: ['secret_object'],
   entries: { items: [
     {
@@ -57,7 +57,7 @@ describe('SveltosTargetEvidence', () => {
       <SveltosTargetEvidence
         target={spoke('spoke-a')}
         dryRun
-        plan={{ summary: '', unavailable: "Radar couldn't read ClusterReports in fleet." }}
+        plan={{ state: 'unavailable', summary: '', unavailable: "Radar couldn't read ClusterReports in fleet." }}
       />,
     )
     expect(html).toContain("Dry-run plan unavailable: Radar couldn&#x27;t read ClusterReports in fleet.")
@@ -204,7 +204,7 @@ describe('SveltosTargetEvidence', () => {
         previewState: 'changes',
         groupingBasis: 'action_outline',
         summary: '1 update · 1 delete',
-        actionCounts: { update: 1, delete: 1 },
+        actionCounts: { create: 0, update: 1, delete: 1, conflict: 0, error: 0, noAction: 0, other: 0 },
         entries: { items: [
           { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, diff: '--- a\n+++ b\n' },
           { source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' } },
@@ -226,6 +226,7 @@ describe('SveltosTargetEvidence', () => {
     const groups: SveltosPlanGroup[] = [
       {
         groupingBasis: 'action_outline',
+        state: 'reported',
         summary: 'No changes reported',
         entries: { items: [], total: 0 },
         targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
@@ -243,9 +244,9 @@ describe('SveltosTargetEvidence', () => {
         previewState: 'changes',
         groupingBasis: 'action_outline',
         summary: '1 values update',
-        actionCounts: { update: 1 },
+        actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
         withheldReasons: ['helm_values'],
-        entries: { items: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' } }], total: 1 },
+        entries: { items: [{ source: 'helm', action: 'Update Values', ref: { group: '', kind: 'Helm release', namespace: 'apps', name: 'podinfo' } }], total: 1 },
         targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
     ]
@@ -257,7 +258,7 @@ describe('SveltosTargetEvidence', () => {
   it('reports unavailable and pending clusters separately', () => {
     const groups: SveltosPlanGroup[] = [
       { ...quotasPlan, groupingBasis: 'action_outline', targets: { items: [spoke('spoke-a')], total: 1 } },
-      { groupingBasis: 'action_outline', summary: 'Plan pending', pending: ['Resources'], entries: { items: [], total: 0 }, targets: { items: [spoke('spoke-c')], total: 1 } },
+      { groupingBasis: 'action_outline', state: 'pending', summary: 'Plan pending', pending: ['Resources'], entries: { items: [], total: 0 }, targets: { items: [spoke('spoke-c')], total: 1 } },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={2} />)
     expect(html).toContain('Plan unavailable for 2 clusters')

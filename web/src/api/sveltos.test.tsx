@@ -74,6 +74,7 @@ function makeOverview(overrides: Partial<SveltosOverview> = {}): SveltosOverview
   return {
     context: 'mgmt',
     installed: true,
+    scope: 'all',
     counts: { clusterProfiles: 0, profiles: 0, registrations: 0, },
     coverage: {},
     ...overrides,
@@ -637,7 +638,7 @@ it('settles only the current profile overview after pause while the first Cluste
     finishReadback(Response.json(makeProfileDetailPage({
       resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pauseRequested',
       source: { label: 'A different detail source' },
-      delivery: { ...row.delivery, breakdown: 'Different detail delivery' },
+      delivery: { ...row.delivery!, breakdown: 'Different detail delivery' },
     })))
     await readback
   })

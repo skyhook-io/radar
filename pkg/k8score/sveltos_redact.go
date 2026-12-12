@@ -222,10 +222,10 @@ func ProjectSveltosClusterReportStructure(obj map[string]any) {
 	obj["status"] = projected
 }
 
-// RedactSveltosReportCopy returns a deep copy of a Sveltos ClusterReport with
+// RedactSveltosClusterReportWithCopy returns a deep copy of a Sveltos ClusterReport with
 // Secret/Helm-values diffs withheld and remaining messages passed through redact.
 // Non-ClusterReport objects are returned unchanged.
-func RedactSveltosReportCopy(u *unstructured.Unstructured, redact func(string) string) *unstructured.Unstructured {
+func RedactSveltosClusterReportWithCopy(u *unstructured.Unstructured, redact func(string) string) *unstructured.Unstructured {
 	if !IsSveltosClusterReport(u) {
 		return u
 	}
@@ -234,11 +234,11 @@ func RedactSveltosReportCopy(u *unstructured.Unstructured, redact func(string) s
 	return cp
 }
 
-// RedactSveltosReportSecretSourceCopy returns a deep copy of a Sveltos
+// RedactSveltosClusterReportSecretSourceCopy returns a deep copy of a Sveltos
 // ClusterReport with Secret/Helm-values diffs withheld and all remaining
 // non-empty diffs and Sveltos messages replaced by SveltosSecretSourceWithheld.
 // Non-ClusterReport objects are returned unchanged.
-func RedactSveltosReportSecretSourceCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
+func RedactSveltosClusterReportSecretSourceCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if !IsSveltosClusterReport(u) {
 		return u
 	}
@@ -247,10 +247,10 @@ func RedactSveltosReportSecretSourceCopy(u *unstructured.Unstructured) *unstruct
 	return cp
 }
 
-// ProjectSveltosReportStructureCopy returns a deep copy of a Sveltos
+// ProjectSveltosClusterReportStructureCopy returns a deep copy of a Sveltos
 // ClusterReport stripped to entry structure only. Non-ClusterReport objects
 // are returned unchanged.
-func ProjectSveltosReportStructureCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
+func ProjectSveltosClusterReportStructureCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if !IsSveltosClusterReport(u) {
 		return u
 	}

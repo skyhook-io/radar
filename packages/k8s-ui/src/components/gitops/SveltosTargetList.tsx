@@ -17,14 +17,13 @@ import {
   sveltosClusterKey,
   sveltosDeliveryCountForState,
   sveltosRolloutWaitingSentence,
-  sveltosTargetParam,
+  sveltosTargetUrlParam,
   type SveltosTargetSummary,
   type SveltosRef,
   type SveltosProfileDetail,
-  type SveltosRowTargetState,
+  type SveltosTargetState,
   type SveltosSelectedTarget,
   type SveltosTargetDetail,
-  type SveltosTargetState,
 } from './sveltos-display'
 
 const FILTER_THRESHOLD = 10
@@ -42,7 +41,7 @@ function TargetEvidenceSlot({
   return <>{render(row, { isOpen })}</>
 }
 
-export function SveltosTargetBadge({ state }: { state: SveltosRowTargetState }) {
+export function SveltosTargetBadge({ state }: { state: SveltosTargetState }) {
   if (state === 'cleanup') return <Badge severity="neutral">Cleaning up</Badge>
   const tone = SVELTOS_STATE_TONE[state] ?? SVELTOS_STATE_TONE.unknown
   const label = SVELTOS_STATE_LABEL[state] ?? state
@@ -371,7 +370,7 @@ export function SveltosTargetList({
                         type="button"
                         aria-expanded={isOpen}
                         aria-controls={panelId}
-                        aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
+                        aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetUrlParam(row.ref)}`}
                         onClick={() => toggleRow(key)}
                         className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
                       >
@@ -541,7 +540,7 @@ export function SveltosTargetList({
                             type="button"
                             aria-expanded={rowOpen}
                             aria-controls={rowPanelId}
-                            aria-label={`${rowOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
+                            aria-label={`${rowOpen ? 'Hide' : 'Show'} details for ${sveltosTargetUrlParam(row.ref)}`}
                             onClick={() => toggleRemovalRow(rowKey)}
                             className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
                           >

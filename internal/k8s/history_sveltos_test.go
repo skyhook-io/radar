@@ -772,7 +772,7 @@ func TestSveltosClusterSummaryDiff_DryRunDriftHelmReleasesAndOther(t *testing.T)
 				map[string]any{
 					"featureID":       "Helm",
 					"status":          "Failed",
-					"failureMessage":  sveltos.DryRunMessage,
+					"failureMessage":  "mode is DryRun. Nothing is reconciled",
 					"lastAppliedTime": "2026-12-06T12:00:00Z",
 				},
 			},

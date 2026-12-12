@@ -102,6 +102,6 @@ Embedded hosts can pass `navSlots.crossClusterManagers` to look up Sveltos deliv
 
 ### GitOps detail route resolution
 
-Embedded hosts that own fleet-scoped Sveltos detail routes (such as Radar Hub's `/gitops/detail/<clusterId>/...`) can pass an optional `navSlots.resolveGitOpsDetailRoute?: (target: GitOpsDetailRouteTarget) => string` callback. `GitOpsDetailRouteTarget` carries `{ kind, group?, namespace?, name, target?, tab?, hash? }`.
+Embedded hosts that own fleet-scoped Sveltos detail routes (such as Radar Hub's `/gitops/detail/<clusterId>/...`) can pass an optional `navSlots.resolveGitOpsDetailRoute?: (target: SveltosDetailRouteTarget) => string` callback. Import `SveltosDetailRouteTarget` from `@skyhook-io/k8s-ui`. It carries `{ kind, group?, namespace?, name, target?, tab?, hash? }`.
 
 `resolveGitOpsDetailRoute` applies to Sveltos targets only (`ClusterProfile`, `Profile`, `SveltosCluster`, and Cluster API `Cluster`). When provided, Sveltos "Open in GitOps" header links, profile ↔ cluster cross-links, Sveltos topology clicks, Sveltos issue jumps, and Sveltos owner jumps resolve through `resolveGitOpsDetailRoute` and hand the returned URL to `navSlots.onHostNavigate` (or `window.location.assign` if `onHostNavigate` is omitted). Argo CD and Flux links, topology clicks, owner jumps, and Issue jumps keep Radar's shipped routes and `ai-run`/namespace context. When omitted, standalone Radar falls back to its built-in GitOps detail routes.

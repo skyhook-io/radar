@@ -1167,7 +1167,7 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 			ProfilesRead:                 allRead,
 			SummariesRead:                allRead,
 			IncludeTargetingExplanations: true,
-			ByteBudget:                   sveltos.MinByteBudget,
+			ByteBudget:                   (4 << 10),
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)

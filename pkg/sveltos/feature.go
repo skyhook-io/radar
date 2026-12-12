@@ -28,7 +28,7 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
 	rawTime := nestedString(f, "lastAppliedTime")
 
-	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
+	benignDryRun := dryRun && failureMsg == dryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
 	// A retry sets the feature back to Provisioning while retaining the last
 	// failure message and consecutive failure count.
 	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0 && !benignDryRun
@@ -142,8 +142,8 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			Failing:             ef.Failing,
 			Retrying:            ef.Retrying,
 			NonRetriable:        ef.NonRetriable,
-			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes),
-			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
+			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, maxDiagnosticBytes),
+			FailureReason:       clipDiagnostic(redact, ef.FailureReason, maxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
 			LastAttemptTime:     ef.LastAttemptTime,
@@ -191,7 +191,7 @@ func extractFeatureDrift(f map[string]any, helmNeedsRedeploy bool) *FeatureDrift
 	var latest, other []DriftResourceRef
 	allEarlier := true
 	for i, item := range rawResources {
-		if i >= MaxSpecSummaryItems {
+		if i >= maxSpecSummaryItems {
 			truncated = true
 			break
 		}
@@ -317,7 +317,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 	var helmFailure string
 	for _, f := range features {
 		if f.FeatureID == "Helm" {
-			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
+			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, maxDiagnosticBytes), unicode.IsSpace)
 			break
 		}
 	}
@@ -329,7 +329,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			conflicts = append(conflicts, r)
 		}
 		failure := strings.TrimSpace(r.failureMessage)
-		sentFailure := clipDiagnostic(redact, r.failureMessage, MaxDiagnosticBytes)
+		sentFailure := clipDiagnostic(redact, r.failureMessage, maxDiagnosticBytes)
 		sentFailureTrimmed := strings.TrimSpace(sentFailure)
 		// Compare against the redacted, clipped text actually sent, and require
 		// the feature failure to name this exact release so a shared suffix on
@@ -361,7 +361,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			RawStatus:             r.status,
 			ChartVersion:          r.chartVersion,
 			LatestVersion:         r.latestVersion,
-			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, MaxDiagnosticBytes),
+			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, maxDiagnosticBytes),
 			FailureMessage:        sentFailure,
 			RepeatsFeatureFailure: repeats,
 		})
@@ -440,12 +440,12 @@ func extractPendingFeatures(summary *unstructured.Unstructured, redact func(stri
 		pf := PendingFeature{
 			FeatureID: nestedString(m, "featureID"),
 			Reason:    nestedString(m, "reason"),
-			Message:   clipDiagnostic(redact, nestedString(m, "message"), MaxDiagnosticBytes),
+			Message:   clipDiagnostic(redact, nestedString(m, "message"), maxDiagnosticBytes),
 		}
 		pf.ItemsTruncated, _ = nestedBool(m, "itemsTruncated")
 		rawItems := nestedSlice(m, "items")
 		for i, ri := range rawItems {
-			if i >= MaxSpecSummaryItems {
+			if i >= maxSpecSummaryItems {
 				pf.ItemsTruncated = true
 				break
 			}
@@ -458,7 +458,7 @@ func extractPendingFeatures(summary *unstructured.Unstructured, redact func(stri
 				Namespace: truncateDiagnostic(nestedString(im, "namespace"), maxSpecStringBytes),
 				Name:      truncateDiagnostic(nestedString(im, "name"), maxSpecStringBytes),
 				Change:    truncateDiagnostic(nestedString(im, "change"), maxSpecStringBytes),
-				Detail:    clipDiagnostic(redact, nestedString(im, "detail"), MaxDiagnosticBytes),
+				Detail:    clipDiagnostic(redact, nestedString(im, "detail"), maxDiagnosticBytes),
 			})
 		}
 		if pf.FeatureID != "" || pf.Reason != "" || pf.Message != "" || len(pf.Items) > 0 {

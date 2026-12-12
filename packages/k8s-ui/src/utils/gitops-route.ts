@@ -25,7 +25,7 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   resolveSveltosDetailPath,
-  sveltosTargetParam,
+  sveltosTargetUrlParam,
   type SveltosDetailNavigation,
 } from '../components/gitops/sveltos-display'
 import type { SveltosDetailRouteTarget } from '../components/gitops/sveltos-host-adapter'
@@ -260,7 +260,7 @@ export function sveltosIssueGitOpsTarget(
         kind: issue.kind,
         namespace: issue.namespace || undefined,
         name: issue.name,
-        target: sveltosTargetParam({ kind: ref.kind, namespace: ref.namespace, name: ref.name }),
+        target: sveltosTargetUrlParam({ kind: ref.kind, namespace: ref.namespace, name: ref.name }),
       }
     }
     const isSubject =
@@ -278,7 +278,7 @@ export function sveltosIssueGitOpsTarget(
         namespace: issue.namespace || undefined,
         name: issue.name,
         target: singleTarget
-          ? sveltosTargetParam({ kind: singleTarget.kind, namespace: singleTarget.namespace, name: singleTarget.name })
+          ? sveltosTargetUrlParam({ kind: singleTarget.kind, namespace: singleTarget.namespace, name: singleTarget.name })
           : undefined,
       }
     }
@@ -289,7 +289,7 @@ export function sveltosIssueGitOpsTarget(
       kind: ref.kind,
       namespace: ref.namespace || undefined,
       name: ref.name,
-      target: sveltosTargetParam({ kind: issue.kind, namespace: issue.namespace, name: issue.name }),
+      target: sveltosTargetUrlParam({ kind: issue.kind, namespace: issue.namespace, name: issue.name }),
     }
   }
   if (ref.group === SVELTOS_CLUSTER_GROUP && ref.kind === 'SveltosCluster' && ref.namespace && ref.name) {

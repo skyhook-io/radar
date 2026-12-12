@@ -856,7 +856,7 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 func TestSveltosMCPRedactsSecretsAcrossTools(t *testing.T) {
 	const literal = "example-password"
 	const boundaryLiteral = "boundary-secret-value"
-	longFailure := strings.Repeat("x", sveltos.MaxDiagnosticBytes-30) + "password=" + boundaryLiteral
+	longFailure := strings.Repeat("x", (4<<10)-30) + "password=" + boundaryLiteral
 
 	dynObjs := []runtime.Object{
 		&unstructured.Unstructured{Object: map[string]any{
@@ -1679,7 +1679,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Resources", "status": "Provisioning", "failureMessage": sveltos.DryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Provisioning", "failureMessage": "mode is DryRun. Nothing is reconciled"},
 			},
 		},
 	}}
@@ -2045,10 +2045,21 @@ func TestSveltosMCPClusterDetailPacksLargeTargetingDisagreements(t *testing.T) {
 			"status":     map[string]any{"matchingClusters": []any{matching}},
 		}}
 		objects = append(objects, profile)
-		explanation := sveltos.ExplainTargeting(sveltos.TargetingInput{
-			Profile: profile, Cluster: target, Registration: cluster,
+		fullDetail, err := sveltos.BuildProfileDetail(sveltos.ProfileDetailInput{
+			Profile: profile, SveltosClusters: []*unstructured.Unstructured{cluster},
+			ExplainTargets: []sveltos.TargetKey{target.Key()}, ByteBudget: 16 << 20,
 			SiblingProfilesRead: sveltos.ScopeRead{ClusterComplete: true}, Redact: aicontext.RedactSecrets,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fullDetail.Targeting == nil || len(fullDetail.Targeting.Items) != 1 {
+			t.Fatal("fixture did not produce one targeting explanation")
+		}
+		explanation := fullDetail.Targeting.Items[0]
+		if explanation.Checks.Truncated() {
+			t.Fatal("fixture targeting checks must be untrimmed")
+		}
 		if !explanation.Disagreement || explanation.Checks.Total < len(expressions) {
 			t.Fatalf("fixture produced %d checks and disagreement=%v", explanation.Checks.Total, explanation.Disagreement)
 		}

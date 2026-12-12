@@ -38,7 +38,7 @@ import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/To
 
 export type SveltosPauseOutcomeKind = 'applied' | 'alreadyInDesiredState'
 
-export interface SveltosProfilePauseResult {
+export interface SveltosPauseOutcome {
   outcome: SveltosPauseOutcomeKind
   uid?: string
   resourceVersion: string
@@ -56,7 +56,7 @@ export interface SveltosProfilePauseOptions {
    */
   apiBase?: string
   /** Called when a pause/resume write succeeds, even if the dialog unmounts before completion. */
-  onWritten?: (result: SveltosProfilePauseResult) => void
+  onWritten?: (result: SveltosPauseOutcome) => void
   /** When the caller issues its own scoped fresh detail read, mark profile detail queries stale without double-fetching. */
   skipProfileRefetch?: boolean
   /** The caller settles the overview from its own fresh readback. */
@@ -83,7 +83,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       resourceVersion: string
       apiBase?: string
       connectionId?: string | undefined
-    }): Promise<SveltosProfilePauseResult> => {
+    }): Promise<SveltosPauseOutcome> => {
       const { kind, namespace, name, uid, resourceVersion, apiBase: callApiBase } = vars
       const hasExplicitTarget = hasExplicitHookBase
       const resolvedApiBase = resolveSveltosPauseApiBase(callApiBase ?? hookOptions?.apiBase)
@@ -108,7 +108,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
             { unknownRoute },
           )
         }
-        return response.json() as Promise<SveltosProfilePauseResult>
+        return response.json() as Promise<SveltosPauseOutcome>
       }
       const updated = await (hasExplicitTarget ? post() : guard(post))
 

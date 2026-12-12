@@ -33,47 +33,47 @@ func TestReadRegistrationConnection(t *testing.T) {
 	cases := []struct {
 		name string
 		obj  *unstructured.Unstructured
-		want RegistrationConnection
+		want registrationConnection
 	}{
 		{
 			name: "nil registration is unknown",
 			obj:  nil,
-			want: RegistrationConnection{},
+			want: registrationConnection{},
 		},
 		{
 			name: "CAPI Cluster carries unknown Sveltos connection",
 			obj:  capi,
-			want: RegistrationConnection{},
+			want: registrationConnection{},
 		},
 		{
 			name: "healthy ready SveltosCluster",
 			obj:  sc(map[string]any{"ready": true, "connectionStatus": "Healthy"}),
-			want: RegistrationConnection{Ready: boolPtr(true), Connected: true, Disconnected: false, ConnectionStatus: "Healthy"},
+			want: registrationConnection{Ready: boolPtr(true), Connected: true, Disconnected: false, ConnectionStatus: "Healthy"},
 		},
 		{
 			name: "preserves controller reason even when connected",
 			obj:  sc(map[string]any{"ready": true, "connectionStatus": "Healthy", "failureMessage": "Previous timeout"}),
-			want: RegistrationConnection{Ready: boolPtr(true), Connected: true, Disconnected: false, ConnectionStatus: "Healthy", Reason: "Previous timeout"},
+			want: registrationConnection{Ready: boolPtr(true), Connected: true, Disconnected: false, ConnectionStatus: "Healthy", Reason: "Previous timeout"},
 		},
 		{
 			name: "ready false and Down is disconnected",
 			obj:  sc(map[string]any{"ready": false, "connectionStatus": "Down", "failureMessage": "API unreachable"}),
-			want: RegistrationConnection{Ready: boolPtr(false), Connected: false, Disconnected: true, ConnectionStatus: "Down", Reason: "API unreachable"},
+			want: registrationConnection{Ready: boolPtr(false), Connected: false, Disconnected: true, ConnectionStatus: "Down", Reason: "API unreachable"},
 		},
 		{
 			name: "omitted ready with failureMessage infers ready false and disconnected",
 			obj:  sc(map[string]any{"failureMessage": "Kubeconfig missing"}),
-			want: RegistrationConnection{Ready: boolPtr(false), Connected: false, Disconnected: true, Reason: "Kubeconfig missing"},
+			want: registrationConnection{Ready: boolPtr(false), Connected: false, Disconnected: true, Reason: "Kubeconfig missing"},
 		},
 		{
 			name: "ready true with Down connectionStatus is disconnected",
 			obj:  sc(map[string]any{"ready": true, "connectionStatus": "Down"}),
-			want: RegistrationConnection{Ready: boolPtr(true), Connected: false, Disconnected: true, ConnectionStatus: "Down"},
+			want: registrationConnection{Ready: boolPtr(true), Connected: false, Disconnected: true, ConnectionStatus: "Down"},
 		},
 		{
 			name: "empty status is unknown",
 			obj:  sc(map[string]any{}),
-			want: RegistrationConnection{},
+			want: registrationConnection{},
 		},
 	}
 
@@ -110,7 +110,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	allNS := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
 	cpComplete := ScopeRead{Complete: true, ClusterComplete: true}
 
-	rows := BuildClusterRows(ClusterRowsInput{
+	rows := buildClusterRows(clusterRowsInput{
 		ClusterProfiles:     cps,
 		Profiles:            ps,
 		Summaries:           summaries,
@@ -140,7 +140,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 		t.Fatalf("spoke-b delivery counts = %+v, want 1 failed + >=1 blocked", rows[1].Delivery.Counts)
 	}
 
-	// BuildOverview with IncludeRegistrations matches BuildClusterRows verbatim.
+	// BuildOverview with IncludeRegistrations matches buildClusterRows verbatim.
 	ov, err := BuildOverview(OverviewInput{
 		Context:              "eks-mgmt",
 		Installed:            new(true),
@@ -161,7 +161,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if len(ov.Registrations.Items) != 2 ||
 		ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Breakdown != rows[0].Delivery.Breakdown ||
 		ov.Registrations.Items[1].Delivery == nil || ov.Registrations.Items[1].Delivery.Breakdown != rows[1].Delivery.Breakdown {
-		t.Fatalf("overview registrations diverged from BuildClusterRows: %+v vs %+v", ov.Registrations.Items, rows)
+		t.Fatalf("overview registrations diverged from buildClusterRows: %+v vs %+v", ov.Registrations.Items, rows)
 	}
 	// IncludeDestinations alone omits rollups.
 	ovDestOnly, err := BuildOverview(OverviewInput{
@@ -247,7 +247,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		unread := clusters[0].DeepCopy()
 		unread.SetNamespace("unread")
 		unread.SetName("unknown")
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			SveltosClusters:     []*unstructured.Unstructured{unread},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        fleetOnly,
@@ -266,7 +266,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		_ = unstructured.SetNestedSlice(matchCP.Object, []any{
 			map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "unread", "name": "unknown"},
 		}, "status", "matchingClusters")
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			ClusterProfiles:     []*unstructured.Unstructured{matchCP},
 			SveltosClusters:     []*unstructured.Unstructured{unread},
 			ClusterProfilesRead: cpComplete,
@@ -279,7 +279,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 	})
 
 	t.Run("partial ClusterProfiles marks delivery rollup lowerBound", func(t *testing.T) {
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			ClusterProfiles:     cps,
 			Profiles:            ps,
 			Summaries:           summaries,
@@ -294,7 +294,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 	})
 
 	t.Run("complete profile reads with zero targets show noTargets despite missing summaries", func(t *testing.T) {
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			SveltosClusters:     []*unstructured.Unstructured{clusters[0]},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        fleetOnly,
@@ -320,7 +320,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		sc := clusters[0].DeepCopy()
 		sc.SetNamespace("ns-69")
 		sc.SetName("late")
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			SveltosClusters:     []*unstructured.Unstructured{sc},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        ScopeRead{Covers: func(ns string) bool { return covered[ns] }},
@@ -351,7 +351,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 			map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "fleet", "name": "spoke-a"},
 		}, "status", "matchingClusters")
 
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			ClusterProfiles:     []*unstructured.Unstructured{capiProfile},
 			Summaries:           summaries,
 			SveltosClusters:     []*unstructured.Unstructured{spokeA, broken},
@@ -393,7 +393,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 			map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "unread", "name": "missing"},
 		}, "status", "matchingClusters")
 
-		rows := BuildClusterRows(ClusterRowsInput{
+		rows := buildClusterRows(clusterRowsInput{
 			ClusterProfiles:     []*unstructured.Unstructured{cp},
 			SveltosClusters:     []*unstructured.Unstructured{reg},
 			ClusterProfilesRead: cpComplete,
@@ -427,8 +427,8 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 	target := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 
 	t.Run("caps excessive labels with envelopeTruncated and packs profiles within byte budget", func(t *testing.T) {
-		labels := make(map[string]any, MaxEnvelopeLabels+10)
-		for i := range MaxEnvelopeLabels + 10 {
+		labels := make(map[string]any, maxEnvelopeLabels+10)
+		for i := range maxEnvelopeLabels + 10 {
 			labels[fmt.Sprintf("k-%03d", i)] = "val"
 		}
 		sc := &unstructured.Unstructured{Object: map[string]any{
@@ -461,7 +461,7 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        allNS,
 			SummariesRead:       allNS,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)
@@ -470,11 +470,11 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(wire) > MinByteBudget {
-			t.Fatalf("wire size = %d, exceeds budget %d", len(wire), MinByteBudget)
+		if len(wire) > minByteBudget {
+			t.Fatalf("wire size = %d, exceeds budget %d", len(wire), minByteBudget)
 		}
-		if len(detail.Registration.Labels) != MaxEnvelopeLabels {
-			t.Fatalf("labels len = %d, want %d", len(detail.Registration.Labels), MaxEnvelopeLabels)
+		if len(detail.Registration.Labels) != maxEnvelopeLabels {
+			t.Fatalf("labels len = %d, want %d", len(detail.Registration.Labels), maxEnvelopeLabels)
 		}
 		if len(detail.EnvelopeTruncated) != 1 || detail.EnvelopeTruncated[0] != "registration.labels" {
 			t.Fatalf("envelopeTruncated = %v", detail.EnvelopeTruncated)
@@ -503,7 +503,7 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 					Gaps:   []resourceapi.Gap{{Code: readreason.UserForbidden, Namespaces: &resourceapi.NameSet{Count: len(names), Names: names}}},
 				},
 			},
-			ByteBudget: MinByteBudget,
+			ByteBudget: minByteBudget,
 		})
 		if !errors.Is(err, ErrDetailTooLarge) {
 			t.Fatalf("expected ErrDetailTooLarge, got %v", err)
@@ -588,7 +588,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 		"spec": map[string]any{"syncMode": "Continuous"},
 	}}
 
-	rows := BuildClusterRows(ClusterRowsInput{
+	rows := buildClusterRows(clusterRowsInput{
 		ClusterProfiles:     []*unstructured.Unstructured{pausedCP},
 		Profiles:            []*unstructured.Unstructured{pausedSameNS, pausedOtherNS},
 		SveltosClusters:     []*unstructured.Unstructured{sc},
@@ -606,7 +606,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 		t.Fatalf("Delivery = %+v, want paused/partial/unknown for paused unevaluated profiles", rows[0].Delivery)
 	}
 
-	singleRows := BuildClusterRows(ClusterRowsInput{
+	singleRows := buildClusterRows(clusterRowsInput{
 		ClusterProfiles:     []*unstructured.Unstructured{pausedCP},
 		SveltosClusters:     []*unstructured.Unstructured{sc},
 		ClusterProfilesRead: cpComplete,

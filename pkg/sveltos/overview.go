@@ -46,7 +46,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		} else {
 			regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 		}
-		idx := &EvidenceIndex{
+		idx := &evidenceIndex{
 			SummariesByOwner: indexSummaries(in.Summaries),
 			Registrations:    regs,
 		}
@@ -87,7 +87,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 				break
 			}
 			p, d := ep.profile, ep.delivery
-			rollup, profileCtx, matched := BuildProfileDeliveryRollup(
+			rollup, profileCtx, matched := buildProfileDeliveryRollup(
 				p, d, scopedTargets, in.SummariesRead, targetAllowed,
 				in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
 			)
@@ -119,7 +119,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	var regsPartial bool
 	includeRegs := in.IncludeRegistrations || in.IncludeDestinations
 	if includeRegs {
-		allRegs = buildRegistrationRows(ClusterRowsInput{
+		allRegs = buildRegistrationRows(clusterRowsInput{
 			ClusterProfiles:              in.ClusterProfiles,
 			Profiles:                     in.Profiles,
 			Summaries:                    in.Summaries,
@@ -254,9 +254,9 @@ func resolveOverviewPage[T any](
 	case reqLimit > 0:
 		limit = min(reqLimit, MaxOverviewPageLimit)
 	case !bounded && cursor == "":
-		limit = max(DefaultOverviewPageLimit, total)
+		limit = max(defaultOverviewPageLimit, total)
 	default:
-		limit = DefaultOverviewPageLimit
+		limit = defaultOverviewPageLimit
 	}
 	if cursor == "" {
 		return 0, limit, nil
@@ -288,7 +288,7 @@ func overviewNextCursor[T any](page Page[T], start int, route CursorRoute, filte
 }
 
 func profileSeekKey(p ProfileSummary) string {
-	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", DeliveryUrgencyRank(p.Delivery.Urgency), p.Kind, p.Namespace, p.Name)
+	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", deliveryUrgencyRank(p.Delivery.Urgency), p.Kind, p.Namespace, p.Name)
 }
 
 func registrationSeekKey(r RegistrationRow) string {
@@ -306,7 +306,7 @@ func registrationSeekKey(r RegistrationRow) string {
 	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", rank, r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
 }
 
-func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ScopedRolloutContext) ProfileSummary {
+func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *scopedRolloutContext) ProfileSummary {
 	var tier *int64
 	if v, ok := nestedInt64(profile.Object, "spec", "tier"); ok {
 		tier = &v
@@ -327,7 +327,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		CreationTimestamp:      formatObjectTimestamp(profile, "creationTimestamp"),
 		DeletionTimestamp:      formatObjectTimestamp(profile, "deletionTimestamp"),
 		SyncMode:               d.SyncMode,
-		ModeNote:               ModeNote(d.SyncMode),
+		ModeNote:               modeNote(d.SyncMode),
 		Paused:                 d.Paused,
 		PauseAnnotationPresent: d.PauseAnnotationPresent,
 		PauseState:             d.PauseState,
@@ -353,7 +353,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 
 func compareProfileOverview(a, b ProfileSummary) int {
 	return cmp.Or(
-		cmp.Compare(DeliveryUrgencyRank(a.Delivery.Urgency), DeliveryUrgencyRank(b.Delivery.Urgency)),
+		cmp.Compare(deliveryUrgencyRank(a.Delivery.Urgency), deliveryUrgencyRank(b.Delivery.Urgency)),
 		cmp.Compare(a.Kind, b.Kind),
 		cmp.Compare(a.Namespace, b.Namespace),
 		cmp.Compare(a.Name, b.Name),

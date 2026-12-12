@@ -7,14 +7,14 @@ import { AlertBanner, Property } from '../ui/drawer-components'
 import {
   type SveltosFeatureDetail,
   type SveltosHelmReleaseDetail,
-  type SveltosModeNote,
+  type SveltosModeNoteInfo,
 } from './sveltos-display'
 
 export interface SveltosTargetDiagnosticsData {
   paused?: boolean
   suspensionReason?: string
   clusterPausedReason?: string
-  modeNote?: SveltosModeNote
+  modeNote?: SveltosModeNoteInfo
   profileFailure?: string
   profileFailureIsOptimisticLockConflict?: boolean
   failureMessage?: string

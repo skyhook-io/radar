@@ -186,7 +186,7 @@ func enrichSveltosClusterList(
 		return nil, "", true
 	}
 
-	// Iterate rows in BuildClusterRows' worst-first order so disconnected and
+	// Iterate rows in registration rollup order so disconnected and
 	// failing clusters are prioritized under the single list cap.
 	var enrichedCount, omittedCount int
 	for _, r := range rows {

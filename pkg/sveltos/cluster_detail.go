@@ -17,13 +17,13 @@ import (
 // SveltosCluster or CAPI Cluster registration. A nil object or a CAPI Cluster
 // (which carries no Sveltos connection status) yields an unknown verdict
 // (Ready == nil, Connected == false, Disconnected == false).
-func ReadRegistrationConnection(reg *unstructured.Unstructured) RegistrationConnection {
+func ReadRegistrationConnection(reg *unstructured.Unstructured) registrationConnection {
 	return readRegistrationConnection(reg, nil)
 }
 
-func readRegistrationConnection(reg *unstructured.Unstructured, redact func(string) string) RegistrationConnection {
+func readRegistrationConnection(reg *unstructured.Unstructured, redact func(string) string) registrationConnection {
 	if !isSveltosClusterObject(reg) {
-		return RegistrationConnection{}
+		return registrationConnection{}
 	}
 	connStatus := nestedString(reg.Object, "status", "connectionStatus")
 	failMsg := nestedString(reg.Object, "status", "failureMessage")
@@ -43,12 +43,12 @@ func readRegistrationConnection(reg *unstructured.Unstructured, redact func(stri
 		outConnStatus = redact(outConnStatus)
 	}
 
-	return RegistrationConnection{
+	return registrationConnection{
 		Ready:            ready,
 		Connected:        connected,
 		Disconnected:     disconnected,
 		ConnectionStatus: outConnStatus,
-		Reason:           clipDiagnostic(redact, failMsg, MaxDiagnosticBytes),
+		Reason:           clipDiagnostic(redact, failMsg, maxDiagnosticBytes),
 	}
 }
 
@@ -65,10 +65,10 @@ type clusterProfileEntry struct {
 	targetRef Ref
 }
 
-// BuildClusterRows constructs sorted RegistrationRow rows with per-cluster
+// buildClusterRows constructs sorted RegistrationRow rows with per-cluster
 // delivery rollups across readable SveltosCluster registrations and
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
-func BuildClusterRows(in ClusterRowsInput) []RegistrationRow {
+func buildClusterRows(in clusterRowsInput) []RegistrationRow {
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 	targetAllowed := in.TargetNamespaceAllowed
 	if targetAllowed == nil && in.DisplayNamespaceAllowed == nil {
@@ -93,7 +93,7 @@ func evaluateProfiles(
 	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
 ) []evaluatedProfile {
-	idx := &EvidenceIndex{
+	idx := &evidenceIndex{
 		SummariesByOwner: indexSummaries(summaries),
 		Registrations:    regs,
 	}
@@ -105,7 +105,7 @@ func evaluateProfiles(
 
 func evaluateProfilesIndexed(
 	clusterProfiles, profiles []*unstructured.Unstructured,
-	idx *EvidenceIndex,
+	idx *evidenceIndex,
 	summariesRead ScopeRead,
 	callerAllowed func(ns string) bool,
 	displayAllowed func(ns string) bool,
@@ -202,6 +202,7 @@ func registrationFromCAPICluster(target Ref, capiObj *unstructured.Unstructured)
 	return reg
 }
 
+// RegistrationDestinationTarget describes the registration to resolve for destination matching.
 func RegistrationDestinationTarget(reg *unstructured.Unstructured) DestinationTarget {
 	insecure, _ := nestedBool(reg.Object, "spec", "workloadIdentity", "insecureSkipTLSVerify")
 	pull, _ := nestedBool(reg.Object, "spec", "pullMode")
@@ -215,7 +216,7 @@ func RegistrationDestinationTarget(reg *unstructured.Unstructured) DestinationTa
 	}
 }
 
-func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationRow {
+func buildRegistrationRows(in clusterRowsInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationRow {
 	byKey := make(map[TargetKey]RegistrationRow)
 	var targets map[TargetKey]DestinationTarget
 	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
@@ -283,7 +284,7 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 					continue
 				}
 				key := ref.Key()
-				resolved := ResolveRegistration(ref, liveRegs)
+				resolved := resolveRegistration(ref, liveRegs)
 				if td.Detail.StaleRegistration || resolved.UIDMismatch {
 					staleMismatch[key] = true
 					continue
@@ -418,7 +419,7 @@ func matchingClusterAPIVersions(profile *unstructured.Unstructured) map[TargetKe
 func sortClusterProfileEntries(entries []clusterProfileEntry) {
 	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
 		return cmp.Or(
-			cmp.Compare(StateRank(a.target.Detail.State), StateRank(b.target.Detail.State)),
+			cmp.Compare(stateRank(a.target.Detail.State), stateRank(b.target.Detail.State)),
 			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
 			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
 			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
@@ -441,7 +442,7 @@ func applyClusterRollup(
 	})
 
 	reg.Partial = profilesPartial || staleMismatch || targetPartial || (len(entries) > 0 && summariesGap)
-	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
+	rollup, healthEligible := buildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
 	reg.RegistrationProfileCounts = &RegistrationProfileCounts{
 		ProfileCount:           len(entries),
 		HealthEligibleProfiles: healthEligible,
@@ -492,11 +493,11 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	budget := in.ByteBudget
 	if budget <= 0 {
 		budget = DefaultByteBudget
-	} else if budget < MinByteBudget {
-		budget = MinByteBudget
+	} else if budget < minByteBudget {
+		budget = minByteBudget
 	}
 
-	ctx := truncateDiagnostic(in.Context, MaxDiagnosticBytes)
+	ctx := truncateDiagnostic(in.Context, maxDiagnosticBytes)
 	target := in.Target
 	if target.Group == "" {
 		k := normalizeTargetKey(target.Key())
@@ -519,7 +520,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	var envelopeTruncated []string
 	if len(reg.Labels) > 0 {
 		var cut bool
-		reg.Labels, cut = capStringMap(reg.Labels, MaxEnvelopeLabels, maxSpecStringBytes)
+		reg.Labels, cut = capStringMap(reg.Labels, maxEnvelopeLabels, maxSpecStringBytes)
 		if cut {
 			envelopeTruncated = append(envelopeTruncated, "registration.labels")
 		}
@@ -561,7 +562,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		matched := false
 		for _, td := range ep.delivery.Targets {
 			if td.Detail.Ref.Key() == targetKey {
-				resolved := ResolveRegistration(td.Detail.Ref, liveRegMap)
+				resolved := resolveRegistration(td.Detail.Ref, liveRegMap)
 				if td.Detail.StaleRegistration || resolved.UIDMismatch {
 					staleMismatch = true
 					break
@@ -775,7 +776,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		switch {
 		case in.Configuration != nil:
 			appliedState = AppliedStateRecorded
-			rawGroups := ReadAppliedGroups(in.Configuration)
+			rawGroups := readAppliedGroups(in.Configuration)
 			summaryByProfile := make(map[appliedProfileKey]*unstructured.Unstructured, len(entries))
 			for _, e := range entries {
 				summaryByProfile[appliedProfileKey{e.profile.GetKind(), e.profile.GetNamespace(), e.profile.GetName()}] = e.target.Summary
@@ -783,15 +784,15 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			for i := range rawGroups {
 				pk := appliedProfileKey{rawGroups[i].Profile.Kind, rawGroups[i].Profile.Namespace, rawGroups[i].Profile.Name}
 				if in.RegistrationState == RegistrationNotRegistered ||
-					AppliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
+					appliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
 					rawGroups[i].Historical = true
 					partial = true
 				}
 			}
 			allApplied, _ = boundClusterAppliedGroups(
 				rawGroups,
-				MaxClusterAppliedResources,
-				MaxClusterAppliedCharts,
+				maxClusterAppliedResources,
+				maxClusterAppliedCharts,
 				in.Redact,
 			)
 		case in.ConfigurationRead.coversNamespace(reg.Ref.Namespace):

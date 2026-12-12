@@ -16,7 +16,7 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre data-testid="code-viewer">{code}</pre>,
 }))
 
-const targetRef: SveltosRef = {
+const targetRef: SveltosRef & { kind: string } = {
   group: SVELTOS_CLUSTER_GROUP,
   kind: 'SveltosCluster',
   namespace: 'fleet',
@@ -47,11 +47,11 @@ function makeClusterDetail(overrides: Partial<SveltosClusterDetail> = {}): Svelt
     },
     profiles: { items: [
       {
-        profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
         delivery: { ref: targetRef, state: 'failed', reason: 'Helm upgrade failed', summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-prod-eks' } },
       },
       {
-        profile: { kind: 'Profile', namespace: 'fleet', name: 'team-a' },
+        profile: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'fleet', name: 'team-a' },
         delivery: { ref: targetRef, state: 'delivered' },
       },
     ], total: 2 },
@@ -90,13 +90,13 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
             ...makeClusterDetail(),
             applied: { items: [
               {
-                profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'podinfo' },
+                profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'podinfo' },
                 appliedState: 'recorded' as const,
                 resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' as const }], total: 1 },
                 charts: { items: [{ storageNamespace: 'edge',  releaseName: 'podinfo', chartVersion: '6.7.0' }], total: 1 },
               },
               {
-                profile: { kind: 'Profile' as const, namespace: 'fleet', name: 'empty-prof' },
+                profile: { group: 'config.projectsveltos.io', kind: 'Profile' as const, namespace: 'fleet', name: 'empty-prof' },
                 appliedState: 'recorded' as const,
                 resources: { items: [], total: 0 },
                 charts: { items: [], total: 0 },
@@ -120,7 +120,7 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
       loaded: true,
       total: 1,
       items: [{
-        profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'staging-only' },
+        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'staging-only' },
         explanation: {
           ref: targetRef,
           verdict: 'noMatch' as const,
@@ -240,7 +240,7 @@ describe('SveltosClusterDetailView', () => {
           warnings: ['drift_active'],
         },
       },
-      profiles: { items: [{ profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: targetRef, state: 'delivered', hasDrift: true },     }], total: 1 },
+      profiles: { items: [{ profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: targetRef, state: 'delivered', hasDrift: true },     }], total: 1 },
     })
 
     const host = document.createElement('div')

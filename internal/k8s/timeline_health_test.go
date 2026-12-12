@@ -321,7 +321,7 @@ func TestClassifyTimelineHealthSveltos(t *testing.T) {
 			name: "ClusterSummary DryRun Helm would-conflict is degraded",
 			kind: "ClusterSummary",
 			obj: summary("DryRun", map[string]any{
-				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": sveltos.DryRunMessage}},
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}},
 				"helmReleaseSummaries": []any{
 					map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Conflict"},
 				},
@@ -366,7 +366,7 @@ func TestClassifyTimelineHealthSveltos(t *testing.T) {
 			name: "ClusterSummary DryRun benign is neutral",
 			kind: "ClusterSummary",
 			obj: summary("DryRun", map[string]any{
-				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": sveltos.DryRunMessage}},
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}},
 			}, nil),
 			want: timeline.HealthNeutral,
 		},

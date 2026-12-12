@@ -79,7 +79,7 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 		updatedSet[normalizeTargetKey(c.Key())] = true
 	}
 
-	paused := IsPaused(profile)
+	paused := isPaused(profile)
 	intLimit, isPercent, hasLimit := parseMaxUpdateSpec(profile)
 	var limit int
 	var waveFull bool
@@ -109,7 +109,7 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 }
 
 func hasVisibleActiveRolloutWave(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) bool {
-	if profile == nil || IsPaused(profile) {
+	if profile == nil || isPaused(profile) {
 		return false
 	}
 	w := parseRolloutWaveForScope(profile, callerAllowed)
@@ -141,7 +141,7 @@ func (w rolloutWave) position(key TargetKey, summary *unstructured.Unstructured,
 		!w.updatingSet[normKey] &&
 		!w.updatedSet[normKey] &&
 		!w.profilePaused &&
-		(summary == nil || !IsPaused(summary))
+		(summary == nil || !isPaused(summary))
 	if throttled {
 		return RolloutWaiting
 	}
@@ -267,7 +267,7 @@ func targetRegistrationEligible(reg, summary *unstructured.Unstructured) bool {
 	if reg == nil || reg.GetDeletionTimestamp() != nil {
 		return false
 	}
-	if summary != nil && IsPaused(summary) {
+	if summary != nil && isPaused(summary) {
 		return false
 	}
 	if isClusterPaused(reg) {

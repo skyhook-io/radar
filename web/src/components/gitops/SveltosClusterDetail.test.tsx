@@ -54,7 +54,7 @@ function makeClusterDetail({
       },
       profiles: { items: [
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'delivered' },
         },
       ], total: 1 },
@@ -95,11 +95,11 @@ function makeClusterDetail({
       },
       profiles: { items: [
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: 'podinfo/podinfo: no chart version found for podinfo-99.0.0' },
         },
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo-monitoring' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo-monitoring' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'blocked', reason: 'ClusterProfile podinfo is a dependency' },
         },
       ], total: 2 },
@@ -140,15 +140,15 @@ function makeClusterDetail({
     },
     profiles: { items: [
       {
-        profile: { kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
+        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
         delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: "Resources: health check 'canary-ready' for feature Resources failed" },
       },
       {
-        profile: { kind: 'ClusterProfile', namespace: '', name: 'tier1-observability' },
+        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'tier1-observability' },
         delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: 'Resources: apply failed' },
       },
       {
-        profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo-rival' },
+        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo-rival' },
         delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'conflict', reason: 'podinfo/podinfo: ClusterSummary podinfo-sveltos-spoke-a managing it' },
       },
     ], total: 3 },
@@ -464,14 +464,14 @@ it('lists populated Applied profiles first with kind badges, folds empty profile
   const page = await renderCluster({
     appliedOverride: {
       applied: { items: [
-        { profile: { kind: 'ClusterProfile', name: 'preview' }, appliedState: 'recorded',   },
-        { profile: { kind: 'ClusterProfile', name: 'podinfo-monitoring' }, appliedState: 'noProfileGroup',   },
+        { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'preview' }, appliedState: 'recorded',   },
+        { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'podinfo-monitoring' }, appliedState: 'noProfileGroup',   },
         {
-          profile: { kind: 'ClusterProfile', name: 'baseline' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'baseline' },
           appliedState: 'recorded',
           resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'settings' } }], total: 1 },
         },
-        { profile: { kind: 'ClusterProfile', name: 'other-owner' }, appliedState: 'ownerMismatch',    unavailable: 'The record belongs to a different profile with this name.' },
+        { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'other-owner' }, appliedState: 'ownerMismatch',    unavailable: 'The record belongs to a different profile with this name.' },
       ], total: 4 + 2 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
@@ -508,7 +508,7 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
     appliedOverride: {
       applied: { items: [
         {
-          profile: { kind: 'ClusterProfile', name: 'apps' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'apps' },
           appliedState: 'recorded',
           charts: { items: [{ storageNamespace: 'apps', releaseName: 'web',  chartVersion: '1.2.3' }], total: 1 },
           resources: { items: [
@@ -563,7 +563,7 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
 it('loads non-targeting profiles lazily with search and paging, and shows older-Radar note when sveltosTargeting is unsupported', async () => {
   const clusterRef = { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
   const page1Item = {
-    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'z-disagree' },
+    profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'z-disagree' },
     explanation: {
       ref: clusterRef,
       verdict: 'match' as const,
@@ -574,7 +574,7 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
     },
   }
   const page2Item = {
-    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'prod-only' },
+    profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'prod-only' },
     explanation: {
       ref: clusterRef,
       verdict: 'noMatch' as const,
@@ -680,7 +680,7 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
 
 it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HTTP errors', async () => {
   const row0 = {
-    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-first' },
+    profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'nt-first' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
@@ -690,7 +690,7 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
     },
   }
   const row1 = {
-    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-second' },
+    profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'nt-second' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
@@ -772,7 +772,7 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
 
 it('shows budget-omitted wording with working Show more instead of zero profiles when nonTargeting is empty but total is positive', async () => {
   const row1 = {
-    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-page-two' },
+    profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'nt-page-two' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
@@ -813,7 +813,7 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
   const page = await renderCluster({
     appliedOverride: {
       applied: { items: [
-        { profile: { kind: 'ClusterProfile', name: 'restricted-app' }, appliedState: 'unavailable',    unavailable: 'RBAC denied' },
+        { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'restricted-app' }, appliedState: 'unavailable',    unavailable: 'RBAC denied' },
       ], total: 1 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
@@ -927,7 +927,7 @@ it('shows budget-shortened message instead of recorded nothing when an Applied g
     appliedOverride: {
       applied: { items: [
         {
-          profile: { kind: 'ClusterProfile', name: 'big-app' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'big-app' },
           appliedState: 'recorded',
           resources: { items: [], total: 5 },
           charts: { items: [], total: 0 },
@@ -965,21 +965,21 @@ it('shows per-target cleanup policy only when observed on the ClusterSummary and
     detailOverride: {
       profiles: { items: [
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'withdraw-app' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'withdraw-app' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
           stopMatchingBehavior: 'WithdrawPolicies',
         },
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'leave-app' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'leave-app' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
           stopMatchingBehavior: 'LeavePolicies',
         },
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'unknown-policy-app' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'unknown-policy-app' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
         },
         {
-          profile: { kind: 'ClusterProfile', namespace: '', name: 'dryrun-app' },
+          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'dryrun-app' },
           delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'dryRun', cleaning: false },
           stopMatchingBehavior: 'WithdrawPolicies',
         },

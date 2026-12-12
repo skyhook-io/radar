@@ -102,6 +102,7 @@ type DeliveryOptions struct {
 // namespace is not covered by read, an absent summary reports StateUnknown
 // rather than StateNotStarted or StatePaused. Without Registrations, Radar
 // does not classify targets as waiting because slot eligibility is unproven.
+// ReadDeliveryWithOptions evaluates profile delivery using the supplied caller-scoped evidence.
 func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured, read ScopeRead, opts DeliveryOptions) Delivery {
 	if profile == nil {
 		return Delivery{
@@ -201,11 +202,11 @@ func readDeliveryIndexed(
 	dependsOn := nestedStringSlice(profileSpec, "dependsOn")
 
 	pauseAnn := PauseAnnotationPresent(profile)
-	paused := IsPaused(profile)
+	paused := isPaused(profile)
 	pauseState, reconLabel := profilePauseState(profile)
 	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
 
-	membership := SelectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
+	membership := selectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
 
 	cleanup := make([]TargetSummary, 0, len(membership.Cleanup))
 	for _, cm := range membership.Cleanup {
@@ -247,11 +248,11 @@ func readDeliveryIndexed(
 		for _, uRef := range wave.updating {
 			nk := normalizeTargetKey(uRef.Key())
 			uSum := summaryByKey[nk]
-			resolved := ResolveRegistration(uRef, regs)
+			resolved := resolveRegistration(uRef, regs)
 			if !registrationScopeCovers(uRef, rolloutSCRead, rolloutCAPIRead) ||
 				resolved.Object == nil ||
 				!targetRegistrationEligible(resolved.Object, uSum) ||
-				(uSum != nil && isSummaryProvisioned(uSum) && !SummaryPredatesRegistration(resolved.Object, uSum)) {
+				(uSum != nil && isSummaryProvisioned(uSum) && !summaryPredatesRegistration(resolved.Object, uSum)) {
 				waveProvable = false
 				break
 			}
@@ -285,7 +286,7 @@ func readDeliveryIndexed(
 		if m.Registration.UIDMismatch || regUnavailable || regAbsent {
 			partial = true
 		}
-		summaryHistorical := m.Registration.UIDMismatch || regAbsent || SummaryPredatesRegistration(reg, summary)
+		summaryHistorical := m.Registration.UIDMismatch || regAbsent || summaryPredatesRegistration(reg, summary)
 		if summaryHistorical {
 			partial = true
 		}
@@ -319,7 +320,7 @@ func readDeliveryIndexed(
 
 	slices.SortFunc(rows, func(a, b TargetDelivery) int {
 		return cmp.Or(
-			cmp.Compare(StateRank(a.Detail.State), StateRank(b.Detail.State)),
+			cmp.Compare(stateRank(a.Detail.State), stateRank(b.Detail.State)),
 			cmp.Compare(a.Detail.Ref.Namespace, b.Detail.Ref.Namespace),
 			cmp.Compare(a.Detail.Ref.Name, b.Detail.Ref.Name),
 			cmp.Compare(a.Detail.Ref.Kind, b.Detail.Ref.Kind),
@@ -450,7 +451,7 @@ func evaluateTarget(
 			}
 		}
 		if profileFailure != "" {
-			reason = clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes)
+			reason = clipDiagnostic(redact, profileFailure, maxDiagnosticBytes)
 		}
 		state := StateUnknown
 		if profileFailure != "" {
@@ -470,7 +471,7 @@ func evaluateTarget(
 					Reason:            reason,
 					SummaryRef:        summaryRef,
 				},
-				ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
+				ProfileFailure:                         clipDiagnostic(redact, profileFailure, maxDiagnosticBytes),
 				ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
 			},
 			Summary:        summary,
@@ -514,7 +515,7 @@ func evaluateTarget(
 		position = wave.position(ref.Key(), summary, slotEligible)
 	}
 
-	summaryPaused := summary != nil && IsPaused(summary)
+	summaryPaused := summary != nil && isPaused(summary)
 	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
@@ -536,7 +537,7 @@ func evaluateTarget(
 		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
 			clusterPausedReason = summarySuspension
 		}
-		summaryModeNote = ModeNote(SummarySyncMode(summary))
+		summaryModeNote = modeNote(SummarySyncMode(summary))
 		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
 	}
 	deps := meaningfulDependencies(rawDeps)
@@ -576,7 +577,7 @@ func evaluateTarget(
 		TargetDiagnostics: TargetDiagnostics{
 			PendingFeatures: pendingFeatures,
 			ModeNote:        summaryModeNote,
-			Dependencies:    clipDiagnostic(redact, deps, MaxDiagnosticBytes),
+			Dependencies:    clipDiagnostic(redact, deps, maxDiagnosticBytes),
 			Features:        featureDetails,
 			HelmReleases:    helmDetails,
 		},
@@ -593,17 +594,17 @@ func evaluateTarget(
 			LastApplied:          targetLastApplied,
 			LastAttemptTime:      targetLastAttempt,
 			SummaryRef:           summaryRef,
-			HelmTargets:          HelmTargets(profile, summary),
+			HelmTargets:          helmTargets(profile, summary),
 		},
 		SummaryPaused:     summaryPaused,
-		SummarySuspension: clipDiagnostic(redact, summarySuspension, MaxDiagnosticBytes),
+		SummarySuspension: clipDiagnostic(redact, summarySuspension, maxDiagnosticBytes),
 
 		HasNonRetriableFailure: targetNonRetriable,
-		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
+		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, maxDiagnosticBytes),
 
-		ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
+		ProfileFailure:                         clipDiagnostic(redact, profileFailure, maxDiagnosticBytes),
 		ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
-		SummaryFailure:                         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		SummaryFailure:                         clipDiagnostic(redact, summaryFailure, maxDiagnosticBytes),
 		SummaryFailureIsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
 
 		DependencyBlockers: blockers,
@@ -617,7 +618,7 @@ func evaluateTarget(
 		Delivered:              state == StateDelivered,
 		RegistrationUnverified: regUnavailable,
 	}
-	td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
+	td.Detail.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
 		Profile:          profile,
 		ProfileDryRun:    profileDryRun,
 		Summary:          summary,
@@ -692,7 +693,7 @@ func isTargetFailed(profileFailure, summaryFailure string, features []EffectiveF
 }
 
 func summaryPausedWithPendingWork(summary *unstructured.Unstructured, pendingFeatures []PendingFeature, effective []EffectiveFeature) bool {
-	if summary == nil || !IsPaused(summary) {
+	if summary == nil || !isPaused(summary) {
 		return false
 	}
 	if len(pendingFeatures) > 0 || !hasReportedFeature(effective) {
@@ -789,9 +790,9 @@ func buildWaitingReason(updatingWave []Ref, halted, conflictOnly bool, redact fu
 	}
 	if halted && second == "" {
 		if conflictOnly {
-			return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" has a conflict", MaxDiagnosticBytes)
+			return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" has a conflict", maxDiagnosticBytes)
 		}
-		return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" is failing", MaxDiagnosticBytes)
+		return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" is failing", maxDiagnosticBytes)
 	}
 	prefix := "Waiting for a rollout slot: Sveltos is updating "
 	suffix := ""
@@ -804,7 +805,7 @@ func buildWaitingReason(updatingWave []Ref, halted, conflictOnly bool, redact fu
 		}
 	}
 	var b strings.Builder
-	b.Grow(min(MaxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16+len(suffix)))
+	b.Grow(min(maxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16+len(suffix)))
 	b.WriteString(prefix)
 	wrote := false
 	for _, c := range updatingWave {
@@ -816,12 +817,12 @@ func buildWaitingReason(updatingWave []Ref, halted, conflictOnly bool, redact fu
 		}
 		b.WriteString(c.Name)
 		wrote = true
-		if b.Len() > MaxDiagnosticBytes {
+		if b.Len() > maxDiagnosticBytes {
 			break
 		}
 	}
 	b.WriteString(suffix)
-	return clipDiagnostic(redact, b.String(), MaxDiagnosticBytes)
+	return clipDiagnostic(redact, b.String(), maxDiagnosticBytes)
 }
 
 func buildTargetReason(
@@ -839,7 +840,7 @@ func buildTargetReason(
 	if state == StateWaiting {
 		return waitingReason
 	}
-	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, features, releases, conflicts, planConflicts), MaxDiagnosticBytes)
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, features, releases, conflicts, planConflicts), maxDiagnosticBytes)
 }
 
 func rawTargetReason(
@@ -1056,11 +1057,11 @@ func extractProfileSource(profile *unstructured.Unstructured) ProfileSource {
 	return src
 }
 
-// HelmTargets returns the deduplicated literal Helm release identities eligible
+// helmTargets returns the deduplicated literal Helm release identities eligible
 // for release deep-links from summary.spec.clusterProfileSpec (falling back to
 // profile.spec) and summary.status.helmReleaseSummaries. Templated or invalid
 // release names/namespaces are excluded.
-func HelmTargets(profile, summary *unstructured.Unstructured) []HelmTarget {
+func helmTargets(profile, summary *unstructured.Unstructured) []HelmTarget {
 	var charts []any
 	if summary != nil && nestedMap(summary.Object, "spec", "clusterProfileSpec") != nil {
 		charts = nestedSlice(summary.Object, "spec", "clusterProfileSpec", "helmCharts")
