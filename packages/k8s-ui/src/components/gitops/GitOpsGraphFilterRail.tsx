@@ -100,7 +100,7 @@ export function GitOpsGraphFilterRail({
               onClick={() => onPresetChange(value)}
               className={`rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
                 preset === value
-                  ? 'bg-accent text-on-brand'
+                  ? 'bg-skyhook-500 text-on-brand'
                   : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
               }`}
             >
