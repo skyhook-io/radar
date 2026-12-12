@@ -84,6 +84,18 @@ describe('category/group label fallbacks', () => {
     expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
   })
 
+  it('gives Sveltos issue reasons specific titles instead of generic GitOps operation failed', () => {
+    expect(issueTitle({ category: 'gitops_operation_failed', reason: 'SveltosFeatureFailed' })).toBe('Sveltos delivery failed')
+    expect(issueTitle({ category: 'gitops_operation_failed', reason: 'SveltosSummaryFailure' })).toBe('Sveltos reconciliation failed')
+    expect(issueTitle({ category: 'gitops_operation_failed', reason: 'SveltosReleaseFailed' })).toBe('Sveltos Helm release failed')
+    expect(issueTitle({ category: 'gitops_operation_failed', reason: 'SveltosProfileFailedTarget' })).toBe('Sveltos profile failed on target')
+    expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosDriftDetected' })).toBe('Sveltos drift not reconciled')
+    expect(issueTitle({ category: 'gitops_resource_warning', reason: 'SveltosHelmWouldConflict' })).toBe('Dry run: Helm release would conflict')
+    expect(issueTitle({ category: 'gitops_resource_warning', reason: 'SveltosWouldConflict' })).toBe('Dry run: resource would conflict')
+    expect(issueTitle({ category: 'operator_condition_failed', reason: 'SveltosClusterFailure' })).toBe('Sveltos cluster failure reported')
+    expect(issueTitle({ category: 'operator_condition_failed', reason: 'SveltosClusterNotReady' })).toBe('Sveltos cluster not ready')
+  })
+
   it('returns the mapped label, else humanizes (server-added category needs no frontend deploy)', () => {
     expect(categoryLabel('crashloop')).toBe('Crash loop')
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')

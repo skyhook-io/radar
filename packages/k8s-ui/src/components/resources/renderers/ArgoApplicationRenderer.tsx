@@ -2,7 +2,8 @@ import { GitBranch, FolderTree, Settings, Target, XCircle, History, ListChecks, 
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts } from '../../ui/drawer-components'
 import { isArgoAutoSyncEnabled } from '../resource-utils-argo'
-import { GitOpsStatusBadge, ManagedResourcesList } from '../../gitops'
+import { GitOpsStatusBadge } from '../../gitops/GitOpsStatusBadge'
+import { ManagedResourcesList } from '../../gitops/ManagedResourcesList'
 import {
   argoStatusToGitOpsStatus,
   parseArgoResources,

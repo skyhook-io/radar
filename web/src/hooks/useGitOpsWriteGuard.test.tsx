@@ -579,3 +579,44 @@ it.each(['cycle', 'truncated'] as const)('fetches evidence for a %s chain withou
     expect(h.ref.state!.guard?.level).toBe('may-revert')
   } finally { await h.cleanup() }
 })
+
+it('uses live write evidence to resolve missing relationships and stays unknown when live evidence fails', async () => {
+  mocks.evidence.mockResolvedValueOnce({
+    uid: 'u',
+    resourceVersion: '1',
+    paths: [],
+    manager: { state: 'none', direct: { object: deployment } },
+  })
+  const answered = await renderGuard({
+    target: deployment,
+    resource: {},
+    relationships: undefined,
+    relationshipsUnavailable: true,
+    checkLiveManager: true,
+    writes: replicas,
+  })
+  try {
+    await act(async () => vi.waitFor(() => expect(answered.ref.state!.guard?.pending).toBe(false)))
+    expect(mocks.resourceRead).not.toHaveBeenCalledWith('deployments', 'prod', 'web', 'apps', expect.objectContaining({ enabled: true }))
+    expect(answered.ref.state!.guard?.level).toBe('none')
+    expect(answered.ref.state!.guard?.requiresAck).toBe(false)
+    expect(answered.ref.state!.guard?.ownershipError).toBeNull()
+  } finally { await answered.cleanup() }
+
+  mocks.evidence.mockRejectedValueOnce(new Error('503 evidence unavailable'))
+  const failed = await renderGuard({
+    target: deployment,
+    resource: {},
+    relationships: undefined,
+    relationshipsUnavailable: true,
+    checkLiveManager: true,
+    writes: replicas,
+  })
+  try {
+    await act(async () => vi.waitFor(() => expect(failed.ref.state!.guard?.pending).toBe(false)))
+    expect(failed.ref.state!.guard?.level).toBe('may-revert')
+    expect(failed.ref.state!.guard?.requiresAck).toBe(true)
+    expect(failed.ref.state!.guard?.ownershipError).toContain("couldn't check")
+    expect(canConfirmGitOpsWrite(failed.ref.state!.guard, false)).toBe(false)
+  } finally { await failed.cleanup() }
+})

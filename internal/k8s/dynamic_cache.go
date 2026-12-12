@@ -11,13 +11,10 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
-	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // DynamicResourceCache wraps the shared k8score implementation.
@@ -146,7 +143,6 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 		if lifetime.Err() != nil {
 			return
 		}
-		handleSveltosSummaryBlockedChange(conn.ResourceCache(), change, obj)
 		if binding != nil && extractUnstructured(obj) != nil {
 			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
 		}
@@ -169,22 +165,6 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 		if lifetime.Err() == nil {
 			binding.RecordDrop(kind, ns, name, reason, op, cluster)
 		}
-	}
-}
-
-// handleSveltosSummaryBlockedChange clears a ClusterSummary's tracked blocked
-// onset immediately on deletion or when it is observed no longer blocked, so a
-// later re-block between Issues scans starts a fresh grace window.
-func handleSveltosSummaryBlockedChange(rc *ResourceCache, change ResourceChange, obj any) {
-	if rc == nil || change.Group != sveltos.ConfigGroup || change.Kind != "ClusterSummary" {
-		return
-	}
-	if change.Operation == "delete" {
-		rc.ForgetSveltosBlocked(types.UID(change.UID))
-		return
-	}
-	if u, ok := obj.(*unstructured.Unstructured); ok && u != nil && !sveltos.SummaryHasBlockedFeature(u) {
-		rc.ForgetSveltosBlocked(u.GetUID())
 	}
 }
 

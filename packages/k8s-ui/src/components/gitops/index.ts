@@ -1,10 +1,6 @@
-export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
-export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
-export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
-export { GitOpsActions, SyncButton, SuspendToggle } from './GitOpsActions'
-export { GitOpsTreeGraph, mergeGitOpsTrees, MERGED_NODE_SOURCE_KEY } from './tree'
-export type { MergedNodeSource } from './tree'
-export { gitOpsFilterSet, hasGitOpsTreeFilters, matchesGitOpsTreeFilters } from './tree'
+export { HealthStatusBadge } from './GitOpsStatusBadge'
+export { InventoryCount } from './ManagedResourcesList'
+export { GitOpsTreeGraph, mergeGitOpsTrees } from './tree'
 export type { GitOpsTreeFilters, GitOpsTreePreset } from './tree'
 export * from './insights'
 export {
@@ -13,9 +9,6 @@ export {
   GitOpsFacetButton,
   GitOpsIconToggle,
   shortClusterName,
-  summarizeGitOpsRows,
-  computeGitOpsModeCounts,
-  sveltosOverviewToGitOpsRow,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
   normalizeFluxKustomization,
@@ -25,7 +18,13 @@ export {
 } from './GitOpsTableView'
 export type {
   GitOpsTableViewProps,
+  GitOpsSummaryTile,
   GitOpsRow,
+  MultiTargetDelivery,
+  MultiTargetDeliveryBucket,
+  MultiTargetDeliveryUrgency,
+  MultiTargetDeliverySyncFacet,
+  GitOpsRowCapabilities,
   GitOpsRowAction,
   GitOpsMode,
   GitOpsViewMode,
@@ -35,6 +34,14 @@ export type {
   FleetDestinationStamp,
   FleetDestinationMatch,
 } from './GitOpsTableView'
+export {
+  WorkloadHealthCell,
+  type GitOpsWorkloadHealth,
+  type GitOpsWorkloadHealthLevel,
+  type GitOpsWorkloadHealthCoverageStatus,
+  type GitOpsWorkloadHealthApplyAlignment,
+  type GitOpsWorkloadHealthReason,
+} from './workload-health'
 export { GitOpsGraphFilterRail, buildTreeFacets, toggleSet } from './GitOpsGraphFilterRail'
 export {
   formatGitOpsSourceUrl,
@@ -48,10 +55,8 @@ export {
   isDestinationRef,
 } from './detail-helpers'
 export { SyncOptionsDialog, argoSyncOptionsForRequest } from './SyncOptionsDialog'
-export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'
+export type { ArgoSyncOpts } from './SyncOptionsDialog'
 export { RollbackDialog } from './RollbackDialog'
-export type { RollbackDialogProps } from './RollbackDialog'
-export type { GitOpsGraphFilterRailProps, GitOpsTreeFacets } from './GitOpsGraphFilterRail'
 export { GitOpsDetailLayout } from './GitOpsDetailLayout'
 export type {
   GitOpsDetailLayoutProps,
@@ -64,72 +69,85 @@ export type {
   FluxActionHandlers,
   GitOpsHelmValuesData,
 } from './GitOpsDetailLayout'
-export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_TREE_HEALTH_NOTICE, APP_TREE_NO_FINDINGS_NOTICE, REMOTE_DESTINATION_NOTICE, REMOTE_FLUX_TARGET_NOTICE } from './GitOpsHealthSourceNotice'
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
-export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
 
 export {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CAPI_GROUP,
-  SVELTOS_STATE_ORDER,
-  SVELTOS_STATE_LABEL,
-  SVELTOS_STATE_TONE,
+  SVELTOS_PAUSE_ANNOTATION,
   isSveltosProfileKind,
-  isSveltosClusterTarget,
-  firstSveltosReasonLine,
-  sveltosSyncBucket,
-  sveltosDeliveryCountForState,
-  sveltosPauseLabel,
+  sveltosOverviewToGitOpsRow,
   sveltosClusterKey,
   sveltosClusterType,
   sveltosClusterApiPath,
-  sveltosTargetParam,
-  sveltosTargetApiKey,
+  sveltosTargetUrlParam,
+  sveltosTargetServerKey,
   parseSveltosTargetParam,
   sveltosProfileApiPath,
+  formatSveltosCompactTargets,
+  sveltosProfileGitOpsPath,
+  sveltosClusterGitOpsPath,
+  resolveSveltosDetailPath,
 } from './sveltos-display'
 export type {
   SveltosTargetState,
-  SveltosRowTargetState,
   SveltosPauseState,
   SveltosRolloutPosition,
+  SveltosDeliveryScope,
+  SveltosDeliveryBucket,
+  SveltosDeliveryUrgency,
+  SveltosBadgeSeverity,
+  SveltosDeliveryCertainty,
+  SveltosDeliveryWarning,
+  SveltosHealthEligibility,
+  SveltosDeliveryRollupCounts,
+  SveltosDeliveryRollup,
+  SveltosModeNoteInfo,
+  SveltosPage,
+  SveltosTargetMembership,
+  SveltosSelectedTarget,
   SveltosManagerEvidence,
-  SveltosObjectRef,
-  SveltosOwnerRef,
-  SveltosClusterRef,
+  SveltosRef,
   SveltosHelmTarget,
   SveltosProfileSource,
   SveltosDestinationIdentity,
-  SveltosHubMatch,
-  SveltosDeliveryCounts,
   SveltosTargetSummary,
-  SveltosScopedProfileView,
-  SveltosProfileOverview,
+  SveltosProfileSummary,
   SveltosRegistrationState,
-  SveltosRegistrationOverview,
-  SveltosClusterProfileTargeting,
+  SveltosRegistrationRow,
+  SveltosClusterProfileRow,
   SveltosTargetingVerdict,
   SveltosRecordedTargeting,
   SveltosTargetingCheck,
   SveltosTargetExplanation,
-  SveltosNonTargetingProfile,
   SveltosAppliedState,
   SveltosAppliedResource,
   SveltosAppliedChart,
-  SveltosAppliedGroup,
   SveltosAppliedEvidence,
   SveltosPlanDetailLevel,
+  SveltosPlanStructureReason,
+  SveltosPlanEntryCategory,
+  SveltosPlanWithheldContent,
+  SveltosPlanWithheldReason,
+  SveltosPlanState,
+  SveltosPlanPreviewState,
+  SveltosPlanActionCounts,
+  SveltosPlanFreshnessStatus,
+  SveltosPlanFreshnessBasis,
+  SveltosPlanFreshness,
+  SveltosPlanEntryRef,
   SveltosPlanEntry,
   SveltosPlan,
-  SveltosPlanEvidence,
+  SveltosPlanGroupingBasis,
   SveltosPlanGroup,
   SveltosClusterDetail,
   SveltosOverviewCounts,
   SveltosOverview,
   SveltosLabelSelectorRequirement,
   SveltosLabelSelector,
+  SveltosLabelMatch,
   SveltosPolicyRefSummary,
   SveltosHelmChartSummary,
   SveltosKustomizationRefSummary,
@@ -138,26 +156,49 @@ export type {
   SveltosFeatureDrift,
   SveltosFeatureDetail,
   SveltosHelmReleaseDetail,
+  SveltosPendingItem,
+  SveltosPendingFeature,
   SveltosTargetDetail,
-  SveltosCleanupRecord,
   SveltosProfileDetail,
+  SveltosDetailNavigation,
   SveltosProfileDrawerFacts,
   SveltosSummaryDrawerFacts,
   SveltosClusterDrawerFacts,
+  SveltosReportDrawerFacts,
+  SveltosConfigurationDrawerFacts,
   SveltosResourceFacts,
-  SveltosManagerMatch,
-  SveltosManagersResponse,
-  ParsedSveltosTargetParam,
 } from './sveltos-display'
-export { SveltosTargetList, SveltosTargetBadge, type SveltosTargetListProps } from './SveltosTargetList'
 export {
-  SveltosTargetEvidence,
-  SveltosPlanOverview,
-  SveltosAppliedList,
-  type SveltosAppliedRenderers,
-  type SveltosTargetEvidenceProps,
-  type SveltosPlanOverviewProps,
-} from './SveltosTargetEvidence'
-export { SveltosClusterTable, SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
-export { SveltosStateFilter } from './SveltosStateFilter'
-export { SveltosTargetingEvidence, type SveltosTargetingEvidenceProps } from './SveltosTargetingEvidence'
+  SveltosClusterTable,
+  SveltosClusterConnectionBadges,
+  SveltosClusterMode,
+  SveltosClusterFilterFacets,
+  buildSveltosClusterSummaryTiles,
+} from './SveltosClusterTable'
+export {
+  SveltosProfileDetailView,
+  type SveltosProfileDetailTab,
+  type SveltosProfileDetailViewProps,
+} from './SveltosProfileDetailView'
+export {
+  SveltosClusterDetailView,
+  type SveltosClusterDetailTab,
+  type SveltosClusterDetailViewProps,
+} from './SveltosClusterDetailView'
+export {
+  SveltosHostLinkElement,
+  type SveltosDetailRouteTarget,
+  type SveltosDetailHost,
+  type SveltosProfileDetailHost,
+  type SveltosClusterDetailHost,
+  type SveltosHostLink,
+  type SveltosHostTargetMeta,
+  type SveltosHostPauseAction,
+  type SveltosHostYamlState,
+  type SveltosHostTargetingCandidatesState,
+  type SveltosHostTargetingExplainState,
+  type SveltosHostNonTargetingState,
+  type SveltosHostTargetEvidenceState,
+  type SveltosHostPlanOverviewState,
+  type SveltosHostClusterAppliedState,
+} from './sveltos-host-adapter'

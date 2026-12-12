@@ -1,0 +1,254 @@
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import type { SelectedResource } from '../../types/core'
+import type { GitOpsOwnerRef } from '../../utils/gitops-owner'
+import type { GitOpsPermission } from '../../utils/gitops-permissions'
+import type {
+  SveltosAppliedChart,
+  SveltosAppliedResource,
+  SveltosClusterDetail,
+  SveltosRef,
+  SveltosClusterProfileRow,
+  SveltosPlanGroup,
+  SveltosProfileDetail,
+  SveltosTargetDetail,
+  SveltosTargetExplanation,
+} from './sveltos-display'
+
+export interface SveltosDetailRouteTarget {
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
+  target?: string
+  tab?: string
+  hash?: string
+}
+
+export interface SveltosHostLink {
+  href?: string
+  onClick?: (event: ReactMouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void
+}
+
+export interface SveltosHostTargetMeta {
+  /** Custom target name node (e.g. Hub target link + workload health chip). */
+  renderName?: (ref: SveltosRef, target?: SveltosTargetDetail) => ReactNode
+  /** Extra per-target context shown inside an expanded row (e.g. Hub match proof). */
+  renderDetails?: (target: SveltosTargetDetail) => ReactNode
+  /** Optional workload health detail block rendered above target evidence when expanded. */
+  renderWorkloadHealth?: (target: SveltosTargetDetail) => ReactNode
+}
+
+export interface SveltosHostYamlState {
+  data?: Record<string, unknown>
+  loading?: boolean
+  error?: string
+}
+
+export interface SveltosHostTargetingCandidatesState {
+  candidates: readonly SveltosRef[]
+  total: number
+  truncated?: boolean
+  coverageNotice?: string
+  loading?: boolean
+  filtering?: boolean
+  error?: string
+  support?: 'unknown' | 'supported' | 'unsupported'
+  unsupportedNote?: ReactNode
+}
+
+export interface SveltosHostTargetingExplainState {
+  explanation?: SveltosTargetExplanation
+  loading?: boolean
+  error?: string
+  support?: 'unknown' | 'supported' | 'unsupported'
+  unsupportedNote?: ReactNode
+}
+
+export interface SveltosHostNonTargetingState {
+  items: readonly SveltosClusterProfileRow[]
+  total: number
+  loaded?: boolean
+  limit?: number
+  nextOffset?: number
+  hasMore?: boolean
+  loading?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => void
+  error?: string
+  support?: 'unknown' | 'supported' | 'unsupported'
+  unsupportedNote?: ReactNode
+  setGaps?: readonly string[]
+}
+
+export interface SveltosHostTargetEvidenceState {
+  target?: SveltosTargetDetail
+  loading?: boolean
+  error?: string
+  unsupportedNote?: ReactNode
+}
+
+export interface SveltosHostPlanOverviewState {
+  groups?: SveltosPlanGroup[]
+  omittedGroups?: number
+  unavailableCount?: number
+  truncated?: boolean
+  loading?: boolean
+  error?: string
+  support?: 'unknown' | 'supported' | 'unsupported'
+  unsupportedNote?: ReactNode
+}
+
+export interface SveltosHostClusterAppliedState {
+  data?: SveltosClusterDetail
+  loading?: boolean
+  error?: string
+  support?: 'unknown' | 'supported' | 'unsupported'
+  unsupportedNote?: ReactNode
+}
+
+export interface SveltosHostPauseAction {
+  renderControl: (profile: SveltosProfileDetail) => ReactNode
+  disabledReason?: string
+  deniedPermissions?: readonly GitOpsPermission[]
+  permissionCheckUnavailable?: boolean
+}
+
+export interface SveltosDetailHost {
+  /** Optional context badge rendered in the header (e.g. Hub's management cluster badge). */
+  contextChip?: ReactNode
+  /** Root GitOps board URL used for the GitOps breadcrumb. */
+  backHref: string
+  /** Optional SPA navigator for backHref. */
+  onNavigateBack?: () => void
+  /** Theme for CodeViewer ('dark' | 'light'). Defaults to 'dark'. */
+  codeTheme?: 'dark' | 'light'
+  /** Optional wrapper class around sensitive raw YAML / diff sections (e.g. 'ph-no-capture'). */
+  sensitiveClassName?: string
+  /** Resolves host-specific per-target metadata (Hub match, workload health, custom target link). */
+  resolveTargetMeta?: (ref: SveltosRef, target?: SveltosTargetDetail) => SveltosHostTargetMeta | undefined
+  /** Resolves an applied K8s resource into a clickable link (undefined = plain text). */
+  resolveResourceLink: (resource: SveltosAppliedResource, target: SveltosRef) => SveltosHostLink | undefined
+  /** Resolves an applied Helm chart into a clickable link (undefined = plain text). */
+  resolveChartLink?: (chart: SveltosAppliedChart, target: SveltosRef) => SveltosHostLink | undefined
+  /** Opens a management-cluster K8s resource (drawer in Radar, /c/<mgmt>/resources/... in Hub). */
+  onOpenResource?: (resource: SelectedResource) => void
+  /** Resolves a GitOps detail navigation target into an anchor/button link (profile <-> cluster, dependencies). */
+  resolveDetailLink?: (target: SveltosDetailRouteTarget) => SveltosHostLink | undefined
+  /** Programmatically navigates to a GitOps detail route (e.g. dependency link inside diagnostics). */
+  onNavigateDetail?: (target: SveltosDetailRouteTarget) => void
+  /** Hook loading raw object YAML lazily when YAML tab or Config spec disclosure is opened. */
+  loadRawYaml: (enabled: boolean) => SveltosHostYamlState
+  /** Hook loading per-target evidence lazily when a target or profile row is expanded. */
+  useTargetEvidence: (
+    profile: { kind: string; namespace: string; name: string },
+    target: SveltosRef,
+    options: { enabled: boolean; isOpen: boolean; dryRun: boolean; targetDetail?: SveltosTargetDetail },
+  ) => SveltosHostTargetEvidenceState
+  /** Hook loading a targeting explanation for one profile/cluster pair. */
+  useExplainTarget: (
+    profile: { kind: string; namespace: string; name: string },
+    targetApiKey: string,
+    enabled: boolean,
+  ) => SveltosHostTargetingExplainState
+}
+
+export interface SveltosProfileDetailHost extends SveltosDetailHost {
+  /** Pause/resume action + optional RBAC preflight disclosure. */
+  pauseAction?: SveltosHostPauseAction
+  /** Opens an owning GitOps object from ManagedByChip. */
+  onOpenOwner?: (owner: GitOpsOwnerRef) => void
+  /** Hook loading grouped DryRun plan overview when the Plan tab is active. */
+  usePlanOverview: (enabled: boolean) => SveltosHostPlanOverviewState
+  /** Hook loading authorized candidate cluster registrations for Explain targeting. */
+  useProfileCandidates: (query: string, enabled: boolean) => SveltosHostTargetingCandidatesState
+}
+
+export interface SveltosClusterDetailHost extends SveltosDetailHost {
+  /** Optional Clusters board URL for SveltosClusterDetailView breadcrumbs. */
+  clustersBackHref?: string
+  /** Optional SPA navigator for clustersBackHref. */
+  onNavigateClustersBack?: () => void
+  /** Optional click handler for host-supplied workloadHealth.href links (e.g. SPA routing). */
+  onOpenWorkloadHealth?: (href: string, event: ReactMouseEvent<HTMLAnchorElement>) => void
+  /** Hook loading ClusterConfiguration applied inventory when the Applied tab is active. */
+  useClusterApplied: (enabled: boolean) => SveltosHostClusterAppliedState
+  /** Hook loading profiles that do not target this cluster when the inverse panel is opened. */
+  useClusterNonTargeting: (query: string, enabled: boolean) => SveltosHostNonTargetingState
+}
+
+export function isPlainLeftClick(event: ReactMouseEvent<HTMLAnchorElement | HTMLButtonElement>): boolean {
+  return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+}
+
+export function SveltosHostLinkElement({
+  link,
+  className = 'text-accent-text hover:underline',
+  title,
+  children,
+}: {
+  link: SveltosHostLink | undefined
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
+  if (!link || (!link.href && !link.onClick)) {
+    return <span title={title}>{children}</span>
+  }
+  if (link.href) {
+    return (
+      <a
+        href={link.href}
+        title={title}
+        className={className}
+        onClick={event => {
+          if (link.onClick && isPlainLeftClick(event)) {
+            link.onClick(event)
+          }
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
+  return (
+    <button type="button" title={title} className={className} onClick={link.onClick}>
+      {children}
+    </button>
+  )
+}
+
+export function createHostAppliedResourceRenderer(
+  host: Pick<SveltosDetailHost, 'resolveResourceLink'>,
+  target: SveltosRef,
+  className = 'text-accent-text hover:underline',
+) {
+  return (resource: SveltosAppliedResource): ReactNode | undefined => {
+    const link = host.resolveResourceLink(resource, target)
+    if (!link) return undefined
+    const label = [resource.ref.namespace, resource.ref.name].filter(Boolean).join('/')
+    return (
+      <SveltosHostLinkElement link={link} className={className}>
+        {label}
+      </SveltosHostLinkElement>
+    )
+  }
+}
+
+export function createHostAppliedChartRenderer(
+  host: Pick<SveltosDetailHost, 'resolveChartLink'>,
+  target: SveltosRef,
+  className = 'text-accent-text hover:underline',
+) {
+  if (!host.resolveChartLink) return undefined
+  const resolveChartLink = host.resolveChartLink
+  return (chart: SveltosAppliedChart): ReactNode | undefined => {
+    const link = resolveChartLink(chart, target)
+    if (!link) return undefined
+    const label = chart.storageNamespace ? `${chart.storageNamespace}/${chart.releaseName}` : chart.releaseName
+    return (
+      <SveltosHostLinkElement link={link} className={className}>
+        {label}
+      </SveltosHostLinkElement>
+    )
+  }
+}

@@ -26,9 +26,9 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	failureMsg := nestedString(f, "failureMessage")
 	failureReason := nestedString(f, "failureReason")
 	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
-	lastApplied := nestedString(f, "lastAppliedTime")
+	rawTime := nestedString(f, "lastAppliedTime")
 
-	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
+	benignDryRun := dryRun && failureMsg == dryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
 	// A retry sets the feature back to Provisioning while retaining the last
 	// failure message and consecutive failure count.
 	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0 && !benignDryRun
@@ -36,18 +36,30 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	failing := ((rawStatus == "Failed" || rawStatus == "FailedNonRetriable") && !benignDryRun) || retrying
 	cleaning := isCleanupStatus(rawStatus)
 
+	// Sveltos writes lastAppliedTime in the failure branch too; only promote it
+	// as a successful apply time when the feature actually reports Provisioned.
+	var lastApplied, lastAttempt string
+	if rawTime != "" {
+		switch {
+		case rawStatus == "Provisioned" && !dryRun && !failing && !cleaning:
+			lastApplied = rawTime
+		case failing || retrying || dryRun:
+			lastAttempt = rawTime
+		}
+	}
+
 	ef := EffectiveFeature{
 		FeatureID:           featureID,
 		RawStatus:           rawStatus,
 		Failing:             failing,
 		Retrying:            retrying,
 		NonRetriable:        nonRetriable,
-		BenignDryRun:        benignDryRun,
 		Cleaning:            cleaning,
 		FailureMessage:      failureMsg,
 		FailureReason:       failureReason,
 		ConsecutiveFailures: consecutiveFailures,
 		LastAppliedTime:     lastApplied,
+		LastAttemptTime:     lastAttempt,
 	}
 
 	switch {
@@ -87,6 +99,7 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 		return nil, []FeatureDetail{}
 	}
 	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+	helmNeedsRedeploy := anyHelmNeedsRedeploy(summary)
 	order := make([]string, 0, len(rawFeatures)+3)
 	byID := make(map[string]EffectiveFeature, len(rawFeatures)+3)
 	driftByID := make(map[string]*FeatureDrift, len(rawFeatures))
@@ -101,7 +114,7 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			order = append(order, ef.FeatureID)
 		}
 		byID[ef.FeatureID] = ef
-		if drift := extractFeatureDrift(fm); drift != nil {
+		if drift := extractFeatureDrift(fm, helmNeedsRedeploy); drift != nil {
 			driftByID[ef.FeatureID] = drift
 		} else {
 			delete(driftByID, ef.FeatureID)
@@ -129,17 +142,34 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			Failing:             ef.Failing,
 			Retrying:            ef.Retrying,
 			NonRetriable:        ef.NonRetriable,
-			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes),
-			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
+			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, maxDiagnosticBytes),
+			FailureReason:       clipDiagnostic(redact, ef.FailureReason, maxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
+			LastAttemptTime:     ef.LastAttemptTime,
 			Drift:               driftByID[id],
 		})
 	}
 	return effective, details
 }
 
-func extractFeatureDrift(f map[string]any) *FeatureDrift {
+func anyHelmNeedsRedeploy(summary *unstructured.Unstructured) bool {
+	if summary == nil {
+		return false
+	}
+	for _, item := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if needs, _ := nestedBool(m, "needsRedeploy"); needs {
+			return true
+		}
+	}
+	return false
+}
+
+func extractFeatureDrift(f map[string]any, helmNeedsRedeploy bool) *FeatureDrift {
 	history := nestedMap(f, "driftHistory")
 	if history == nil {
 		return nil
@@ -149,17 +179,19 @@ func extractFeatureDrift(f map[string]any) *FeatureDrift {
 		return nil
 	}
 	rawStatus := nestedString(f, "status")
-	lastApplied := nestedString(f, "lastAppliedTime")
+	featureID := nestedString(f, "featureID")
 	lastDetectedTime, ldOK := parseTimestamp(lastDetected)
-	lastAppliedTime, laOK := parseTimestamp(lastApplied)
-	reconciled := rawStatus == "Provisioned" && ldOK && laOK && !lastAppliedTime.Before(lastDetectedTime)
+	// Sveltos resets feature status to Provisioning (and helmReleaseSummaries[].needsRedeploy
+	// to true) when ingesting drift, and returns to Provisioned only after redeploy succeeds.
+	// Trust that state instead of comparing spoke detectedTime against mgmt lastAppliedTime.
+	reconciled := rawStatus == "Provisioned" && (featureID != "Helm" || !helmNeedsRedeploy)
 
 	truncated, _ := nestedBool(history, "truncated")
 	rawResources := nestedSlice(history, "resources")
 	var latest, other []DriftResourceRef
 	allEarlier := true
 	for i, item := range rawResources {
-		if i >= MaxSpecSummaryItems {
+		if i >= maxSpecSummaryItems {
 			truncated = true
 			break
 		}
@@ -285,7 +317,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 	var helmFailure string
 	for _, f := range features {
 		if f.FeatureID == "Helm" {
-			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
+			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, maxDiagnosticBytes), unicode.IsSpace)
 			break
 		}
 	}
@@ -297,7 +329,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			conflicts = append(conflicts, r)
 		}
 		failure := strings.TrimSpace(r.failureMessage)
-		sentFailure := clipDiagnostic(redact, r.failureMessage, MaxDiagnosticBytes)
+		sentFailure := clipDiagnostic(redact, r.failureMessage, maxDiagnosticBytes)
 		sentFailureTrimmed := strings.TrimSpace(sentFailure)
 		// Compare against the redacted, clipped text actually sent, and require
 		// the feature failure to name this exact release so a shared suffix on
@@ -329,7 +361,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			RawStatus:             r.status,
 			ChartVersion:          r.chartVersion,
 			LatestVersion:         r.latestVersion,
-			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, MaxDiagnosticBytes),
+			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, maxDiagnosticBytes),
 			FailureMessage:        sentFailure,
 			RepeatsFeatureFailure: repeats,
 		})
@@ -391,17 +423,100 @@ func containsBoundedToken(s, token string) bool {
 	return false
 }
 
-func helmConflictExplainsFailure(message string, conflicts []rawHelmRelease) bool {
-	trimmed := strings.TrimSpace(message)
-	if !strings.HasPrefix(trimmed, "cannot manage chart ") {
-		return false
+func extractPendingFeatures(summary *unstructured.Unstructured, redact func(string) string) []PendingFeature {
+	if summary == nil {
+		return nil
 	}
-	for _, r := range conflicts {
-		if r.conflictMessage != "" && trimmed == fmt.Sprintf("cannot manage chart %s/%s. %s.", r.releaseNamespace, r.releaseName, r.conflictMessage) {
+	raw := nestedSlice(summary.Object, "status", "pendingFeatures")
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]PendingFeature, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		pf := PendingFeature{
+			FeatureID: nestedString(m, "featureID"),
+			Reason:    nestedString(m, "reason"),
+			Message:   clipDiagnostic(redact, nestedString(m, "message"), maxDiagnosticBytes),
+		}
+		pf.ItemsTruncated, _ = nestedBool(m, "itemsTruncated")
+		rawItems := nestedSlice(m, "items")
+		for i, ri := range rawItems {
+			if i >= maxSpecSummaryItems {
+				pf.ItemsTruncated = true
+				break
+			}
+			im, ok := ri.(map[string]any)
+			if !ok {
+				continue
+			}
+			pf.Items = append(pf.Items, PendingItem{
+				Kind:      truncateDiagnostic(nestedString(im, "kind"), maxSpecStringBytes),
+				Namespace: truncateDiagnostic(nestedString(im, "namespace"), maxSpecStringBytes),
+				Name:      truncateDiagnostic(nestedString(im, "name"), maxSpecStringBytes),
+				Change:    truncateDiagnostic(nestedString(im, "change"), maxSpecStringBytes),
+				Detail:    clipDiagnostic(redact, nestedString(im, "detail"), maxDiagnosticBytes),
+			})
+		}
+		if pf.FeatureID != "" || pf.Reason != "" || pf.Message != "" || len(pf.Items) > 0 {
+			out = append(out, pf)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hasReportedFeature(features []EffectiveFeature) bool {
+	for _, f := range features {
+		if f.RawStatus != "" {
 			return true
 		}
 	}
 	return false
+}
+
+func helmConflictExplainsFailure(message string, conflicts []rawHelmRelease) bool {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" || len(conflicts) == 0 {
+		return false
+	}
+	lines := strings.Split(trimmed, "\n")
+	matchedAny := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "cannot manage chart ") {
+			return false
+		}
+		lineMatched := false
+		for _, r := range conflicts {
+			if helmConflictLineMatches(line, r) {
+				lineMatched = true
+				break
+			}
+		}
+		if !lineMatched {
+			return false
+		}
+		matchedAny = true
+	}
+	return matchedAny
+}
+
+func helmConflictLineMatches(line string, r rawHelmRelease) bool {
+	prefix := fmt.Sprintf("cannot manage chart %s/%s.", r.releaseNamespace, r.releaseName)
+	if r.conflictMessage == "" {
+		return line == prefix
+	}
+	msg := strings.TrimSpace(r.conflictMessage)
+	return line == prefix+" "+msg+"." || line == prefix+" "+msg
 }
 
 func meaningfulDependencies(raw string) string {

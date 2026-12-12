@@ -1,12 +1,14 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   RESOURCE_ACTION_IDS,
+  SVELTOS_CONFIG_GROUP,
   buildResourceActionTarget,
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
   parseResourceActionId,
   readResourceActionError,
+  sveltosProfileApiPath,
   requiresReapproval,
   supportsReviewedAction,
   type ResourceActionAccessRequest,
@@ -24,13 +26,148 @@ import {
   type ResourceActionRetry,
   type ResourceActionStage,
   type ResourceActionTarget,
+  type SveltosPauseState,
 } from '@skyhook-io/k8s-ui'
-import { ApiError, apiFetch, useCapabilities, useRadarFeature } from './client'
+import { ApiError, apiFetch, resourceQueryOptions, useCapabilities, useRadarFeature } from './client'
 import { apiUrl, getApiBase } from './config'
 import { connectionHeaderValue, connectionHeaders } from './connectionBinding'
-import { markShownInline, readErrorResponse } from './httpErrors'
+import { httpStatusMessage, markShownInline, readErrorResponse } from './httpErrors'
 import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } from './reviewedActionMutation'
+import { trimInfinitePages } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
+
+export type SveltosPauseOutcomeKind = 'applied' | 'alreadyInDesiredState'
+
+export interface SveltosPauseOutcome {
+  outcome: SveltosPauseOutcomeKind
+  uid?: string
+  resourceVersion: string
+  paused: boolean
+  pauseAnnotationPresent: boolean
+  pauseState: SveltosPauseState
+  reconciliationLabel?: string
+}
+
+export interface SveltosProfilePauseOptions {
+  /**
+   * Explicit Radar API base (e.g. from Radar Hub targeting a management
+   * cluster) used without mutating the global API base. When provided, the
+   * host is responsible for capability gating.
+   */
+  apiBase?: string
+  /** Called when a pause/resume write succeeds, even if the dialog unmounts before completion. */
+  onWritten?: (result: SveltosPauseOutcome) => void
+  /** When the caller issues its own scoped fresh detail read, mark profile detail queries stale without double-fetching. */
+  skipProfileRefetch?: boolean
+  /** The caller settles the overview from its own fresh readback. */
+  skipOverviewRefetch?: boolean
+}
+
+export function resolveSveltosPauseApiBase(apiBase?: string): string {
+  if (apiBase) return apiBase.replace(/\/+$/, '')
+  return getApiBase()
+}
+
+export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProfilePauseOptions) {
+  const queryClient = useQueryClient()
+  const hasExplicitHookBase = Boolean(hookOptions?.apiBase)
+  const { guard } = useRadarFeature('sveltos', { enabled: !hasExplicitHookBase })
+  const onWrittenRef = useRef(hookOptions?.onWritten)
+  onWrittenRef.current = hookOptions?.onWritten
+  return useMutation({
+    mutationFn: async (vars: {
+      kind: 'clusterprofiles' | 'profiles'
+      namespace: string
+      name: string
+      uid: string
+      resourceVersion: string
+      apiBase?: string
+      connectionId?: string | undefined
+    }): Promise<SveltosPauseOutcome> => {
+      const { kind, namespace, name, uid, resourceVersion, apiBase: callApiBase } = vars
+      const hasExplicitTarget = hasExplicitHookBase
+      const resolvedApiBase = resolveSveltosPauseApiBase(callApiBase ?? hookOptions?.apiBase)
+      const connectionId = 'connectionId' in vars ? vars.connectionId : connectionHeaderValue(resolvedApiBase)
+      const path = `${sveltosProfileApiPath(kind, namespace || '_', name)}/${pause ? 'pause' : 'resume'}`
+      const post = async () => {
+        const response = await apiFetch(
+          apiUrl(path, resolvedApiBase),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...connectionHeaders(connectionId) },
+            body: JSON.stringify({ resourceVersion, uid }),
+          },
+          { connectionId },
+        )
+        if (!response.ok) {
+          const { body, unknownRoute } = await readErrorResponse(response)
+          throw new ApiError(
+            body.error || httpStatusMessage(response.status, response.statusText),
+            response.status,
+            body,
+            { unknownRoute },
+          )
+        }
+        return response.json() as Promise<SveltosPauseOutcome>
+      }
+      const updated = await (hasExplicitTarget ? post() : guard(post))
+
+      const sameTarget = hasExplicitTarget
+        ? connectionHeaderValue(resolvedApiBase) === connectionId
+        : getApiBase() === resolvedApiBase && connectionHeaderValue(resolvedApiBase) === connectionId
+
+      if (updated.pauseAnnotationPresent !== pause) {
+        if (sameTarget) {
+          trimInfinitePages(queryClient, ['sveltos', 'profile', resolvedApiBase, kind, namespace, name])
+          trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+          if (resolvedApiBase === getApiBase()) {
+            const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
+            void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })
+          }
+        }
+        const error = new Error(pause
+          ? 'Kubernetes returned the profile without the pause annotation.'
+          : 'Kubernetes returned the profile with the pause annotation still set.')
+        markShownInline(error)
+        throw error
+      }
+
+      if (sameTarget) {
+        if (!hookOptions?.skipOverviewRefetch) {
+          trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+        }
+        if (!hookOptions?.skipProfileRefetch) {
+          trimInfinitePages(queryClient, ['sveltos', 'profile', resolvedApiBase, kind, namespace, name])
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name],
+            refetchType: 'none',
+          })
+        }
+        if (resolvedApiBase === getApiBase()) {
+          const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
+          void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })
+        }
+      }
+      return updated
+    },
+    onSuccess: (result) => {
+      if (result.outcome === 'alreadyInDesiredState') {
+        showApiNotice(pause ? 'Profile was already paused' : 'Profile was already resumed', undefined, 'info')
+      } else {
+        showApiSuccess(pause ? 'Profile pause request accepted' : 'Profile resume request accepted')
+      }
+      onWrittenRef.current?.(result)
+    },
+    meta: {
+      errorMessage: pause ? 'Could not pause the profile' : 'Could not resume the profile',
+    },
+  })
+}
 
 export interface ResourceActionRequestOptions {
   apiBase?: string

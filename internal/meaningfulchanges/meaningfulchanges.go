@@ -24,6 +24,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 const (
@@ -217,6 +218,7 @@ var (
 		"Deployment", "StatefulSet", "DaemonSet", "Rollout", "Service", "Ingress",
 		"HorizontalPodAutoscaler", "Application", "Kustomization", "HelmRelease",
 		"GitRepository", "OCIRepository", "HelmRepository",
+		"ClusterProfile", "Profile", "ClusterSummary", "ClusterReport", "SveltosCluster",
 		"ResourceQuota", "LimitRange",
 		"CronJob", "PodDisruptionBudget",
 		"Gateway", "HTTPRoute", "GRPCRoute", "TCPRoute", "UDPRoute", "TLSRoute", "ReferenceGrant",
@@ -283,7 +285,8 @@ type Query struct {
 }
 
 // Viewer gates the Pod and workload names a row carries beyond its own
-// object. Nil fields mean auth is off.
+// object, and field-level visibility for Sveltos ClusterReport message diffs.
+// Nil fields mean auth is off.
 type Viewer struct {
 	// CanReadPods gates Pod-derived names, stale-env evidence, and
 	// RunningCodeChanged rows.
@@ -771,15 +774,15 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	var events []timeline.TimelineEvent
 	saturated := false
 	if !skipTracked {
-		var err error
-		if events, err = store.Query(ctx, opts); err != nil {
+		raw, err := store.Query(ctx, opts)
+		if err != nil {
 			return nil, false, err
 		}
-		saturated = len(events) > bound
-		if saturated {
-			events = events[:bound]
+		if len(raw) > bound {
+			saturated = true
+			raw = raw[:bound]
 		}
-		events = filterTrackedGroupEvents(events)
+		events = filterTrackedGroupEvents(raw)
 	}
 	if !includeCustom {
 		return events, saturated, nil
@@ -1201,6 +1204,11 @@ var trackedKindGroups = map[string]string{
 	"GitRepository":                  "source.toolkit.fluxcd.io",
 	"OCIRepository":                  "source.toolkit.fluxcd.io",
 	"HelmRepository":                 "source.toolkit.fluxcd.io",
+	"ClusterProfile":                 sveltos.ConfigGroup,
+	"Profile":                        sveltos.ConfigGroup,
+	"ClusterSummary":                 sveltos.ConfigGroup,
+	"ClusterReport":                  sveltos.ConfigGroup,
+	"SveltosCluster":                 sveltos.ClusterGroup,
 	"MutatingWebhookConfiguration":   "admissionregistration.k8s.io",
 	"ValidatingWebhookConfiguration": "admissionregistration.k8s.io",
 	"CronJob":                        "batch",
@@ -1368,6 +1376,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
 	}
+	if hasDeletionStartedField(e) {
+		return issuesapi.ChangeCategoryLifecycle, "deletion started"
+	}
 	if hasRuntimeStatusField(e) {
 		return issuesapi.ChangeCategoryRuntimeStatus, "status field changed"
 	}
@@ -1383,14 +1394,41 @@ func hasSpecConfigField(e timeline.TimelineEvent) bool {
 	if trackedGroup && (isConfigKind(e.Kind) || isWebhookConfigKind(e.Kind) || isRBACKind(e.Kind)) {
 		return true
 	}
+	sveltosPausePath := "metadata.annotations[" + strings.ToLower(sveltos.PauseAnnotation) + "]"
 	for _, f := range e.Diff.Fields {
 		p := strings.ToLower(f.Path)
 		if isNodeEvent(e) && (strings.HasPrefix(p, "metadata.labels") || strings.HasPrefix(p, "metadata.annotations")) {
 			return true
 		}
+		if trackedGroup && isSveltosConfigKind(e.Kind) && p == sveltosPausePath {
+			return true
+		}
+		if trackedGroup && e.Kind == "SveltosCluster" && strings.HasPrefix(p, "metadata.labels") {
+			return true
+		}
 		if strings.HasPrefix(p, "spec.") || strings.HasPrefix(p, "metadata.generation") || (trackedGroup && (p == "immutable" || strings.HasPrefix(p, "data"))) {
 			return true
 		}
+	}
+	return false
+}
+
+func hasDeletionStartedField(e timeline.TimelineEvent) bool {
+	if !eventGroupMatchesTracked(e.Kind, e.APIVersion) || (!isSveltosConfigKind(e.Kind) && e.Kind != "SveltosCluster") {
+		return false
+	}
+	for _, f := range e.Diff.Fields {
+		if strings.EqualFold(f.Path, "metadata.deletionTimestamp") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSveltosConfigKind(kind string) bool {
+	switch kind {
+	case "ClusterProfile", "Profile", "ClusterSummary", "ClusterReport":
+		return true
 	}
 	return false
 }
@@ -1849,6 +1887,16 @@ func canonicalKindWithDiscovery(d *k8s.ResourceDiscovery, kind string) string {
 		return "ClusterRole"
 	case "clusterrolebinding", "clusterrolebindings":
 		return "ClusterRoleBinding"
+	case "clusterprofile", "clusterprofiles":
+		return "ClusterProfile"
+	case "profile", "profiles":
+		return "Profile"
+	case "clustersummary", "clustersummaries":
+		return "ClusterSummary"
+	case "clusterreport", "clusterreports":
+		return "ClusterReport"
+	case "sveltoscluster", "sveltosclusters":
+		return "SveltosCluster"
 	default:
 		if kind == "" {
 			return ""

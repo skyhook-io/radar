@@ -22,6 +22,11 @@ import (
 // MaxSSEClients limits the number of concurrent SSE connections to prevent resource exhaustion
 const MaxSSEClients = 100
 
+type sseClientAuthorizer struct {
+	Authorize       func(group, resource, namespace, verb string) bool
+	AuthorizeCached func(group, resource, namespace, verb string) (allowed, ok bool)
+}
+
 // SSEBroadcaster manages Server-Sent Events connections
 type SSEBroadcaster struct {
 	clients    map[chan SSEEvent]ClientInfo
@@ -83,7 +88,8 @@ type ClientInfo struct {
 	// request. nil when no authorizer was wired (defensive / tests) —
 	// clientCanSeeChange then falls back to the namespace + denied-kind gate.
 	// When auth is disabled the closure is still set and returns true.
-	Authorize func(group, resource, namespace, verb string) bool
+	Authorize       func(group, resource, namespace, verb string) bool
+	AuthorizeCached func(group, resource, namespace, verb string) (allowed, ok bool)
 }
 
 type clientRegistration struct {
@@ -94,6 +100,7 @@ type clientRegistration struct {
 	topology         bool
 	deniedKinds      map[topology.NodeKind]bool
 	authorize        func(group, resource, namespace, verb string) bool
+	authorizeCached  func(group, resource, namespace, verb string) (allowed, ok bool)
 }
 
 // SSEEvent represents an event to send to clients
@@ -369,7 +376,15 @@ func (b *SSEBroadcaster) run() {
 				close(reg.ch) // Signal rejection by closing the channel
 				continue
 			}
-			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, Topology: reg.topology, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize}
+			b.clients[reg.ch] = ClientInfo{
+				Namespaces:       reg.namespaces,
+				ViewMode:         reg.viewMode,
+				ShowPolicyEffect: reg.showPolicyEffect,
+				Topology:         reg.topology,
+				DeniedKinds:      reg.deniedKinds,
+				Authorize:        reg.authorize,
+				AuthorizeCached:  reg.authorizeCached,
+			}
 			b.mu.Unlock()
 			log.Printf("SSE client connected (namespaces=%v, view=%s, topology=%t), total clients: %d", reg.namespaces, reg.viewMode, reg.topology, len(b.clients))
 
@@ -957,7 +972,28 @@ func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, grou
 	}
 	b.mu.RUnlock()
 
+	isSveltosReport := group == sveltos.ConfigGroup && resource == "clusterreports"
 	for _, t := range targets {
+		if isSveltosReport {
+			if t.info.Authorize == nil && t.info.AuthorizeCached == nil {
+				if clientCanSeeChange(t.info, namespace, group, resource, kind) {
+					safeSend(t.ch, event)
+				}
+				continue
+			}
+			if namespace != "" && t.info.Namespaces != nil && !slices.Contains(t.info.Namespaces, namespace) {
+				continue
+			}
+			// Deliver structural ClusterReport invalidations only on an existing
+			// cached permit (or auth-off, where AuthorizeCached returns true,true);
+			// cold misses wait for the ordinary plan fetch/refresh.
+			if t.info.AuthorizeCached != nil {
+				if allowed, ok := t.info.AuthorizeCached(group, resource, namespace, "list"); ok && allowed {
+					safeSend(t.ch, event)
+				}
+			}
+			continue
+		}
 		if clientCanSeeChange(t.info, namespace, group, resource, kind) {
 			safeSend(t.ch, event)
 		}
@@ -999,6 +1035,10 @@ func clientCanSeeChange(info ClientInfo, namespace, group, resource, kind string
 // authorize gates per-kind change frames for the client's user (may be nil in
 // tests / when no authorizer is wired).
 func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool, showPolicyEffect, wantsTopology bool) chan SSEEvent {
+	return b.subscribeWithAuthorizer(namespaces, viewMode, deniedKinds, sseClientAuthorizer{Authorize: authorize}, showPolicyEffect, wantsTopology)
+}
+
+func (b *SSEBroadcaster) subscribeWithAuthorizer(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authz sseClientAuthorizer, showPolicyEffect, wantsTopology bool) chan SSEEvent {
 	// Check client count before creating the channel to fail fast
 	b.mu.RLock()
 	clientCount := len(b.clients)
@@ -1019,7 +1059,16 @@ func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedK
 	}
 
 	ch := make(chan SSEEvent, 10)
-	b.register <- clientRegistration{ch: ch, namespaces: sortedNs, viewMode: viewMode, showPolicyEffect: showPolicyEffect, topology: wantsTopology, deniedKinds: deniedKinds, authorize: authorize}
+	b.register <- clientRegistration{
+		ch:               ch,
+		namespaces:       sortedNs,
+		viewMode:         viewMode,
+		showPolicyEffect: showPolicyEffect,
+		topology:         wantsTopology,
+		deniedKinds:      deniedKinds,
+		authorize:        authz.Authorize,
+		authorizeCached:  authz.AuthorizeCached,
+	}
 	return ch
 }
 
@@ -1037,6 +1086,10 @@ func (b *SSEBroadcaster) ClientCount() int {
 
 // HandleSSE is the HTTP handler for the SSE endpoint
 func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool) {
+	b.handleSSEWithAuthorizer(w, r, deniedKinds, sseClientAuthorizer{Authorize: authorize})
+}
+
+func (b *SSEBroadcaster) handleSSEWithAuthorizer(w http.ResponseWriter, r *http.Request, deniedKinds map[topology.NodeKind]bool, authz sseClientAuthorizer) {
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1063,7 +1116,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	}
 
 	// Subscribe to events
-	eventCh := b.Subscribe(namespaces, viewMode, deniedKinds, authorize, policyEffect, wantsTopology)
+	eventCh := b.subscribeWithAuthorizer(namespaces, viewMode, deniedKinds, authz, policyEffect, wantsTopology)
 	if eventCh == nil {
 		http.Error(w, "Too many SSE connections", http.StatusServiceUnavailable)
 		return
@@ -1107,10 +1160,10 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 			opts.ShowPolicyEffect = policyEffect
 			if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
 				topo.StripNodeKinds(deniedKinds)
-				topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authorize)))
-				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
-				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
-				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
+				topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authz.Authorize)))
+				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authz.Authorize)))
+				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authz.Authorize))
+				topo.StripSecretsExcept(authorizedSecretTuples(topo, authz.Authorize))
 				data, marshalErr := json.Marshal(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)

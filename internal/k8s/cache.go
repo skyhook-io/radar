@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
 
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -136,9 +135,6 @@ type ResourceCache struct {
 	// continuously OutOfSync. Lives here so its lifecycle is the cache's:
 	// recreated per cluster, dropped on a kubeconfig context switch.
 	argoDrift *argoDriftTracker
-	// sveltosBlocked tracks when each Sveltos ClusterSummary was first observed
-	// in the Blocked state when Sveltos records no transition timestamp.
-	sveltosBlocked *argoDriftTracker
 	// cronJobScheduleObservations only counts schedule changes observed by this cache, so
 	// restart and context-switch boundaries cannot manufacture run history.
 	cronJobScheduleObservations *cronJobScheduleObservationTracker
@@ -169,33 +165,6 @@ func (c *ResourceCache) Stop() {
 	if c.ResourceCache != nil {
 		c.ResourceCache.Stop()
 	}
-}
-
-// ObserveSveltosBlocked records whether a Sveltos ClusterSummary is currently
-// in the Blocked state and returns the first continuous observation timestamp,
-// clearing it once the summary leaves Blocked.
-func (c *ResourceCache) ObserveSveltosBlocked(uid types.UID, blocked bool, now time.Time) time.Time {
-	if c == nil || c.sveltosBlocked == nil {
-		return time.Time{}
-	}
-	return c.sveltosBlocked.observe(uid, blocked, now)
-}
-
-// ForgetSveltosBlocked removes a ClusterSummary's blocked onset entry immediately
-// when the summary is deleted or observed no longer blocked.
-func (c *ResourceCache) ForgetSveltosBlocked(uid types.UID) {
-	if c == nil || c.sveltosBlocked == nil {
-		return
-	}
-	c.sveltosBlocked.forget(uid)
-}
-
-// PurgeSveltosBlocked drops entries not observed within retain.
-func (c *ResourceCache) PurgeSveltosBlocked(now time.Time) {
-	if c == nil || c.sveltosBlocked == nil {
-		return
-	}
-	c.sveltosBlocked.purge(now, argoDriftRetain)
 }
 
 // Generation identifies the construction this cache came from. Every
@@ -583,7 +552,6 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			permissionResult:            clonePermissionCheckResult(permResult),
 			secretsEnabled:              scopes["secrets"].Enabled,
 			argoDrift:                   newArgoDriftTracker(),
-			sveltosBlocked:              newArgoDriftTracker(),
 			cronJobScheduleObservations: cronJobScheduleObservations,
 			secretWriteTimes:            secretWriteTimes,
 			workloadImageSetters:        workloadImageSetters,

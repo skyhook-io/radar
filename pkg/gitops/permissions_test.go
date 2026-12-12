@@ -136,6 +136,8 @@ func TestPermissionDeniedSummaryNamesTheObject(t *testing.T) {
 	}{
 		{PermissionDenied{Verb: "get", Group: "argoproj.io", Resource: "applications", Kind: "Application", Namespace: "argocd", Name: "demo"}, "Kubernetes denied permission to read Argo CD Application demo in argocd."},
 		{PermissionDenied{Verb: "patch", Group: "source.toolkit.fluxcd.io", Resource: "gitrepositories", Kind: "GitRepository", Namespace: "sources", Name: "repo"}, "Kubernetes denied permission to patch Flux GitRepository repo in sources."},
+		{PermissionDenied{Verb: "patch", Group: "config.projectsveltos.io", Resource: "clusterprofiles", Kind: "ClusterProfile", Name: "platform"}, "Kubernetes denied permission to patch Sveltos ClusterProfile platform."},
+		{PermissionDenied{Verb: "get", Group: "config.projectsveltos.io", Resource: "profiles", Kind: "Profile", Namespace: "fleet", Name: "app"}, "Kubernetes denied permission to read Sveltos Profile app in fleet."},
 	} {
 		if got := tc.denied.Summary(); got != tc.want {
 			t.Errorf("Summary()=%q, want %q", got, tc.want)

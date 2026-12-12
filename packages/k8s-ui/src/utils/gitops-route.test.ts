@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest'
-import { gitOpsRouteForKind, gitOpsRouteForOwner, gitOpsRouteForResource } from './gitops-route'
+import {
+  gitOpsDetailTargetForOwner,
+  gitOpsDetailTargetForResource,
+  gitOpsRouteForKind,
+  gitOpsRouteForOwner,
+  gitOpsRouteForResource,
+  isSveltosDetailRouteTarget,
+  sveltosDrawerTargetForResource,
+  sveltosIssueGitOpsPath,
+  sveltosIssueGitOpsTarget,
+} from './gitops-route'
 
 describe('gitOpsRouteForOwner', () => {
   it('routes to detail URL for Argo with known namespace', () => {
@@ -93,5 +103,154 @@ describe('gitOpsRouteForKind', () => {
     expect(gitOpsRouteForKind('HelmRelease', 'flux-system', 'demo', '', false))
       .toBe('/gitops/detail/helmreleases/flux-system/demo')
     expect(gitOpsRouteForKind('HelmRelease', 'flux-system', 'demo', '', true)).toBeNull()
+  })
+
+  it('routes SveltosCluster to the Sveltos cluster detail page when namespaced', () => {
+    expect(gitOpsRouteForResource({
+      apiVersion: 'lib.projectsveltos.io/v1beta1',
+      kind: 'SveltosCluster',
+      metadata: { namespace: 'fleet', name: 'spoke-1' },
+    })).toBe('/gitops/detail/sveltosclusters/fleet/spoke-1?apiGroup=lib.projectsveltos.io')
+    expect(gitOpsRouteForResource({
+      apiVersion: 'lib.projectsveltos.io/v1beta1',
+      kind: 'SveltosCluster',
+      metadata: { namespace: '', name: 'spoke-1' },
+    })).toBeNull()
+  })
+})
+
+describe('sveltosIssueGitOpsPath', () => {
+  const profileIssue = {
+    group: 'config.projectsveltos.io',
+    kind: 'ClusterProfile',
+    namespace: '',
+    name: 'baseline',
+    count: 3,
+    diagnostic_context: {
+      facts: [{
+        type: 'sveltos_affected_clusters',
+        refs: [
+          { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' },
+          { group: 'cluster.x-k8s.io', kind: 'Cluster', namespace: 'fleet', name: 'capi-1' },
+        ],
+      }],
+    },
+  }
+
+  it('opens the profile detail page pinned to ?target= when clicking an affected cluster', () => {
+    expect(sveltosIssueGitOpsPath(
+      { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' },
+      profileIssue,
+    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-1')
+
+    expect(sveltosIssueGitOpsPath(
+      { group: 'cluster.x-k8s.io', kind: 'Cluster', namespace: 'fleet', name: 'capi-1' },
+      { ...profileIssue, kind: 'Profile', namespace: 'fleet', name: 'team-a' },
+    )).toBe('/gitops/detail/profiles/fleet/team-a?apiGroup=config.projectsveltos.io&target=capi%3Afleet%2Fcapi-1')
+  })
+
+  it('pins ?target= on subject click when a single target is affected, and opens unpinned for multi-target issues', () => {
+    expect(sveltosIssueGitOpsPath(
+      { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
+      profileIssue,
+    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io')
+
+    expect(sveltosIssueGitOpsPath(
+      { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
+      {
+        ...profileIssue,
+        count: 1,
+        diagnostic_context: {
+          facts: [{
+            type: 'sveltos_affected_clusters',
+            refs: [{ group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' }],
+          }],
+        },
+      },
+    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-1')
+  })
+
+  it('produces structured targets via sveltosIssueGitOpsTarget, sveltosDrawerTargetForResource, and gitOpsDetailTargetForOwner', () => {
+    expect(sveltosIssueGitOpsTarget(
+      { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' },
+      profileIssue,
+    )).toEqual({
+      group: 'config.projectsveltos.io',
+      kind: 'ClusterProfile',
+      namespace: undefined,
+      name: 'baseline',
+      target: 'fleet/spoke-1',
+    })
+
+    expect(sveltosDrawerTargetForResource({
+      apiVersion: 'config.projectsveltos.io/v1beta1',
+      kind: 'ClusterProfile',
+      metadata: { name: 'baseline' },
+    })).toEqual({
+      group: 'config.projectsveltos.io',
+      kind: 'ClusterProfile',
+      namespace: undefined,
+      name: 'baseline',
+    })
+
+    expect(gitOpsDetailTargetForResource({
+      apiVersion: 'lib.projectsveltos.io/v1beta1',
+      kind: 'SveltosCluster',
+      metadata: { namespace: 'fleet', name: 'spoke-1' },
+    })).toEqual({
+      group: 'lib.projectsveltos.io',
+      kind: 'SveltosCluster',
+      namespace: 'fleet',
+      name: 'spoke-1',
+    })
+
+    expect(gitOpsDetailTargetForOwner({
+      tool: 'argocd',
+      kind: 'applications',
+      namespace: 'argocd',
+      name: 'guestbook',
+    })).toEqual({
+      group: 'argoproj.io',
+      kind: 'applications',
+      namespace: 'argocd',
+      name: 'guestbook',
+    })
+    expect(gitOpsDetailTargetForOwner({
+      tool: 'argocd',
+      kind: 'applications',
+      namespace: '',
+      name: 'guestbook',
+    })).toBeNull()
+  })
+
+  it('scopes isSveltosDetailRouteTarget to Sveltos targets only and excludes Argo CD, Flux, and group-less Cluster', () => {
+    expect(isSveltosDetailRouteTarget({ kind: 'ClusterProfile', group: 'config.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'profiles', group: 'config.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'SveltosCluster', group: 'lib.projectsveltos.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster', group: 'cluster.x-k8s.io' })).toBe(true)
+    expect(isSveltosDetailRouteTarget({ kind: 'ClusterProfile' })).toBe(true)
+
+    expect(isSveltosDetailRouteTarget({ kind: 'Application', group: 'argoproj.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'applications', group: 'argoproj.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Kustomization', group: 'kustomize.toolkit.fluxcd.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster', group: 'postgresql.cnpg.io' })).toBe(false)
+    expect(isSveltosDetailRouteTarget({ kind: 'Cluster' })).toBe(false)
+  })
+
+  it('pins ?target= when clicking an affected profile inside a SveltosCluster issue, and opens cluster detail for the cluster itself', () => {
+    const clusterIssue = {
+      group: 'lib.projectsveltos.io',
+      kind: 'SveltosCluster',
+      namespace: 'fleet',
+      name: 'spoke-down',
+    }
+    expect(sveltosIssueGitOpsPath(
+      { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
+      clusterIssue,
+    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-down')
+
+    expect(sveltosIssueGitOpsPath(clusterIssue, clusterIssue))
+      .toBe('/gitops/detail/sveltosclusters/fleet/spoke-down?apiGroup=lib.projectsveltos.io')
   })
 })

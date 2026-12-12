@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -19,7 +21,7 @@ func TestSveltosInlineConfigIsOmitted(t *testing.T) {
 			}
 			spec := inline
 			status := map[string]any{"matchingClusters": []any{map[string]any{"name": "spoke-a"}}}
-			group, want, detailWant := "config.projectsveltos.io", "1 matching clusters", "podinfo"
+			group, want, detailWant := "config.projectsveltos.io", "OneTime", "podinfo"
 			if kind == "ClusterSummary" {
 				spec = map[string]any{"clusterProfileSpec": inline, "clusterName": "spoke-a", "clusterNamespace": "fleet"}
 				status = map[string]any{
@@ -104,34 +106,25 @@ func TestSveltosRetryAfterFailureIsAFailure(t *testing.T) {
 	}
 }
 
-func TestSveltosProfileSummaryFiltersFormerFailedClusters(t *testing.T) {
+func TestSveltosProfileSummaryOmitsUnscopedTargetCountsAndIssues(t *testing.T) {
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
 		"metadata": map[string]any{"name": "podinfo", "uid": "cp-1"},
 		"status": map[string]any{
 			"matchingClusters": []any{
-				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "team-b", "name": "spoke-b", "uid": "uid-b"},
 			},
 			"failedClusters": []any{
 				map[string]any{
-					"clusterRef":     map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-old", "uid": "uid-old"},
-					"failureMessage": "former target failure",
+					"clusterRef":     map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "team-b", "name": "spoke-b", "uid": "uid-b"},
+					"failureMessage": "write failed",
 				},
 			},
 		},
 	}}
-	if s := summarizeSveltosDelivery(u); s.Issue != "" {
-		t.Fatalf("former target failedCluster should not raise summary issue, got %q", s.Issue)
-	}
-
-	u.Object["status"].(map[string]any)["failedClusters"] = []any{
-		map[string]any{
-			"clusterRef":     map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
-			"failureMessage": "write failed",
-		},
-	}
-	if s := summarizeSveltosDelivery(u); s.Issue == "" {
-		t.Fatalf("current matched failedCluster should raise summary issue")
+	s := summarizeSveltosDelivery(u)
+	if s.Issue != "" || s.Status != "" {
+		t.Fatalf("un-enriched ClusterProfile summary must omit target counts and Issue, got status=%q issue=%q", s.Status, s.Issue)
 	}
 }
 
@@ -173,6 +166,74 @@ func TestSveltosSummaryConflictNotDuplicated(t *testing.T) {
 	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
 	if s := summarizeSveltosDelivery(u); s.Issue != "Helm release would conflict" {
 		t.Fatalf("dry-run conflict issue = %q, want Helm release would conflict", s.Issue)
+	}
+}
+
+func TestSveltosClusterSummaryUsesSharedEvaluatorAndGrace(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	mk := func(age time.Duration, status map[string]any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"name": "spoke-a", "namespace": "fleet"},
+			"status":   status,
+		}}
+		u.SetCreationTimestamp(metav1.NewTime(now.Add(-age)))
+		return u
+	}
+
+	if s := summarizeSveltosClusterAt(mk(30*time.Second, map[string]any{"ready": false}), now); s.Issue != "" {
+		t.Fatalf("young not-ready cluster within grace should have no issue, got %q", s.Issue)
+	}
+	if s := summarizeSveltosClusterAt(mk(2*time.Minute, map[string]any{"ready": false}), now); s.Issue != "Sveltos cluster is not ready" {
+		t.Fatalf("stale not-ready cluster issue = %q", s.Issue)
+	}
+	if s := summarizeSveltosClusterAt(mk(10*time.Second, map[string]any{"connectionStatus": "Down", "ready": false}), now); s.Issue != "Sveltos cluster connection is down" {
+		t.Fatalf("down cluster issue = %q", s.Issue)
+	}
+	if s := summarizeSveltosClusterAt(mk(10*time.Second, map[string]any{"connectionStatus": "Healthy", "failureMessage": "token expired"}), now); s.Issue != "Sveltos cluster reconciliation failed" {
+		t.Fatalf("failed cluster issue = %q", s.Issue)
+	}
+}
+
+func TestSveltosDeliverySummaryReportsDriftAndDryRunMatchingCount(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "apps-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{
+				"featureID":       "Resources",
+				"status":          "Provisioning",
+				"lastAppliedTime": now.Add(-15 * time.Minute).Format(time.RFC3339),
+				"driftHistory": map[string]any{
+					"lastDetectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339),
+					"resources":        []any{map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg", "detectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339)}},
+				},
+			}},
+		},
+	}}
+	if s := summarizeSveltosDeliveryAt(sum, now); s.Issue != "Resources drift detected" {
+		t.Fatalf("drifted ClusterSummary issue = %q, want Resources drift detected", s.Issue)
+	}
+
+	reconciledSum := sum.DeepCopy()
+	reconciledSum.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["status"] = "Provisioned"
+	if s := summarizeSveltosDeliveryAt(reconciledSum, now); s.Issue != "" {
+		t.Fatalf("Provisioned ClusterSummary with driftHistory should be reconciled, got issue = %q", s.Issue)
+	}
+
+	dryProfile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "guardrails"},
+		"spec":     map[string]any{"syncMode": "DryRun"},
+		"status": map[string]any{"matchingClusters": []any{
+			map[string]any{"name": "spoke-1"},
+			map[string]any{"name": "spoke-2"},
+		}},
+	}}
+	if s := summarizeSveltosDeliveryAt(dryProfile, now); s.Status != "Dry run: nothing applied" {
+		t.Fatalf("dry-run profile status = %q", s.Status)
 	}
 }
 

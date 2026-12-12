@@ -19,6 +19,10 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
+  | 'config.projectsveltos.io/ClusterProfile/pause'
+  | 'config.projectsveltos.io/ClusterProfile/resume'
+  | 'config.projectsveltos.io/Profile/pause'
+  | 'config.projectsveltos.io/Profile/resume'
   | 'kueue.x-k8s.io/Workload/stop'
   | 'kueue.x-k8s.io/Workload/resume'
 

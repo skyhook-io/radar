@@ -349,12 +349,14 @@ func TestApplyConflictDetailsKeepsGenericConflictsGeneric(t *testing.T) {
 
 func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, listKind string, resource k8s.APIResource, objs ...runtime.Object) dynamic.Interface {
 	t.Helper()
+	t.Cleanup(k8s.SnapshotTestConnection())
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		gvr: listKind,
 	}, objs...)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{resource}); err != nil {
 		t.Fatalf("InitTestDynamicResourceCache: %v", err)
 	}
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "mcp-test"})
 	t.Cleanup(k8s.ResetTestDynamicState)
 	return dyn
 }

@@ -41,7 +41,29 @@ const (
 	fluxHelmNSLabel          = "helm.toolkit.fluxcd.io/namespace"
 	helmReleaseNameAnno      = "meta.helm.sh/release-name"
 	helmReleaseNSAnno        = "meta.helm.sh/release-namespace"
+	sveltosOwnerKindAnno     = "projectsveltos.io/owner-kind"
+	sveltosOwnerNameAnno     = "projectsveltos.io/owner-name"
+	sveltosClusterAnno       = "projectsveltos.io/cluster"
 )
+
+// SveltosStamp holds the raw Sveltos ownership annotations carried by a spoke object.
+type SveltosStamp struct {
+	OwnerKind         string
+	OwnerName         string
+	RegisteredCluster string
+}
+
+// ParseSveltosStamp reads Sveltos's ownership annotations from annotations.
+func ParseSveltosStamp(annotations map[string]string) SveltosStamp {
+	if len(annotations) == 0 {
+		return SveltosStamp{}
+	}
+	return SveltosStamp{
+		OwnerKind:         annotations[sveltosOwnerKindAnno],
+		OwnerName:         annotations[sveltosOwnerNameAnno],
+		RegisteredCluster: annotations[sveltosClusterAnno],
+	}
+}
 
 // Claim is what an object's own metadata says manages it. It is a candidate,
 // not a verdict: a manager decides membership by its own rules (Argo CD's
@@ -100,11 +122,11 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 	if name := annotations[helmReleaseNameAnno]; name != "" {
 		out = append(out, Claim{Manager: resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}, Source: ClaimHelmRelease})
 	}
-	if kind, name := annotations["projectsveltos.io/owner-kind"], annotations["projectsveltos.io/owner-name"]; (kind == "ClusterProfile" || kind == "Profile") && name != "" {
+	if stamp := ParseSveltosStamp(annotations); (stamp.OwnerKind == "ClusterProfile" || stamp.OwnerKind == "Profile") && stamp.OwnerName != "" {
 		out = append(out, Claim{
-			Manager:           resourceid.Ref{Group: "config.projectsveltos.io", Kind: kind, Name: name},
+			Manager:           resourceid.Ref{Group: "config.projectsveltos.io", Kind: stamp.OwnerKind, Name: stamp.OwnerName},
 			Source:            ClaimSveltosProfile,
-			RegisteredCluster: annotations["projectsveltos.io/cluster"],
+			RegisteredCluster: stamp.RegisteredCluster,
 		})
 	}
 	return out

@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // callerReadsAllNamespaces reports whether the caller is unrestricted by
@@ -49,8 +50,8 @@ func (s *Server) recentChangeReadFilter(ctx context.Context) func(issuesapi.Rece
 	}
 }
 
-// recentChangeViewer gates the Pod and workload names change rows carry.
-// The zero Viewer when auth is off.
+// recentChangeViewer gates the Pod and workload names change rows carry, plus
+// exact ClusterReport message diff visibility. The zero Viewer when auth is off.
 func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 	user := auth.UserFromContext(ctx)
 	if user == nil {
@@ -242,6 +243,8 @@ func (s *Server) issueRelatedResourceAccess(r *http.Request) func(issues.Ref) bo
 				return s.canRead(r, ref.Group, "replicasets", ref.Namespace, "get")
 			case ref.Group == "batch" && ref.Kind == "Job":
 				return s.canRead(r, ref.Group, "jobs", ref.Namespace, "get")
+			case ref.Group == sveltos.ConfigGroup && strings.EqualFold(ref.Kind, "Profile"):
+				return s.canRead(r, sveltos.ConfigGroup, "profiles", ref.Namespace, "get")
 			}
 			return true
 		}
@@ -729,6 +732,9 @@ func (s *Server) issueSubjectAccess(r *http.Request) func(issues.Ref) bool {
 				return s.canRead(r, "", "limitranges", ref.Namespace, "get")
 			}
 			return true
+		}
+		if ref.Group == sveltos.ConfigGroup && strings.EqualFold(ref.Kind, "Profile") {
+			return s.canRead(r, sveltos.ConfigGroup, "profiles", ref.Namespace, "get")
 		}
 		// Custom resources the drawer opens only with the caller's own access
 		// to the kind (a kagent RemoteMCPServer, a MetalLB BGPPeer) open their

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { GitOpsDetailTabBar } from './GitOpsDetailHeader'
 import { GitOpsDetailLayout, type GitOpsDetailLayoutProps } from './GitOpsDetailLayout'
 
 const noop = () => {}
@@ -126,6 +127,36 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Project')
     expect(html).not.toContain('Sync…')
     expect(html).not.toContain('Reconcile')
+  })
+
+  it('renders GitOpsDetailTabBar as an underlined tablist matching DetailShell tabs', () => {
+    const html = renderToString(
+      <GitOpsDetailTabBar
+        ariaLabel="Detail view"
+        tabs={[
+          { id: 'clusters', label: 'Clusters', count: 3 },
+          { id: 'yaml', label: 'YAML' },
+        ]}
+        activeTab="clusters"
+        onTabChange={noop}
+        center={<span>Summary</span>}
+        right={<button type="button">Explain</button>}
+      />,
+    )
+    expect(html).toContain('role="tablist"')
+    expect(html).toContain('aria-label="Detail view"')
+    expect(html).toContain('role="tab"')
+    expect(html).toContain('aria-selected="true"')
+    expect(html).toContain('aria-selected="false"')
+    expect(html).not.toContain('aria-pressed')
+    expect(html).not.toContain('<nav')
+    expect(html).toContain('border-b-2')
+    expect(html).toContain('border-skyhook-500')
+    expect(html).toContain('border-transparent')
+    expect(html).toContain('focus-visible:ring-accent')
+    expect(html).toContain('badge-sm bg-theme-elevated')
+    expect(html).toContain('Summary')
+    expect(html).toContain('Explain')
   })
 
   it('renders the Topology, Resources and Activity tabs as an underlined tablist', () => {

@@ -109,15 +109,6 @@ func Classify(in classifyInput) issuesapi.Category {
 		// Generic CRD .status.conditions[]=False fallback. Discriminate the
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
-		switch in.Reason {
-		case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget", "SveltosRolloutHalted":
-			return issuesapi.CategoryGitOpsOperationFailed
-		case "SveltosHelmConflict", "SveltosTargetBlocked", "SveltosDriftDetected":
-			return issuesapi.CategoryGitOpsSyncFailed
-		case "SveltosHelmWouldConflict":
-			// A dry run's preview: nothing synced, so nothing failed to.
-			return issuesapi.CategoryGitOpsResourceWarning
-		}
 		switch {
 		case g == kagent.Group:
 			return issuesapi.CategoryAgentConfiguration
@@ -251,6 +242,9 @@ func conditionTypeFromReason(reason string) string {
 // classifyProblem handles the broad source=problem channel (radar's per-kind
 // detection). Split out to keep Classify readable.
 func classifyProblem(in classifyInput) issuesapi.Category {
+	if cat, ok := classifySveltosReason(in.Reason); ok {
+		return cat
+	}
 	if in.Reason == "Terminating stuck" || in.Reason == "Namespace terminating stuck" {
 		return issuesapi.CategoryTerminationStuck
 	}
@@ -449,6 +443,21 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 	}
 
 	return issuesapi.CategoryUnknown
+}
+
+func classifySveltosReason(reason string) (issuesapi.Category, bool) {
+	switch reason {
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+		return issuesapi.CategoryGitOpsOperationFailed, true
+	case "SveltosDriftDetected":
+		return issuesapi.CategoryGitOpsOutOfSync, true
+	case "SveltosHelmConflict":
+		return issuesapi.CategoryGitOpsResourceWarning, true
+	case "SveltosConnectionDown", "SveltosClusterFailure", "SveltosClusterNotReady":
+		return issuesapi.CategoryOperatorConditionFail, true
+	default:
+		return "", false
+	}
 }
 
 func isForbiddenMessage(message string) bool {

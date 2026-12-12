@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,6 +30,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/mcp"
 	"github.com/skyhook-io/radar/internal/server"
+	"github.com/skyhook-io/radar/internal/timeline"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -219,8 +221,8 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 	// 1. REST overview vs MCP list_resources (clusterprofiles + profiles)
 	var restOverview sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles", nil, &restOverview)
-	restByKey := map[string]sveltos.ProfileOverview{}
-	for _, p := range restOverview.Profiles {
+	restByKey := map[string]sveltos.ProfileSummary{}
+	for _, p := range restOverview.Profiles.Items {
 		restByKey[p.Kind+"/"+p.Namespace+"/"+p.Name] = p
 	}
 	if len(restByKey) == 0 {
@@ -271,13 +273,11 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			}
 			if item.Sveltos.SyncMode != want.SyncMode ||
 				item.Sveltos.Paused != want.Paused ||
+				item.Sveltos.PauseAnnotationPresent != want.PauseAnnotationPresent ||
 				item.Sveltos.PauseState != want.PauseState ||
-				item.Sveltos.Worst != want.Worst ||
-				item.Sveltos.BoardState != want.BoardState ||
-				item.Sveltos.DeliveryLabel != want.DeliveryLabel ||
+				item.Sveltos.TargetsNotEvaluated != want.TargetsNotEvaluated ||
 				item.Sveltos.Partial != want.Partial ||
-				item.Sveltos.TargetCount != want.TargetCount ||
-				!reflect.DeepEqual(item.Sveltos.Counts, want.Counts) {
+				!reflect.DeepEqual(item.Sveltos.Delivery, want.Delivery) {
 				t.Fatalf("MCP list_resources(%s) row %s = %+v, REST = %+v", tc.listKind, key, item.Sveltos, want)
 			}
 		}
@@ -336,6 +336,9 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			t.Fatalf("get_resource(%s/%s) missing resourceContext.sveltos.profile", tc.kind, tc.name)
 		}
 		assertProfileContextMatchesREST(t, "get_resource("+tc.name+")", mcpGet.ResourceContext.Sveltos.Profile, restDetail)
+		if mcpGet.ResourceContext.Sveltos.Profile.Targeting != nil {
+			t.Fatalf("get_resource(%s/%s) emitted targeting without evaluation", tc.kind, tc.name)
+		}
 
 		// diagnose: for ClusterProfile test both "" and "_" namespace (and /mcp-readonly).
 		nsVariants := []string{tc.namespace}
@@ -346,7 +349,7 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			var mcpDiag struct {
 				Resource json.RawMessage `json:"resource"`
 				Sveltos  *struct {
-					Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+					Profile *sveltos.ProfileDetail `json:"profile"`
 				} `json:"sveltos"`
 			}
 			callMCPJSON(t, roSession, "diagnose", map[string]any{
@@ -410,8 +413,8 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 
 	var mcpSummaryDiag struct {
 		Sveltos *struct {
-			Summary       *sveltos.SummaryDrawerFacts            `json:"summary"`
-			ParentProfile *resourcecontext.SveltosProfileContext `json:"parentProfile"`
+			Summary       *sveltos.SummaryDrawerFacts `json:"summary"`
+			ParentProfile *sveltos.ProfileDetail      `json:"parentProfile"`
 		} `json:"sveltos"`
 		RelatedIssues []struct {
 			Reason string `json:"reason"`
@@ -470,24 +473,19 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 	}
 }
 
-func assertProfileContextMatchesREST(t *testing.T, label string, got *resourcecontext.SveltosProfileContext, want sveltos.ProfileDetail) {
+func assertProfileContextMatchesREST(t *testing.T, label string, got *sveltos.ProfileDetail, want sveltos.ProfileDetail) {
 	t.Helper()
 	if got.SyncMode != want.SyncMode ||
 		got.Paused != want.Paused ||
 		got.PauseState != want.PauseState ||
-		got.Worst != want.Worst ||
-		got.BoardState != want.BoardState ||
-		got.DeliveryLabel != want.DeliveryLabel ||
 		got.Partial != want.Partial ||
-		got.TargetCount != want.TargetCount ||
-		got.TargetsTotal != want.TargetsTotal ||
-		got.DriftTargets != want.DriftTargets ||
+		got.Targets.Total != want.Targets.Total ||
 		got.PlanUnavailableCount != want.PlanUnavailableCount ||
-		!(len(got.RolloutHaltedBy) == 0 && len(want.RolloutHaltedBy) == 0 || reflect.DeepEqual(got.RolloutHaltedBy, want.RolloutHaltedBy)) ||
-		!(len(got.PlanOverview) == 0 && len(want.PlanOverview) == 0 || reflect.DeepEqual(got.PlanOverview, want.PlanOverview)) ||
-		!reflect.DeepEqual(got.Counts, want.Counts) ||
-		!reflect.DeepEqual(got.Targets, want.Targets) ||
-		!(len(got.Cleanup) == 0 && len(want.Cleanup) == 0 || reflect.DeepEqual(got.Cleanup, want.Cleanup)) {
+		!reflect.DeepEqual(got.Delivery, want.Delivery) ||
+		!reflect.DeepEqual(got.SelectedTarget, want.SelectedTarget) ||
+		!(len(got.PlanOverview.Items) == 0 && len(want.PlanOverview.Items) == 0 || reflect.DeepEqual(got.PlanOverview.Items, want.PlanOverview.Items)) ||
+		!reflect.DeepEqual(got.Targets.Items, want.Targets.Items) ||
+		!(len(got.Cleanup.Items) == 0 && len(want.Cleanup.Items) == 0 || reflect.DeepEqual(got.Cleanup.Items, want.Cleanup.Items)) {
 		t.Fatalf("%s mismatch:\nMCP:  %+v\nREST: %+v", label, got, want)
 	}
 	if !reflect.DeepEqual(got.Coverage["clustersummaries"], want.Coverage["clustersummaries"]) {
@@ -515,8 +513,18 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"namespace":  ns,
 			"name":       "spoke",
 		})
+		dynObjs = append(dynObjs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata": map[string]any{
+				"name":      "spoke",
+				"namespace": ns,
+				"uid":       "uid-" + ns + "-spoke",
+			},
+			"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}})
 		// Leave ns-17 (a readable namespace past MCPSetLimit=16) without a
-		// ClusterSummary so uncapped ScopeRead must classify it as not-started
+		// ClusterSummary so uncapped ScopeRead must classify it as notStarted
 		// rather than unknown.
 		if ns == "ns-17" {
 			continue
@@ -661,7 +669,7 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	})
 	t.Cleanup(srv.Stop)
 
-	assertAbsenceStates := func(label string, targets []sveltos.TargetDetail) {
+	assertVisibleAbsenceStates := func(label string, targets []sveltos.TargetDetail) {
 		t.Helper()
 		states := map[string]sveltos.TargetState{}
 		for _, td := range targets {
@@ -670,8 +678,11 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 		if states["ns-17"] != sveltos.StateNotStarted {
 			t.Fatalf("%s ns-17 state = %q, want %q", label, states["ns-17"], sveltos.StateNotStarted)
 		}
-		if states["ns-18"] != sveltos.StateUnknown || states["ns-19"] != sveltos.StateUnknown {
-			t.Fatalf("%s unreadable states = (%q, %q), want unknown", label, states["ns-18"], states["ns-19"])
+		if _, leaked18 := states["ns-18"]; leaked18 {
+			t.Fatalf("%s leaked hidden ns-18 target: %+v", label, targets)
+		}
+		if _, leaked19 := states["ns-19"]; leaked19 {
+			t.Fatalf("%s leaked hidden ns-19 target: %+v", label, targets)
 		}
 	}
 
@@ -685,17 +696,19 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if restCov == nil || restCov.Scope.Namespaces == nil || restCov.Scope.Namespaces.Count != 18 || len(restCov.Scope.Namespaces.Names) != 18 {
 		t.Fatalf("REST clustersummaries coverage = %+v, want 18 listed names", restCov)
 	}
-	if len(restOverview.Profiles) != 1 ||
-		restOverview.Profiles[0].Counts.Delivered != 17 ||
-		restOverview.Profiles[0].Counts.NotStarted != 1 ||
-		restOverview.Profiles[0].Counts.Unknown != 2 ||
-		!restOverview.Profiles[0].Partial {
-		t.Fatalf("REST overview profile = %+v, want 17 delivered + 1 not-started + 2 unknown + partial", restOverview.Profiles)
+	if len(restOverview.Profiles.Items) != 1 ||
+		restOverview.Profiles.Items[0].Delivery.Bucket != sveltos.DeliveryBucketProgressing ||
+		restOverview.Profiles.Items[0].Delivery.Counts.Total != 18 ||
+		restOverview.Profiles.Items[0].Delivery.Counts.Delivered != 17 ||
+		restOverview.Profiles.Items[0].Delivery.Counts.AwaitingStatus != 1 ||
+		restOverview.Profiles.Items[0].Delivery.Counts.Unread != 0 ||
+		restOverview.Profiles.Items[0].Partial {
+		t.Fatalf("REST overview profile = %+v, want 17 delivered + 1 awaitingStatus(notStarted) + 0 unread + non-partial", restOverview.Profiles.Items)
 	}
 
 	var restDetail sveltos.ProfileDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/fleet-app", scopedHeaders, &restDetail)
-	assertAbsenceStates("REST detail", restDetail.Targets)
+	assertVisibleAbsenceStates("REST detail", restDetail.Targets.Items)
 
 	var mcpList struct {
 		Summary         string                           `json:"summary"`
@@ -717,20 +730,15 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if mcpCov.Scope.Namespaces == nil || mcpCov.Scope.Namespaces.Count != 18 || mcpCov.Scope.Namespaces.Names != nil {
 		t.Fatalf("MCP clustersummaries scope should cap Names above MCPSetLimit=16: %+v", mcpCov.Scope.Namespaces)
 	}
-	if !strings.Contains(mcpList.Summary, "Delivery status is partial") {
-		t.Fatalf("MCP list summary should carry partial delivery caveat: %q", mcpList.Summary)
-	}
-	// Delivery evaluation uses uncapped ScopeRead, so ns-17 is not-started, 17 are delivered, and 2 unknown.
+	// Delivery evaluation uses uncapped ScopeRead over visible namespaces (ns-00..ns-17),
+	// projecting out hidden ns-18/ns-19 while keeping REST/MCP identical.
 	if len(mcpList.Items) != 1 || mcpList.Items[0].Sveltos == nil ||
-		mcpList.Items[0].Sveltos.Counts.Delivered != 17 ||
-		mcpList.Items[0].Sveltos.Counts.NotStarted != 1 ||
-		mcpList.Items[0].Sveltos.Counts.Unknown != 2 ||
-		!mcpList.Items[0].Sveltos.Partial ||
-		mcpList.Items[0].Sveltos.DeliveryLabel != restOverview.Profiles[0].DeliveryLabel {
-		t.Fatalf("MCP list_resources delivery mismatch: got %+v, REST=%+v", mcpList.Items, restOverview.Profiles[0])
+		mcpList.Items[0].Sveltos.Partial ||
+		!reflect.DeepEqual(mcpList.Items[0].Sveltos.Delivery, restOverview.Profiles.Items[0].Delivery) {
+		t.Fatalf("MCP list_resources delivery mismatch: got %+v, REST=%+v", mcpList.Items, restOverview.Profiles.Items[0])
 	}
 
-	// get_resource and diagnose also cap clustersummaries coverage at MCPSetLimit=16 while preserving exact 17/1/2 counts and target states.
+	// get_resource and diagnose also cap clustersummaries coverage at MCPSetLimit=16 while preserving exact 17/1 visible counts and hiding ns-18/ns-19.
 	var mcpGet struct {
 		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
 	}
@@ -743,16 +751,17 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if getCov == nil || getCov.Validate() != nil || getCov.Scope.Namespaces.Count != 18 || getCov.Scope.Namespaces.Names != nil {
 		t.Fatalf("MCP get_resource clustersummaries coverage = %+v, want count=18 names=nil", getCov)
 	}
-	if mcpGet.ResourceContext.Sveltos.Profile.Counts.Delivered != 17 ||
-		mcpGet.ResourceContext.Sveltos.Profile.Counts.NotStarted != 1 ||
-		mcpGet.ResourceContext.Sveltos.Profile.Counts.Unknown != 2 {
-		t.Fatalf("MCP get_resource counts = %+v, want 17 delivered + 1 not-started + 2 unknown", mcpGet.ResourceContext.Sveltos.Profile.Counts)
+	if mcpGet.ResourceContext.Sveltos.Profile.Delivery.Counts.Total != 18 ||
+		mcpGet.ResourceContext.Sveltos.Profile.Delivery.Counts.Delivered != 17 ||
+		mcpGet.ResourceContext.Sveltos.Profile.Delivery.Counts.AwaitingStatus != 1 ||
+		mcpGet.ResourceContext.Sveltos.Profile.Delivery.Counts.Unread != 0 {
+		t.Fatalf("MCP get_resource counts = %+v, want 17 delivered + 1 awaitingStatus + 0 unread", mcpGet.ResourceContext.Sveltos.Profile.Delivery.Counts)
 	}
-	assertAbsenceStates("MCP get_resource", mcpGet.ResourceContext.Sveltos.Profile.Targets)
+	assertVisibleAbsenceStates("MCP get_resource", mcpGet.ResourceContext.Sveltos.Profile.Targets.Items)
 
 	var mcpDiag struct {
 		Sveltos *struct {
-			Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+			Profile *sveltos.ProfileDetail `json:"profile"`
 		} `json:"sveltos"`
 	}
 	callMCPJSON(t, scopedROSession, "diagnose", map[string]any{
@@ -762,23 +771,24 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 		"name":      "fleet-app",
 	}, &mcpDiag)
 	if mcpDiag.Sveltos == nil || mcpDiag.Sveltos.Profile == nil ||
-		mcpDiag.Sveltos.Profile.Counts.Delivered != 17 ||
-		mcpDiag.Sveltos.Profile.Counts.NotStarted != 1 ||
-		mcpDiag.Sveltos.Profile.Counts.Unknown != 2 {
-		t.Fatalf("MCP diagnose counts = %+v, want 17 delivered + 1 not-started + 2 unknown", mcpDiag.Sveltos)
+		mcpDiag.Sveltos.Profile.Delivery.Counts.Total != 18 ||
+		mcpDiag.Sveltos.Profile.Delivery.Counts.Delivered != 17 ||
+		mcpDiag.Sveltos.Profile.Delivery.Counts.AwaitingStatus != 1 ||
+		mcpDiag.Sveltos.Profile.Delivery.Counts.Unread != 0 {
+		t.Fatalf("MCP diagnose counts = %+v, want 17 delivered + 1 awaitingStatus + 0 unread", mcpDiag.Sveltos)
 	}
-	assertAbsenceStates("MCP diagnose", mcpDiag.Sveltos.Profile.Targets)
+	assertVisibleAbsenceStates("MCP diagnose", mcpDiag.Sveltos.Profile.Targets.Items)
 
 	// Authenticated /mcp and /mcp-readonly caller denied list clustersummaries:
 	// pins the namespace-visibility join policy shared with REST.
 	noSummaryListHeaders := http.Header{"X-Forwarded-User": {"no-summary-list-user"}}
 	var restDeniedSummaryList sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles", noSummaryListHeaders, &restDeniedSummaryList)
-	if len(restDeniedSummaryList.Profiles) != 1 ||
-		restDeniedSummaryList.Profiles[0].Counts.Delivered != 17 ||
-		restDeniedSummaryList.Profiles[0].Counts.NotStarted != 1 ||
-		restDeniedSummaryList.Profiles[0].Counts.Unknown != 2 {
-		t.Fatalf("REST denied list clustersummaries overview = %+v", restDeniedSummaryList.Profiles)
+	if len(restDeniedSummaryList.Profiles.Items) != 1 ||
+		restDeniedSummaryList.Profiles.Items[0].Delivery.Counts.Delivered != 17 ||
+		restDeniedSummaryList.Profiles.Items[0].Delivery.Counts.AwaitingStatus != 1 ||
+		restDeniedSummaryList.Profiles.Items[0].Delivery.Counts.Unread != 0 {
+		t.Fatalf("REST denied list clustersummaries overview = %+v", restDeniedSummaryList.Profiles.Items)
 	}
 	for _, mount := range []string{"/mcp", "/mcp-readonly"} {
 		sess := newInMemoryMCPSession(t, srv.Handler(), mount, noSummaryListHeaders)
@@ -791,14 +801,14 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"group": sveltos.ConfigGroup,
 		}, &listResp)
 		if len(listResp.Items) != 1 || listResp.Items[0].Sveltos == nil ||
-			listResp.Items[0].Sveltos.Counts.Delivered != 17 ||
-			listResp.Items[0].Sveltos.Counts.NotStarted != 1 ||
-			listResp.Items[0].Sveltos.Counts.Unknown != 2 {
+			listResp.Items[0].Sveltos.Delivery.Counts.Delivered != 17 ||
+			listResp.Items[0].Sveltos.Delivery.Counts.AwaitingStatus != 1 ||
+			listResp.Items[0].Sveltos.Delivery.Counts.Unread != 0 {
 			t.Fatalf("%s denied list clustersummaries list_resources = %+v", mount, listResp.Items)
 		}
 		var diagResp struct {
 			Sveltos *struct {
-				Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+				Profile *sveltos.ProfileDetail `json:"profile"`
 			} `json:"sveltos"`
 		}
 		callMCPJSON(t, sess, "diagnose", map[string]any{
@@ -808,12 +818,12 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"name":      "fleet-app",
 		}, &diagResp)
 		if diagResp.Sveltos == nil || diagResp.Sveltos.Profile == nil ||
-			diagResp.Sveltos.Profile.Counts.Delivered != 17 ||
-			diagResp.Sveltos.Profile.Counts.NotStarted != 1 ||
-			diagResp.Sveltos.Profile.Counts.Unknown != 2 {
+			diagResp.Sveltos.Profile.Delivery.Counts.Delivered != 17 ||
+			diagResp.Sveltos.Profile.Delivery.Counts.AwaitingStatus != 1 ||
+			diagResp.Sveltos.Profile.Delivery.Counts.Unread != 0 {
 			t.Fatalf("%s denied list clustersummaries diagnose = %+v", mount, diagResp.Sveltos)
 		}
-		assertAbsenceStates(mount+" denied list clustersummaries", diagResp.Sveltos.Profile.Targets)
+		assertVisibleAbsenceStates(mount+" denied list clustersummaries", diagResp.Sveltos.Profile.Targets.Items)
 	}
 
 	// Summary-only user diagnosing ClusterSummary gets summary facts + notice, without leaking denied parent ClusterProfile.
@@ -821,9 +831,9 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	summarySession := newInMemoryMCPSession(t, srv.Handler(), "/mcp", summaryHeaders)
 	var deniedParentDiag struct {
 		Sveltos *struct {
-			Summary             *sveltos.SummaryDrawerFacts            `json:"summary"`
-			ParentProfile       *resourcecontext.SveltosProfileContext `json:"parentProfile"`
-			ParentProfileNotice string                                 `json:"parentProfileNotice"`
+			Summary             *sveltos.SummaryDrawerFacts `json:"summary"`
+			ParentProfile       *sveltos.ProfileDetail      `json:"parentProfile"`
+			ParentProfileNotice string                      `json:"parentProfileNotice"`
 		} `json:"sveltos"`
 	}
 	callMCPJSON(t, summarySession, "diagnose", map[string]any{
@@ -846,7 +856,7 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 func TestSveltosMCPRedactsSecretsAcrossTools(t *testing.T) {
 	const literal = "example-password"
 	const boundaryLiteral = "boundary-secret-value"
-	longFailure := strings.Repeat("x", sveltos.MaxDiagnosticBytes-30) + "password=" + boundaryLiteral
+	longFailure := strings.Repeat("x", (4<<10)-30) + "password=" + boundaryLiteral
 
 	dynObjs := []runtime.Object{
 		&unstructured.Unstructured{Object: map[string]any{
@@ -933,7 +943,7 @@ func TestSveltosMCPRedactsSecretsAcrossTools(t *testing.T) {
 				},
 			},
 		}},
-		// Unmatched ClusterSummary exercises CleanupRecord.Reason redaction.
+		// Unmatched ClusterSummary exercises TargetSummary.Reason redaction.
 		&unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
 			"kind":       "ClusterSummary",
@@ -1122,8 +1132,8 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 	// 1. REST overview?include=registrations vs MCP list_resources(sveltosclusters)
 	var restOverview sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=registrations", nil, &restOverview)
-	restRegs := make(map[string]sveltos.RegistrationOverview, len(restOverview.Registrations))
-	for _, r := range restOverview.Registrations {
+	restRegs := make(map[string]sveltos.RegistrationRow, len(restOverview.Registrations.Items))
+	for _, r := range restOverview.Registrations.Items {
 		if r.Ref.Kind == "SveltosCluster" {
 			restRegs[r.Ref.Namespace+"/"+r.Ref.Name] = r
 		}
@@ -1162,10 +1172,8 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 			got.PullMode != want.PullMode ||
 			got.ProfileCount != want.ProfileCount ||
 			got.ProfilesPartial != want.ProfilesPartial ||
-			got.DeliveryLabel != want.DeliveryLabel ||
-			got.HasDeliveryProblem != want.HasDeliveryProblem ||
 			got.Partial != want.Partial ||
-			!reflect.DeepEqual(got.Counts, want.Counts) {
+			!reflect.DeepEqual(got.Delivery, want.Delivery) {
 			t.Fatalf("MCP list_resources(sveltosclusters) %s = %+v, REST = %+v", key, got, want)
 		}
 	}
@@ -1210,7 +1218,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 
 		var mcpDiag struct {
 			Sveltos *struct {
-				Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+				Cluster *sveltos.ClusterDetail `json:"cluster"`
 			} `json:"sveltos"`
 		}
 		callMCPJSON(t, roSession, "diagnose", map[string]any{
@@ -1251,9 +1259,8 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 	}
 	gotCapiRollup := mcpCapiList.Items[0].SveltosCluster
 	if gotCapiRollup.ProfileCount != restCapi.Registration.ProfileCount ||
-		gotCapiRollup.DeliveryLabel != restCapi.Registration.DeliveryLabel ||
 		gotCapiRollup.UnevaluatedProfiles != restCapi.Registration.UnevaluatedProfiles ||
-		!reflect.DeepEqual(gotCapiRollup.Counts, restCapi.Registration.Counts) {
+		!reflect.DeepEqual(gotCapiRollup.Delivery, restCapi.Registration.Delivery) {
 		t.Fatalf("MCP list_resources(CAPI clusters) rollup = %+v, REST = %+v", gotCapiRollup, restCapi.Registration)
 	}
 
@@ -1273,7 +1280,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 
 	var mcpCapiDiag struct {
 		Sveltos *struct {
-			Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+			Cluster *sveltos.ClusterDetail `json:"cluster"`
 		} `json:"sveltos"`
 	}
 	callMCPJSON(t, roSession, "diagnose", map[string]any{
@@ -1430,8 +1437,8 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 
 	var restOv sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=registrations", headers, &restOv)
-	restOvByKey := map[sveltos.TargetKey]sveltos.RegistrationOverview{}
-	for _, r := range restOv.Registrations {
+	restOvByKey := map[sveltos.TargetKey]sveltos.RegistrationRow{}
+	for _, r := range restOv.Registrations.Items {
 		if r.Ref.Namespace == "secret-ns" {
 			t.Fatalf("REST overview?include=registrations leaked hidden namespace: %+v", r)
 		}
@@ -1442,11 +1449,15 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 		t.Fatalf("REST overview?include=registrations missing visible fleet/spoke-a facts: %+v", spokeAOv)
 	}
 
-	// Destination identity keeps its exact per-kind LIST gate.
+	// Destination identity keeps its exact per-kind LIST gate isolated under
+	// coverage["destinations"] without mutating sveltosclusters coverage.
 	var restDest sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=destinations", headers, &restDest)
-	if restDest.Coverage["sveltosclusters"] == nil || len(restDest.Coverage["sveltosclusters"].Gaps) == 0 || restDest.Coverage["sveltosclusters"].Gaps[0].Code != readreason.UserForbidden {
-		t.Fatalf("REST overview?include=destinations sveltosclusters coverage = %+v, want user_forbidden", restDest.Coverage["sveltosclusters"])
+	if restDest.Coverage["sveltosclusters"] == nil || restDest.Coverage["sveltosclusters"].Status != resourceapi.CoverageComplete {
+		t.Fatalf("REST overview?include=destinations must keep sveltosclusters complete: %+v", restDest.Coverage["sveltosclusters"])
+	}
+	if restDest.Coverage["destinations"] == nil || len(restDest.Coverage["destinations"].Gaps) == 0 || restDest.Coverage["destinations"].Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("REST overview?include=destinations destinations coverage = %+v, want user_forbidden", restDest.Coverage["destinations"])
 	}
 
 	var restDetailSC, restDetailCAPI sveltos.ClusterDetail
@@ -1458,7 +1469,7 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 		t.Fatalf("REST cluster detail non-targeting missing sveltosclusters user_forbidden gap: %+v", cov)
 	}
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied,non-targeting", headers, &restDetailCAPI)
-	if restDetailCAPI.Registration.Labels["env"] != "prod" || len(restDetailCAPI.Profiles) == 0 {
+	if restDetailCAPI.Registration.Labels["env"] != "prod" || len(restDetailCAPI.Profiles.Items) == 0 {
 		t.Fatalf("REST cluster detail (CAPI Cluster) missing facts in visible ns: %+v", restDetailCAPI)
 	}
 	if cov := restDetailCAPI.Coverage["clusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
@@ -1520,7 +1531,7 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 
 		var diagResp struct {
 			Sveltos *struct {
-				Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+				Cluster *sveltos.ClusterDetail `json:"cluster"`
 			} `json:"sveltos"`
 		}
 		callMCPJSON(t, session, "diagnose", map[string]any{
@@ -1587,42 +1598,37 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 	}
 }
 
-func assertClusterContextMatchesREST(t *testing.T, label string, got *resourcecontext.SveltosClusterContext, want sveltos.ClusterDetail) {
+func assertClusterContextMatchesREST(t *testing.T, label string, got *sveltos.ClusterDetail, want sveltos.ClusterDetail) {
 	t.Helper()
 	if !reflect.DeepEqual(got.Registration, want.Registration) {
 		t.Fatalf("%s registration mismatch:\n got=%+v\nwant=%+v", label, got.Registration, want.Registration)
 	}
-	if got.ProfilesTotal != want.ProfilesTotal {
-		t.Fatalf("%s profilesTotal = %d, want %d", label, got.ProfilesTotal, want.ProfilesTotal)
+	if got.Profiles.Total != want.Profiles.Total {
+		t.Fatalf("%s profilesTotal = %d, want %d", label, got.Profiles.Total, want.Profiles.Total)
 	}
 	const mcpLimit = 20
-	wantProfiles := want.Profiles
-	wantTruncated := want.ProfilesTruncated
+	wantProfiles := want.Profiles.Items
 	if len(wantProfiles) > mcpLimit {
 		wantProfiles = wantProfiles[:mcpLimit]
-		wantTruncated = true
 	}
-	if got.ProfilesTruncated != wantTruncated {
-		t.Fatalf("%s profilesTruncated = %v, want %v", label, got.ProfilesTruncated, wantTruncated)
+	if len(got.Profiles.Items) != len(wantProfiles) || !reflect.DeepEqual(got.Profiles.Items, wantProfiles) {
+		t.Fatalf("%s profiles mismatch (len %d vs %d):\n got=%+v\nwant=%+v", label, len(got.Profiles.Items), len(wantProfiles), got.Profiles.Items, wantProfiles)
 	}
-	if len(got.Profiles) != len(wantProfiles) || !reflect.DeepEqual(got.Profiles, wantProfiles) {
-		t.Fatalf("%s profiles mismatch (len %d vs %d):\n got=%+v\nwant=%+v", label, len(got.Profiles), len(wantProfiles), got.Profiles, wantProfiles)
-	}
-	if !(len(got.Applied) == 0 && len(want.Applied) == 0 || reflect.DeepEqual(got.Applied, want.Applied)) {
-		t.Fatalf("%s applied mismatch:\n got=%+v\nwant=%+v", label, got.Applied, want.Applied)
+	if !(len(got.Applied.Items) == 0 && len(want.Applied.Items) == 0 || reflect.DeepEqual(got.Applied.Items, want.Applied.Items)) {
+		t.Fatalf("%s applied mismatch:\n got=%+v\nwant=%+v", label, got.Applied.Items, want.Applied.Items)
 	}
 	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
 		t.Fatalf("%s coverage mismatch:\n got=%+v\nwant=%+v", label, got.Coverage, want.Coverage)
 	}
-	if !want.HasMore && !want.NonTargetingTruncated && !got.TargetingDisagreementsTruncated {
-		var wantUnrecDisagreements []sveltos.NonTargetingProfile
-		for _, nt := range want.NonTargeting {
+	if want.NonTargeting != nil && (want.NonTargeting.NextCursor == "") && !want.Partial && !got.Partial {
+		var wantUnrecDisagreements []sveltos.ClusterProfileRow
+		for _, nt := range want.NonTargeting.Items {
 			if nt.Explanation.Disagreement {
 				wantUnrecDisagreements = append(wantUnrecDisagreements, nt)
 			}
 		}
-		var gotUnrecDisagreements []sveltos.NonTargetingProfile
-		for _, d := range got.TargetingDisagreements {
+		var gotUnrecDisagreements []sveltos.ClusterProfileRow
+		for _, d := range got.TargetingDisagreements.Items {
 			if d.Explanation.Recorded != sveltos.RecordedMatch {
 				gotUnrecDisagreements = append(gotUnrecDisagreements, d)
 			}
@@ -1673,7 +1679,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Resources", "status": "Provisioning", "failureMessage": sveltos.DryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Provisioning", "failureMessage": "mode is DryRun. Nothing is reconciled"},
 			},
 		},
 	}}
@@ -1750,7 +1756,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 			"featureSummaries": []any{
 				map[string]any{
 					"featureID":       "Resources",
-					"status":          "Provisioned",
+					"status":          "Provisioning",
 					"lastAppliedTime": "2026-12-06T10:00:00Z",
 					"driftHistory": map[string]any{
 						"lastDetectedTime": "2026-12-06T10:05:00Z",
@@ -1815,7 +1821,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 	// 1. DryRun plan parity & redaction across REST and MCP (ClusterReport, ClusterProfile, ClusterSummary).
 	var restDry sveltos.ProfileDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/dry-quotas?include=evidence,plan-overview", nil, &restDry)
-	if len(restDry.PlanOverview) != 1 || len(restDry.Targets) != 1 || restDry.Targets[0].Plan == nil {
+	if len(restDry.PlanOverview.Items) != 1 || len(restDry.Targets.Items) != 1 || restDry.Targets.Items[0].Plan == nil {
 		t.Fatalf("REST dry-quotas missing plan evidence: %+v", restDry)
 	}
 
@@ -1857,7 +1863,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 	// 2. Continuous profile drift + applied objects parity across REST and MCP.
 	var restLive sveltos.ProfileDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/apps?include=evidence", nil, &restLive)
-	if restLive.DriftTargets != 1 || len(restLive.Targets) != 1 || !restLive.Targets[0].HasDrift || restLive.Targets[0].Applied == nil || len(restLive.Targets[0].Applied.Resources) != 1 {
+	if restLive.Delivery.DriftTargets != 1 || len(restLive.Targets.Items) != 1 || !restLive.Targets.Items[0].HasDrift || restLive.Targets.Items[0].Applied == nil || len(restLive.Targets.Items[0].Applied.Resources.Items) != 1 {
 		t.Fatalf("REST live apps missing drift/applied: %+v", restLive)
 	}
 	var mcpLiveCP struct {
@@ -1870,11 +1876,11 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 
 	var restCluster sveltos.ClusterDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied", nil, &restCluster)
-	if len(restCluster.Applied) != 1 || len(restCluster.Applied[0].Resources) != 1 || len(restCluster.Applied[0].Charts) != 1 {
-		t.Fatalf("REST cluster applied = %+v, want 1 group with 1 resource and 1 chart", restCluster.Applied)
+	if len(restCluster.Applied.Items) != 1 || len(restCluster.Applied.Items[0].Resources.Items) != 1 || len(restCluster.Applied.Items[0].Charts.Items) != 1 {
+		t.Fatalf("REST cluster applied = %+v, want 1 group with 1 resource and 1 chart", restCluster.Applied.Items)
 	}
-	if restCluster.Applied[0].Charts[0].ReleaseNamespace != "apps" || restCluster.Applied[0].Charts[0].ReleaseName != "web" {
-		t.Fatalf("REST cluster applied chart = %+v, want releaseNamespace=apps releaseName=web", restCluster.Applied[0].Charts[0])
+	if restCluster.Applied.Items[0].Charts.Items[0].StorageNamespace != "apps" || restCluster.Applied.Items[0].Charts.Items[0].ReleaseName != "web" {
+		t.Fatalf("REST cluster applied chart = %+v, want releaseNamespace=apps releaseName=web", restCluster.Applied.Items[0].Charts.Items[0])
 	}
 	var mcpCluster struct {
 		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
@@ -1883,7 +1889,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 		"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "fleet", "name": "spoke-a",
 	}, &mcpCluster)
 	assertClusterContextMatchesREST(t, "get_resource(spoke-a)", mcpCluster.ResourceContext.Sveltos.Cluster, restCluster)
-	if len(mcpCluster.ResourceContext.Sveltos.Cluster.Applied) != 1 || mcpCluster.ResourceContext.Sveltos.Cluster.Applied[0].Charts[0].ReleaseNamespace != "apps" {
+	if len(mcpCluster.ResourceContext.Sveltos.Cluster.Applied.Items) != 1 || mcpCluster.ResourceContext.Sveltos.Cluster.Applied.Items[0].Charts.Items[0].StorageNamespace != "apps" {
 		t.Fatalf("MCP cluster applied chart = %+v, want releaseNamespace=apps", mcpCluster.ResourceContext.Sveltos.Cluster.Applied)
 	}
 }
@@ -1941,8 +1947,8 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 	// 1. Profile targeting parity: REST ?explain= vs MCP get_resource & diagnose on zero-target profile.
 	var restProfile sveltos.ProfileDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/prod-only?explain=sveltos/fleet/spoke-a,sveltos/fleet/spoke-b", nil, &restProfile)
-	if len(restProfile.Targeting) != 2 || restProfile.TargetingTotal != 2 {
-		t.Fatalf("REST profile targeting = %+v (total=%d), want 2", restProfile.Targeting, restProfile.TargetingTotal)
+	if len(restProfile.Targeting.Items) != 2 || restProfile.Targeting.Total != 2 {
+		t.Fatalf("REST profile targeting = %+v (total=%d), want 2", restProfile.Targeting.Items, restProfile.Targeting.Total)
 	}
 
 	var mcpProfileGet struct {
@@ -1955,23 +1961,23 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 	if gotProf == nil {
 		t.Fatal("MCP get_resource(prod-only) missing profile context")
 	}
-	if !reflect.DeepEqual(gotProf.Targeting, restProfile.Targeting) || gotProf.TargetingTotal != restProfile.TargetingTotal || gotProf.TargetingTruncated != restProfile.TargetingTruncated {
-		t.Fatalf("MCP get_resource targeting mismatch:\nMCP:  %+v (total=%d trunc=%v)\nREST: %+v (total=%d trunc=%v)",
-			gotProf.Targeting, gotProf.TargetingTotal, gotProf.TargetingTruncated,
-			restProfile.Targeting, restProfile.TargetingTotal, restProfile.TargetingTruncated)
+	if !reflect.DeepEqual(gotProf.Targeting.Items, restProfile.Targeting.Items) || gotProf.Targeting.Total != restProfile.Targeting.Total {
+		t.Fatalf("MCP get_resource targeting mismatch:\nMCP:  %+v (total=%d)\nREST: %+v (total=%d)",
+			gotProf.Targeting.Items, gotProf.Targeting.Total,
+			restProfile.Targeting.Items, restProfile.Targeting.Total)
 	}
 
 	var mcpProfileDiag struct {
 		Sveltos *struct {
-			Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+			Profile *sveltos.ProfileDetail `json:"profile"`
 		} `json:"sveltos"`
 	}
 	callMCPJSON(t, session, "diagnose", map[string]any{
 		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "", "name": "prod-only",
 	}, &mcpProfileDiag)
 	if mcpProfileDiag.Sveltos == nil || mcpProfileDiag.Sveltos.Profile == nil ||
-		!reflect.DeepEqual(mcpProfileDiag.Sveltos.Profile.Targeting, restProfile.Targeting) {
-		t.Fatalf("MCP diagnose targeting mismatch:\nMCP:  %+v\nREST: %+v", mcpProfileDiag.Sveltos, restProfile.Targeting)
+		!reflect.DeepEqual(mcpProfileDiag.Sveltos.Profile.Targeting.Items, restProfile.Targeting.Items) {
+		t.Fatalf("MCP diagnose targeting mismatch:\nMCP:  %+v\nREST: %+v", mcpProfileDiag.Sveltos, restProfile.Targeting.Items)
 	}
 
 	// 2. Cluster targeting disagreements parity: REST (?explain= on recorded + ?include=applied,non-targeting) vs MCP.
@@ -1979,13 +1985,13 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied,non-targeting", nil, &restCluster)
 	var restRecordedExplain sveltos.ProfileDetail
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/stale-recorded?explain=sveltos/fleet/spoke-a", nil, &restRecordedExplain)
-	if len(restRecordedExplain.Targeting) != 1 || !restRecordedExplain.Targeting[0].Disagreement {
+	if len(restRecordedExplain.Targeting.Items) != 1 || !restRecordedExplain.Targeting.Items[0].Disagreement {
 		t.Fatalf("REST recorded explain = %+v, want 1 disagreement", restRecordedExplain.Targeting)
 	}
 
 	var mcpClusterDiag struct {
 		Sveltos *struct {
-			Cluster *resourcecontext.SveltosClusterContext `json:"cluster"`
+			Cluster *sveltos.ClusterDetail `json:"cluster"`
 		} `json:"sveltos"`
 	}
 	callMCPJSON(t, session, "diagnose", map[string]any{
@@ -1996,12 +2002,1101 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 		t.Fatal("MCP diagnose(spoke-a) missing cluster context")
 	}
 	assertClusterContextMatchesREST(t, "targeting parity diagnose(spoke-a)", gotCluster, restCluster)
-	if gotCluster.TargetingDisagreementsTotal != 2 || len(gotCluster.TargetingDisagreements) != 2 || gotCluster.TargetingDisagreementsTotalIsLowerBound {
-		t.Fatalf("MCP disagreements = %+v (total=%d lowerBound=%v), want 2 exact",
-			gotCluster.TargetingDisagreements, gotCluster.TargetingDisagreementsTotal, gotCluster.TargetingDisagreementsTotalIsLowerBound)
+	if gotCluster.TargetingDisagreements.Total != 2 || len(gotCluster.TargetingDisagreements.Items) != 2 {
+		t.Fatalf("MCP disagreements = %+v (total=%d), want 2 exact",
+			gotCluster.TargetingDisagreements.Items, gotCluster.TargetingDisagreements.Total)
 	}
-	if !reflect.DeepEqual(gotCluster.TargetingDisagreements[0].Explanation, restRecordedExplain.Targeting[0]) {
+	if !reflect.DeepEqual(gotCluster.TargetingDisagreements.Items[0].Explanation, &restRecordedExplain.Targeting.Items[0]) {
 		t.Fatalf("recorded disagreement explanation mismatch:\nMCP:  %+v\nREST: %+v",
-			gotCluster.TargetingDisagreements[0].Explanation, restRecordedExplain.Targeting[0])
+			gotCluster.TargetingDisagreements.Items[0].Explanation, &restRecordedExplain.Targeting.Items[0])
+	}
+}
+
+func TestSveltosMCPClusterDetailPacksLargeTargetingDisagreements(t *testing.T) {
+	cluster := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "uid-spoke-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	values := make([]any, 56)
+	for i := range values {
+		values[i] = fmt.Sprintf("%02d-%s", i, strings.Repeat("long-", 11)+"value")
+	}
+	expressions := make([]any, 400)
+	for i := range expressions {
+		expressions[i] = map[string]any{"key": fmt.Sprintf("example.io/label-%03d", i), "operator": "In", "values": values}
+	}
+	matching := map[string]any{
+		"apiVersion": cluster.GetAPIVersion(), "kind": cluster.GetKind(), "namespace": cluster.GetNamespace(),
+		"name": cluster.GetName(), "uid": string(cluster.GetUID()),
+	}
+	objects := []runtime.Object{cluster}
+	target := sveltos.Ref{Group: sveltos.ClusterGroup, Kind: cluster.GetKind(), Namespace: cluster.GetNamespace(), Name: cluster.GetName(), UID: string(cluster.GetUID())}
+	wantChecks := make(map[string]int, 2)
+	rawBytes := 0
+	for i := range 2 {
+		name := fmt.Sprintf("long-selector-%d", i)
+		profile := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": name, "uid": "uid-" + name},
+			"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchExpressions": expressions}},
+			"status":     map[string]any{"matchingClusters": []any{matching}},
+		}}
+		objects = append(objects, profile)
+		fullDetail, err := sveltos.BuildProfileDetail(sveltos.ProfileDetailInput{
+			Profile: profile, SveltosClusters: []*unstructured.Unstructured{cluster},
+			ExplainTargets: []sveltos.TargetKey{target.Key()}, ByteBudget: 16 << 20,
+			SiblingProfilesRead: sveltos.ScopeRead{ClusterComplete: true}, Redact: aicontext.RedactSecrets,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fullDetail.Targeting == nil || len(fullDetail.Targeting.Items) != 1 {
+			t.Fatal("fixture did not produce one targeting explanation")
+		}
+		explanation := fullDetail.Targeting.Items[0]
+		if explanation.Checks.Truncated() {
+			t.Fatal("fixture targeting checks must be untrimmed")
+		}
+		if !explanation.Disagreement || explanation.Checks.Total < len(expressions) {
+			t.Fatalf("fixture produced %d checks and disagreement=%v", explanation.Checks.Total, explanation.Disagreement)
+		}
+		wantChecks[name] = explanation.Checks.Total
+		wire, err := json.Marshal(explanation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawBytes += len(wire)
+	}
+	if rawBytes <= sveltos.DefaultByteBudget {
+		t.Fatalf("fixture explanations total %d bytes, must exceed %d", rawBytes, sveltos.DefaultByteBudget)
+	}
+
+	setupSveltosParityCluster(t, nil, []string{"fleet"}, objects)
+	srv := server.New(server.Config{DevMode: true, MCPHandler: mcp.NewHandler()})
+	t.Cleanup(srv.Stop)
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+	args := map[string]any{"kind": target.Kind, "group": target.Group, "namespace": target.Namespace, "name": target.Name}
+	var get struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", args, &get)
+	var diagnose struct {
+		Sveltos *resourcecontext.SveltosContext `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", args, &diagnose)
+	for tool, ctx := range map[string]*resourcecontext.SveltosContext{"get_resource": get.ResourceContext.Sveltos, "diagnose": diagnose.Sveltos} {
+		if ctx == nil || ctx.Cluster == nil {
+			t.Fatalf("%s omitted cluster context", tool)
+		}
+		page := ctx.Cluster.TargetingDisagreements
+		if !ctx.Cluster.Partial || page.Total != 2 || len(page.Items) != 2 {
+			t.Fatalf("%s disagreements = %d/%d, partial=%v, want 2/2 with clipping", tool, len(page.Items), page.Total, ctx.Cluster.Partial)
+		}
+		for _, row := range page.Items {
+			if e := row.Explanation; e == nil || !e.Disagreement || e.Checks.Total != wantChecks[row.Profile.Name] || len(e.Checks.Items) == 0 || !e.Checks.Truncated() {
+				t.Fatalf("%s lost the disagreement or check counts for %s", tool, row.Profile.Name)
+			}
+		}
+	}
+}
+
+func TestSveltosDryRunPlanConflictParity(t *testing.T) {
+	spokeA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "uid-sc-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cpUID := "uid-guardrails-next"
+	dryCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next", "uid": cpUID},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-sc-a"},
+			},
+		},
+	}}
+	drySum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": cpUID,
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
+		},
+	}}
+	conflictRep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"name": "guardrails-next--sveltos--spoke-a", "namespace": "fleet",
+			"labels": map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": cpUID,
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Conflict",
+					"message":  "A conflict was detected while deploying resource ConfigMap:platform-guardrails/guardrails.",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+				},
+			},
+		},
+	}}
+
+	setupSveltosParityCluster(t, nil, []string{"default", "fleet"}, []runtime.Object{spokeA, dryCP, drySum, conflictRep})
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+
+	wantReason := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+
+	// 1. REST overview (profiles + registrations).
+	var restOverview sveltos.Overview
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", nil, &restOverview)
+	if len(restOverview.Profiles.Items) != 1 || restOverview.Profiles.Items[0].Delivery.State != sveltos.StateWouldConflict || restOverview.Profiles.Items[0].Delivery.Counts.WouldConflict != 1 {
+		t.Fatalf("REST overview profiles = %+v, want wouldConflict (1)", restOverview.Profiles.Items)
+	}
+	if len(restOverview.Registrations.Items) != 1 || restOverview.Registrations.Items[0].Delivery == nil || restOverview.Registrations.Items[0].Delivery.Counts.WouldConflict != 1 {
+		t.Fatalf("REST overview registrations = %+v, want wouldConflict=1", restOverview.Registrations.Items)
+	}
+
+	// 2. REST profile detail (default request without include=evidence/plan-overview, as the drawer and profile page call it).
+	var restProfile sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", nil, &restProfile)
+	if restProfile.Delivery.State != sveltos.StateWouldConflict || restProfile.Delivery.Counts.WouldConflict != 1 || len(restProfile.Targets.Items) != 1 || restProfile.Targets.Items[0].State != sveltos.StateWouldConflict || restProfile.Targets.Items[0].Reason != wantReason {
+		t.Fatalf("REST profile detail = delivery=%+v targets=%+v", restProfile.Delivery, restProfile.Targets)
+	}
+
+	// 3. REST cluster detail.
+	var restCluster sveltos.ClusterDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a", nil, &restCluster)
+	if len(restCluster.Profiles.Items) != 1 || restCluster.Profiles.Items[0].Delivery.State != sveltos.StateWouldConflict || restCluster.Profiles.Items[0].Delivery.Reason != wantReason {
+		t.Fatalf("REST cluster detail profiles = %+v, want wouldConflict with %q", restCluster.Profiles.Items, wantReason)
+	}
+
+	// 4. MCP list_resources (clusterprofiles + sveltosclusters) agrees with REST overview.
+	var mcpProfiles struct {
+		Items []aicontext.ResourceSummary `json:"items"`
+	}
+	callMCPJSON(t, session, "list_resources", map[string]any{"kind": "clusterprofiles", "group": sveltos.ConfigGroup}, &mcpProfiles)
+	if len(mcpProfiles.Items) != 1 || mcpProfiles.Items[0].Sveltos == nil || mcpProfiles.Items[0].Sveltos.Delivery.State != sveltos.StateWouldConflict || mcpProfiles.Items[0].Sveltos.Delivery.Counts.WouldConflict != 1 {
+		t.Fatalf("MCP list_resources(clusterprofiles) = %+v, want wouldConflict (1)", mcpProfiles.Items)
+	}
+
+	var mcpClusters struct {
+		Items []aicontext.ResourceSummary `json:"items"`
+	}
+	callMCPJSON(t, session, "list_resources", map[string]any{"kind": "sveltosclusters", "group": sveltos.ClusterGroup}, &mcpClusters)
+	if len(mcpClusters.Items) != 1 || mcpClusters.Items[0].SveltosCluster == nil || mcpClusters.Items[0].SveltosCluster.Delivery == nil || mcpClusters.Items[0].SveltosCluster.Delivery.Counts.WouldConflict != 1 {
+		t.Fatalf("MCP list_resources(sveltosclusters) = %+v, want wouldConflict=1", mcpClusters.Items)
+	}
+
+	// 5. MCP get_resource on ClusterProfile and SveltosCluster agrees with REST detail.
+	var mcpProfileGet struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "guardrails-next"}, &mcpProfileGet)
+	gotProf := mcpProfileGet.ResourceContext.Sveltos.Profile
+	if gotProf == nil || gotProf.Delivery.State != sveltos.StateWouldConflict || len(gotProf.Targets.Items) != 1 || gotProf.Targets.Items[0].State != sveltos.StateWouldConflict || gotProf.Targets.Items[0].Reason != wantReason {
+		t.Fatalf("MCP get_resource(ClusterProfile) = %+v, want wouldConflict with %q", gotProf, wantReason)
+	}
+
+	var mcpClusterGet struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "fleet", "name": "spoke-a"}, &mcpClusterGet)
+	gotCluster := mcpClusterGet.ResourceContext.Sveltos.Cluster
+	if gotCluster == nil || len(gotCluster.Profiles.Items) != 1 || gotCluster.Profiles.Items[0].Delivery.State != sveltos.StateWouldConflict || gotCluster.Profiles.Items[0].Delivery.Reason != wantReason {
+		t.Fatalf("MCP get_resource(SveltosCluster) = %+v, want wouldConflict with %q", gotCluster, wantReason)
+	}
+
+	// 6. Live Issues omits DryRun previews (SveltosWouldConflict stays on board/plan/detail surfaces).
+	var restIssues struct {
+		Issues []struct {
+			Reason   string `json:"reason"`
+			Category string `json:"category"`
+			Message  string `json:"message"`
+		} `json:"issues"`
+	}
+	getRESTJSON(t, srv.Handler(), "/api/issues", nil, &restIssues)
+	for _, iss := range restIssues.Issues {
+		if iss.Reason == "SveltosWouldConflict" {
+			t.Fatalf("REST /api/issues unexpectedly emitted DryRun preview %+v", iss)
+		}
+	}
+}
+
+func TestSveltosMCPDiagnoseTargetAndCombinedBudget(t *testing.T) {
+	spokeA := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"}
+	spokeB := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"}
+
+	scA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "spoke-a", "uid": "sc-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	scB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "spoke-b", "uid": "sc-b"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "podinfo", "uid": "cp-pod-1"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status":     map[string]any{"matchingClusters": []any{spokeA, spokeB}},
+	}}
+	sumA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "podinfo-sveltos-spoke-a",
+			"uid":       "sum-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"name":       "podinfo",
+				"uid":        "cp-pod-1",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace":   "fleet",
+			"clusterName":        "spoke-a",
+			"clusterType":        "Sveltos",
+			"clusterProfileSpec": map[string]any{"syncMode": "Continuous"},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}},
+		},
+	}}
+
+	manyRefs := make([]any, 65)
+	for i := range manyRefs {
+		manyRefs[i] = map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"namespace":  "fleet",
+			"name":       fmt.Sprintf("spoke-%03d", i),
+		}
+	}
+	cpBig := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "big-fleet", "uid": "cp-big-1"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": manyRefs,
+			"updatedClusters":  map[string]any{"clusters": manyRefs},
+			"updatingClusters": map[string]any{"clusters": manyRefs},
+		},
+	}}
+
+	// Seed a real Deployment in fleet to verify diagnose(Deployment, target=...) succeeds identically to without target.
+	replicas := int32(1)
+	k8sClient := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web-app", Namespace: "fleet"},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web-app"}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web-app"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "nginx:1.27"}}},
+				},
+			},
+			Status: appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+		},
+	)
+
+	// Heavy-evidence DryRun ClusterProfile with large diffs and an active halted rollout wave
+	// so diagnose's combined 64 KiB budget trimmer is guaranteed to fire.
+	heavyDyn := []runtime.Object{scA, scB, cp, sumA, cpBig}
+	heavyRefs := make([]any, 0, 20)
+	for i := range 20 {
+		name := fmt.Sprintf("heavy-%02d", i)
+		ref := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": name, "uid": "sc-" + name}
+		heavyRefs = append(heavyRefs, ref)
+		heavyDyn = append(heavyDyn, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "fleet", "name": name, "uid": "sc-" + name},
+			"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}})
+		featStatus := "Provisioned"
+		featMsg := ""
+		if i == 0 {
+			featStatus = "Failed"
+			featMsg = "health check failed: " + strings.Repeat("x", 200)
+		}
+		heavyDyn = append(heavyDyn, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "heavy-profile-sveltos-" + name,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "heavy-profile", "uid": "cp-heavy-1",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet", "clusterName": name, "clusterType": "Sveltos",
+				"clusterProfileSpec": map[string]any{"syncMode": "DryRun", "maxUpdate": int64(1)},
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": featStatus, "failureMessage": featMsg}},
+			},
+		}})
+		repEntries := make([]any, 0, 12)
+		for j := range 12 {
+			repEntries = append(repEntries, map[string]any{
+				"action":   "Update",
+				"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": fmt.Sprintf("cfg-%02d-%02d", i, j)},
+				"message":  "--- deployed\n+++ proposed\n" + strings.Repeat(fmt.Sprintf("+ line-%02d-%02d: payload-data\n", i, j), 60),
+			})
+		}
+		heavyDyn = append(heavyDyn, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterReport",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "heavy-profile--sveltos--" + name,
+				"labels": map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "heavy-profile", "uid": "cp-heavy-1",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": name, "clusterType": "Sveltos"},
+			"status": map[string]any{"resourceReports": repEntries},
+		}})
+	}
+	cpHeavy := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "heavy-profile", "uid": "cp-heavy-1"},
+		"spec":     map[string]any{"syncMode": "DryRun", "maxUpdate": int64(1)},
+		"status": map[string]any{
+			"matchingClusters": heavyRefs,
+			"updatingClusters": map[string]any{"clusters": []any{heavyRefs[0]}},
+		},
+	}}
+	heavyDyn = append(heavyDyn, cpHeavy)
+
+	setupSveltosParityCluster(t, nil, []string{"default", "fleet"}, heavyDyn)
+	if err := k8s.InitTestResourceCache(k8sClient); err != nil {
+		t.Fatalf("init typed cache with Deployment: %v", err)
+	}
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+	handler := srv.Handler()
+
+	// 1. REST vs MCP diagnose(target=...) selectedTarget parity.
+	var restDet sveltos.ProfileDetail
+	getRESTJSON(t, handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?target=sveltos/fleet/spoke-a&explain=sveltos/fleet/spoke-a&include=evidence", nil, &restDet)
+	if restDet.SelectedTarget == nil || restDet.SelectedTarget.Membership != sveltos.MembershipActive {
+		t.Fatalf("REST selectedTarget = %+v, want active", restDet.SelectedTarget)
+	}
+
+	session := newInMemoryMCPSession(t, handler, "/mcp", nil)
+	var mcpDiag struct {
+		Sveltos *struct {
+			Profile *sveltos.ProfileDetail `json:"profile"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind":      "ClusterProfile",
+		"group":     sveltos.ConfigGroup,
+		"namespace": "_",
+		"name":      "podinfo",
+		"target":    "sveltos/fleet/spoke-a",
+	}, &mcpDiag)
+	if mcpDiag.Sveltos == nil || mcpDiag.Sveltos.Profile == nil || mcpDiag.Sveltos.Profile.SelectedTarget == nil {
+		t.Fatalf("MCP diagnose(target) missing selectedTarget: %+v", mcpDiag.Sveltos)
+	}
+	if !reflect.DeepEqual(mcpDiag.Sveltos.Profile.SelectedTarget, restDet.SelectedTarget) {
+		t.Fatalf("REST vs MCP diagnose selectedTarget mismatch:\n got=%+v\nwant=%+v", mcpDiag.Sveltos.Profile.SelectedTarget, restDet.SelectedTarget)
+	}
+
+	// 2. Malformed target on Sveltos profile returns tool error; ignored on non-Sveltos kind.
+	badRes, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{
+		Name: "diagnose",
+		Arguments: map[string]any{
+			"kind":      "ClusterProfile",
+			"group":     sveltos.ConfigGroup,
+			"namespace": "_",
+			"name":      "podinfo",
+			"target":    "malformed-target-key",
+		},
+	})
+	if err != nil {
+		t.Fatalf("MCP diagnose malformed target transport err: %v", err)
+	}
+	if !badRes.IsError {
+		t.Fatalf("MCP diagnose malformed target unexpectedly succeeded: %+v", badRes)
+	}
+
+	// Non-Sveltos kind (real Deployment) succeeds with and without target and produces identical diagnosis.
+	var depWithout, depWith map[string]any
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind":      "Deployment",
+		"namespace": "fleet",
+		"name":      "web-app",
+	}, &depWithout)
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind":      "Deployment",
+		"namespace": "fleet",
+		"name":      "web-app",
+		"target":    "ignored-for-non-sveltos",
+	}, &depWith)
+	if !reflect.DeepEqual(depWithout, depWith) {
+		t.Fatalf("diagnose(Deployment) differed with target arg:\nwithout=%+v\nwith=%+v", depWithout, depWith)
+	}
+
+	// 3. diagnose caps status.matchingClusters / updatedClusters / updatingClusters to 50 and enforces combined 64 KiB budget;
+	// get_resource(context="none") stays un-budgeted.
+	var bigDiag struct {
+		Resource map[string]any  `json:"resource"`
+		Sveltos  json.RawMessage `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind":      "ClusterProfile",
+		"group":     sveltos.ConfigGroup,
+		"namespace": "_",
+		"name":      "big-fleet",
+	}, &bigDiag)
+	status, _ := bigDiag.Resource["status"].(map[string]any)
+	if status == nil {
+		t.Fatalf("big-fleet diagnose missing resource.status: %+v", bigDiag.Resource)
+	}
+	mc, _ := status["matchingClusters"].([]any)
+	if len(mc) != 50 || status["matchingClustersTotal"] != float64(65) || status["matchingClustersTruncated"] != true {
+		t.Fatalf("big-fleet matchingClusters cap = len:%d total:%v trunc:%v", len(mc), status["matchingClustersTotal"], status["matchingClustersTruncated"])
+	}
+	for _, field := range []string{"updatedClusters", "updatingClusters"} {
+		obj, _ := status[field].(map[string]any)
+		arr, _ := obj["clusters"].([]any)
+		if len(arr) != 50 || status[field+"Total"] != float64(65) || status[field+"Truncated"] != true {
+			t.Fatalf("big-fleet %s cap = len:%d total:%v trunc:%v", field, len(arr), status[field+"Total"], status[field+"Truncated"])
+		}
+	}
+	resBytes, _ := json.Marshal(bigDiag.Resource)
+	if combined := len(resBytes) + len(bigDiag.Sveltos); combined > 65536 {
+		t.Fatalf("big-fleet combined resource+sveltos = %d bytes, exceeds 64 KiB budget", combined)
+	}
+
+	var rawGet map[string]any
+	callMCPJSON(t, session, "get_resource", map[string]any{
+		"kind":    "ClusterProfile",
+		"group":   sveltos.ConfigGroup,
+		"name":    "big-fleet",
+		"context": "none",
+	}, &rawGet)
+	rawStatus, _ := rawGet["status"].(map[string]any)
+	rawMC, _ := rawStatus["matchingClusters"].([]any)
+	if len(rawMC) != 65 {
+		t.Fatalf("get_resource(context=none) matchingClusters len = %d, want un-budgeted 65", len(rawMC))
+	}
+
+	// 4. Heavy-evidence profile forces the combined 64 KiB budget trimmer to fire
+	// while keeping resource+sveltos <= 64 KiB and preserving RolloutHaltedBy + selectedTarget.
+	var heavyDiag struct {
+		Resource map[string]any `json:"resource"`
+		Sveltos  *struct {
+			Profile *sveltos.ProfileDetail `json:"profile"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind":      "ClusterProfile",
+		"group":     sveltos.ConfigGroup,
+		"namespace": "_",
+		"name":      "heavy-profile",
+		"target":    "sveltos/fleet/heavy-00",
+	}, &heavyDiag)
+	if heavyDiag.Sveltos == nil || heavyDiag.Sveltos.Profile == nil {
+		t.Fatal("heavy-profile diagnose missing sveltos.profile")
+	}
+	heavyBudgetBytes, _ := json.Marshal(map[string]any{"resource": heavyDiag.Resource, "sveltos": heavyDiag.Sveltos})
+	if len(heavyBudgetBytes) > 65536 {
+		t.Fatalf("heavy-profile resource+sveltos = %d bytes, exceeds 64 KiB budget", len(heavyBudgetBytes))
+	}
+	if !heavyDiag.Sveltos.Profile.Partial {
+		t.Fatalf("expected budget bound to mark heavy-profile partial=true, got %+v", heavyDiag.Sveltos.Profile)
+	}
+	if len(heavyDiag.Sveltos.Profile.Delivery.RolloutHaltedBy) != 1 || heavyDiag.Sveltos.Profile.Delivery.RolloutHaltedBy[0].Name != "heavy-00" {
+		t.Fatalf("heavy-profile budget trimmer dropped priority-1 RolloutHaltedBy: %+v", heavyDiag.Sveltos.Profile.Delivery)
+	}
+	if heavyDiag.Sveltos.Profile.SelectedTarget == nil || heavyDiag.Sveltos.Profile.SelectedTarget.Membership != sveltos.MembershipActive {
+		t.Fatalf("heavy-profile budget trimmer lost selectedTarget: %+v", heavyDiag.Sveltos.Profile.SelectedTarget)
+	}
+}
+
+func newParitySARClient(t *testing.T, namespaces []string, allow func(user, group, resource, namespace, verb string) bool) *kubernetes.Clientset {
+	t.Helper()
+	nsItems := make([]corev1.Namespace, 0, len(namespaces))
+	for _, ns := range namespaces {
+		nsItems = append(nsItems, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+	}
+	nsListBytes, err := json.Marshal(corev1.NamespaceList{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "NamespaceList"},
+		Items:    nsItems,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := kubernetes.NewForConfig(&rest.Config{
+		Host:  "https://k8s.test",
+		QPS:   1000,
+		Burst: 1000,
+		ContentConfig: rest.ContentConfig{
+			ContentType: "application/json",
+		},
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.URL.Path == "/api/v1/namespaces":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(nsListBytes)),
+				}, nil
+			case strings.Contains(req.URL.Path, "subjectaccessreviews"):
+				bodyBytes, _ := io.ReadAll(req.Body)
+				var sar struct {
+					Spec struct {
+						User               string `json:"user"`
+						ResourceAttributes struct {
+							Group     string `json:"group"`
+							Resource  string `json:"resource"`
+							Namespace string `json:"namespace"`
+							Verb      string `json:"verb"`
+						} `json:"resourceAttributes"`
+					} `json:"spec"`
+				}
+				_ = json.Unmarshal(bodyBytes, &sar)
+				user := sar.Spec.User
+				if user == "" {
+					user = req.Header.Get("Impersonate-User")
+				}
+				ra := sar.Spec.ResourceAttributes
+				allowed := allow(user, ra.Group, ra.Resource, ra.Namespace, ra.Verb)
+				respBytes, _ := json.Marshal(map[string]any{
+					"apiVersion": "authorization.k8s.io/v1", "kind": "SubjectAccessReview",
+					"status": map[string]any{"allowed": allowed},
+				})
+				return &http.Response{
+					StatusCode: http.StatusCreated,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(respBytes)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"apiVersion":"v1","kind":"List","items":[]}`)),
+				}, nil
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestSveltosMCPDiagnoseHiddenStatusProjection(t *testing.T) {
+	runDiag := func(withHidden bool) ([]byte, map[string]any) {
+		nsList := []string{"fleet"}
+		fleetRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "sc-a"}
+		matching := []any{fleetRef}
+		dynObjs := []runtime.Object{
+			&unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+				"metadata": map[string]any{"namespace": "fleet", "name": "spoke-a", "uid": "sc-a"},
+				"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+			}},
+			&unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+				"metadata": map[string]any{
+					"namespace": "fleet", "name": "shared-cp-sveltos-spoke-a",
+					"ownerReferences": []any{map[string]any{
+						"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "shared-cp", "uid": "cp-shared",
+					}},
+				},
+				"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+				"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}}},
+			}},
+		}
+		if withHidden {
+			for i := range 10 {
+				hns := fmt.Sprintf("secret-ns-%02d", i)
+				nsList = append(nsList, hns)
+				matching = append(matching, map[string]any{
+					"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+					"namespace": hns, "name": fmt.Sprintf("hidden-%02d", i), "uid": fmt.Sprintf("sc-h-%02d", i),
+				})
+			}
+		}
+		dynObjs = append(dynObjs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{
+				"name": "shared-cp", "uid": "cp-shared",
+				"creationTimestamp": "2026-12-01T00:00:00Z",
+			},
+			"spec": map[string]any{"syncMode": "Continuous"},
+			"status": map[string]any{
+				"matchingClusters": matching,
+				"updatedClusters":  map[string]any{"clusters": matching},
+			},
+		}})
+
+		k8sClient := newParitySARClient(t, nsList, func(_, group, resource, namespace, _ string) bool {
+			return (group == sveltos.ConfigGroup && resource == "clusterprofiles" && namespace == "") ||
+				namespace == "fleet"
+		})
+		setupSveltosParityCluster(t, k8sClient, nsList, dynObjs)
+		srv := server.New(server.Config{
+			DevMode: true,
+			AuthConfig: auth.Config{
+				Mode: "proxy", Secret: "test-secret",
+				UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups",
+			},
+			MCPHandler:         mcp.NewHandler(),
+			MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+		})
+		t.Cleanup(srv.Stop)
+
+		headers := http.Header{"X-Forwarded-User": {"fleet-reader"}}
+		session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", headers)
+		var out map[string]any
+		callMCPJSON(t, session, "diagnose", map[string]any{
+			"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "_", "name": "shared-cp",
+		}, &out)
+		b, _ := json.Marshal(out)
+		return b, out
+	}
+
+	rawA, _ := runDiag(false)
+	rawB, outB := runDiag(true)
+	if !bytes.Equal(rawA, rawB) {
+		t.Fatalf("MCP diagnose diverged with hidden targets:\nA=%s\nB=%s", rawA, rawB)
+	}
+	if strings.Contains(string(rawB), "secret-ns-") {
+		t.Fatalf("MCP diagnose leaked hidden namespace: %s", rawB)
+	}
+	resMap, _ := outB["resource"].(map[string]any)
+	status, _ := resMap["status"].(map[string]any)
+	if status["clusterRefsScope"] != "visible_namespaces_only" || status["matchingClustersTotal"] != float64(1) {
+		t.Fatalf("MCP diagnose resource.status = %+v, want clusterRefsScope=visible_namespaces_only total=1", status)
+	}
+}
+
+func TestSveltosRolloutSplitPermissionParityAcrossRESTAndMCP(t *testing.T) {
+	canaryRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a", "uid": "sc-canary-a"}
+	prodRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "production", "name": "prod-a", "uid": "sc-prod-a"}
+
+	dynObjs := []runtime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "canary", "name": "canary-a", "uid": "sc-canary-a"},
+			"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "production", "name": "prod-a", "uid": "sc-prod-a"},
+			"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{"name": "canary-rollout", "uid": "cp-roll-1"},
+			"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+			"status": map[string]any{
+				"matchingClusters": []any{canaryRef, prodRef},
+				"updatingClusters": map[string]any{"clusters": []any{canaryRef}},
+			},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "canary", "name": "canary-rollout-sveltos-canary-a",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "canary-rollout", "uid": "cp-roll-1",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "canary", "clusterName": "canary-a", "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}}},
+		}},
+	}
+
+	k8sClient := newParitySARClient(t, []string{"canary", "production"}, func(_, group, resource, namespace, verb string) bool {
+		switch {
+		case group == sveltos.ClusterGroup && resource == "sveltosclusters" && verb == "list":
+			return false
+		case group == sveltos.ConfigGroup && resource == "clusterprofiles" && namespace == "":
+			return true
+		case namespace == "canary" || namespace == "production":
+			return true
+		default:
+			return false
+		}
+	})
+	setupSveltosParityCluster(t, k8sClient, []string{"canary", "production"}, dynObjs)
+	srv := server.New(server.Config{
+		DevMode: true,
+		AuthConfig: auth.Config{
+			Mode: "proxy", Secret: "test-secret",
+			UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups",
+		},
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	headers := http.Header{"X-Forwarded-User": {"split-rollout-user"}}
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", headers)
+
+	// 1. REST profile detail: prod-a must stay pending without rollout position or canary leakage.
+	var restProf sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout", headers, &restProf)
+	var restProd *sveltos.TargetDetail
+	for i := range restProf.Targets.Items {
+		if restProf.Targets.Items[i].Ref.Name == "prod-a" {
+			restProd = &restProf.Targets.Items[i]
+		}
+	}
+	if restProd == nil || restProd.State != sveltos.StateNotStarted || restProd.RolloutPosition != "" || strings.Contains(restProd.Reason, "canary") {
+		t.Fatalf("REST profile detail prod-a = %+v, want pending without rollout position or canary leakage", restProd)
+	}
+
+	// 2. REST cluster detail: matches REST profile detail.
+	var restCluster sveltos.ClusterDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/production/prod-a", headers, &restCluster)
+	if len(restCluster.Profiles.Items) != 1 || restCluster.Profiles.Items[0].Delivery.State != sveltos.StateNotStarted || restCluster.Profiles.Items[0].Delivery.RolloutPosition != "" || strings.Contains(restCluster.Profiles.Items[0].Delivery.Reason, "canary") {
+		t.Fatalf("REST cluster detail profiles = %+v, want pending without rollout position or canary leakage", restCluster.Profiles.Items)
+	}
+
+	// 3. MCP diagnose(ClusterProfile): matches REST profile detail.
+	var mcpProfDiag struct {
+		Sveltos *struct {
+			Profile *sveltos.ProfileDetail `json:"profile"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "_", "name": "canary-rollout",
+	}, &mcpProfDiag)
+	var mcpProd *sveltos.TargetDetail
+	for i := range mcpProfDiag.Sveltos.Profile.Targets.Items {
+		if mcpProfDiag.Sveltos.Profile.Targets.Items[i].Ref.Name == "prod-a" {
+			mcpProd = &mcpProfDiag.Sveltos.Profile.Targets.Items[i]
+		}
+	}
+	if mcpProd == nil || mcpProd.State != sveltos.StateNotStarted || mcpProd.RolloutPosition != "" || strings.Contains(mcpProd.Reason, "canary") {
+		t.Fatalf("MCP profile diagnose prod-a = %+v, want pending without rollout position or canary leakage", mcpProd)
+	}
+
+	// 4. MCP diagnose(SveltosCluster): matches REST cluster detail.
+	var mcpClusterDiag struct {
+		Sveltos *struct {
+			Cluster *sveltos.ClusterDetail `json:"cluster"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", map[string]any{
+		"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "production", "name": "prod-a",
+	}, &mcpClusterDiag)
+	if len(mcpClusterDiag.Sveltos.Cluster.Profiles.Items) != 1 ||
+		mcpClusterDiag.Sveltos.Cluster.Profiles.Items[0].Delivery.State != sveltos.StateNotStarted ||
+		mcpClusterDiag.Sveltos.Cluster.Profiles.Items[0].Delivery.RolloutPosition != "" ||
+		strings.Contains(mcpClusterDiag.Sveltos.Cluster.Profiles.Items[0].Delivery.Reason, "canary") {
+		t.Fatalf("MCP cluster diagnose profiles = %+v, want pending without rollout position or canary leakage", mcpClusterDiag.Sveltos.Cluster.Profiles.Items)
+	}
+}
+
+func TestSveltosRolloutParityDestinationOnlyGrantAndNamespaceFilter(t *testing.T) {
+	canaryRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "canary-a", "uid": "sc-can-1"}
+	prodRef := map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "production", "name": "prod-a", "uid": "sc-prod-1"}
+	dynObjs := []runtime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "canary", "name": "canary-a", "uid": "sc-can-1"},
+			"status":   map[string]any{"ready": true},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+			"metadata": map[string]any{"namespace": "production", "name": "prod-a", "uid": "sc-prod-1"},
+			"status":   map[string]any{"ready": true},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{"name": "canary-rollout", "uid": "cp-roll-2"},
+			"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+			"status": map[string]any{
+				"matchingClusters": []any{canaryRef, prodRef},
+				"updatingClusters": map[string]any{"clusters": []any{canaryRef}},
+			},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "canary", "name": "canary-rollout-sveltos-canary-a",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "canary-rollout", "uid": "cp-roll-2",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "canary", "clusterName": "canary-a", "clusterType": "Sveltos"},
+			"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply error"}}},
+		}},
+	}
+
+	k8sClient := newParitySARClient(t, []string{"canary", "production"}, func(user, group, resource, namespace, verb string) bool {
+		if user == "full-user" {
+			return true
+		}
+		// dest-only-user: cluster-wide namespace visibility + summaries in both canary and production,
+		// registrations listable in production ONLY (denied in canary and cluster-wide).
+		switch {
+		case group == "" && resource == "pods" && verb == "list" && namespace == "":
+			return true
+		case group == sveltos.ConfigGroup && resource == "clusterprofiles" && namespace == "":
+			return true
+		case group == sveltos.ConfigGroup && resource == "clustersummaries" && (namespace == "canary" || namespace == "production"):
+			return true
+		case group == sveltos.ClusterGroup && resource == "sveltosclusters" && namespace == "production":
+			return true
+		case group == sveltos.ClusterGroup && resource == "sveltosclusters":
+			return false
+		case namespace == "canary" || namespace == "production":
+			return true
+		default:
+			return false
+		}
+	})
+	setupSveltosParityCluster(t, k8sClient, []string{"canary", "production"}, dynObjs)
+	srv := server.New(server.Config{
+		DevMode: true,
+		AuthConfig: auth.Config{
+			Mode: "proxy", Secret: "test-secret",
+			UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups",
+		},
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	t.Run("destination-only registration grant withholds canary wave-holder consistently across REST and MCP", func(t *testing.T) {
+		headers := http.Header{"X-Forwarded-User": {"dest-only-user"}}
+		session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", headers)
+
+		var restProf sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout", headers, &restProf)
+		var profProd *sveltos.TargetDetail
+		for i := range restProf.Targets.Items {
+			if restProf.Targets.Items[i].Ref.Name == "prod-a" {
+				profProd = &restProf.Targets.Items[i]
+			}
+		}
+		if profProd == nil || profProd.State != sveltos.StateNotStarted || profProd.RolloutPosition != "" {
+			t.Fatalf("REST profile detail prod-a = %+v, want pending without rollout position when wave holder registration is unreadable", profProd)
+		}
+		if strings.Contains(profProd.Reason, "canary-a") || len(restProf.Delivery.RolloutHaltedBy) != 0 {
+			t.Fatalf("REST profile detail leaked canary wave-holder: reason=%q halted=%+v", profProd.Reason, restProf.Delivery.RolloutHaltedBy)
+		}
+
+		var restCluster sveltos.ClusterDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/production/prod-a", headers, &restCluster)
+		if len(restCluster.Profiles.Items) != 1 || restCluster.Profiles.Items[0].Delivery.State != sveltos.StateNotStarted || restCluster.Profiles.Items[0].Delivery.RolloutPosition != "" {
+			t.Fatalf("REST cluster detail profiles = %+v, want pending without rollout position", restCluster.Profiles.Items)
+		}
+		if strings.Contains(restCluster.Profiles.Items[0].Delivery.Reason, "canary-a") {
+			t.Fatalf("REST cluster detail leaked canary wave-holder name: %q", restCluster.Profiles.Items[0].Delivery.Reason)
+		}
+		if restCluster.Profiles.Items[0].Delivery.Reason != profProd.Reason {
+			t.Fatalf("REST cluster reason %q != profile reason %q", restCluster.Profiles.Items[0].Delivery.Reason, profProd.Reason)
+		}
+
+		var mcpClusterDiag struct {
+			Sveltos *struct {
+				Cluster *sveltos.ClusterDetail `json:"cluster"`
+			} `json:"sveltos"`
+		}
+		callMCPJSON(t, session, "diagnose", map[string]any{
+			"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "production", "name": "prod-a",
+		}, &mcpClusterDiag)
+		if len(mcpClusterDiag.Sveltos.Cluster.Profiles.Items) != 1 ||
+			strings.Contains(mcpClusterDiag.Sveltos.Cluster.Profiles.Items[0].Delivery.Reason, "canary-a") ||
+			mcpClusterDiag.Sveltos.Cluster.Profiles.Items[0].Delivery.Reason != profProd.Reason {
+			t.Fatalf("MCP cluster diagnose profiles = %+v, want parity reason %q without canary-a", mcpClusterDiag.Sveltos.Cluster.Profiles.Items, profProd.Reason)
+		}
+	})
+
+	t.Run("unscoped full grant proves waiting while namespace filter stays within requested scope", func(t *testing.T) {
+		headers := http.Header{"X-Forwarded-User": {"full-user"}}
+
+		var unscoped sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout", headers, &unscoped)
+		var filtered sveltos.ProfileDetail
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-rollout?namespaces=production", headers, &filtered)
+
+		var unscopedProd, filteredProd *sveltos.TargetDetail
+		for i := range unscoped.Targets.Items {
+			if unscoped.Targets.Items[i].Ref.Name == "prod-a" {
+				unscopedProd = &unscoped.Targets.Items[i]
+			}
+		}
+		for i := range filtered.Targets.Items {
+			if filtered.Targets.Items[i].Ref.Name == "prod-a" {
+				filteredProd = &filtered.Targets.Items[i]
+			}
+		}
+		if unscopedProd == nil || filteredProd == nil {
+			t.Fatalf("missing prod-a across views: unscoped=%v filtered=%v", unscopedProd, filteredProd)
+		}
+		if unscopedProd.State != sveltos.StateWaiting || !strings.Contains(unscopedProd.Reason, "canary-a") || len(unscoped.Delivery.RolloutHaltedBy) != 1 {
+			t.Fatalf("unscoped profile detail prod-a = %+v halted=%+v, want waiting with canary-a", unscopedProd, unscoped.Delivery.RolloutHaltedBy)
+		}
+		if filteredProd.State != sveltos.StateNotStarted || filteredProd.RolloutPosition != "" || len(filtered.Delivery.RolloutHaltedBy) != 0 {
+			t.Fatalf("namespace-filtered profile detail prod-a = %+v halted=%+v, want pending within production scope", filteredProd, filtered.Delivery.RolloutHaltedBy)
+		}
+	})
+}
+
+func TestSveltosMCPGetChangesClusterReportMessageGating(t *testing.T) {
+	k8sClient := newParitySARClient(t, []string{"fleet"}, func(user, _, resource, namespace, _ string) bool {
+		switch user {
+		case "tier2-summary":
+			return namespace == "fleet" && resource != "clusterreports"
+		case "tier1-reports":
+			return namespace == "fleet"
+		default:
+			return false
+		}
+	})
+	setupSveltosParityCluster(t, k8sClient, []string{"fleet"}, nil)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 200}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { timeline.ResetStore() })
+
+	oldRep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterReport",
+		"metadata": map[string]any{"namespace": "fleet", "name": "secret-tmpl--sveltos--spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{"action": "Update", "message": "old-secret-render", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+			},
+		},
+	}}
+	msgOnlyRep := oldRep.DeepCopy()
+	_ = unstructured.SetNestedSlice(msgOnlyRep.Object, []any{
+		map[string]any{"action": "Update", "message": "new-secret-render", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+	}, "status", "resourceReports")
+	if diff := k8s.ComputeDiff("ClusterReport", oldRep, msgOnlyRep); diff != nil {
+		t.Fatalf("message-only ClusterReport edit must emit nil diff, got %+v", diff)
+	}
+
+	structRep := oldRep.DeepCopy()
+	_ = unstructured.SetNestedSlice(structRep.Object, []any{
+		map[string]any{"action": "Delete", "message": "new-secret-render", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+	}, "status", "resourceReports")
+	structDiff := k8s.ComputeDiff("ClusterReport", oldRep, structRep)
+	if structDiff == nil {
+		t.Fatal("structural ClusterReport action edit must emit diff")
+	}
+	if err := timeline.GetStore().Append(context.Background(), timeline.TimelineEvent{
+		ID:             "mcp-cr-struct",
+		Timestamp:      time.Now().UTC().Add(-20 * time.Second),
+		Source:         timeline.SourceInformer,
+		ClusterContext: k8s.TimelineClusterContext(k8s.ActiveClusterContext()),
+		Kind:           "ClusterReport",
+		APIVersion:     sveltos.ConfigGroup + "/v1beta1",
+		Namespace:      "fleet",
+		Name:           "secret-tmpl--sveltos--spoke-a",
+		EventType:      timeline.EventTypeUpdate,
+		Diff:           structDiff,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := server.New(server.Config{
+		DevMode: true,
+		AuthConfig: auth.Config{
+			Mode: "proxy", Secret: "test-secret",
+			UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups",
+		},
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	tier2Session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", http.Header{"X-Forwarded-User": {"tier2-summary"}})
+	var tier2Resp struct {
+		Changes []map[string]any `json:"changes"`
+	}
+	callMCPJSON(t, tier2Session, "get_changes", map[string]any{
+		"namespace": "fleet", "kind": "ClusterReport",
+	}, &tier2Resp)
+	if len(tier2Resp.Changes) != 1 {
+		t.Fatalf("Tier 2 summary-only MCP get_changes expected 1 structural change, got %+v", tier2Resp.Changes)
+	}
+	raw2, _ := json.Marshal(tier2Resp)
+	if strings.Contains(string(raw2), "new-secret-render") || strings.Contains(string(raw2), "old-secret-render") {
+		t.Fatalf("Tier 2 structural ClusterReport change leaked message text: %s", string(raw2))
+	}
+
+	deniedSession := newInMemoryMCPSession(t, srv.Handler(), "/mcp", http.Header{"X-Forwarded-User": {"denied-user"}})
+	var deniedResp struct {
+		Changes []map[string]any `json:"changes"`
+	}
+	callMCPJSON(t, deniedSession, "get_changes", map[string]any{
+		"namespace": "fleet", "kind": "ClusterReport",
+	}, &deniedResp)
+	if len(deniedResp.Changes) != 0 {
+		t.Fatalf("denied user MCP get_changes leaked ClusterReport: %+v", deniedResp.Changes)
+	}
+
+	tier1Session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", http.Header{"X-Forwarded-User": {"tier1-reports"}})
+	var tier1Resp struct {
+		Changes []map[string]any `json:"changes"`
+	}
+	callMCPJSON(t, tier1Session, "get_changes", map[string]any{
+		"namespace": "fleet", "kind": "ClusterReport",
+	}, &tier1Resp)
+	if len(tier1Resp.Changes) != 1 {
+		t.Fatalf("Tier 1 exact-reports MCP get_changes expected 1 structural change, got %+v", tier1Resp.Changes)
+	}
+	raw, _ := json.Marshal(tier1Resp)
+	if strings.Contains(string(raw), "new-secret-render") || strings.Contains(string(raw), "old-secret-render") {
+		t.Fatalf("structural ClusterReport change leaked message text: %s", string(raw))
 	}
 }

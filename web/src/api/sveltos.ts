@@ -1,17 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { keepPreviousData, useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query'
 import {
   parseSveltosTargetParam,
   sveltosClusterApiPath,
+  sveltosClusterKey,
   sveltosProfileApiPath,
   type SveltosClusterDetail,
   type SveltosOverview,
   type SveltosProfileDetail,
+  type SveltosProfileSummary,
+  type SveltosRegistrationRow,
+  type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { fetchJSON, isStillLoadingError, isUnretryableReadError, useRadarFeature } from './client'
 import { getApiBase } from './config'
+import { useCurrentConnectionId } from './connectionBinding'
 import { isRadarFeatureUnsupported, shouldRetryRadarQuery } from './radarFeatures'
+
+export type SveltosOverviewSection = 'profiles' | 'registrations'
 
 function retrySveltosQuery(failureCount: number, error: unknown): boolean {
   if (isUnretryableReadError(error) || isRadarFeatureUnsupported(error)) return false
@@ -19,23 +33,147 @@ function retrySveltosQuery(failureCount: number, error: unknown): boolean {
   return shouldRetryRadarQuery(failureCount, error)
 }
 
+function dedupeItems<TItem>(items: readonly TItem[], keyFn: (item: TItem) => string): TItem[] {
+  const seen = new Set<string>()
+  const merged: TItem[] = []
+  for (const item of items) {
+    const k = keyFn(item)
+    if (seen.has(k)) continue
+    seen.add(k)
+    merged.push(item)
+  }
+  return merged
+}
+
+/**
+ * Retains only the first page of matching infinite queries so a subsequent
+ * explicit refresh makes one page-0 read instead of replaying
+ * every previously loaded continuation page.
+ */
+export function trimInfinitePages(
+  queryClient: Pick<QueryClient, 'setQueriesData'>,
+  queryKey: readonly unknown[],
+): void {
+  queryClient.setQueriesData<InfiniteData<unknown>>({ queryKey }, data =>
+    data && data.pages.length > 1
+      ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
+      : data,
+  )
+}
+
+function activePagesSinceReset<TPage>(pages: readonly TPage[], isReset: (page: TPage) => boolean): readonly TPage[] {
+  for (let i = pages.length - 1; i >= 0; i--) {
+    if (isReset(pages[i])) return pages.slice(i)
+  }
+  return pages
+}
+
+export function fetchSveltosProfileLiveReadback(
+  kind: string,
+  namespace: string,
+  name: string,
+  params?: URLSearchParams,
+  signal?: AbortSignal,
+): Promise<SveltosProfileDetail> {
+  const search = params ? new URLSearchParams(params) : new URLSearchParams()
+  search.set('refresh', '1')
+  const path = sveltosProfileApiPath(kind, namespace, name)
+  return fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal)
+}
+
+function sveltosOverviewKey(
+  base: string, namespaces: string, section: SveltosOverviewSection, connectionId: string | undefined, gatedKey: readonly string[],
+) {
+  return ['sveltos', 'overview', base, namespaces, section, ...(connectionId ? [connectionId] : []), ...gatedKey] as const
+}
+
+function settleSveltosOverviewProfileRow(
+  queryClient: Pick<QueryClient, 'setQueriesData' | 'invalidateQueries'>,
+  queryKey: ReturnType<typeof sveltosOverviewKey>,
+  fresh: SveltosProfileDetail,
+): void {
+  queryClient.setQueriesData<InfiniteData<SveltosOverview, string | undefined>>(
+    { queryKey, exact: true },
+    data => {
+      if (!data) return data
+      let changed = false
+      const pages = data.pages.map(page => {
+        if (!page.profiles?.items.length) return page
+        let pageChanged = false
+        const profiles = page.profiles.items.map(p => {
+          if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name || p.uid !== fresh.uid) {
+            return p
+          }
+          pageChanged = true
+          return {
+            ...p,
+            uid: fresh.uid,
+            resourceVersion: fresh.resourceVersion,
+            paused: fresh.paused,
+            pauseAnnotationPresent: fresh.pauseAnnotationPresent,
+            pauseState: fresh.pauseState,
+            reconciliationLabel: fresh.reconciliationLabel,
+          }
+        })
+        if (!pageChanged) return page
+        changed = true
+        return { ...page, profiles: { ...page.profiles, items: profiles } }
+      })
+      return changed ? { ...data, pages } : data
+    },
+  )
+  void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
+}
+
 export function useSveltosOverview(
   namespaces: string[],
-  options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
+  options?: { enabled?: boolean; refetchInterval?: number | false; include?: SveltosOverviewSection },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
+  const queryClient = useQueryClient()
   const base = getApiBase()
+  const connectionId = useCurrentConnectionId(base)
   const ns = [...namespaces].sort().join(',')
-  const include = options?.include?.trim() ?? ''
+  const section: SveltosOverviewSection = options?.include ?? 'profiles'
+  const queryKey = useMemo(
+    () => sveltosOverviewKey(base, ns, section, connectionId, gatedKey),
+    [base, ns, section, connectionId, gatedKey],
+  )
+  const scopeKey = `${base}|${connectionId ?? ''}|${ns}|${section}`
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const [writeRefreshFailure, setWriteRefreshFailure] = useState<{
+    scopeKey: string
+    failure: SveltosWriteRefreshFailure
+  } | null>(null)
 
-  const query = useQuery<SveltosOverview>({
-    queryKey: ['sveltos', 'overview', base, ns, include, ...gatedKey],
-    queryFn: ({ signal }) => {
+  useEffect(() => () => {
+    refreshAbortRef.current?.abort()
+    refreshAbortRef.current = null
+  }, [scopeKey])
+
+  const query = useInfiniteQuery<
+    SveltosOverview,
+    Error,
+    InfiniteData<SveltosOverview, string | undefined>,
+    typeof queryKey,
+    string | undefined
+  >({
+    queryKey,
+    initialPageParam: undefined,
+    queryFn: ({ signal, pageParam }) => {
       const params = new URLSearchParams()
       if (ns) params.set('namespaces', ns)
-      if (include) params.set('include', include)
-      const qs = params.toString()
-      return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
+      params.set('include', section)
+      if (pageParam) {
+        params.set(section === 'registrations' ? 'registrationsCursor' : 'profilesCursor', pageParam)
+      }
+      return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${params.toString()}`, signal))
+    },
+    getNextPageParam: lastPage => {
+      const page = section === 'registrations' ? lastPage.registrations : lastPage.profiles
+      return page?.nextCursor
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,
@@ -43,7 +181,99 @@ export function useSveltosOverview(
     retry: retrySveltosQuery,
   })
 
-  return { ...query, support, upgrade }
+  const data = useMemo<SveltosOverview | undefined>(() => {
+    const pages = query.data?.pages
+    if (!pages?.length) return undefined
+    const latest = pages[pages.length - 1]
+    if (section === 'registrations') {
+      const registrations = dedupeItems(
+        pages.flatMap((page): SveltosRegistrationRow[] => page.registrations?.items ?? []),
+        row => sveltosClusterKey(row.ref),
+      )
+
+      return {
+        ...latest,
+        registrations: latest.registrations && { ...latest.registrations, items: registrations },
+      }
+    }
+    const profiles = dedupeItems(
+      pages.flatMap((page): SveltosProfileSummary[] => page.profiles?.items ?? []),
+      row => `${row.kind}/${row.namespace}/${row.name}`,
+    )
+
+    return {
+      ...latest,
+      profiles: latest.profiles && { ...latest.profiles, items: profiles },
+    }
+  }, [query.data?.pages, section])
+
+  const loadMore = useCallback(() => {
+    if (query.isFetchingNextPage || !query.hasNextPage) return
+    return query.fetchNextPage()
+  }, [query])
+
+  const refresh = useCallback(() => {
+    setWriteRefreshFailure(null)
+    trimInfinitePages(queryClient, queryKey)
+    return query.refetch()
+  }, [query, queryClient, queryKey])
+
+  const refreshProfileAfterWrite = useCallback(
+    async (written: { kind: string; namespace: string; name: string; outcomeMessage: string }) => {
+      if (section !== 'profiles') return
+      const requestScope = scopeKeyRef.current
+      refreshAbortRef.current?.abort()
+      const controller = new AbortController()
+      refreshAbortRef.current = controller
+      setWriteRefreshFailure(null)
+      try {
+        const params = new URLSearchParams()
+        if (ns && (written.kind.toLowerCase() === 'clusterprofile' || written.kind.toLowerCase() === 'clusterprofiles')) {
+          params.set('namespaces', ns)
+        }
+        const fresh = await guard(() =>
+          fetchSveltosProfileLiveReadback(written.kind, written.namespace, written.name, params, controller.signal),
+        )
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        await queryClient.cancelQueries({ queryKey, exact: true })
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        settleSveltosOverviewProfileRow(queryClient, queryKey, fresh)
+      } catch (err) {
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        setWriteRefreshFailure({
+          scopeKey: requestScope,
+          failure: {
+            outcomeMessage: written.outcomeMessage,
+            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
+          },
+        })
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null
+        }
+      }
+    },
+    [guard, ns, queryClient, queryKey, section],
+  )
+
+  const loadMoreError = query.isFetchNextPageError ? query.error : null
+  const error = query.isFetchNextPageError ? null : query.error
+  const activeWriteRefreshFailure =
+    writeRefreshFailure && writeRefreshFailure.scopeKey === scopeKey ? writeRefreshFailure.failure : null
+
+  return {
+    ...query,
+    data,
+    error,
+    isError: Boolean(error),
+    loadMoreError,
+    fetchNextPage: loadMore,
+    refetch: refresh,
+    refreshProfileAfterWrite,
+    writeRefreshFailure: activeWriteRefreshFailure,
+    support,
+    upgrade,
+  }
 }
 
 export function useSveltosClusterDetail(
@@ -52,7 +282,7 @@ export function useSveltosClusterDetail(
   name: string,
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosClusters')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
 
   const query = useQuery<SveltosClusterDetail>({
@@ -76,30 +306,32 @@ export interface SveltosProfileDetailParams {
   state?: SveltosTargetState
 }
 
+export interface SveltosWriteRefreshFailure {
+  outcomeMessage: string
+  errorMessage: string
+}
+
 export function useSveltosProfileDetail(
   kind: string,
   namespace: string,
   name: string,
   params: SveltosProfileDetailParams = {},
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; refetchInterval?: number | false; refetchOnMount?: boolean | 'always' },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
+  const queryClient = useQueryClient()
   const base = getApiBase()
+  const connectionId = useCurrentConnectionId(base)
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
-  const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
+  const overviewNamespaces = [...(params.namespaces ?? [])].sort().join(',')
+  const ns = isClusterScoped ? overviewNamespaces : ''
   const targetApiKey = parseSveltosTargetParam(params.target)?.apiKey ?? ''
   const limit = params.limit ?? 50
   const trimmedQ = params.q?.trim() ?? ''
   const state = params.state ?? ''
 
-  const query = useInfiniteQuery<
-    SveltosProfileDetail,
-    Error,
-    InfiniteData<SveltosProfileDetail, number>,
-    readonly unknown[],
-    number
-  >({
-    queryKey: [
+  const queryKey = useMemo(
+    () => [
       'sveltos',
       'profile',
       base,
@@ -111,37 +343,259 @@ export function useSveltosProfileDetail(
       limit,
       trimmedQ,
       state,
+      ...(connectionId ? [connectionId] : []),
       ...gatedKey,
-    ],
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
+    ] as const,
+    [base, kind, namespace, name, ns, targetApiKey, limit, trimmedQ, state, connectionId, gatedKey],
+  )
+
+  const removalQueryKey = useMemo(
+    () => [
+      'sveltos',
+      'profile-removal-previews',
+      base,
+      kind,
+      namespace,
+      name,
+      ns,
+      ...(connectionId ? [connectionId] : []),
+      ...gatedKey,
+    ] as const,
+    [base, kind, namespace, name, ns, connectionId, gatedKey],
+  )
+
+  const scopeKey = `${base}|${connectionId ?? ''}|${kind}|${namespace}|${name}|${ns}|${targetApiKey}|${limit}|${trimmedQ}|${state}`
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const [writeRefreshFailure, setWriteRefreshFailure] = useState<{
+    scopeKey: string
+    failure: SveltosWriteRefreshFailure
+  } | null>(null)
+
+  useEffect(() => {
+    return () => {
+      refreshAbortRef.current?.abort()
+      refreshAbortRef.current = null
+    }
+  }, [scopeKey])
+
+  const buildSearchParams = useCallback(
+    (extra?: { cursor?: string; refresh?: boolean }) => {
       const search = new URLSearchParams()
       if (ns) search.set('namespaces', ns)
       if (targetApiKey) search.set('target', targetApiKey)
-      if (pageParam > 0) search.set('offset', String(pageParam))
+      if (extra?.cursor) search.set('cursor', extra.cursor)
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
+      if (extra?.refresh) search.set('refresh', '1')
+      return search
+    },
+    [limit, ns, state, targetApiKey, trimmedQ],
+  )
+
+  const query = useInfiniteQuery<
+    SveltosProfileDetail,
+    Error,
+    InfiniteData<SveltosProfileDetail, string | undefined>,
+    typeof queryKey,
+    string | undefined
+  >({
+    queryKey,
+    initialPageParam: undefined,
+    queryFn: async ({ signal, pageParam }) => {
+      const search = buildSearchParams(pageParam ? { cursor: pageParam } : undefined)
       const qs = search.toString()
       const path = sveltosProfileApiPath(kind, namespace, name)
-      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
+      const result = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
+      if (!pageParam && queryClient.getQueryData(removalQueryKey)) {
+        queryClient.removeQueries({ queryKey: removalQueryKey, exact: true })
+      }
+      return result
     },
-    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
+    getNextPageParam: lastPage =>
+      lastPage.targets?.nextCursor,
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
-    refetchInterval: 120_000,
+    refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
+    ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[2] === base &&
       prevQuery?.queryKey[3] === kind &&
       prevQuery?.queryKey[4] === namespace &&
       prevQuery?.queryKey[5] === name &&
-      prevQuery?.queryKey[6] === ns
+      prevQuery?.queryKey[6] === ns &&
+      (!connectionId || prevQuery?.queryKey[11] === connectionId)
         ? prev
         : undefined,
     retry: retrySveltosQuery,
   })
 
-  return { ...query, support, upgrade }
+  const { detail, targets, targetsTotal, pageReset } = useMemo(() => {
+    const pages = query.data?.pages
+    if (!pages?.length) {
+      return { detail: undefined, targets: [] as SveltosTargetDetail[], targetsTotal: 0, pageReset: false }
+    }
+    const active = activePagesSinceReset(pages, page => Boolean(page.targets?.reset))
+    const latest = active[active.length - 1]
+    const mergedTargets = dedupeItems(
+      active.flatMap(page => page.targets?.items ?? []),
+      item => sveltosClusterKey(item.ref),
+    )
+    return {
+      detail: latest,
+      targets: mergedTargets,
+      targetsTotal: latest.targets?.total,
+      pageReset: Boolean(latest.targets?.reset),
+    }
+  }, [query.data?.pages])
+
+  const firstRemovalCursor = detail?.removalPreviews?.nextCursor || undefined
+  const firstRemovalCursorRef = useRef<string | undefined>(firstRemovalCursor)
+  firstRemovalCursorRef.current = firstRemovalCursor
+
+  const removalQuery = useInfiniteQuery<
+    SveltosProfileDetail,
+    Error,
+    InfiniteData<SveltosProfileDetail, string | undefined>,
+    typeof removalQueryKey,
+    string | undefined
+  >({
+    queryKey: removalQueryKey,
+    initialPageParam: undefined,
+    queryFn: ({ signal, pageParam }) => {
+      const cursorToken = pageParam ?? firstRemovalCursorRef.current
+      const search = new URLSearchParams()
+      if (ns) search.set('namespaces', ns)
+      if (cursorToken) search.set('removalPreviewsCursor', cursorToken)
+      search.set('limit', '1')
+      const path = sveltosProfileApiPath(kind, namespace, name)
+      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
+    },
+    getNextPageParam: lastPage => lastPage.removalPreviews?.nextCursor || undefined,
+    enabled: false,
+    staleTime: 15_000,
+    retry: retrySveltosQuery,
+  })
+
+  const { removalPreviews, removalPreviewsTotal, removalPreviewsTruncated, hasMoreRemovalPreviews } = useMemo(() => {
+    const baseItems = detail?.removalPreviews?.items ?? []
+    const extraPages = removalQuery.data?.pages ?? []
+    const merged = dedupeItems(
+      [...baseItems, ...extraPages.flatMap(page => page.removalPreviews?.items ?? [])],
+      item => sveltosClusterKey(item.ref),
+    )
+    const latestRemoval = extraPages[extraPages.length - 1] ?? detail
+    const total = latestRemoval?.removalPreviews?.total ?? merged.length
+    const hasMore = extraPages.length > 0
+      ? Boolean(removalQuery.hasNextPage)
+      : Boolean(firstRemovalCursor)
+    const truncated = Boolean(latestRemoval?.removalPreviews?.nextCursor) || hasMore
+    return {
+      removalPreviews: merged,
+      removalPreviewsTotal: total,
+      removalPreviewsTruncated: truncated,
+      hasMoreRemovalPreviews: hasMore,
+    }
+  }, [detail, firstRemovalCursor, removalQuery.data?.pages, removalQuery.hasNextPage])
+
+  const loadMore = useCallback(() => {
+    if (query.isPlaceholderData || query.isFetchingNextPage || !query.hasNextPage) return
+    return query.fetchNextPage()
+  }, [query])
+
+  const fetchMoreRemovalPreviews = useCallback(() => {
+    if (query.isPlaceholderData || removalQuery.isFetching) return
+    if (!removalQuery.data?.pages.length) {
+      if (!firstRemovalCursorRef.current) return
+      return removalQuery.refetch()
+    }
+    if (!removalQuery.hasNextPage) return
+    return removalQuery.fetchNextPage()
+  }, [query.isPlaceholderData, removalQuery])
+
+  const reloadPages = useCallback(() => {
+    setWriteRefreshFailure(null)
+    trimInfinitePages(queryClient, queryKey)
+    queryClient.removeQueries({ queryKey: removalQueryKey, exact: true })
+    return query.refetch()
+  }, [query, queryClient, queryKey, removalQueryKey])
+
+  const refreshAfterWrite = useCallback(
+    async (written: { outcomeMessage: string }) => {
+      const requestScope = scopeKeyRef.current
+      refreshAbortRef.current?.abort()
+      const controller = new AbortController()
+      refreshAbortRef.current = controller
+      setWriteRefreshFailure(null)
+      try {
+        const fresh = await guard(() =>
+          fetchSveltosProfileLiveReadback(kind, namespace, name, buildSearchParams({ refresh: true }), controller.signal),
+        )
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        await queryClient.cancelQueries({ queryKey, exact: true })
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        void queryClient.invalidateQueries({
+          queryKey: ['sveltos', 'profile', base, kind, namespace, name],
+          refetchType: 'none',
+        })
+        queryClient.removeQueries({ queryKey: removalQueryKey, exact: true })
+        queryClient.setQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(queryKey, {
+          pages: [fresh],
+          pageParams: [undefined],
+        })
+        settleSveltosOverviewProfileRow(queryClient, sveltosOverviewKey(base, overviewNamespaces, 'profiles', connectionId, gatedKey), fresh)
+      } catch (err) {
+        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        setWriteRefreshFailure({
+          scopeKey: requestScope,
+          failure: {
+            outcomeMessage: written.outcomeMessage,
+            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
+          },
+        })
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null
+        }
+      }
+    },
+    [base, buildSearchParams, connectionId, gatedKey, guard, kind, name, namespace, overviewNamespaces, queryClient, queryKey, removalQueryKey],
+  )
+
+  const loadMoreError = query.isFetchNextPageError ? query.error : null
+  const error = query.isFetchNextPageError ? null : query.error
+  const removalPreviewsLoadMoreError =
+    removalQuery.isFetchNextPageError || removalQuery.isError ? removalQuery.error : null
+  const activeWriteRefreshFailure =
+    writeRefreshFailure && writeRefreshFailure.scopeKey === scopeKey ? writeRefreshFailure.failure : null
+
+  return {
+    ...query,
+    error,
+    isError: Boolean(error),
+    loadMoreError,
+    detail,
+    targets,
+    targetsTotal,
+    fetchNextPage: loadMore,
+    hasNextPage: Boolean(query.hasNextPage),
+    isFetchingNextPage: query.isFetchingNextPage,
+    removalPreviews,
+    removalPreviewsTotal,
+    removalPreviewsTruncated,
+    hasMoreRemovalPreviews,
+    fetchMoreRemovalPreviews,
+    isFetchingMoreRemovalPreviews: removalQuery.isFetching,
+    removalPreviewsLoadMoreError,
+    support,
+    upgrade,
+    pageReset,
+    reloadPages,
+    refreshAfterWrite,
+    writeRefreshFailure: activeWriteRefreshFailure,
+  }
 }
 
 export function useSveltosTargetEvidence(
@@ -151,7 +605,7 @@ export function useSveltosTargetEvidence(
   targetParam: string,
   options?: { enabled?: boolean; namespaces?: string[] },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && options?.namespaces?.length ? [...options.namespaces].sort().join(',') : ''
@@ -174,12 +628,11 @@ export function useSveltosTargetEvidence(
     retry: retrySveltosQuery,
   })
 
-  // The server places the requested target in targets[] when it falls on the
-  // returned page and only populates pinnedTarget when it falls outside it.
   const target =
-    query.data?.pinnedTarget ??
+    query.data?.selectedTarget?.target ??
+    query.data?.selectedTarget?.removalPreview ??
     (parsedTarget
-      ? query.data?.targets?.find(
+      ? query.data?.targets?.items?.find(
           item =>
             item.ref.kind === parsedTarget.kind &&
             item.ref.namespace === parsedTarget.namespace &&
@@ -196,7 +649,7 @@ export function useSveltosPlanOverview(
   name: string,
   options?: { enabled?: boolean; namespaces?: string[] },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && options?.namespaces?.length ? [...options.namespaces].sort().join(',') : ''
@@ -226,7 +679,7 @@ export function useSveltosClusterApplied(
   name: string,
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
 
   const query = useQuery<SveltosClusterDetail>({
@@ -249,7 +702,7 @@ export function useSveltosProfileExplain(
   explainApiKeys: readonly string[],
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const keys = explainApiKeys.filter(Boolean)
   const explainParam = keys.join(',')
@@ -272,6 +725,10 @@ export function useSveltosProfileExplain(
   return { ...query, support, upgrade }
 }
 
+type SveltosProfileExplainCandidates = Pick<SveltosProfileDetail, 'context' | 'kind' | 'namespace' | 'name' | 'uid' | 'partial' | 'coverage'> & {
+  explainCandidates: NonNullable<SveltosProfileDetail['explainCandidates']>
+}
+
 export function useSveltosProfileExplainCandidates(
   kind: string,
   namespace: string,
@@ -279,14 +736,14 @@ export function useSveltosProfileExplainCandidates(
   params: { q?: string; limit?: number; namespaces?: string[] } = {},
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
   const trimmedQ = params.q?.trim() ?? ''
   const limit = params.limit ?? 50
 
-  const query = useQuery<SveltosProfileDetail>({
+  const query = useQuery<SveltosProfileExplainCandidates>({
     queryKey: ['sveltos', 'profile-explain-candidates', base, kind, namespace, name, ns, trimmedQ, limit, ...gatedKey],
     queryFn: ({ signal }) => {
       const search = new URLSearchParams()
@@ -295,7 +752,7 @@ export function useSveltosProfileExplainCandidates(
       if (trimmedQ) search.set('q', trimmedQ)
       if (limit !== 50) search.set('limit', String(limit))
       const path = sveltosProfileApiPath(kind, namespace, name)
-      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
+      return guard(() => fetchJSON<SveltosProfileExplainCandidates>(`${path}?${search.toString()}`, signal))
     },
     placeholderData: keepPreviousData,
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support === 'supported',
@@ -314,7 +771,7 @@ export function useSveltosClusterNonTargeting(
   params: { q?: string; limit?: number } = {},
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const trimmedQ = params.q?.trim() ?? ''
   const limit = params.limit ?? 50
@@ -322,8 +779,6 @@ export function useSveltosClusterNonTargeting(
 
   const [firstPageSeq, setFirstPageSeq] = useState(0)
 
-  // Page 0 uses useQuery so background polling and event invalidation refetch
-  // only the first page (and nothing at all while the section is closed).
   const firstPageQuery = useQuery<SveltosClusterDetail>({
     queryKey: ['sveltos', 'cluster-non-targeting', base, type, namespace, name, trimmedQ, limit, ...gatedKey],
     queryFn: async ({ signal }) => {
@@ -369,11 +824,11 @@ export function useSveltosClusterNonTargeting(
   const isFetchingNextPage = extraState.scopeKey === scopeKey && extraState.fetching
   const nextPageError = extraState.scopeKey === scopeKey ? extraState.error : null
   const pages = firstPageQuery.data ? [firstPageQuery.data, ...extraPages] : undefined
-  const lastPage = pages?.[pages.length - 1]
-  const hasNextPage = Boolean(lastPage?.hasMore && lastPage?.nextOffset !== undefined)
+  const lastPage = pages?.[pages.length - 1]?.nonTargeting
+  const hasNextPage = Boolean(lastPage?.nextCursor)
 
   const fetchNextPage = useCallback(async () => {
-    if (!isEnabled || isFetchingNextPage || !lastPage?.hasMore || lastPage.nextOffset === undefined) {
+    if (!isEnabled || isFetchingNextPage || !lastPage?.nextCursor) {
       return
     }
     const requestScope = activeScopeRef.current
@@ -389,7 +844,7 @@ export function useSveltosClusterNonTargeting(
     try {
       const search = new URLSearchParams()
       search.set('include', 'non-targeting')
-      search.set('offset', String(lastPage.nextOffset))
+      search.set('offset', lastPage.nextCursor)
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       const path = sveltosClusterApiPath(type, namespace, name)

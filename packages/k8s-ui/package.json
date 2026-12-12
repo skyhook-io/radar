@@ -43,10 +43,6 @@
       "./src/components/ui/*.tsx",
       "./src/components/ui/*.ts"
     ],
-    "./components/gitops/*": [
-      "./src/components/gitops/*.tsx",
-      "./src/components/gitops/*.ts"
-    ],
     "./components/rightsizing/results-model": "./src/components/rightsizing/results-model.ts",
     "./components/rightsizing/RightsizingEvidence": "./src/components/rightsizing/RightsizingEvidence.tsx",
     "./components/rightsizing/DatadogRightsizingEvidence": "./src/components/rightsizing/DatadogRightsizingEvidence.tsx",

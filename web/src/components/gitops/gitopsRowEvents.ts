@@ -1,3 +1,4 @@
+import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import { isGitOpsCountGroup, SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
@@ -114,21 +115,6 @@ export function gitopsTableChange(
   }
 }
 
-export const SVELTOS_PROFILE_INVALIDATION_KEYS: readonly (readonly string[])[] = [
-  ['sveltos', 'profile'],
-  ['sveltos', 'profile-evidence'],
-  ['sveltos', 'profile-plan-overview'],
-  ['sveltos', 'profile-explain'],
-  ['sveltos', 'profile-explain-candidates'],
-]
-
-export const SVELTOS_CLUSTER_INVALIDATION_KEYS: readonly (readonly string[])[] = [
-  ['sveltos', 'cluster'],
-  ['sveltos', 'cluster-applied'],
-  ['sveltos', 'cluster-non-targeting'],
-  ['sveltos', 'profile-explain'],
-]
-
 export const SVELTOS_TARGETING_INVALIDATION_KEYS: readonly (readonly string[])[] = [
   ['sveltos', 'profile-explain'],
   ['sveltos', 'cluster-non-targeting'],
@@ -138,29 +124,18 @@ export const SVELTOS_CANDIDATES_INVALIDATION_KEYS: readonly (readonly string[])[
   ['sveltos', 'profile-explain-candidates'],
 ]
 
-type QueryInvalidator = { invalidateQueries: (opts: { queryKey: readonly unknown[] }) => unknown }
-
-export function invalidateSveltosProfileQueries(invalidator: QueryInvalidator) {
-  for (const queryKey of SVELTOS_PROFILE_INVALIDATION_KEYS) {
-    invalidator.invalidateQueries({ queryKey })
-  }
-}
-
-export function invalidateSveltosClusterQueries(invalidator: QueryInvalidator) {
-  for (const queryKey of SVELTOS_CLUSTER_INVALIDATION_KEYS) {
-    invalidator.invalidateQueries({ queryKey })
-  }
-}
-
 export function invalidateSveltosQueries(
-  invalidator: QueryInvalidator,
-  flags: { profile?: boolean; cluster?: boolean; targeting?: boolean; candidates?: boolean },
+  invalidator: Pick<QueryClient, 'invalidateQueries'>,
+  flags: { overview?: boolean; profile?: boolean; cluster?: boolean; targeting?: boolean; candidates?: boolean },
 ) {
   const keys = new Map<string, readonly string[]>()
   const add = (list: readonly (readonly string[])[]) => {
     for (const key of list) {
       keys.set(key.join('\0'), key)
     }
+  }
+  if (flags.overview) {
+    add([['sveltos', 'overview']])
   }
   if (flags.profile) {
     add([
@@ -182,6 +157,12 @@ export function invalidateSveltosQueries(
     add(SVELTOS_CANDIDATES_INVALIDATION_KEYS)
   }
   for (const queryKey of keys.values()) {
-    invalidator.invalidateQueries({ queryKey })
+    if (queryKey[1] === 'overview' || queryKey[1] === 'profile') {
+      const hasLoadedPages = (data: unknown) => ((data as InfiniteData<unknown> | undefined)?.pages.length ?? 0) > 1
+      invalidator.invalidateQueries({ queryKey, refetchType: 'none', predicate: q => hasLoadedPages(q.state.data) })
+      invalidator.invalidateQueries({ queryKey, predicate: q => !hasLoadedPages(q.state.data) })
+    } else {
+      invalidator.invalidateQueries({ queryKey })
+    }
   }
 }

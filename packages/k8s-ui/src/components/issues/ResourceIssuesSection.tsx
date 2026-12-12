@@ -25,7 +25,7 @@ export function ResourceIssuesSection({
   issues: Issue[] | undefined
   heading?: string
   /** When provided, related resources in a causal link become clickable. */
-  onResourceClick?: (ref: IssueResourceRef) => void
+  onResourceClick?: (ref: IssueResourceRef, issue?: Issue) => void
   /** The resource this section is embedded under. When an issue's subject IS
    *  this resource, its redundant "Subject" deep-link is suppressed — the drawer
    *  header already names it. Omit (e.g. the standalone fleet queue) to always

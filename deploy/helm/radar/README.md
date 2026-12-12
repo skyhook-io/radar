@@ -350,6 +350,7 @@ serves the Velero API separately from whether the install approves Velero grants
 |---|---|---|
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
+| Sveltos (`sveltos`) | On | Pause, resume and edit Sveltos ClusterProfiles and Profiles |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
 | Velero backup data (`velero-download`) | Helm opt-in | Read logs and full backup archives, which can include Secrets |
 
@@ -364,7 +365,7 @@ Velero namespace. Bind the role to the users or identity provider groups who
 should be able to delete backups.
 If Access says the cluster does not accept a
 permission, check that chart-managed Owner RBAC and the matching collection
-(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg` or
+(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.sveltos` or
 `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
@@ -373,13 +374,15 @@ reports missing permissions, check the installed Radar role bindings.
 You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
 
-**Check the scope.** Argo CD defaults on for chart-managed Owner roles,
+**Check the scope.** Argo CD and Sveltos default on for chart-managed Owner roles,
 including custom roles. CloudNativePG defaults on for the built-in `admin` and
 `cluster-admin` Owner roles. For a custom Owner role, approve CloudNativePG with
 `cloud.defaultRbac.integrationWrite.cnpg.owner=true`. `rbac.namespaces` limits
-the objects these grants can change. The grants apply to whole Kubernetes objects,
-including writes through the resource editor and direct MCP. Argo CD deploys
-with its controller’s credentials and can reach other namespaces or clusters. See
+the objects these grants can change (for Sveltos, namespace-scoped `RoleBinding`s
+cover namespaced `Profile` objects only and do not authorize cluster-scoped
+`ClusterProfile` writes). The grants apply to whole Kubernetes objects,
+including writes through the resource editor and direct MCP. Argo CD and Sveltos
+deploy with their controllers’ credentials and can reach other namespaces or clusters. See
 [how Argo CD actions are authorized](../../../docs/gitops.md#how-radar-performs-argo-actions).
 
 All managed Velero grants require leaving `rbac.namespaces` unset and using
@@ -465,9 +468,9 @@ lands in the Helm release state. Rotation requires a pod restart. See
 
 `sveltos.destinations.enabled` defaults to `true`. Radar derives API server identity for registered clusters so Hub can correlate Sveltos delivery with connected clusters. The endpoint uses Radar's own access. It returns the scheme, host and port and a hash of a non-root path. It does not send Secret data or dial the destination. On a shared listener without authentication anyone who can reach Radar can read these identities.
 
-The endpoint reuses the existing Secret read grant used by the Argo destination inventory. In a deployment without that grant, list exact kubeconfig Secret names in `sveltos.destinations.secretNames` to grant Radar `get` on those names only. Names apply throughout Radar's chart RBAC scope, which is cluster-wide unless `rbac.namespaces` is set. To restrict individual names to individual namespaces, grant namespaced Roles separately. Kubernetes does not support Secret RBAC by label. `rbac.secretAccess: manual` requires operator-managed Secret grants, and `none` prevents Radar from reading Secrets.
+The endpoint reuses the existing Secret read grant used by the Argo destination inventory. For workload identity registrations (`spec.workloadIdentity.endpoint`), Radar also reads the `ca.crt` key from the same-namespace Secret named by `spec.workloadIdentity.caSecretRef` to derive `caFingerprints`, skipping that read when `spec.workloadIdentity.insecureSkipTLSVerify` is `true`. In a deployment without the shared Secret grant, list the exact kubeconfig Secret names and any `spec.workloadIdentity.caSecretRef` CA Secret names in `sveltos.destinations.secretNames` to grant Radar `get` on those names only (otherwise workload identity registrations still report `server` but silently omit CA fingerprints). Names apply throughout Radar's chart RBAC scope, which is cluster-wide unless `rbac.namespaces` is set. To restrict individual names to individual namespaces, grant namespaced Roles separately. Kubernetes does not support Secret RBAC by label. `rbac.secretAccess: manual` requires operator-managed Secret grants (naming any kubeconfig and CA Secrets), and `none` prevents Radar from reading Secrets altogether.
 
-Set `sveltos.destinations.enabled: false` to disable the endpoint and drop its named Secret grant. The general grants for Helm, the resource browser, auth and Cloud are governed by their own settings.
+Set `sveltos.destinations.enabled: false` to disable destination identity resolution and drop the optional `sveltos.destinations.secretNames` Secret grant. The `/api/sveltos/overview` route remains mounted and continues returning cluster registrations, while `include=destinations` reports `destinationsDisabled: true`, omits `destination` on every registration, and makes no Secret or workload-identity reads. `POST /api/sveltos/join-inventory` returns membership relations only and does not enrich destinations regardless of this toggle. The general grants for Helm, the resource browser, auth and Cloud are governed by their own settings.
 
 ### Connecting to Kubecost 3
 

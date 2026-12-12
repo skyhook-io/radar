@@ -80,7 +80,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput {
+		wantSveltos := wantKind["clusterprofile"] || wantKind["profile"] || wantKind["clustersummary"] || wantKind["sveltoscluster"]
+		sveltosInput := wantSveltos && ((gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary") || (gvr.Group == sveltos.ClusterGroup && kind == "SveltosCluster"))
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !sveltosInput {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -172,12 +174,6 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
 		}
-		if gvr.Group == sveltos.ConfigGroup && (kind == "ClusterProfile" || kind == "Profile") {
-			out = append(out, detectSveltosRolloutHaltedIssues(p, gvr, kind, items)...)
-		}
-		if gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" {
-			out = append(out, detectSveltosTargetBlockedIssues(p, gvr, items, time.Now())...)
-		}
 
 		for _, u := range items {
 			if gvr.Group == "" && kind == "Pod" {
@@ -210,7 +206,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				continue
 			}
 			if isSveltosIssueKind(gvr.Group, kind) {
-				if sveltosIssues := detectSveltosIssues(gvr, kind, u); len(sveltosIssues) > 0 {
+				if sveltosIssues := detectSveltosIssuesWithAccess(gvr, kind, u, f.CanReadRelated); len(sveltosIssues) > 0 {
 					out = append(out, sveltosIssues...)
 					continue
 				}

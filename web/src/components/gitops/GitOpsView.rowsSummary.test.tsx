@@ -80,7 +80,7 @@ it('lists every Argo/Flux GitOps row kind in the summary shape', async () => {
   client.clear()
 })
 
-it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,registrations call without raw Sveltos lists', async () => {
+it.each([true, undefined])('loads Sveltos profiles with installation discovery %s without raw Sveltos lists', async (installed) => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
     { name: 'profiles', group: SVELTOS_CONFIG_GROUP },
@@ -88,45 +88,50 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
   ]
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
-    installed: true,
-    truncated: false,
-    totalProfiles: 2,
-    counts: { clusterProfiles: 2, profiles: 0, registrations: 0, attentionProfiles: 1 },
-    profiles: [
+    installed,
+    scope: 'all',
+    counts: { clusterProfiles: 2, profiles: 0, registrations: 0, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
-        worst: 'failed',
-        boardState: 'failed',
-        deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
-        counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
-        targetCount: 2,
+        source: {  label: '1 referenced ConfigMap/Secret' },
+        delivery: {
+          scope: 'all',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/2 delivered · 1 failed · 1 not started',
+          certainty: 'exact',
+          counts: { total: 2, failed: 1 },
+        },
       },
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'guardrails-next',
-        uid: 'uid-guardrails',
+        kind: 'ClusterProfile', namespace: '', name: 'guardrails-next', uid: 'uid-guardrails',
         syncMode: 'DryRun',
-        modeNote: 'Dry run · nothing applied',
+        modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
-        worst: 'dry-run',
-        boardState: 'dry-run',
-        deliveryLabel: 'Dry run · nothing applied',
-        counts: { total: 2, dryRun: 2 },
-        targetCount: 2,
+        source: {  label: '1 referenced ConfigMap/Secret' },
+        delivery: {
+          scope: 'all',
+          bucket: 'dryRun',
+          state: 'dryRun',
+          urgency: 'info',
+          badgeLabel: 'Dry run',
+          badgeSeverity: 'neutral',
+          breakdown: 'Nothing applied',
+          certainty: 'exact',
+          counts: { total: 2, dryRun: 2 },
+        },
       },
-    ],
+    ], total: 2 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       profiles: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -144,7 +149,7 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -162,19 +167,36 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
       expect(host.textContent).toContain('guardrails-next')
     })
     expect(host.textContent).toContain('0/2 delivered · 1 failed · 1 not started')
-    expect(host.textContent).toContain('Dry run · nothing applied')
+    if (installed === undefined) {
+      expect(host.textContent).toContain('Sveltos installation status unknown')
+    } else {
+      expect(host.textContent).not.toContain('Sveltos installation status unknown')
+    }
+    expect(host.textContent).toContain('Dry run')
+    expect(host.textContent).toContain('Nothing applied')
+    // Sveltos-only list shows red Delivery failed tile (1), keeps Out of sync at 0, and hides Degraded.
+    const tileButtons = [...host.querySelectorAll('button')].filter(b => b.children.length === 2)
+    const tilePairs = tileButtons.map(b => [b.children[1]?.textContent?.trim(), b.children[0]?.textContent?.trim()])
+    expect(tilePairs).toContainEqual(['Delivery failed', '1'])
+    expect(tilePairs).toContainEqual(['Out of sync', '0'])
+    expect(tilePairs.some(([label]) => label === 'Degraded')).toBe(false)
+    const failedTile = tileButtons.find(b => b.children[1]?.textContent?.trim() === 'Delivery failed')!
+    await act(async () => failedTile.click())
+    const renderedRows = [...host.querySelectorAll('tbody tr')].map(tr => tr.textContent ?? '')
+    expect(renderedRows).toHaveLength(1)
+    expect(renderedRows[0]).toContain('canary-config')
     // Zero raw /api/resources list calls for Sveltos kinds.
     expect(lists).not.toHaveBeenCalled()
-    // Exactly one /api/sveltos/overview call with profiles and registrations.
+    // Exactly one /api/sveltos/overview call for the active profiles section.
     const overviewCalls = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview'))
-    expect(overviewCalls).toEqual(['/api/sveltos/overview?include=profiles%2Cregistrations'])
+    expect(overviewCalls).toEqual(['/api/sveltos/overview?include=profiles'])
   } finally {
     await act(async () => root.unmount())
     client.clear()
   }
 })
 
-it('shows the upgrade note and partial coverage when Sveltos is installed on an older Radar without sveltosDelivery', async () => {
+it('shows the upgrade note and partial coverage when Sveltos is installed on an older Radar without the sveltos capability', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
   ]
@@ -201,7 +223,7 @@ it('shows the upgrade note and partial coverage when Sveltos is installed on an 
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Sveltos delivery views need a newer Radar on this cluster')
+      expect(host.textContent).toContain('Sveltos views need a newer Radar on this cluster')
     })
     expect(fetchedUrls.some(u => u.startsWith('/api/sveltos/'))).toBe(false)
     expect(lists).not.toHaveBeenCalled()
@@ -221,27 +243,29 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
-    truncated: true,
-    totalProfiles: 42,
-    counts: { clusterProfiles: 42, profiles: 0, registrations: 0, attentionProfiles: 1 },
-    profiles: [
+    scope: 'all',
+    counts: { clusterProfiles: 42, profiles: 0, registrations: 0, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
-        worst: 'failed',
-        boardState: 'failed',
-        deliveryLabel: '0/2 delivered · 1 failed',
-        counts: { total: 2, failed: 1, attention: 1 },
-        targetCount: 2,
+        source: {  label: '1 referenced ConfigMap/Secret' },
+        delivery: {
+          scope: 'all',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/2 delivered · 1 failed',
+          certainty: 'exact',
+          counts: { total: 2, failed: 1 },
+        },
       },
-    ],
+    ], total: 42 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -255,7 +279,7 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -301,25 +325,27 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
-    truncated: false,
-    totalProfiles: 1,
-    counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: 0 },
-    profiles: [{
-      kind: 'ClusterProfile',
-      namespace: '',
-      name: 'platform',
-      uid: 'uid-platform',
+    scope: 'all',
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 0, },
+    profiles: { items: [{
+      kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
       syncMode: 'Continuous',
       paused: false,
       pauseAnnotationPresent: false,
       pauseState: 'active',
-      source: { referencedCount: 1, label: '1 Helm chart' },
-      worst: 'delivered',
-      boardState: 'delivered',
-      deliveryLabel: '1/1 delivered',
-      counts: { total: 1, delivered: 1 },
-      targetCount: 1,
-    }],
+      source: {  label: '1 Helm chart' },
+      delivery: {
+        scope: 'all',
+        bucket: 'delivered',
+        state: 'delivered',
+        urgency: 'ok',
+        badgeLabel: 'Delivered',
+        badgeSeverity: 'success',
+        breakdown: '1/1 delivered',
+        certainty: 'exact',
+        counts: { total: 1, delivered: 1 },
+      },
+    }], total: 1 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -344,7 +370,7 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -403,29 +429,30 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
   return {
     context: 'eks-mgmt',
     installed: true,
-    truncated: false,
-    totalProfiles: 1,
-    totalRegistrations: 2,
-    counts: { clusterProfiles: 1, profiles: 0, registrations: 2, attentionProfiles: 1 },
-    profiles: [
+    scope: 'all',
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 2, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
-        worst: 'failed',
-        boardState: 'failed',
-        deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
-        counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
-        targetCount: 2,
+        source: {  label: '1 referenced ConfigMap/Secret' },
+        delivery: {
+          scope: 'all',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/2 delivered · 1 failed · 1 not started',
+          certainty: 'exact',
+          counts: { total: 2, failed: 1 },
+        },
       },
-    ],
-    registrations: [
+    ], total: 1 },
+    registrations: { items: [
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
@@ -436,9 +463,17 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
         connectionStatus: 'Healthy',
         kubernetesVersion: 'v1.37.1',
         profileCount: 3,
-        counts: { total: 3, failed: 2, conflict: 1, attention: 3 },
-        deliveryLabel: '2 failed · 1 in conflict',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/3 delivered · 3 failed',
+          certainty: 'exact',
+          counts: { total: 3, failed: 3 },
+        },
       },
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
@@ -450,11 +485,19 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
         connectionStatus: 'Healthy',
         kubernetesVersion: 'v1.37.1',
         profileCount: 2,
-        counts: { total: 2, failed: 1, blocked: 1, attention: 1 },
-        deliveryLabel: '1 failed · 1 blocked',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/2 delivered · 1 failed · 1 in progress',
+          certainty: 'exact',
+          counts: { total: 2, failed: 1, progressing: 1 },
+        },
       },
-    ],
+    ], total: 2 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       profiles: fleetComplete,
@@ -475,11 +518,10 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
   const overview = makeClustersOverview()
   const clusterDetail: SveltosClusterDetail = {
     context: 'eks-mgmt',
-    registration: overview.registrations![1],
-    profiles: [
-      { kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'failed', reason: 'chart failed' },
-    ],
-    profilesTotal: 1,
+    registration: overview.registrations!.items[1],
+    profiles: { items: [
+      { profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: overview.registrations!.items[1].ref, state: 'failed', reason: 'chart failed' },     },
+    ], total: 1 },
     coverage: overview.coverage,
   }
   let releaseOtherScope: (() => void) | undefined
@@ -501,7 +543,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -524,18 +566,47 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
 
   try {
     await render()
-    await contains('Clusters2')
+    await contains('canary-config')
     expect(lists).not.toHaveBeenCalled()
-    await act(async () => button('Clusters2')!.click())
+    const clustersScopeBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.startsWith('Clusters'))
+    expect(clustersScopeBtn).toBeDefined()
+    await act(async () => clustersScopeBtn!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
+    await contains('fleet/spoke-b')
+    // Clusters scope renders KPI tiles in the GitOps page header.
+    expect(button('2Clusters')).toBeDefined()
+    expect(button('2Connected')).toBeDefined()
+    expect(button('0Not connected')).toBeDefined()
+    expect(button('2With delivery problems')).toBeDefined()
+    // Clicking a cluster KPI tile toggles the corresponding URL state filter and syncs with the sidebar facet.
+    await act(async () => button('2With delivery problems')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&state=delivery')
+    const aside = host.querySelector('aside')!
+    const sidebarFacet = (label: string) => [...aside.querySelectorAll('button')].find(el => el.textContent === label)
+    expect(aside.textContent).toContain('Connection')
+    expect(aside.textContent).toContain('Delivery')
+    expect(sidebarFacet('Connected2')).toBeDefined()
+    expect(sidebarFacet('Not connected')).toBeDefined()
+    expect(sidebarFacet('Unknown')).toBeDefined()
+    expect(sidebarFacet('With delivery problems2')?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => sidebarFacet('With delivery problems2')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
+    await act(async () => sidebarFacet('Connected2')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&state=ready')
+    expect(button('2Connected')?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => sidebarFacet('Clear')!.click())
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
     const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
     expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)
-    expect(spokeB?.textContent).toContain('1 failed · 1 blocked')
+    expect(spokeB?.textContent).toContain('1 failed')
+    expect(spokeB?.textContent).toContain('1 in progress')
+    // No duplicate toolbar state filter chips below the KPI tiles.
+    expect(host.querySelector('[aria-label="Filter by cluster state"]')).toBeNull()
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'spoke-b')
       search().dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await act(async () => button('1 with delivery problems')!.click())
+    await act(async () => button('2With delivery problems')!.click())
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&q=spoke-b&state=delivery')
 
     // Scope refetch keeps filters and shows loading skeleton rather than false empty state.
@@ -545,17 +616,17 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     expect(host.textContent).not.toContain('No managed clusters found')
     await act(async () => releaseOtherScope!())
     await contains('fleet/spoke-b')
-    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+    expect(button('2With delivery problems')?.getAttribute('aria-pressed')).toBe('true')
 
     // Detail round trip preserves filters and returns to Clusters view.
     await act(async () => host.querySelector<HTMLAnchorElement>('tbody a')!.click())
     expect(location()).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&q=spoke-b&state=delivery&namespaces=fleet`)
     await contains('podinfo')
-    await act(async () => button('Back')!.click())
+    await act(async () => button('Clusters')!.click())
     expect(location()).toBe('/gitops?view=clusters&q=spoke-b&state=delivery&namespaces=fleet')
     await contains('fleet/spoke-b')
     expect(search().value).toBe('spoke-b')
-    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+    expect(button('2With delivery problems')?.getAttribute('aria-pressed')).toBe('true')
   } finally {
     releaseOtherScope?.()
     await act(async () => root.unmount())
@@ -570,16 +641,24 @@ it('keeps profile targets visible and names the registration gap when registrati
   ]
   const overview = makeClustersOverview({
     partial: true,
-    totalRegistrations: 1,
-    registrations: [
+    registrations: { items: [
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         registered: false,
         profileCount: 1,
-        deliveryLabel: '1 failed',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/1 delivered · 1 failed',
+          certainty: 'exact',
+          counts: { total: 1, failed: 1 },
+        },
       },
-    ],
+    ], total: 1 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: fleetComplete,
@@ -592,7 +671,7 @@ it('keeps profile targets visible and names the registration gap when registrati
     return Response.json({ counts: {} })
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -636,7 +715,7 @@ it('reports incomplete delivery without marking inventory incomplete when only C
     return Response.json({ counts: {} })
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -688,30 +767,22 @@ it('shows applications for a clusters link on a cluster without Sveltos', async 
   }
 })
 
-it('keeps profile-only overview and hides Clusters scope against a sveltosDelivery-only Radar without sveltosClusters', async () => {
+it('hides Sveltos profiles and Clusters scope when features.sveltos is not advertised', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
     { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
     { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
   ]
-  const overview = makeClustersOverview({ registrations: undefined, totalRegistrations: undefined })
   const fetchedUrls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
     fetchedUrls.push(url.pathname + url.search)
-    if (url.pathname === '/api/sveltos/overview') {
-      // Simulate an older Radar that serves sveltosDelivery but rejects include=registrations with 400.
-      if (url.searchParams.get('include')?.includes('registrations')) {
-        return Response.json({ error: 'unknown include token "registrations"', error_code: 'invalid_request' }, { status: 400 })
-      }
-      return Response.json(overview)
-    }
     if (url.pathname === '/api/resource-counts') return Response.json({ counts: { [`${SVELTOS_CONFIG_GROUP}/ClusterProfile`]: 1 } })
     return Response.json({})
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['capabilities'], { features: {} })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'v1.22.0' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -725,10 +796,9 @@ it('keeps profile-only overview and hides Clusters scope against a sveltosDelive
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('canary-config')
+      expect(host.textContent).toContain('Sveltos profiles need a newer Radar')
     })
-    const overviewCalls = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview'))
-    expect(overviewCalls).toEqual(['/api/sveltos/overview'])
+    expect(fetchedUrls.some(u => u.startsWith('/api/sveltos/overview'))).toBe(false)
     expect(host.querySelector('input[aria-label="Filter managed clusters"]')).toBeNull()
     expect([...host.querySelectorAll('button')].find(el => el.textContent?.startsWith('Clusters'))).toBeUndefined()
   } finally {
@@ -744,11 +814,8 @@ it('shows registrationsTruncated total in the Clusters table without claiming pr
     { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
   ]
   const overview = makeClustersOverview({
-    truncated: true,
-    registrationsTruncated: true,
-    totalProfiles: 1,
-    totalRegistrations: 25,
-    registrations: makeClustersOverview().registrations!.slice(0, 1),
+    profiles: { items: [], total: 1 },
+    registrations: { items: makeClustersOverview().registrations!.items.slice(0, 1), total: 25 },
   })
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
@@ -756,7 +823,7 @@ it('shows registrationsTruncated total in the Clusters table without claiming pr
     return Response.json({ counts: {} })
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true, sveltosClusters: true } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
   document.body.append(host)
@@ -771,6 +838,76 @@ it('shows registrationsTruncated total in the Clusters table without claiming pr
       await act(async () => {})
       expect(host.textContent).toContain('Showing 1 of 25 managed clusters because the response size limit was reached.')
     })
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('qualifies Clusters and delivery-problem tiles when CAPI cluster coverage or registrationsPage is partial', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+    { name: 'clustersummaries', group: SVELTOS_CONFIG_GROUP },
+    { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
+  ]
+  const healthyReg = {
+    ...makeClustersOverview().registrations!.items[0],
+    disconnected: false,
+    ready: true,
+    partial: false,
+    profilesPartial: false,
+    delivery: {
+      scope: 'selectedTargets' as const,
+      bucket: 'delivered' as const,
+      state: 'delivered' as const,
+      urgency: 'ok' as const,
+      badgeLabel: 'Delivered',
+      badgeSeverity: 'success' as const,
+      breakdown: '1/1 delivered',
+      certainty: 'exact' as const,
+      counts: { total: 1, delivered: 1, failed: 0 },
+    },
+  }
+  const overview = makeClustersOverview({
+    registrationsPartial: true,
+    partial: true,
+    registrations: { items: [healthyReg], total: 1 },
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      profiles: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      sveltosclusters: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      clusters: {
+        status: 'partial',
+        scope: { type: 'all_namespaces' },
+        read: { type: 'namespaces', namespaces: { count: 0, names: [] } },
+        gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['capi-ns'] } }],
+      },
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    return Response.json({ counts: {} })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltos: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops?view=clusters']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Observed Clusters')
+    })
+    expect(host.textContent).toContain('—With delivery problems')
+    expect(host.textContent).not.toContain('0With delivery problems')
   } finally {
     await act(async () => root.unmount())
     client.clear()

@@ -14,26 +14,62 @@ var maxUpdatePercentRe = regexp.MustCompile(`^(\d+)%?$`)
 // rolloutWave holds pre-parsed rollout state for one profile so per-target
 // rollout evaluation performs O(1) map lookups rather than O(N) scans.
 type rolloutWave struct {
-	syncMode      string
-	profilePaused bool
-	profileSpec   map[string]any
-	normSpec      any
-	normSpecOK    bool
-	limit         int
-	updating      []ClusterRef
-	updatingSet   map[TargetKey]bool
-	updatedSet    map[TargetKey]bool
-	waveFull      bool
+	syncMode        string
+	profilePaused   bool
+	pinNS           string
+	profileSpec     map[string]any
+	normSpec        any
+	normSpecOK      bool
+	limit           int
+	updating        []Ref
+	updatingSet     map[TargetKey]bool
+	updatedSet      map[TargetKey]bool
+	waveFull        bool
+	restrictedScope bool
+}
+
+func profilePinNamespace(profile *unstructured.Unstructured) string {
+	if profile != nil && profile.GetKind() == "Profile" {
+		return profile.GetNamespace()
+	}
+	return ""
 }
 
 func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
+	return parseRolloutWaveForScope(profile, nil)
+}
+
+func filterClusterRefsByNamespace(refs []Ref, allowed func(ns string) bool) []Ref {
+	if allowed == nil || len(refs) == 0 {
+		return refs
+	}
+	var out []Ref
+	for _, c := range refs {
+		if allowed(c.Namespace) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) rolloutWave {
 	if profile == nil {
 		return rolloutWave{}
 	}
+	pinNS := profilePinNamespace(profile)
 	profileSpec := nestedMap(profile.Object, "spec")
-	normSpec, normSpecOK := normalizeSpecValue(profileSpec)
-	updating := extractClusterRefs(nestedSlice(profile.Object, "status", "updatingClusters", "clusters"))
-	updated := extractClusterRefs(nestedSlice(profile.Object, "status", "updatedClusters", "clusters"))
+	normSpec, normSpecOK := normalizeSpecForProfile(profileSpec, pinNS)
+	rawUpdating := extractClusterRefs(nestedSlice(profile.Object, "status", "updatingClusters", "clusters"))
+	rawUpdated := extractClusterRefs(nestedSlice(profile.Object, "status", "updatedClusters", "clusters"))
+
+	restrictedScope := pinNS == "" && callerAllowed != nil
+	updating := rawUpdating
+	updated := rawUpdated
+	if restrictedScope {
+		updating = filterClusterRefsByNamespace(rawUpdating, callerAllowed)
+		updated = filterClusterRefsByNamespace(rawUpdated, callerAllowed)
+	}
+
 	updatingSet := make(map[TargetKey]bool, len(updating))
 	for _, c := range updating {
 		updatingSet[normalizeTargetKey(c.Key())] = true
@@ -42,31 +78,42 @@ func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
 	for _, c := range updated {
 		updatedSet[normalizeTargetKey(c.Key())] = true
 	}
-	limit := maxUpdateLimit(profile)
+
+	paused := isPaused(profile)
+	intLimit, isPercent, hasLimit := parseMaxUpdateSpec(profile)
+	var limit int
+	var waveFull bool
+	if hasLimit && !paused {
+		if !isPercent {
+			limit = intLimit
+		} else if !restrictedScope {
+			limit = maxUpdatePercentLimit(profile, intLimit)
+		}
+		waveFull = limit > 0 && len(updating) >= limit
+	}
+
 	return rolloutWave{
-		syncMode:      nestedString(profileSpec, "syncMode"),
-		profilePaused: IsPaused(profile),
-		profileSpec:   profileSpec,
-		normSpec:      normSpec,
-		normSpecOK:    normSpecOK,
-		limit:         limit,
-		updating:      updating,
-		updatingSet:   updatingSet,
-		updatedSet:    updatedSet,
-		waveFull:      limit > 0 && len(updating) >= limit,
+		syncMode:        nestedString(profileSpec, "syncMode"),
+		profilePaused:   paused,
+		pinNS:           pinNS,
+		profileSpec:     profileSpec,
+		normSpec:        normSpec,
+		normSpecOK:      normSpecOK,
+		limit:           limit,
+		updating:        updating,
+		updatingSet:     updatingSet,
+		updatedSet:      updatedSet,
+		waveFull:        waveFull,
+		restrictedScope: restrictedScope,
 	}
 }
 
-// HasActiveRolloutWave reports whether profile has a full rollout wave (an
-// unpaused profile with maxUpdate > 0 and at least maxUpdate clusters in
-// status.updatingClusters), meaning targets outside the wave may be waiting
-// and callers should supply cluster registrations to verify eligibility.
-func HasActiveRolloutWave(profile *unstructured.Unstructured) bool {
-	if profile == nil || IsPaused(profile) {
+func hasVisibleActiveRolloutWave(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) bool {
+	if profile == nil || isPaused(profile) {
 		return false
 	}
-	limit := maxUpdateLimit(profile)
-	return limit > 0 && len(nestedSlice(profile.Object, "status", "updatingClusters", "clusters")) >= limit
+	w := parseRolloutWaveForScope(profile, callerAllowed)
+	return w.waveFull
 }
 
 func (w rolloutWave) allUpdatingNamespacesCovered(read ScopeRead) bool {
@@ -94,7 +141,7 @@ func (w rolloutWave) position(key TargetKey, summary *unstructured.Unstructured,
 		!w.updatingSet[normKey] &&
 		!w.updatedSet[normKey] &&
 		!w.profilePaused &&
-		(summary == nil || !IsPaused(summary))
+		(summary == nil || !isPaused(summary))
 	if throttled {
 		return RolloutWaiting
 	}
@@ -112,7 +159,7 @@ func (w rolloutWave) position(key TargetKey, summary *unstructured.Unstructured,
 }
 
 func (w rolloutWave) specMatches(specCopy map[string]any) bool {
-	na, aOK := normalizeSpecValue(specCopy)
+	na, aOK := normalizeSpecForProfile(specCopy, w.pinNS)
 	if !aOK && !w.normSpecOK {
 		return true
 	}
@@ -158,6 +205,30 @@ func isClusterPaused(reg *unstructured.Unstructured) bool {
 	return false
 }
 
+// isSummaryProvisioned reports whether all feature summaries on summary are
+// marked Provisioned.
+func isSummaryProvisioned(summary *unstructured.Unstructured) bool {
+	if summary == nil {
+		return false
+	}
+	rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
+	if len(rawFeatures) == 0 {
+		return false
+	}
+	seen := false
+	for _, item := range rawFeatures {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		seen = true
+		if nestedString(fm, "status") != "Provisioned" {
+			return false
+		}
+	}
+	return seen
+}
+
 // registrationSelectorEligibility evaluates Sveltos' cluster readiness and
 // deletion rules for selector matching. CAPI selector readiness requires
 // v1beta2 status semantics, so older served versions stay unknown here while
@@ -196,7 +267,7 @@ func targetRegistrationEligible(reg, summary *unstructured.Unstructured) bool {
 	if reg == nil || reg.GetDeletionTimestamp() != nil {
 		return false
 	}
-	if summary != nil && IsPaused(summary) {
+	if summary != nil && isPaused(summary) {
 		return false
 	}
 	if isClusterPaused(reg) {
@@ -259,60 +330,74 @@ func indexRegistrations(lists ...[]*unstructured.Unstructured) map[TargetKey]*un
 	return out
 }
 
-// ComputeRolloutPosition evaluates where a target cluster stands against a
-// profile's current spec and staged rollout wave, assuming the caller has
-// already verified target slot eligibility (ready, not paused, wave summaries
-// read). Prefer ReadDeliveryWithOptions for fleet evaluation, which checks
-// registration eligibility and summary coverage directly and parses wave state
-// once per profile.
-func ComputeRolloutPosition(profile *unstructured.Unstructured, ref ClusterRef, summary *unstructured.Unstructured) RolloutPosition {
+func parseMaxUpdateSpec(profile *unstructured.Unstructured) (value int, isPercent bool, hasLimit bool) {
 	if profile == nil {
-		return ""
-	}
-	return parseRolloutWave(profile).position(ref.Key(), summary, true)
-}
-
-func maxUpdateLimit(profile *unstructured.Unstructured) int {
-	if profile == nil {
-		return 0
+		return 0, false, false
 	}
 	v, found, err := unstructured.NestedFieldNoCopy(profile.Object, "spec", "maxUpdate")
 	if err != nil || !found || v == nil {
-		return 0
+		return 0, false, false
 	}
 	switch n := v.(type) {
 	case int:
-		return max(n, 0)
+		if n > 0 {
+			return n, false, true
+		}
+		return 0, false, false
 	case int32:
-		return max(int(n), 0)
+		if n > 0 {
+			return int(n), false, true
+		}
+		return 0, false, false
 	case int64:
-		return max(int(n), 0)
+		if n > 0 {
+			return int(n), false, true
+		}
+		return 0, false, false
 	case float64:
 		if !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n && n > 0 {
-			return int(n)
+			return int(n), false, true
 		}
-		return 0
+		return 0, false, false
 	case string:
 		m := maxUpdatePercentRe.FindStringSubmatch(n)
 		if m == nil {
-			return 0
+			return 0, false, false
 		}
 		pct, err := strconv.Atoi(m[1])
 		if err != nil || pct <= 0 {
-			return 0
+			return 0, false, false
 		}
-		matchingCount := len(nestedSlice(profile.Object, "status", "matchingClusters"))
-		return int(math.Ceil(float64(pct) * float64(matchingCount) / 100.0))
+		return pct, true, true
 	default:
-		return 0
+		return 0, false, false
 	}
 }
 
-func extractClusterRefs(raw []any) []ClusterRef {
+func maxUpdatePercentLimit(profile *unstructured.Unstructured, pct int) int {
+	if profile == nil || pct <= 0 {
+		return 0
+	}
+	matchingCount := len(nestedSlice(profile.Object, "status", "matchingClusters"))
+	return int(math.Ceil(float64(pct) * float64(matchingCount) / 100.0))
+}
+
+func maxUpdateLimit(profile *unstructured.Unstructured) int {
+	val, isPct, hasLimit := parseMaxUpdateSpec(profile)
+	if !hasLimit {
+		return 0
+	}
+	if isPct {
+		return maxUpdatePercentLimit(profile, val)
+	}
+	return val
+}
+
+func extractClusterRefs(raw []any) []Ref {
 	if len(raw) == 0 {
 		return nil
 	}
-	out := make([]ClusterRef, 0, len(raw))
+	out := make([]Ref, 0, len(raw))
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -325,9 +410,13 @@ func extractClusterRefs(raw []any) []ClusterRef {
 	return out
 }
 
-func specsEqual(a, b map[string]any) bool {
-	na, aOK := normalizeSpecValue(a)
-	nb, bOK := normalizeSpecValue(b)
+func profileSpecMatches(profile *unstructured.Unstructured, specCopy map[string]any) bool {
+	if profile == nil {
+		return false
+	}
+	pinNS := profilePinNamespace(profile)
+	na, aOK := normalizeSpecForProfile(nestedMap(profile.Object, "spec"), pinNS)
+	nb, bOK := normalizeSpecForProfile(specCopy, pinNS)
 	if !aOK && !bOK {
 		return true
 	}
@@ -335,6 +424,140 @@ func specsEqual(a, b map[string]any) bool {
 		return false
 	}
 	return reflect.DeepEqual(na, nb)
+}
+
+// normalizeSpecForProfile mirrors addon-controller's limitReferencesToNamespace
+// before normalizing values, so a namespaced Profile omitting namespace on its
+// refs compares equal to the namespace-pinned copy persisted in ClusterSummary.
+func normalizeSpecForProfile(spec map[string]any, pinNS string) (any, bool) {
+	if pinNS == "" || len(spec) == 0 {
+		return normalizeSpecValue(spec)
+	}
+	return normalizeSpecValue(pinProfileSpecReferences(spec, pinNS))
+}
+
+func pinProfileSpecReferences(spec map[string]any, ns string) map[string]any {
+	out := make(map[string]any, len(spec))
+	for k, v := range spec {
+		out[k] = v
+	}
+	if refs, ok := spec["clusterRefs"].([]any); ok && len(refs) > 0 {
+		out["clusterRefs"] = pinRefSliceNamespace(refs, ns, false, false)
+	}
+	if refs, ok := spec["policyRefs"].([]any); ok && len(refs) > 0 {
+		out["policyRefs"] = pinRefSliceNamespace(refs, ns, true, false)
+	}
+	if refs, ok := spec["patchesFrom"].([]any); ok && len(refs) > 0 {
+		out["patchesFrom"] = pinRefSliceNamespace(refs, ns, false, false)
+	}
+	if refs, ok := spec["templateResourceRefs"].([]any); ok && len(refs) > 0 {
+		pinned := make([]any, len(refs))
+		for i, item := range refs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				pinned[i] = item
+				continue
+			}
+			cp := cloneShallowMap(m)
+			if res, ok := m["resource"].(map[string]any); ok {
+				resCopy := cloneShallowMap(res)
+				resCopy["namespace"] = ns
+				cp["resource"] = resCopy
+			}
+			pinned[i] = cp
+		}
+		out["templateResourceRefs"] = pinned
+	}
+	if refs, ok := spec["kustomizationRefs"].([]any); ok && len(refs) > 0 {
+		pinned := make([]any, len(refs))
+		for i, item := range refs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				pinned[i] = item
+				continue
+			}
+			cp := cloneShallowMap(m)
+			if m["remoteURL"] == nil {
+				cp["namespace"] = ns
+			}
+			if vf, ok := m["valuesFrom"].([]any); ok && len(vf) > 0 {
+				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false, false)
+			}
+			pinned[i] = cp
+		}
+		out["kustomizationRefs"] = pinned
+	}
+	if charts, ok := spec["helmCharts"].([]any); ok && len(charts) > 0 {
+		pinned := make([]any, len(charts))
+		for i, item := range charts {
+			m, ok := item.(map[string]any)
+			if !ok {
+				pinned[i] = item
+				continue
+			}
+			cp := cloneShallowMap(m)
+			if vf, ok := m["valuesFrom"].([]any); ok && len(vf) > 0 {
+				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false, false)
+			}
+			if regCfg, ok := m["registryCredentialsConfig"].(map[string]any); ok {
+				rc := cloneShallowMap(regCfg)
+				rc = defaultSecretRefNamespace(rc, "credentials", ns)
+				rc = defaultSecretRefNamespace(rc, "ca", ns)
+				cp["registryCredentialsConfig"] = rc
+			}
+			if sig, ok := m["signatureVerification"].(map[string]any); ok {
+				cp["signatureVerification"] = defaultSecretRefNamespace(cloneShallowMap(sig), "secretRef", ns)
+			}
+			if prov, ok := m["provenanceVerification"].(map[string]any); ok {
+				cp["provenanceVerification"] = defaultSecretRefNamespace(cloneShallowMap(prov), "keyringSecretRef", ns)
+			}
+			pinned[i] = cp
+		}
+		out["helmCharts"] = pinned
+	}
+	return out
+}
+
+func pinRefSliceNamespace(items []any, ns string, skipWhenRemoteURL, onlyWhenEmpty bool) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out[i] = item
+			continue
+		}
+		if skipWhenRemoteURL && m["remoteURL"] != nil {
+			out[i] = item
+			continue
+		}
+		if onlyWhenEmpty && nestedString(m, "namespace") != "" {
+			out[i] = item
+			continue
+		}
+		cp := cloneShallowMap(m)
+		cp["namespace"] = ns
+		out[i] = cp
+	}
+	return out
+}
+
+func defaultSecretRefNamespace(parent map[string]any, field, ns string) map[string]any {
+	ref, ok := parent[field].(map[string]any)
+	if !ok || nestedString(ref, "namespace") != "" {
+		return parent
+	}
+	cp := cloneShallowMap(ref)
+	cp["namespace"] = ns
+	parent[field] = cp
+	return parent
+}
+
+func cloneShallowMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 // normalizeSpecValue drops nil, empty maps, and empty slices recursively and

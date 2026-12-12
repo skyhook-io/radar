@@ -1,9 +1,8 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
-import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings'
 import {
@@ -27,6 +26,7 @@ import {
   getGitOpsResourceStatus,
   getGitOpsTool,
   gitOpsDetailGroup,
+  hasHealthSettingsHint,
   isDestinationRef,
   isArgoAutoSyncEnabled,
   isArgoAutoSyncSwitchedOff,
@@ -46,7 +46,10 @@ import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CAPI_GROUP,
+  SveltosClusterFilterFacets,
   SveltosClusterTable,
+  SveltosHostLinkElement,
+  buildSveltosClusterSummaryTiles,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   RadarUpgradeNote,
@@ -65,6 +68,7 @@ import {
   type GitOpsTreeRef,
   type GitOpsTreePreset,
   type SelectedResource,
+  type SveltosProfileSummary,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
@@ -73,7 +77,13 @@ import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
 import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
-import { gitOpsDetailPath, sveltosClusterLocation } from './gitops-navigation'
+import {
+  SveltosProfilePauseDialog,
+  sveltosOverviewToPauseData,
+  sveltosPauseOutcomeMessage,
+  type ReviewedSveltosProfile,
+} from './SveltosProfilePause'
+import { gitOpsDetailPath, useGitOpsDetailNav } from './gitops-navigation'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -180,6 +190,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  const { detailLink, navigateToDetail } = useGitOpsDetailNav()
   const mode = searchParams.get('view') === 'clusters' ? 'clusters' : 'applications'
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
@@ -197,13 +208,14 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const fluxResume = useFluxResume()
   const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
   const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
-  const { support: sveltosClustersSupport } = useRadarFeature('sveltosClusters')
-  const sveltosClustersAdvertised = sveltosClustersSupport === 'supported'
 
   const clusterKey = JSON.stringify([getApiBase(), connection.context])
   const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
   if (syncSelection && syncSelection.clusterKey !== clusterKey) setSyncSelection(null)
   const syncDialogRowId = syncSelection?.clusterKey === clusterKey ? syncSelection.rowId : null
+  const [sveltosPauseSelection, setSveltosPauseSelection] = useState<{ reviewed: ReviewedSveltosProfile; clusterKey: string } | null>(null)
+  if (sveltosPauseSelection && sveltosPauseSelection.clusterKey !== clusterKey) setSveltosPauseSelection(null)
+  const activeSveltosPause = sveltosPauseSelection?.clusterKey === clusterKey ? sveltosPauseSelection.reviewed : null
   const [pendingActions, setPendingActions] = useState<Map<string, Set<GitOpsRowAction>>>(new Map())
 
   // Mark an action as in-flight (or done) for a given row. Cloning the
@@ -321,48 +333,60 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
 
-  const sveltosInclude = sveltosClustersAdvertised
-    ? (hasSveltosProfiles ? 'profiles,registrations' : 'registrations')
-    : undefined
-  const sveltosOverviewEnabled = !apiResourcesLoading && (
-    hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)
-  )
-  const sveltosOverview = useSveltosOverview(namespaces, {
-    include: sveltosInclude,
-    enabled: sveltosOverviewEnabled,
+  const sveltosProfiles = useSveltosOverview(namespaces, {
+    include: 'profiles',
+    enabled: !apiResourcesLoading && hasSveltosProfiles && mode === 'applications',
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
-  const sveltosUnsupported = hasSveltosInventory && sveltosOverview.support === 'unsupported'
-  const sveltosActive = (hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)) && !sveltosUnsupported
-  const sveltosClustersEnabled = hasSveltosInventory && sveltosClustersAdvertised && !sveltosUnsupported
+  const sveltosRegistrations = useSveltosOverview(namespaces, {
+    include: 'registrations',
+    enabled: !apiResourcesLoading && hasSveltosInventory && mode === 'clusters',
+    refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
+  })
+  const sveltosOverview = (mode === 'clusters' ? sveltosRegistrations : sveltosProfiles).data
+  const sveltosInstallationUnknown = sveltosOverview != null && sveltosOverview.installed === undefined
+  const sveltosSupport = sveltosProfiles.support
+  const sveltosUpgrade = sveltosProfiles.upgrade
+  const sveltosOverviewUpgrade = sveltosUpgrade ?? sveltosRegistrations.upgrade
+  const sveltosUnsupported = hasSveltosInventory && (
+    sveltosProfiles.support === 'unsupported' ||
+    sveltosRegistrations.support === 'unsupported'
+  )
+  const sveltosActive = hasSveltosInventory && !sveltosUnsupported
+  const sveltosClustersEnabled = hasSveltosInventory && !sveltosUnsupported
   const hasActiveGitOpsRowResource = hasArgoFluxRowResource || (hasSveltosProfiles && !sveltosUnsupported)
   const sveltosRows = useMemo(
-    () => (sveltosActive && hasSveltosProfiles ? (sveltosOverview.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
-    [sveltosActive, hasSveltosProfiles, sveltosOverview.data?.profiles],
+    () => (sveltosActive && hasSveltosProfiles ? (sveltosProfiles.data?.profiles?.items ?? []).map(sveltosOverviewToGitOpsRow) : []),
+    [sveltosActive, hasSveltosProfiles, sveltosProfiles.data?.profiles],
   )
   const sveltosClusterRows = useMemo(
-    () => (sveltosClustersEnabled ? (sveltosOverview.data?.registrations ?? []) : []),
-    [sveltosClustersEnabled, sveltosOverview.data?.registrations],
+    () => (sveltosClustersEnabled ? (sveltosRegistrations.data?.registrations?.items ?? []) : []),
+    [sveltosClustersEnabled, sveltosRegistrations.data?.registrations],
   )
   const clusterCoverage = useMemo(() => {
     if (!sveltosClustersEnabled) return undefined
-    const cov = sveltosOverview.data?.coverage ?? {}
-    const inventoryList = (['clusterprofiles', 'profiles', 'sveltosclusters'] as const)
+    if (sveltosRegistrations.isError || !sveltosRegistrations.data) {
+      return { inventory: 'unknown' as ResourceCoverage['status'], deliveryIncomplete: sveltosRegistrations.isError }
+    }
+    const cov = sveltosRegistrations.data.coverage ?? {}
+    const inventoryList = (['clusterprofiles', 'profiles', 'sveltosclusters', 'clusters'] as const)
       .flatMap(key => (cov[key] ? [cov[key]] : []))
     const inventoryHasGap = inventoryList.some(c =>
       c.status !== 'complete' ||
       ('gaps' in c && c.gaps.length > 0) ||
       ('narrowedBy' in c && (c.narrowedBy?.length ?? 0) > 0),
     )
-    const inventory: ResourceCoverage['status'] = sveltosOverview.isError
-      ? 'unknown'
-      : !sveltosOverview.data
-        ? 'unknown'
-        : inventoryHasGap || sveltosOverview.data.registrationsTruncated
-          ? 'partial'
+    const inventory: ResourceCoverage['status'] =
+      inventoryHasGap ||
+      Boolean(sveltosRegistrations.data.registrationsPartial) ||
+      ((sveltosRegistrations.data.registrations?.items.length ?? 0) < (sveltosRegistrations.data.registrations?.total ?? 0)) ||
+      sveltosRegistrations.hasNextPage
+        ? 'partial'
+        : sveltosRegistrations.data.installed === undefined
+          ? 'unknown'
           : combinedListStatus(inventoryList, false, false)
     const sumCov = cov.clustersummaries
-    const deliveryIncomplete = sveltosOverview.isError || Boolean(
+    const deliveryIncomplete = Boolean(
       sumCov && (
         sumCov.status !== 'complete' ||
         ('gaps' in sumCov && sumCov.gaps.length > 0) ||
@@ -370,47 +394,47 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       ),
     )
     return { inventory, deliveryIncomplete }
-  }, [sveltosClustersEnabled, sveltosOverview.data, sveltosOverview.isError])
-  const clustersLoading = apiResourcesLoading || (sveltosClustersEnabled && sveltosOverview.isLoading)
+  }, [sveltosClustersEnabled, sveltosRegistrations.data, sveltosRegistrations.hasNextPage, sveltosRegistrations.isError])
+  const clustersLoading = apiResourcesLoading || (sveltosClustersEnabled && mode === 'clusters' && sveltosRegistrations.isLoading)
   const combinedRows = useMemo(
     () => [...(rowsQuery.data?.rows ?? []), ...sveltosRows],
     [rowsQuery.data?.rows, sveltosRows],
   )
   const baseCoveragePartial = rowsQuery.data?.coverageStatus === 'partial'
-  const sveltosCoveragePartial = sveltosActive && (Boolean(sveltosOverview.data?.partial) || sveltosOverview.isError)
-  const sveltosProfilesTruncated = sveltosActive && Boolean(
-    sveltosOverview.data?.truncated && (
-      !sveltosOverview.data.registrationsTruncated ||
-      (sveltosOverview.data.profiles?.length ?? 0) < (sveltosOverview.data.totalProfiles ?? 0)
-    ),
+  const sveltosProfilesActive = sveltosActive && hasSveltosProfiles
+  const sveltosCoveragePartial = sveltosProfilesActive && (Boolean(sveltosProfiles.data?.partial) || sveltosProfiles.isError)
+  const sveltosProfilesTruncated = sveltosProfilesActive && Boolean(
+    sveltosProfiles.hasNextPage || (sveltosProfiles.data?.profiles?.items.length ?? 0) < (sveltosProfiles.data?.profiles?.total ?? 0),
   )
-  const sveltosBudgetTruncated = sveltosProfilesTruncated
   const combinedCoverageStatus: 'complete' | 'partial' | 'unknown' = useMemo(() => {
     const baseStatus = rowsQuery.data?.coverageStatus ?? 'unknown'
     if (sveltosUnsupported) return 'partial'
-    if (!sveltosActive) return baseStatus
-    if (sveltosCoveragePartial || sveltosBudgetTruncated) return 'partial'
+    if (!sveltosProfilesActive) return baseStatus
+    if (sveltosCoveragePartial || sveltosProfilesTruncated) return 'partial'
     if (baseStatus === 'partial') return 'partial'
-    if (baseStatus === 'complete' && sveltosOverview.data) return 'complete'
+    if (baseStatus === 'complete' && sveltosProfiles.data?.installed !== undefined) return 'complete'
     return 'unknown'
-  }, [rowsQuery.data?.coverageStatus, sveltosUnsupported, sveltosActive, sveltosCoveragePartial, sveltosBudgetTruncated, sveltosOverview.data])
+  }, [rowsQuery.data?.coverageStatus, sveltosUnsupported, sveltosProfilesActive, sveltosCoveragePartial, sveltosProfilesTruncated, sveltosProfiles.data])
   const partialCoverageMessage = useMemo(() => {
     if (combinedCoverageStatus !== 'partial') return undefined
-    const returned = sveltosOverview.data?.profiles?.length ?? 0
-    const total = sveltosOverview.data?.totalProfiles ?? returned
+    const returned = sveltosProfiles.data?.profiles?.items.length ?? 0
+    const total = sveltosProfiles.data?.profiles?.total ?? returned
     const hasNamespaceGap = baseCoveragePartial || sveltosCoveragePartial
     if (sveltosUnsupported) {
       return hasNamespaceGap
         ? "Partial results. Sveltos profiles are unavailable on this Radar version, and Radar couldn't read every namespace for some GitOps resources or sources."
         : 'Partial results. Sveltos profiles are unavailable on this Radar version, so counts are lower bounds.'
     }
-    if (sveltosBudgetTruncated) {
+    if (sveltosProfilesTruncated) {
+      const moreHint = sveltosProfiles.hasNextPage
+        ? 'load more to see and search the rest'
+        : 'the response size limit was reached'
       return hasNamespaceGap
-        ? `Partial results. Showing ${returned} of ${total} Sveltos profiles (response size limit reached), and Radar couldn't read every namespace for some GitOps resources or sources.`
-        : `Partial results. Showing ${returned} of ${total} Sveltos profiles because the response size limit was reached.`
+        ? `Partial results. Showing ${returned} of ${total} Sveltos profiles (${moreHint}), and Radar couldn't read every namespace for some GitOps resources or sources.`
+        : `Partial results. Showing ${returned} of ${total} Sveltos profiles (${moreHint}).`
     }
     return undefined
-  }, [combinedCoverageStatus, sveltosUnsupported, sveltosBudgetTruncated, baseCoveragePartial, sveltosCoveragePartial, sveltosOverview.data])
+  }, [combinedCoverageStatus, sveltosUnsupported, sveltosProfilesTruncated, sveltosProfiles.hasNextPage, baseCoveragePartial, sveltosCoveragePartial, sveltosProfiles.data])
   const combinedCountsUnavailable = useMemo(() => {
     const base = countsQuery.data?.unavailable ?? []
     if (!sveltosUnsupported) return countsQuery.data?.unavailable
@@ -419,9 +443,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     if (hasSveltosNamespacedProfiles) extra.push(`${SVELTOS_CONFIG_GROUP}/Profile`)
     return [...new Set([...base, ...extra])]
   }, [countsQuery.data?.unavailable, sveltosUnsupported, hasSveltosClusterProfiles, hasSveltosNamespacedProfiles])
-  const combinedError = rowsQuery.error ?? (!hasArgoFluxRowResource && sveltosActive ? sveltosOverview.error : null)
+  const combinedError = rowsQuery.error ?? (!hasArgoFluxRowResource && sveltosProfilesActive ? sveltosProfiles.error : null)
   // Only the Argo CD and Flux read reports whether the caller's access narrowed it.
-  const emptyInUserNamespaces = rowsQuery.data?.userAccess === true && !sveltosActive
+  const emptyInUserNamespaces = rowsQuery.data?.userAccess === true && !sveltosProfilesActive
 
   const syncDialogRow = combinedRows.find((row) => row.id === syncDialogRowId)
   const activeSyncDialog = useActiveSyncDialog(syncDialogRow ? syncSelection : null)
@@ -450,7 +474,13 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const refetchTable = () => Promise.all([
     rowsQuery.refetch(),
     countsQuery.refetch(),
-    ...(sveltosActive ? [sveltosOverview.refetch()] : []),
+    ...(sveltosActive
+      ? mode === 'clusters'
+        ? [sveltosRegistrations.refetch()]
+        : hasSveltosProfiles
+          ? [sveltosProfiles.refetch()]
+          : []
+      : []),
   ])
   const refetchTableAfterMutation = () => {
     refetchArgoFluxTable()
@@ -471,7 +501,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   useEffect(() => { coldRetriesRef.current = 0; setColdRetrying(false) }, [apiResources, namespacesParam])
   useEffect(() => {
     if (!hasActiveGitOpsRowResource || combinedError) { setColdRetrying(false); return }
-    if (apiResourcesLoading || rowsQuery.isFetching || (sveltosActive && sveltosOverview.isFetching)) return
+    if (apiResourcesLoading || rowsQuery.isFetching || (sveltosProfilesActive && mode === 'applications' && sveltosProfiles.isFetching)) return
     if (combinedRows.length > 0) { setColdRetrying(false); return }
     // Radar read every namespace this person can see, so empty is the answer.
     if (emptyInUserNamespaces) { setColdRetrying(false); return }
@@ -480,10 +510,28 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [combinedRows.length, rowsQuery.isFetching, sveltosActive, sveltosOverview.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource, emptyInUserNamespaces])
+  }, [combinedRows.length, rowsQuery.isFetching, sveltosProfilesActive, mode, sveltosProfiles.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource, emptyInUserNamespaces])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
-    if (row.tool === 'sveltos') return
+    if (row.tool === 'sveltos') {
+      if ((action !== 'pause' && action !== 'resume') || sveltosSupport === 'unsupported') return
+      const profile = row.raw as SveltosProfileSummary | undefined
+      if (!profile?.uid || !profile?.resourceVersion) return
+      const apiBase = getApiBase()
+      setSveltosPauseSelection({
+        clusterKey,
+        reviewed: {
+          profile: sveltosOverviewToPauseData(profile),
+          uid: profile.uid,
+          resourceVersion: profile.resourceVersion,
+          apiBase,
+          hasExplicitApiBase: false,
+          connectionId: connectionHeaderValue(apiBase),
+          pause: action === 'pause',
+        },
+      })
+      return
+    }
     const { kindName: kind, namespace, name, id } = row
     const settle = { onSuccess: refetchTableAfterMutation, onSettled: () => markAction(id, action, false) }
     markAction(id, action, true)
@@ -526,29 +574,100 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
-  const headerSlot = (fluxReportsServed || sveltosUnsupported) ? (
+  const sveltosDiscoveryNotice = sveltosInstallationUnknown && (
+    <div className="px-4 py-2">
+      <AlertBanner variant="info" title="Sveltos installation status unknown" message="Kubernetes API discovery is incomplete." />
+    </div>
+  )
+  const headerSlot = (fluxReportsServed || sveltosUnsupported || sveltosInstallationUnknown || sveltosProfiles.writeRefreshFailure) ? (
     <>
+      {sveltosProfiles.writeRefreshFailure && (
+        <div className="px-4 pt-3">
+          <AlertBanner
+            variant="info"
+            title={sveltosProfiles.writeRefreshFailure.outcomeMessage}
+            message={
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>Could not refresh profile details: {sveltosProfiles.writeRefreshFailure.errorMessage}</span>
+                <button
+                  type="button"
+                  onClick={() => { void sveltosProfiles.refetch() }}
+                  className="font-medium text-accent-text hover:underline"
+                >
+                  Reload
+                </button>
+              </span>
+            }
+          />
+        </div>
+      )}
+      {sveltosDiscoveryNotice}
       {sveltosUnsupported && (
         <div className="px-4 pt-3">
-          {sveltosOverview.upgrade ? (
-            <RadarUpgradeNote requirement={sveltosOverview.upgrade} />
-          ) : (
-            <AlertBanner
-              variant="info"
-              title="Sveltos profiles need a newer Radar"
-              message="Upgrade Radar on this cluster to view Sveltos delivery profiles."
-            />
-          )}
+          <AlertBanner
+            variant="info"
+            title="Sveltos profiles need a newer Radar"
+            message={sveltosOverviewUpgrade ? <RadarUpgradeNote requirement={sveltosOverviewUpgrade} /> : 'Upgrade Radar on this cluster to view Sveltos delivery profiles.'}
+          />
         </div>
       )}
       {fluxReportsServed && <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} />}
     </>
   ) : undefined
 
+  const profilesFooterSlot = sveltosProfilesActive && (
+    sveltosProfiles.hasNextPage || sveltosProfiles.loadMoreError
+  ) ? (
+    <div className="flex flex-wrap items-center gap-3 border-t border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">
+      {sveltosProfiles.hasNextPage && (
+        <>
+          <span>
+            Showing {sveltosProfiles.data?.profiles?.items.length ?? 0}
+            {sveltosProfiles.data?.profiles?.total != null ? ` of ${sveltosProfiles.data.profiles.total}` : ''} Sveltos profiles. Search and filters apply to loaded rows.
+          </span>
+          <button
+            type="button"
+            disabled={sveltosProfiles.isFetchingNextPage}
+            onClick={() => void sveltosProfiles.fetchNextPage()}
+            className="font-medium text-accent-text hover:underline disabled:opacity-60"
+          >
+            {sveltosProfiles.isFetchingNextPage ? 'Loading more…' : 'Load more'}
+          </button>
+        </>
+      )}
+      {sveltosProfiles.loadMoreError && (
+        <>
+          <span className="text-red-500">
+            Could not load more Sveltos profiles: {sveltosProfiles.loadMoreError.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => void sveltosProfiles.fetchNextPage()}
+            className="font-medium text-accent-text hover:underline"
+          >
+            Retry
+          </button>
+        </>
+      )}
+    </div>
+  ) : undefined
+
+  const clusterQuery = searchParams.get('q') ?? ''
+  const clusterState = searchParams.get('state') ?? undefined
+  const updateClusterFilter = (nextQuery: string, nextState?: string) => {
+    const params = new URLSearchParams(searchParams)
+    if (nextQuery) params.set('q', nextQuery)
+    else params.delete('q')
+    if (nextState) params.set('state', nextState)
+    else params.delete('state')
+    setSearchParams(params, { replace: nextState === clusterState })
+  }
+
   return (
     <>
       <SharedGitOpsTableView
         headerSlot={headerSlot}
+        footerSlot={profilesFooterSlot}
         rows={combinedRows}
         mode={mode}
         onModeChange={next => {
@@ -560,40 +679,67 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         }}
         coverageStatus={combinedCoverageStatus}
         partialCoverageMessage={partialCoverageMessage}
-        loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || (sveltosActive && sveltosOverview.isLoading) || coldRetrying}
+        loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || (sveltosProfilesActive && mode === 'applications' && sveltosProfiles.isLoading) || coldRetrying}
         error={combinedError}
-        clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosClustersSupport !== 'unsupported') ? {
+        clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosSupport !== 'unsupported') ? {
           rows: sveltosClusterRows,
-          total: sveltosOverview.data?.totalRegistrations,
+          total: sveltosRegistrations.data?.registrations?.total,
           coverageStatus: clusterCoverage?.inventory,
-          render: (clusterRows, searchInputRef) => <SveltosClusterTable
-            rows={clusterRows}
-            coverageStatus={clusterCoverage?.inventory ?? (sveltosOverview.isError ? 'unknown' : 'complete')}
-            deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
-            truncated={sveltosOverview.data?.registrationsTruncated}
-            totalRegistrations={sveltosOverview.data?.totalRegistrations}
-            loading={clustersLoading}
-            filter={{
-              query: searchParams.get('q') ?? '',
-              state: searchParams.get('state') ?? undefined,
-              onChange: (query, state) => {
-                const params = new URLSearchParams(searchParams)
-                if (query) params.set('q', query)
-                else params.delete('q')
-                if (state) params.set('state', state)
-                else params.delete('state')
-                setSearchParams(params, { replace: state === (searchParams.get('state') ?? undefined) })
-              },
-            }}
-            searchInputRef={searchInputRef}
-            onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
-            renderCluster={({ ref }) => (
-              <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>
-                {ref.namespace}/{ref.name}
-              </Link>
-            )}
-            onOpenCluster={({ ref }) => navigate(sveltosClusterLocation(ref, searchParams))}
-          />,
+          loading: clustersLoading,
+          summaryTiles: buildSveltosClusterSummaryTiles(sveltosClusterRows, {
+            coverageStatus: clusterCoverage?.inventory,
+            deliveryIncomplete: clusterCoverage?.deliveryIncomplete,
+            activeState: clusterState,
+            hasQuery: Boolean(clusterQuery),
+            onSelectState: (nextState) => updateClusterFilter(clusterQuery, nextState),
+            onClear: () => updateClusterFilter('', undefined),
+          }),
+          sidebarFilters: (
+            <SveltosClusterFilterFacets
+              rows={sveltosClusterRows}
+              coverageStatus={clusterCoverage?.inventory}
+              deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+              activeState={clusterState}
+              onSelectState={(nextState) => updateClusterFilter(clusterQuery, nextState)}
+            />
+          ),
+          activeFilterCount: clusterState ? 1 : 0,
+          onClearFilters: () => updateClusterFilter('', undefined),
+          render: (clusterRows, searchInputRef) => (
+            <>
+              {sveltosDiscoveryNotice}
+              <SveltosClusterTable
+                rows={clusterRows}
+                coverageStatus={clusterCoverage?.inventory ?? (sveltosRegistrations.isError ? 'unknown' : 'complete')}
+                deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+                truncated={((sveltosRegistrations.data?.registrations?.items.length ?? 0) < (sveltosRegistrations.data?.registrations?.total ?? 0))}
+                totalRegistrations={sveltosRegistrations.data?.registrations?.total}
+                hasMore={sveltosRegistrations.hasNextPage}
+                loadingMore={sveltosRegistrations.isFetchingNextPage}
+                onLoadMore={() => { void sveltosRegistrations.fetchNextPage() }}
+                loadMoreError={sveltosRegistrations.loadMoreError?.message}
+                loading={clustersLoading}
+                filter={{
+                  query: clusterQuery,
+                  state: clusterState,
+                  onChange: updateClusterFilter,
+                }}
+                searchInputRef={searchInputRef}
+                onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
+                renderCluster={({ ref }) => (
+                  <SveltosHostLinkElement
+                    link={detailLink({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })}
+                    className="text-accent-text hover:underline"
+                  >
+                    {ref.namespace}/{ref.name}
+                  </SveltosHostLinkElement>
+                )}
+                onOpenCluster={({ ref }) =>
+                  navigateToDetail({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })
+                }
+              />
+            </>
+          ),
         } : undefined}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={combinedCountsUnavailable}
@@ -601,12 +747,26 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         freshnessSlot={
           <FreshnessControl
             mode="auto"
-            dataUpdatedAt={Math.max(rowsQuery.dataUpdatedAt, sveltosActive ? sveltosOverview.dataUpdatedAt : 0)}
+            dataUpdatedAt={Math.max(
+              rowsQuery.dataUpdatedAt,
+              sveltosActive
+                ? (mode === 'clusters' ? sveltosRegistrations.dataUpdatedAt : sveltosProfiles.dataUpdatedAt)
+                : 0,
+            )}
             onRefresh={refetchTable}
             connectionState={connection.state}
           />
         }
         onRowClick={(row) => {
+          if (row.tool === 'sveltos') {
+            navigateToDetail({
+              kind: row.kind,
+              group: row.group,
+              namespace: row.namespace || undefined,
+              name: row.name,
+            })
+            return
+          }
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
@@ -617,6 +777,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pendingRowActions={pendingActions}
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
+        sveltosPauseUpgrade={sveltosUpgrade}
         searchHotkey
         emptyStateTitle={emptyInUserNamespaces ? 'No GitOps resources in your namespaces' : undefined}
         emptyStateBody={emptyInUserNamespaces ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
@@ -652,6 +813,33 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           )
         }}
       />
+      {activeSveltosPause && (
+        <SveltosProfilePauseDialog
+          reviewed={activeSveltosPause}
+          changed={Boolean(
+            (sveltosProfiles.data?.profiles?.items ?? []).find(
+              p =>
+                p.kind === activeSveltosPause.profile.kind &&
+                p.namespace === activeSveltosPause.profile.namespace &&
+                p.name === activeSveltosPause.profile.name &&
+                (p.resourceVersion !== activeSveltosPause.resourceVersion || p.uid !== activeSveltosPause.uid),
+            ),
+          )}
+          skipOverviewRefetch
+          skipProfileRefetch
+          onWritten={(result) => {
+            const { kind: profKind, namespace: profNs, name: profName } = activeSveltosPause.profile
+            const kindPlural = profKind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+            void sveltosProfiles.refreshProfileAfterWrite({
+              kind: kindPlural,
+              namespace: profNs,
+              name: profName,
+              outcomeMessage: sveltosPauseOutcomeMessage(result.pauseAnnotationPresent, result.outcome),
+            })
+          }}
+          onClose={() => setSveltosPauseSelection(null)}
+        />
+      )}
     </>
   )
 }

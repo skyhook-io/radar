@@ -6,6 +6,7 @@ import { renderToString } from 'react-dom/server'
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
 import type { IssueAppInventoryRow } from '@skyhook-io/k8s-ui/components/issues'
 import type { IssuesResponse, SubjectIssuesResponse } from '../../api/client'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { IssuesPane } from './IssuesPane'
 
 const state = vi.hoisted(() => ({
@@ -250,5 +251,76 @@ describe('shared scheduling blockers', () => {
     const html = render(subjectUrl)
     expect(html).toContain(issue.message)
     expect(html).not.toContain('workloads affected')
+  })
+
+  it('routes Sveltos issue clicks through NavCustomization.resolveGitOpsDetailRoute + onHostNavigate when embedded', async () => {
+    const sveltosIssue = {
+      id: 'sveltos-failed',
+      severity: 'critical' as const,
+      source: 'problem',
+      category: 'gitops',
+      category_group: 'gitops',
+      grouping_scope: 'resource',
+      kind: 'ClusterProfile',
+      group: 'config.projectsveltos.io',
+      namespace: '',
+      name: 'podinfo',
+      reason: 'SveltosDeliveryFailed',
+      message: 'Helm upgrade failed on fleet/prod-eks',
+      count: 1,
+      diagnostic_context: {
+        facts: [{
+          type: 'sveltos_affected_clusters',
+          label: 'Affected clusters',
+          refs: [{
+            group: 'lib.projectsveltos.io',
+            kind: 'SveltosCluster',
+            namespace: 'fleet',
+            name: 'prod-eks',
+          }],
+        }],
+      },
+    }
+    state.fleet.data = { issues: [sveltosIssue] }
+
+    const onHostNavigate = vi.fn()
+    const resolveGitOpsDetailRoute = vi.fn(({ kind, name, target }) =>
+      `/hub/gitops/detail/cl_mgmt/${kind}/_/${name}${target ? `?target=${encodeURIComponent(target)}` : ''}`,
+    )
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <NavCustomizationProvider value={{ embedded: true, resolveGitOpsDetailRoute, onHostNavigate }}>
+            <MemoryRouter initialEntries={['/issues?issue=sveltos-failed']}>
+              <IssuesPane namespaces={[]} onNavigateToResource={() => {}} />
+            </MemoryRouter>
+          </NavCustomizationProvider>,
+        )
+      })
+
+      const targetBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('prod-eks'))
+      expect(targetBtn).toBeDefined()
+      await act(async () => {
+        targetBtn!.click()
+      })
+
+      expect(resolveGitOpsDetailRoute).toHaveBeenCalledWith({
+        group: 'config.projectsveltos.io',
+        kind: 'ClusterProfile',
+        namespace: undefined,
+        name: 'podinfo',
+        target: 'fleet/prod-eks',
+      })
+      expect(onHostNavigate).toHaveBeenCalledWith('/hub/gitops/detail/cl_mgmt/ClusterProfile/_/podinfo?target=fleet%2Fprod-eks')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
   })
 })

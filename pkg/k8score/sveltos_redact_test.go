@@ -117,7 +117,7 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 	entries[2].(map[string]any)["message"] = "webhook rejected token=sk-secret123"
 	_ = unstructured.SetNestedSlice(in.Object, entries, "status", "resourceReports")
 
-	structCopy := ProjectSveltosReportStructureCopy(in)
+	structCopy := ProjectSveltosClusterReportStructureCopy(in)
 	for _, list := range append(append([]string{}, sveltosReportEntryLists...), "releaseReports") {
 		for _, m := range reportMessages(t, structCopy, list) {
 			if m != "" {
@@ -126,10 +126,10 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 		}
 	}
 	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
-		t.Errorf("ProjectSveltosReportStructureCopy mutated input: %q", orig)
+		t.Errorf("ProjectSveltosClusterReportStructureCopy mutated input: %q", orig)
 	}
 
-	fullCopy := RedactSveltosReportCopy(in, func(s string) string {
+	fullCopy := RedactSveltosClusterReportWithCopy(in, func(s string) string {
 		return strings.ReplaceAll(s, "sk-secret123", "[REDACTED]")
 	})
 	got := reportMessages(t, fullCopy, "resourceReports")
@@ -141,5 +141,27 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 	}
 	if got[2] != "webhook rejected token=[REDACTED]" {
 		t.Errorf("non-diff Secret message not redacted: %q", got[2])
+	}
+
+	secretSourceCopy := RedactSveltosClusterReportSecretSourceCopy(in)
+	ssGot := reportMessages(t, secretSourceCopy, "resourceReports")
+	if ssGot[0] != SveltosSecretSourceWithheld {
+		t.Errorf("ConfigMap diff not withheld under secretSource: %q", ssGot[0])
+	}
+	if ssGot[1] != SveltosSecretDiffWithheld {
+		t.Errorf("Secret diff should remain secret-withheld under secretSource: %q", ssGot[1])
+	}
+	if ssGot[2] != SveltosSecretSourceWithheld {
+		t.Errorf("Sveltos message not withheld under secretSource: %q", ssGot[2])
+	}
+	ssRel := reportMessages(t, secretSourceCopy, "releaseReports")
+	if ssRel[0] != SveltosValuesDiffWithheld {
+		t.Errorf("Helm values diff should remain values-withheld under secretSource: %q", ssRel[0])
+	}
+	if ssRel[1] != SveltosSecretSourceWithheld {
+		t.Errorf("Helm status message not withheld under secretSource: %q", ssRel[1])
+	}
+	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
+		t.Errorf("RedactSveltosClusterReportSecretSourceCopy mutated input: %q", orig)
 	}
 }

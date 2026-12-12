@@ -90,24 +90,44 @@ interface SectionProps {
   defaultExpanded?: boolean
   mountLazily?: boolean
   contentClassName?: string
+  headerRight?: React.ReactNode
   variant?: 'plain' | 'card'
 }
 
-export function Section({ title, icon: Icon, children, defaultExpanded = true, mountLazily, contentClassName, variant = 'plain' }: SectionProps) {
+export function Section({ title, icon: Icon, children, defaultExpanded = true, mountLazily, contentClassName, headerRight, variant = 'plain' }: SectionProps) {
   const [expanded, setExpanded] = useState(defaultExpanded)
   const { panelId, buttonProps } = useDisclosure(expanded)
+  const headerClass = variant === 'card'
+    ? clsx('border-theme-border bg-theme-elevated px-3 py-2.5', expanded && 'border-b')
+    : 'mb-2'
 
   return (
     <div className={variant === 'card' ? 'min-w-0 overflow-hidden rounded-lg border border-theme-border bg-theme-surface' : 'border-b-subtle pb-4 last:border-0'}>
-      <button
-        {...buttonProps}
-        onClick={() => setExpanded(!expanded)}
-        className={clsx('flex items-center gap-2 w-full text-left hover:text-theme-text-primary transition-colors', variant === 'card' ? clsx('border-theme-border bg-theme-elevated px-3 py-2.5', expanded && 'border-b') : 'mb-2')}
-      >
-        <CollapseChevron open={expanded} className="w-4 h-4" />
-        {Icon && <Icon className="w-4 h-4 text-theme-text-secondary" />}
-        <span className={clsx("font-medium text-theme-text-secondary", variant === 'card' ? 'text-xs uppercase tracking-wider' : 'text-sm')}>{title}</span>
-      </button>
+      {headerRight ? (
+        <div className={clsx('flex items-center justify-between gap-2', headerClass)}>
+          <button
+            type="button"
+            {...buttonProps}
+            onClick={() => setExpanded(!expanded)}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-theme-text-primary transition-colors"
+          >
+            <CollapseChevron open={expanded} className="w-4 h-4" />
+            {Icon && <Icon className="w-4 h-4 shrink-0 text-theme-text-secondary" />}
+            <span className={clsx('truncate font-medium text-theme-text-secondary', variant === 'card' ? 'text-xs uppercase tracking-wider' : 'text-sm')}>{title}</span>
+          </button>
+          <div className="shrink-0">{headerRight}</div>
+        </div>
+      ) : (
+        <button
+          {...buttonProps}
+          onClick={() => setExpanded(!expanded)}
+          className={clsx('flex items-center gap-2 w-full text-left hover:text-theme-text-primary transition-colors', headerClass)}
+        >
+          <CollapseChevron open={expanded} className="w-4 h-4" />
+          {Icon && <Icon className="w-4 h-4 text-theme-text-secondary" />}
+          <span className={clsx("font-medium text-theme-text-secondary", variant === 'card' ? 'text-xs uppercase tracking-wider' : 'text-sm')}>{title}</span>
+        </button>
+      )}
       <Collapse open={expanded} id={panelId} mountLazily={mountLazily}>
         <div className={contentClassName ?? (variant === 'card' ? 'p-3' : 'pl-6')}>{children}</div>
       </Collapse>
@@ -581,7 +601,19 @@ export function MetadataSection({ data, onNavigate }: { data: any; onNavigate?: 
   return (
     <Section title="Metadata" defaultExpanded>
       <PropertyList>
-        {definition && <Property label="Definition" value={<ResourceLink {...definition} onNavigate={onNavigate} />} />}
+        {definition && (
+          <Property
+            label="Definition"
+            value={
+              <ResourceLink
+                {...definition}
+                onNavigate={onNavigate}
+                className="block max-w-full truncate text-left"
+                title={definition.name}
+              />
+            }
+          />
+        )}
         <Property label="UID" value={meta.uid} />
         <Property label="Resource Version" value={meta.resourceVersion} />
         <Property label="Generation" value={meta.generation} />
@@ -1443,19 +1475,25 @@ export function ResourceRefBadge({ resourceRef, onClick, wrapAtSeparator }: Reso
 }
 
 /** Inline text link for navigating to a resource. Renders as plain text when onNavigate is absent. */
-export function ResourceLink({ name, kind, namespace = '', group, label, onNavigate }: {
+export function ResourceLink({ name, kind, namespace = '', group, label, onNavigate, className, title }: {
   name: string
   kind: string
   namespace?: string
   group?: string
   label?: React.ReactNode
   onNavigate?: ((ref: { kind: string; namespace: string; name: string; group?: string }) => void) | null
+  className?: string
+  title?: string
 }) {
-  if (!onNavigate) return <>{label || name}</>
+  if (!onNavigate) {
+    return className || title ? <span className={className} title={title}>{label || name}</span> : <>{label || name}</>
+  }
   return (
     <button
+      type="button"
       onClick={() => onNavigate({ kind, namespace, name, group })}
-      className="text-blue-400 hover:text-blue-300 hover:underline"
+      title={title}
+      className={clsx('text-blue-400 hover:text-blue-300 hover:underline', className)}
     >
       {label || name}
     </button>

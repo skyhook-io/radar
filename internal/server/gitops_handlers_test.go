@@ -99,6 +99,36 @@ func TestWriteGitOpsErrorStatusMapping(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 		},
 		{
+			name:       "unclassified K8s Invalid → 500",
+			err:        apierrors.NewInvalid(schema.GroupKind{Group: "argoproj.io", Kind: "Application"}, "demo", nil),
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "K8s TooManyRequests (throttling) → 500",
+			err:        apierrors.NewTooManyRequests("rate limited", 1),
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "K8s Timeout → 500",
+			err:        apierrors.NewTimeoutError("apiserver timeout", 1),
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "K8s ServerTimeout → 500",
+			err:        apierrors.NewServerTimeout(gvr, "patch", 1),
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "K8s ServiceUnavailable → 500",
+			err:        apierrors.NewServiceUnavailable("apiserver restarting"),
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "context.DeadlineExceeded → 504",
+			err:        context.DeadlineExceeded,
+			wantStatus: http.StatusGatewayTimeout,
+		},
+		{
 			name:       "unrecognized error → 500",
 			err:        errors.New("something else"),
 			wantStatus: http.StatusInternalServerError,
@@ -524,6 +554,10 @@ func TestWriteGitOpsPartialSourceErrorPreservesStatusAndNote(t *testing.T) {
 		{"admission", apierrors.NewForbidden(gvr.GroupResource(), "shared", errors.New(`admission webhook "freeze" denied the request: frozen`)), http.StatusForbidden, "admission_denied"},
 		{"not found", apierrors.NewNotFound(gvr.GroupResource(), "shared"), http.StatusNotFound, ""},
 		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout, ""},
+		{"unclassified invalid", apierrors.NewInvalid(schema.GroupKind{Group: gvr.Group, Kind: "HelmChart"}, "shared", nil), http.StatusInternalServerError, ""},
+		{"throttled", apierrors.NewTooManyRequests("rate limited", 1), http.StatusInternalServerError, ""},
+		{"server timeout", apierrors.NewServerTimeout(gvr.GroupResource(), "patch", 1), http.StatusInternalServerError, ""},
+		{"service unavailable", apierrors.NewServiceUnavailable("apiserver restarting"), http.StatusInternalServerError, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := &gitops.PartialSyncError{Requested: []gitops.SourceRef{{Kind: "HelmRepository", Namespace: "charts", Name: "repo"}}, Err: gitops.ClassifyPermissionError(tc.err, "patch", gvr, "charts", "shared")}

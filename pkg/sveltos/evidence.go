@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -17,11 +17,26 @@ import (
 
 // ClusterConfigurationName returns the Sveltos ClusterConfiguration object
 // name for ref ("capi--<name>" for CAPI Clusters, "sveltos--<name>" otherwise).
-func ClusterConfigurationName(ref ClusterRef) string {
+func ClusterConfigurationName(ref Ref) string {
 	if ref.Kind == "Cluster" {
 		return "capi--" + ref.Name
 	}
 	return "sveltos--" + ref.Name
+}
+
+// clusterReportName returns Sveltos' canonical ClusterReport name for a profile
+// and target cluster ("<name>--sveltos--<cluster>" for ClusterProfiles,
+// "p--<name>--sveltos--<cluster>" for namespaced Profiles, using "capi" for
+// Cluster API targets).
+func clusterReportName(profileKind, profileName string, ref Ref) string {
+	if profileName == "" || ref.Name == "" {
+		return ""
+	}
+	prefix := profileName
+	if profileKind == "Profile" {
+		prefix = "p--" + profileName
+	}
+	return prefix + "--" + ClusterConfigurationName(ref)
 }
 
 type profileOwnerKey struct {
@@ -53,45 +68,48 @@ func configOwnerUIDs(config *unstructured.Unstructured) map[profileOwnerKey][]st
 	return out
 }
 
-// ReadAppliedGroups extracts all per-profile applied object and Helm release
-// groups recorded in a Sveltos ClusterConfiguration's status, attaching each
-// group's owning profile UID from the group record or configuration
-// ownerReferences when present.
-func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
+type parsedAppliedGroup struct {
+	group          AppliedEvidence
+	explicitUID    string
+	ownerRefUIDs   []string
+	ambiguousOwner bool
+}
+
+func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedAppliedGroup {
 	if !isClusterConfigurationObject(config) {
 		return nil
 	}
 	ownerUIDs := configOwnerUIDs(config)
-	resolveUID := func(kind, name string, entry map[string]any) string {
-		if uid := cmp.Or(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID")); uid != "" {
-			return uid
+	build := func(kind, namespace, name string, entry map[string]any) parsedAppliedGroup {
+		explicitUID := cmp.Or(nestedString(entry, "uid"), nestedString(entry, "clusterProfileUID"), nestedString(entry, "profileUID"))
+		refUIDs := ownerUIDs[profileOwnerKey{kind: kind, name: name}]
+		resolvedUID := explicitUID
+		if resolvedUID == "" && len(refUIDs) == 1 {
+			resolvedUID = refUIDs[0]
 		}
-		if uids := ownerUIDs[profileOwnerKey{kind: kind, name: name}]; len(uids) == 1 {
-			return uids[0]
+		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
+		return parsedAppliedGroup{
+			group: AppliedEvidence{
+				AppliedState: AppliedStateRecorded,
+				Profile:      &Ref{Group: ConfigGroup, Kind: kind, Namespace: namespace, Name: name, UID: resolvedUID},
+				Resources:    newPage(resources),
+				Charts:       newPage(charts),
+			},
+			explicitUID:    explicitUID,
+			ownerRefUIDs:   refUIDs,
+			ambiguousOwner: explicitUID == "" && len(refUIDs) > 1,
 		}
-		return ""
 	}
-	var out []AppliedGroup
+
+	var out []parsedAppliedGroup
 	for _, raw := range nestedSlice(config.Object, "status", "clusterProfileResources") {
 		entry, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		name := nestedString(entry, "clusterProfileName")
-		if name == "" {
-			continue
+		if name := nestedString(entry, "clusterProfileName"); name != "" {
+			out = append(out, build("ClusterProfile", "", name, entry))
 		}
-		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
-		out = append(out, AppliedGroup{
-			State:          AppliedStateRecorded,
-			Kind:           "ClusterProfile",
-			Name:           name,
-			UID:            resolveUID("ClusterProfile", name, entry),
-			Resources:      resources,
-			Charts:         charts,
-			ResourcesTotal: len(resources),
-			ChartsTotal:    len(charts),
-		})
 	}
 	configNS := config.GetNamespace()
 	for _, raw := range nestedSlice(config.Object, "status", "profileResources") {
@@ -99,31 +117,63 @@ func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
 		if !ok {
 			continue
 		}
-		name := nestedString(entry, "profileName")
-		if name == "" {
-			continue
+		if name := nestedString(entry, "profileName"); name != "" {
+			out = append(out, build("Profile", configNS, name, entry))
 		}
-		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
-		out = append(out, AppliedGroup{
-			State:          AppliedStateRecorded,
-			Kind:           "Profile",
-			Namespace:      configNS,
-			Name:           name,
-			UID:            resolveUID("Profile", name, entry),
-			Resources:      resources,
-			Charts:         charts,
-			ResourcesTotal: len(resources),
-			ChartsTotal:    len(charts),
-		})
 	}
 	return out
 }
 
-// ResolveAppliedForProfile joins config to profile using kind/namespace/name
-// and verifies profile UID ownership whenever both sides record a UID. It
-// distinguishes missing configuration, missing profile group, owner UID
+// matchConfigGroupOwner decides how a parsed ClusterConfiguration group binds
+// to wantUID: explicit UID or single unambiguous ownerReference can prove match
+// or mismatch; absent UID and multiple same-name ownerReferences stay unverified.
+func matchConfigGroupOwner(pg parsedAppliedGroup, wantUID string) OwnerBinding {
+	if pg.explicitUID != "" {
+		if wantUID == "" {
+			return OwnerBindingUnverified
+		}
+		if pg.explicitUID != wantUID {
+			return OwnerBindingMismatch
+		}
+		return OwnerBindingBound
+	}
+	switch len(pg.ownerRefUIDs) {
+	case 0:
+		return OwnerBindingUnverified
+	case 1:
+		if wantUID == "" {
+			return OwnerBindingUnverified
+		}
+		if pg.ownerRefUIDs[0] != wantUID {
+			return OwnerBindingMismatch
+		}
+		return OwnerBindingBound
+	default:
+		return OwnerBindingUnverified
+	}
+}
+
+// readAppliedGroups extracts all per-profile applied object and Helm release
+// groups recorded in a Sveltos ClusterConfiguration's status, attaching each
+// group's owning profile UID from the group record or single unambiguous
+// configuration ownerReference when present.
+func readAppliedGroups(config *unstructured.Unstructured) []AppliedEvidence {
+	parsed := parseConfigAppliedGroups(config)
+	if len(parsed) == 0 {
+		return nil
+	}
+	out := make([]AppliedEvidence, len(parsed))
+	for i, pg := range parsed {
+		out[i] = pg.group
+	}
+	return out
+}
+
+// resolveAppliedForProfile joins config to profile using kind/namespace/name
+// and verifies profile UID ownership whenever both sides record an unambiguous
+// UID. It distinguishes missing configuration, missing profile group, owner UID
 // mismatch, and a recorded (possibly empty) group.
-func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedGroup, AppliedState) {
+func resolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedEvidence, AppliedState) {
 	if config == nil {
 		return nil, AppliedStateNoConfiguration
 	}
@@ -137,39 +187,19 @@ func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*Appl
 	}
 	wantName := profile.GetName()
 	wantUID := string(profile.GetUID())
-	ownerUIDs := configOwnerUIDs(config)[profileOwnerKey{kind: wantKind, name: wantName}]
 
-	for _, grp := range ReadAppliedGroups(config) {
-		if grp.Kind != wantKind || grp.Namespace != wantNS || grp.Name != wantName {
+	for _, pg := range parseConfigAppliedGroups(config) {
+		if pg.group.Profile.Kind != wantKind || pg.group.Profile.Namespace != wantNS || pg.group.Profile.Name != wantName {
 			continue
 		}
-		if wantUID != "" {
-			switch {
-			case grp.UID != "" && grp.UID != wantUID:
-				return nil, AppliedStateOwnerMismatch
-			case grp.UID == "" && len(ownerUIDs) > 0:
-				if !slices.Contains(ownerUIDs, wantUID) {
-					return nil, AppliedStateOwnerMismatch
-				}
-				grp.UID = wantUID
-			}
+		if wantUID != "" && matchConfigGroupOwner(pg, wantUID) == OwnerBindingMismatch {
+			return nil, AppliedStateOwnerMismatch
 		}
-		g := grp
-		g.State = AppliedStateRecorded
+		g := pg.group
+		g.AppliedState = AppliedStateRecorded
 		return &g, AppliedStateRecorded
 	}
 	return nil, AppliedStateNoProfileGroup
-}
-
-// ReadAppliedForProfile returns the applied resources and Helm charts recorded
-// for profile in config, or nil when config is absent, has no entry for
-// profile, or records a different owner UID.
-func ReadAppliedForProfile(config, profile *unstructured.Unstructured) *AppliedGroup {
-	grp, state := ResolveAppliedForProfile(config, profile)
-	if state != AppliedStateRecorded {
-		return nil
-	}
-	return grp
 }
 
 func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) {
@@ -185,13 +215,18 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 			if !ok {
 				continue
 			}
+			depType := nestedString(rm, "deploymentType")
+			if depType == "" {
+				depType = "Remote"
+			}
 			resources = append(resources, AppliedResource{
-				Group:           nestedString(rm, "group"),
-				Kind:            nestedString(rm, "kind"),
-				Namespace:       nestedString(rm, "namespace"),
-				Name:            nestedString(rm, "name"),
+				Ref: Ref{Group: nestedString(rm, "group"),
+					Kind:      nestedString(rm, "kind"),
+					Namespace: nestedString(rm, "namespace"),
+					Name:      nestedString(rm, "name"),
+				},
 				LastAppliedTime: nestedString(rm, "lastAppliedTime"),
-				DeploymentType:  nestedString(rm, "deploymentType"),
+				DeploymentType:  depType,
 			})
 		}
 		for _, rawChart := range nestedSlice(fm, "charts") {
@@ -200,15 +235,36 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 				continue
 			}
 			charts = append(charts, AppliedChart{
-				ReleaseName:      nestedString(cm, "releaseName"),
-				ReleaseNamespace: nestedString(cm, "namespace"),
-				ChartVersion:     nestedString(cm, "chartVersion"),
-				RepoURL:          nestedString(cm, "repoURL"),
-				LastAppliedTime:  nestedString(cm, "lastAppliedTime"),
+				ReleaseName:             nestedString(cm, "releaseName"),
+				StorageNamespace:        nestedString(cm, "namespace"),
+				StorageNamespaceMissing: nestedString(cm, "namespace") == "",
+				ChartVersion:            nestedString(cm, "chartVersion"),
+				RepoURL:                 nestedString(cm, "repoURL"),
+				LastAppliedTime:         nestedString(cm, "lastAppliedTime"),
 			})
 		}
 	}
 	return resources, charts
+}
+
+func redactRepoURL(raw string, redact func(string) string) string {
+	if raw == "" {
+		return ""
+	}
+	if redact != nil {
+		raw = redact(raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPass := u.User.Password(); hasPass {
+		return strings.Replace(raw, u.User.String()+"@", u.User.Username()+":[REDACTED]@", 1)
+	}
+	if user := u.User.Username(); user != "" && user != "[REDACTED]" {
+		return strings.Replace(raw, user+"@", "[REDACTED]@", 1)
+	}
+	return raw
 }
 
 func isClusterConfigurationObject(obj *unstructured.Unstructured) bool {
@@ -225,27 +281,27 @@ func isClusterReportObject(obj *unstructured.Unstructured) bool {
 	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ConfigGroup && obj.GetKind() == "ClusterReport"
 }
 
-func clusterRefFromTypeLabel(namespace, name, clusterType string) (ClusterRef, bool) {
+func clusterRefFromTypeLabel(namespace, name, clusterType string) (Ref, bool) {
 	if namespace == "" || name == "" {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	switch clusterType {
 	case "Capi":
-		return ClusterRef{
+		return Ref{
 			Group:     CAPIGroup,
 			Kind:      "Cluster",
 			Namespace: namespace,
 			Name:      name,
 		}, true
 	case "Sveltos":
-		return ClusterRef{
+		return Ref{
 			Group:     ClusterGroup,
 			Kind:      "SveltosCluster",
 			Namespace: namespace,
 			Name:      name,
 		}, true
 	default:
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 }
 
@@ -263,6 +319,35 @@ func indexConfigurations(configs []*unstructured.Unstructured) map[TargetKey]*un
 		byTarget[ref.Key()] = cfg
 	}
 	return byTarget
+}
+
+func compareReportPreference(a, b *unstructured.Unstructured, canonicalName string) int {
+	aCanon := canonicalName != "" && a.GetName() == canonicalName
+	bCanon := canonicalName != "" && b.GetName() == canonicalName
+	if aCanon != bCanon {
+		if aCanon {
+			return -1
+		}
+		return 1
+	}
+	ta, aOK := parseTimestamp(formatObjectTimestamp(a, "creationTimestamp"))
+	tb, bOK := parseTimestamp(formatObjectTimestamp(b, "creationTimestamp"))
+	switch {
+	case aOK && !bOK:
+		return -1
+	case !aOK && bOK:
+		return 1
+	case aOK && bOK && !ta.Equal(tb):
+		if ta.After(tb) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(a.GetName(), b.GetName()),
+		cmp.Compare(a.GetNamespace(), b.GetNamespace()),
+		cmp.Compare(string(a.GetUID()), string(b.GetUID())),
+	)
 }
 
 func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey]*unstructured.Unstructured {
@@ -284,7 +369,7 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 		if !ok {
 			continue
 		}
-		key := ref.Key()
+		key := normalizeTargetKey(ref.Key())
 		for _, owner := range rep.GetOwnerReferences() {
 			uid := string(owner.UID)
 			if uid == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup ||
@@ -296,51 +381,202 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 				m = make(map[TargetKey]*unstructured.Unstructured)
 				byOwner[uid] = m
 			}
-			m[key] = rep
+			canonicalName := clusterReportName(owner.Kind, owner.Name, ref)
+			if cur := m[key]; cur == nil || compareReportPreference(rep, cur, canonicalName) < 0 {
+				m[key] = rep
+			}
 		}
 	}
 	return byOwner
 }
 
-// ReadPlan parses a redacted Sveltos ClusterReport against profile and optional
-// target/summary context at full detail level, returning the full untruncated
-// Plan with its canonical SHA-256 Hash computed over the full content before
-// any truncation.
-//
-// As defense-in-depth, any unredacted unified diff on a core Secret or Helm
-// release report is withheld in the returned entry rather than emitted as diff.
-func ReadPlan(profile, report *unstructured.Unstructured, target *ClusterRef, summary *unstructured.Unstructured) Plan {
-	return ReadPlanWithDetail(profile, report, target, summary, PlanDetailFull, nil)
+type planConflict struct {
+	Kind          string
+	Namespace     string
+	Name          string
+	IsHelmRelease bool
 }
 
-// ReadPlanWithDetail parses a Sveltos ClusterReport at the caller's authorized
-// detail level. PlanDetailStructure retains only entry structure (source,
-// action, group, kind, namespace, name, version) and withholds all diffs and
-// free-form messages so structure-only readers neither read nor distinguish
-// report messages via plan hashes. PlanDetailFull withholds Secret and
-// Helm-values diffs and passes remaining diffs and messages through redact.
-func ReadPlanWithDetail(
-	profile, report *unstructured.Unstructured,
-	target *ClusterRef,
+func reportForTarget(
+	profile *unstructured.Unstructured,
+	ownedReports map[TargetKey]*unstructured.Unstructured,
+	key TargetKey,
+	ref Ref,
 	summary *unstructured.Unstructured,
-	detail PlanDetailLevel,
-	redact func(string) string,
+) *unstructured.Unstructured {
+	if len(ownedReports) == 0 {
+		return nil
+	}
+	rep := ownedReports[normalizeTargetKey(key)]
+	if rep == nil {
+		return nil
+	}
+	targetNS := ref.Namespace
+	if summary != nil && summary.GetNamespace() != "" {
+		targetNS = summary.GetNamespace()
+	}
+	if rep.GetNamespace() == "" || rep.GetNamespace() != targetNS {
+		return nil
+	}
+	if profile != nil && profile.GetKind() == "Profile" && rep.GetNamespace() != profile.GetNamespace() {
+		return nil
+	}
+	return rep
+}
+
+func extractPlanConflicts(report *unstructured.Unstructured) []planConflict {
+	if !isClusterReportObject(report) {
+		return nil
+	}
+	plan := ReadPlanWithOptions(nil, report, nil, nil, ReadPlanOptions{Detail: PlanDetailStructure})
+	var out []planConflict
+	for _, e := range plan.Entries.Items {
+		if e.Action != "Conflict" {
+			continue
+		}
+		out = append(out, planConflict{
+			Kind:          e.Ref.Kind,
+			Namespace:     e.Ref.Namespace,
+			Name:          e.Ref.Name,
+			IsHelmRelease: e.Category == PlanEntryCategoryHelmRelease,
+		})
+	}
+	return out
+}
+
+func formatPlanConflictObject(c planConflict) string {
+	var ref string
+	switch {
+	case c.Namespace != "" && c.Name != "":
+		ref = c.Namespace + "/" + c.Name
+	default:
+		ref = cmp.Or(c.Name, c.Namespace)
+	}
+	switch {
+	case c.Kind != "" && ref != "":
+		return c.Kind + " " + ref
+	default:
+		return cmp.Or(c.Kind, ref, "resource")
+	}
+}
+
+func formatPlanConflictReason(conflicts []planConflict) string {
+	if len(conflicts) == 0 {
+		return ""
+	}
+	first := formatPlanConflictObject(conflicts[0])
+	if len(conflicts) == 1 {
+		return fmt.Sprintf("%s would conflict with another profile", first)
+	}
+	return fmt.Sprintf("%s and %d more would conflict with another profile", first, len(conflicts)-1)
+}
+
+// ReadPlanOptions configures dry-run plan parsing in ReadPlanWithOptions.
+type ReadPlanOptions struct {
+	Detail               PlanDetailLevel
+	StructureReason      PlanStructureReason
+	WithholdSecretSource bool
+	IncludeNoAction      bool
+	Redact               func(string) string
+}
+
+func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
+	if isRelease {
+		switch action {
+		case "Install":
+			counts.Create++
+		case "Upgrade", "Update Values":
+			counts.Update++
+		case "Delete":
+			counts.Delete++
+		case "Conflict":
+			counts.Conflict++
+		case "No Action":
+			counts.NoAction++
+		case "Error":
+			counts.Error++
+		default:
+			counts.Other++
+		}
+		return
+	}
+	switch action {
+	case "Create":
+		counts.Create++
+	case "Update":
+		counts.Update++
+	case "Delete":
+		counts.Delete++
+	case "Conflict":
+		counts.Conflict++
+	case "No Action":
+		counts.NoAction++
+	case "Error":
+		counts.Error++
+	default:
+		counts.Other++
+	}
+}
+
+func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string) PlanPreviewState {
+	switch {
+	case counts.Error > 0 || len(failed) > 0:
+		return PlanPreviewError
+	case counts.Conflict > 0:
+		return PlanPreviewWouldConflict
+	case counts.Create > 0 || counts.Update > 0 || counts.Delete > 0:
+		return PlanPreviewChanges
+	case counts.Other > 0:
+		return PlanPreviewOther
+	case len(pending) > 0:
+		return ""
+	default:
+		return PlanPreviewClean
+	}
+}
+
+// ReadPlanWithOptions parses a Sveltos ClusterReport with explicit detail
+// level, secret-source withholding, and redaction. PlanDetailStructure retains
+// only entry structure (source, action, ref, version) and withholds all diffs
+// and free-form messages. PlanDetailFull withholds Secret and
+// Helm-values diffs and passes remaining diffs and messages through opts.Redact.
+// When WithholdSecretSource is true at PlanDetailFull, every non-empty diff and
+// Sveltos message is replaced with a uniform withheld reason.
+// ReadPlanWithOptions projects a report into a plan using the supplied visibility options.
+func ReadPlanWithOptions(
+	profile, report *unstructured.Unstructured,
+	target *Ref,
+	summary *unstructured.Unstructured,
+	opts ReadPlanOptions,
 ) Plan {
+	detail := opts.Detail
 	if detail != PlanDetailStructure {
 		detail = PlanDetailFull
 	}
+	withholdSecretSource := opts.WithholdSecretSource
+	redact := opts.Redact
 	var profileSpec map[string]any
 	if profile != nil {
 		profileSpec = nestedMap(profile.Object, "spec")
 	}
-	configured := configuredFeatureIDs(profileSpec)
+	dryRunRemoval := isDryRunRemovalPreviewSummary(profile, summary)
+	var configured []string
+	if dryRunRemoval {
+		configured = configuredFeatureIDs(nestedMap(summary.Object, "spec", "clusterProfileSpec"))
+	} else {
+		configured = configuredFeatureIDs(profileSpec)
+	}
 
 	var status map[string]any
 	if isClusterReportObject(report) {
 		status = nestedMap(report.Object, "status")
 	}
 
-	parseResources := func(source string, raw []any) []PlanEntry {
+	var counts PlanActionCounts
+	var excludedNoAction int
+	rawCountByFeature := map[string]int{}
+
+	parseResources := func(source, featureID string, raw []any) []PlanEntry {
 		if len(raw) == 0 {
 			return nil
 		}
@@ -354,22 +590,31 @@ func ReadPlanWithDetail(
 			if res == nil {
 				continue
 			}
+			rawCountByFeature[featureID]++
 			action := nestedString(m, "action")
 			if action == "" {
 				action = "Unknown"
 			}
+			tallyPlanAction(&counts, action, false)
+			if !opts.IncludeNoAction && action == "No Action" {
+				excludedNoAction++
+				continue
+			}
 			group := nestedString(res, "group")
 			kind := nestedString(res, "kind")
 			entry := PlanEntry{
-				Source:    source,
-				Action:    action,
-				Group:     group,
-				Kind:      kind,
-				Namespace: nestedString(res, "namespace"),
-				Name:      nestedString(res, "name"),
+				Source:   source,
+				Category: PlanEntryCategoryResource,
+				Action:   action,
+				Ref: PlanEntryRef{
+					Group:     group,
+					Kind:      kind,
+					Namespace: nestedString(res, "namespace"),
+					Name:      nestedString(res, "name"),
+				},
 			}
 			if detail == PlanDetailFull {
-				applyPlanMessage(&entry, nestedString(m, "message"), kind == "Secret" && group == "", false, redact)
+				applyPlanMessage(&entry, nestedString(m, "message"), kind == "Secret" && group == "", false, withholdSecretSource, redact)
 			}
 			out = append(out, entry)
 		}
@@ -382,32 +627,41 @@ func ReadPlanWithDetail(
 		if !ok {
 			continue
 		}
+		rawCountByFeature["Helm"]++
 		action := nestedString(m, "action")
 		if action == "" {
 			action = "Unknown"
 		}
+		tallyPlanAction(&counts, action, true)
+		if !opts.IncludeNoAction && action == "No Action" {
+			excludedNoAction++
+			continue
+		}
+		chartName := nestedString(m, "chartName")
+		releaseName := nestedString(m, "releaseName")
+		releaseNS := nestedString(m, "releaseNamespace")
 		entry := PlanEntry{
-			Source:    "Helm",
-			Action:    action,
-			Kind:      "Helm release",
-			Namespace: nestedString(m, "releaseNamespace"),
-			Name:      cmp.Or(nestedString(m, "releaseName"), nestedString(m, "chartName")),
-			Version:   nestedString(m, "chartVersion"),
+			Source:   "helm",
+			Category: PlanEntryCategoryHelmRelease,
+			Action:   action,
+			Ref: PlanEntryRef{
+				Kind:             "Helm release",
+				Namespace:        releaseNS,
+				Name:             cmp.Or(releaseName, chartName),
+				ChartName:        chartName,
+				ReleaseName:      releaseName,
+				ReleaseNamespace: releaseNS,
+			},
+			Version: nestedString(m, "chartVersion"),
 		}
 		if detail == PlanDetailFull {
-			applyPlanMessage(&entry, nestedString(m, "message"), false, true, redact)
+			applyPlanMessage(&entry, nestedString(m, "message"), false, true, withholdSecretSource, redact)
 		}
 		helm = append(helm, entry)
 	}
-	helm = append(helm, parseResources("Helm", nestedSlice(status, "helmResourceReports"))...)
-	resEntries := parseResources("Resources", nestedSlice(status, "resourceReports"))
-	kustEntries := parseResources("Kustomize", nestedSlice(status, "kustomizeResourceReports"))
-
-	bySource := map[string][]PlanEntry{
-		"Helm":      helm,
-		"Resources": resEntries,
-		"Kustomize": kustEntries,
-	}
+	helm = append(helm, parseResources("helm", "Helm", nestedSlice(status, "helmResourceReports"))...)
+	resEntries := parseResources("resources", "Resources", nestedSlice(status, "resourceReports"))
+	kustEntries := parseResources("kustomize", "Kustomize", nestedSlice(status, "kustomizeResourceReports"))
 
 	entries := make([]PlanEntry, 0, len(helm)+len(resEntries)+len(kustEntries))
 	entries = append(entries, helm...)
@@ -416,38 +670,43 @@ func ReadPlanWithDetail(
 
 	var pending []string
 	for _, src := range configured {
-		if len(bySource[src]) == 0 {
+		if rawCountByFeature[src] == 0 {
 			pending = append(pending, src)
 		}
 	}
 
-	var changes int
-	var hasWithheld bool
+	withheldSeen := make(map[PlanWithheldReason]bool)
+	var withheldReasons []PlanWithheldReason
+	addWithheld := func(r PlanWithheldReason) {
+		if r == "" || withheldSeen[r] {
+			return
+		}
+		withheldSeen[r] = true
+		withheldReasons = append(withheldReasons, r)
+	}
 	for _, e := range entries {
-		if e.Action != "No Action" {
-			changes++
-		}
-		if e.Withheld != "" {
-			hasWithheld = true
-		}
+		addWithheld(e.WithheldReason)
 	}
-
-	previous := false
-	if len(entries) > 0 && profile != nil && summary != nil {
-		if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil && !specsEqual(specCopy, profileSpec) {
-			previous = true
+	var structureReason PlanStructureReason
+	if detail == PlanDetailStructure {
+		structureReason = opts.StructureReason
+		if structureReason == PlanStructureOwnerUnresolved {
+			addWithheld(WithheldOwnerUnresolved)
 		}
 	}
-	mayPredate := false
-	if !previous && len(entries) > 0 && profile != nil && isClusterReportObject(report) {
-		mayPredate = planMayPredateProfileChange(profile, report)
-	}
+	slices.Sort(withheldReasons)
 
 	var failed []string
 	if summary != nil {
 		evalSpec := nestedMap(summary.Object, "spec", "clusterProfileSpec")
 		if evalSpec == nil {
 			evalSpec = profileSpec
+		}
+		var helmConflicts []rawHelmRelease
+		for _, r := range readRawHelmReleases(summary) {
+			if r.status == "Conflict" {
+				helmConflicts = append(helmConflicts, r)
+			}
 		}
 		rawFeatures := nestedSlice(summary.Object, "status", "featureSummaries")
 		for _, src := range configuredFeatureIDs(evalSpec) {
@@ -456,7 +715,8 @@ func ReadPlanWithDetail(
 				if !ok || nestedString(fm, "featureID") != src {
 					continue
 				}
-				if EffectiveFeatureState(fm, true).Failing {
+				ef := EffectiveFeatureState(fm, true)
+				if ef.Failing && !(src == "Helm" && helmConflictExplainsFailure(ef.FailureMessage, helmConflicts)) {
 					failed = append(failed, src)
 					break
 				}
@@ -464,125 +724,145 @@ func ReadPlanWithDetail(
 		}
 	}
 
+	totalRaw := counts.Create + counts.Update + counts.Delete + counts.Conflict + counts.NoAction + counts.Error + counts.Other
+	var state PlanState
+	var previewState PlanPreviewState
+	var actionCounts *PlanActionCounts
+	var freshness *PlanFreshness
+	if totalRaw == 0 {
+		state = PlanStatePending
+	} else {
+		state = PlanStateReported
+		previewState = classifyPlanPreviewState(counts, failed, pending)
+		c := counts
+		actionCounts = &c
+
+		var previous bool
+		if dryRunRemoval {
+			specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+			if specCopy != nil && (nestedString(specCopy, "syncMode") != "DryRun" || len(configuredFeatureIDs(specCopy)) > 0) {
+				previous = true
+			} else {
+				previous = !isDryRunRemovalReport(entries)
+			}
+		} else {
+			previous = planSpecMismatch(profile, summary)
+		}
+		if previous {
+			freshness = &PlanFreshness{
+				Status: PlanFreshnessPreviousSpec,
+				Basis:  PlanFreshnessBasisSpecCopyDiff,
+			}
+		} else {
+			freshness = &PlanFreshness{
+				Status: PlanFreshnessUnknown,
+			}
+		}
+	}
+
 	plan := Plan{
-		Detail:            detail,
-		Pending:           pending,
-		Entries:           entries,
-		EntriesTotal:      len(entries),
-		Changes:           changes,
-		Previous:          previous,
-		MayPredateProfile: mayPredate,
-		Failed:            failed,
-		HasWithheld:       hasWithheld,
+		State:                   state,
+		Detail:                  detail,
+		StructureReason:         structureReason,
+		PreviewState:            previewState,
+		ActionCounts:            actionCounts,
+		Freshness:               freshness,
+		Pending:                 pending,
+		Failed:                  failed,
+		WithheldReasons:         withheldReasons,
+		EntriesExcludedNoAction: excludedNoAction,
+		Entries:                 newPage(entries),
 	}
 	plan.Summary = formatPlanSummary(plan)
-	plan.Hash = computePlanHash(plan)
 	return plan
 }
 
-// planMayPredateProfileChange reports whether report cannot be proven current
-// against profile: if the report itself records an observedGeneration matching
-// profile.generation, it proves currency; otherwise, if profile changed after
-// the report's last recorded update time (or profile.generation > 1 with no
-// proving revision on the report), the plan may predate the latest change.
-func planMayPredateProfileChange(profile, report *unstructured.Unstructured) bool {
-	if profile == nil || report == nil {
+// isDryRunRemovalPreviewSummary reports whether summary is a DryRun removal
+// preview kept alive by addon-controller after a selector narrowed (unmatched,
+// non-deleting summary on a non-deleting DryRun profile).
+func isDryRunRemovalPreviewSummary(profile, summary *unstructured.Unstructured) bool {
+	if profile == nil || summary == nil {
 		return false
 	}
-	profGen := profile.GetGeneration()
-	if profGen > 0 {
-		if obsGen, ok := nestedInt64(report.Object, "status", "observedGeneration"); ok && obsGen >= profGen {
+	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || profile.GetDeletionTimestamp() != nil {
+		return false
+	}
+	if isSummaryCleaning(summary) {
+		return false
+	}
+	if isPaused(profile) && !hasNonNilField(profile.Object, "status", "matchingClusters") {
+		return false
+	}
+	ref, ok := SummaryTarget(summary)
+	if !ok {
+		return false
+	}
+	key := normalizeTargetKey(ref.Key())
+	for _, m := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+		if normalizeTargetKey(m.Key()) == key {
 			return false
 		}
-		if obsGen, ok := nestedInt64(report.Object, "status", "profileGeneration"); ok && obsGen >= profGen {
+	}
+	return true
+}
+
+func isDryRunRemovalReport(entries []PlanEntry) bool {
+	hasDelete := false
+	for _, e := range entries {
+		switch e.Action {
+		case "Delete":
+			hasDelete = true
+		case "Error":
+		default:
 			return false
 		}
 	}
-	profChanged := profileLastChangedTime(profile)
-	repUpdated := reportLastUpdatedTime(report)
-	if !profChanged.IsZero() && !repUpdated.IsZero() && profChanged.After(repUpdated) {
-		return true
-	}
-	return profGen > 1
+	return hasDelete
 }
 
-func profileLastChangedTime(profile *unstructured.Unstructured) time.Time {
-	latest := profile.GetCreationTimestamp().Time
-	for _, mf := range profile.GetManagedFields() {
-		if mf.Subresource != "" || mf.Time == nil {
-			continue
-		}
-		if mf.Time.Time.After(latest) {
-			latest = mf.Time.Time
-		}
+func planSpecMismatch(profile, summary *unstructured.Unstructured) bool {
+	if profile == nil || summary == nil {
+		return false
 	}
-	if ts, ok := parseTimestamp(nestedString(profile.Object, "status", "lastUpdateTime")); ok && ts.After(latest) {
-		latest = ts
-	}
-	return latest
+	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+	return specCopy != nil && !profileSpecMatches(profile, specCopy)
 }
 
-func reportLastUpdatedTime(report *unstructured.Unstructured) time.Time {
-	latest := report.GetCreationTimestamp().Time
-	for _, mf := range report.GetManagedFields() {
-		if mf.Time != nil && mf.Time.Time.After(latest) {
-			latest = mf.Time.Time
-		}
-	}
-	status := nestedMap(report.Object, "status")
-	if ts, ok := parseTimestamp(nestedString(status, "lastUpdateTime")); ok && ts.After(latest) {
-		latest = ts
-	}
-	for _, list := range []string{"resourceReports", "kustomizeResourceReports", "helmResourceReports"} {
-		for _, item := range nestedSlice(status, list) {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			res := nestedMap(m, "resource")
-			if ts, ok := parseTimestamp(nestedString(res, "lastAppliedTime")); ok && ts.After(latest) {
-				latest = ts
-			}
-		}
-	}
-	for _, item := range nestedSlice(status, "releaseReports") {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if ts, ok := parseTimestamp(nestedString(m, "lastAppliedTime")); ok && ts.After(latest) {
-			latest = ts
-		}
-	}
-	return latest
-}
-
-func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease bool, redact func(string) string) {
+func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease, withholdSecretSource bool, redact func(string) string) {
 	if message == "" {
 		return
 	}
-	switch {
-	case message == k8score.SveltosSecretDiffWithheld:
-		entry.Withheld = "secret"
-	case message == k8score.SveltosValuesDiffWithheld:
-		entry.Withheld = "values"
-	case strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- "):
-		if isCoreSecret {
-			entry.Withheld = "secret"
-		} else if isRelease {
-			entry.Withheld = "values"
+	isDiff := strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- ")
+	if isCoreSecret && (isDiff || message == k8score.SveltosSecretDiffWithheld) {
+		entry.WithheldReason = WithheldSecretObject
+		entry.WithheldContent = WithheldContentDiff
+		return
+	}
+	if isRelease && (isDiff || message == k8score.SveltosValuesDiffWithheld) {
+		entry.WithheldReason = WithheldHelmValues
+		entry.WithheldContent = WithheldContentDiff
+		return
+	}
+	if withholdSecretSource {
+		entry.WithheldReason = WithheldSecretSourceProfile
+		if isDiff {
+			entry.WithheldContent = WithheldContentDiff
 		} else {
-			if redact != nil {
-				message = redact(message)
-			}
-			entry.Diff = message
+			entry.WithheldContent = WithheldContentMessage
 		}
-	default:
+		return
+	}
+	if isDiff {
 		if redact != nil {
 			message = redact(message)
 		}
-		entry.Note = message
+		entry.Diff = message
+		return
 	}
+	if redact != nil {
+		message = redact(message)
+	}
+	entry.Note = message
 }
 
 var planActionLabels = map[string]string{
@@ -599,7 +879,7 @@ var planActionLabels = map[string]string{
 func formatPlanSummary(plan Plan) string {
 	var order []string
 	counts := make(map[string]int)
-	for _, entry := range plan.Entries {
+	for _, entry := range plan.Entries.Items {
 		if entry.Action == "No Action" {
 			continue
 		}
@@ -623,131 +903,210 @@ func formatPlanSummary(plan Plan) string {
 	}
 
 	var parts []string
-	if len(plan.Pending) > 0 || len(plan.Entries) == 0 {
+	if plan.State == PlanStatePending {
+		if len(plan.Failed) > 0 {
+			parts = append(parts, "Plan incomplete (feature failed)")
+		} else {
+			parts = append(parts, "Plan pending")
+		}
+		return strings.Join(parts, " · ")
+	}
+	if len(plan.Pending) > 0 {
 		parts = append(parts, "Plan pending")
 	}
-	if len(plan.Entries) > 0 && len(actions) == 0 {
-		parts = append(parts, "No changes reported")
+	if plan.State == PlanStateReported && len(actions) == 0 {
+		if len(plan.Failed) > 0 {
+			parts = append(parts, "Plan incomplete (feature failed)")
+		} else if len(plan.Pending) == 0 {
+			parts = append(parts, "No changes reported")
+		}
 	}
 	parts = append(parts, actions...)
-	if plan.Previous {
-		parts = append(parts, "Computed for the previous profile spec")
-	} else if plan.MayPredateProfile {
-		parts = append(parts, "Plan may predate the latest profile change")
-	}
-	if len(plan.Failed) > 0 {
-		parts = append(parts, fmt.Sprintf("Plan may be partial (%s failed)", strings.Join(plan.Failed, " and ")))
+	if plan.ActionCounts != nil && plan.ActionCounts.Other > 0 {
+		parts = append(parts, "plan may be partial")
 	}
 	return strings.Join(parts, " · ")
 }
 
-type canonicalPlanDigest struct {
-	Detail            PlanDetailLevel `json:"detail,omitempty"`
-	Pending           []string        `json:"pending"`
-	Entries           []PlanEntry     `json:"entries"`
-	Previous          bool            `json:"previous"`
-	MayPredateProfile bool            `json:"mayPredateProfile,omitempty"`
-	Failed            []string        `json:"failed"`
+type planOutlineEntry struct {
+	Source   string            `json:"source"`
+	Category PlanEntryCategory `json:"category"`
+	Action   string            `json:"action"`
+	Ref      PlanEntryRef      `json:"ref"`
+	Version  string            `json:"version,omitempty"`
 }
 
-func computePlanHash(plan Plan) string {
-	entries := slices.Clone(plan.Entries)
-	slices.SortFunc(entries, func(a, b PlanEntry) int {
+type planOutlineDigest struct {
+	State                   PlanState           `json:"state"`
+	Detail                  PlanDetailLevel     `json:"detail,omitempty"`
+	StructureReason         PlanStructureReason `json:"structureReason,omitempty"`
+	PreviewState            PlanPreviewState    `json:"previewState,omitempty"`
+	ActionCounts            *PlanActionCounts   `json:"actionCounts,omitempty"`
+	Freshness               *PlanFreshness      `json:"freshness,omitempty"`
+	Pending                 []string            `json:"pending"`
+	Failed                  []string            `json:"failed"`
+	EntriesExcludedNoAction int                 `json:"entriesExcludedNoAction,omitempty"`
+	Entries                 []planOutlineEntry  `json:"entries"`
+}
+
+func planOutlineKey(plan Plan) string {
+	entries := make([]planOutlineEntry, len(plan.Entries.Items))
+	for i, e := range plan.Entries.Items {
+		entries[i] = planOutlineEntry{
+			Source:   e.Source,
+			Category: e.Category,
+			Action:   e.Action,
+			Ref:      e.Ref,
+			Version:  e.Version,
+		}
+	}
+	slices.SortFunc(entries, func(a, b planOutlineEntry) int {
 		return cmp.Or(
 			cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Category, b.Category),
 			cmp.Compare(a.Action, b.Action),
-			cmp.Compare(a.Group, b.Group),
-			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(a.Namespace, b.Namespace),
-			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Ref.Group, b.Ref.Group),
+			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
+			cmp.Compare(a.Ref.Name, b.Ref.Name),
+			cmp.Compare(a.Ref.ChartName, b.Ref.ChartName),
+			cmp.Compare(a.Ref.ReleaseName, b.Ref.ReleaseName),
+			cmp.Compare(a.Ref.ReleaseNamespace, b.Ref.ReleaseNamespace),
 			cmp.Compare(a.Version, b.Version),
-			cmp.Compare(a.Diff, b.Diff),
-			cmp.Compare(a.Note, b.Note),
-			cmp.Compare(a.Withheld, b.Withheld),
 		)
 	})
 	pending := slices.Clone(plan.Pending)
 	slices.Sort(pending)
 	failed := slices.Clone(plan.Failed)
 	slices.Sort(failed)
-	raw, _ := json.Marshal(canonicalPlanDigest{
-		Detail:            plan.Detail,
-		Pending:           pending,
-		Entries:           entries,
-		Previous:          plan.Previous,
-		MayPredateProfile: plan.MayPredateProfile,
-		Failed:            failed,
+	raw, _ := json.Marshal(planOutlineDigest{
+		State:                   plan.State,
+		Detail:                  plan.Detail,
+		StructureReason:         plan.StructureReason,
+		PreviewState:            plan.PreviewState,
+		ActionCounts:            plan.ActionCounts,
+		Freshness:               plan.Freshness,
+		Pending:                 pending,
+		Failed:                  failed,
+		EntriesExcludedNoAction: plan.EntriesExcludedNoAction,
+		Entries:                 entries,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-// GroupPlans groups targets strictly by each plan's full pre-truncation
-// SHA-256 hash so plans differing only past a diff or entry cap never merge.
-// After grouping, it applies MaxPlanEntriesPerTarget, MaxPlanDiffBytes (8 KiB),
-// and totalDiffBudget (default MaxPlanTotalDiffBytes = 256 KiB). The second
-// return value reports whether any entry list or diff was truncated.
-func GroupPlans(items []TargetPlan, totalDiffBudget int) ([]PlanGroup, bool) {
-	return groupPlansRedacted(items, totalDiffBudget, nil)
+func stripPlanToOutline(plan Plan) (Plan, bool) {
+	out := plan
+	out.WithheldReasons = nil
+	truncated := plan.Truncated
+	if out.Entries.Total == 0 && len(out.Entries.Items) > 0 {
+		out.Entries.Total = len(out.Entries.Items)
+	}
+	src := out.Entries.Items
+	if len(src) > maxPlanEntriesPerTarget {
+		src = src[:maxPlanEntriesPerTarget]
+		truncated = true
+	}
+	if len(src) > 0 {
+		outline := make([]PlanEntry, len(src))
+		for i, e := range src {
+			outline[i] = PlanEntry{
+				Source:   e.Source,
+				Category: e.Category,
+				Action:   e.Action,
+				Ref:      e.Ref,
+				Version:  e.Version,
+			}
+		}
+		out.Entries.Items = outline
+	}
+	out.Truncated = truncated
+	return out, truncated
 }
 
-func groupPlansRedacted(items []TargetPlan, totalDiffBudget int, redact func(string) string) ([]PlanGroup, bool) {
-	if totalDiffBudget <= 0 {
-		totalDiffBudget = MaxPlanTotalDiffBytes
-	}
+// groupPlansByOutline groups targets by their visible action/ref outline.
+// Concrete per-target diffs and notes are omitted from grouped entries so
+// differing targets sharing an outline never cross-display another target's diff.
+func groupPlansByOutline(items []targetPlan) ([]PlanGroup, bool) {
 	if len(items) == 0 {
 		return []PlanGroup{}, false
 	}
 
-	var order []string
-	byHash := make(map[string]*PlanGroup, len(items))
-	for _, item := range items {
-		hash := item.Plan.Hash
-		if hash == "" {
-			hash = computePlanHash(item.Plan)
-			item.Plan.Hash = hash
+	type grouped struct {
+		key      string
+		group    *PlanGroup
+		withheld map[PlanWithheldReason]bool
+	}
+	var order []*grouped
+	byKey := make(map[string]*grouped, len(items))
+	addWithheld := func(gr *grouped, plan Plan) {
+		for _, r := range plan.WithheldReasons {
+			if r != "" {
+				gr.withheld[r] = true
+			}
 		}
-		if g, ok := byHash[hash]; ok {
-			g.Targets = append(g.Targets, item.Target)
-		} else {
-			order = append(order, hash)
-			byHash[hash] = &PlanGroup{
-				Plan:    item.Plan,
-				Targets: []ClusterRef{item.Target},
+		for _, e := range plan.Entries.Items {
+			if e.WithheldReason != "" {
+				gr.withheld[e.WithheldReason] = true
 			}
 		}
 	}
-
-	groups := make([]PlanGroup, 0, len(order))
-	for _, hash := range order {
-		g := *byHash[hash]
-		g.TargetsTotal = len(g.Targets)
-		groups = append(groups, g)
+	for _, item := range items {
+		key := planOutlineKey(item.Plan)
+		if gr, ok := byKey[key]; ok {
+			gr.group.Targets.Items = append(gr.group.Targets.Items, item.Target)
+			addWithheld(gr, item.Plan)
+		} else {
+			gr := &grouped{
+				key: key,
+				group: &PlanGroup{
+					Plan:          item.Plan,
+					GroupingBasis: PlanGroupBasisActionOutline,
+					Targets:       newPage([]Ref{item.Target}),
+				},
+				withheld: make(map[PlanWithheldReason]bool),
+			}
+			addWithheld(gr, item.Plan)
+			byKey[key] = gr
+			order = append(order, gr)
+		}
 	}
-	slices.SortFunc(groups, func(a, b PlanGroup) int {
-		if c := cmp.Compare(len(b.Targets), len(a.Targets)); c != 0 {
+
+	slices.SortFunc(order, func(a, b *grouped) int {
+		if c := cmp.Compare(len(b.group.Targets.Items), len(a.group.Targets.Items)); c != 0 {
 			return c
 		}
-		if len(a.Targets) > 0 && len(b.Targets) > 0 {
+		if len(a.group.Targets.Items) > 0 && len(b.group.Targets.Items) > 0 {
 			if c := cmp.Or(
-				cmp.Compare(a.Targets[0].Namespace, b.Targets[0].Namespace),
-				cmp.Compare(a.Targets[0].Name, b.Targets[0].Name),
-				cmp.Compare(a.Targets[0].Kind, b.Targets[0].Kind),
+				cmp.Compare(a.group.Targets.Items[0].Namespace, b.group.Targets.Items[0].Namespace),
+				cmp.Compare(a.group.Targets.Items[0].Name, b.group.Targets.Items[0].Name),
+				cmp.Compare(a.group.Targets.Items[0].Kind, b.group.Targets.Items[0].Kind),
 			); c != 0 {
 				return c
 			}
 		}
-		return cmp.Compare(a.Hash, b.Hash)
+		return cmp.Compare(a.key, b.key)
 	})
 
-	remainingDiff := totalDiffBudget
+	groups := make([]PlanGroup, len(order))
 	anyTruncated := false
-	for i := range groups {
+	for i, item := range order {
+		g := *item.group
+		g.Targets.Total = len(g.Targets.Items)
 		var truncated bool
-		groups[i].Plan, remainingDiff, truncated = boundPlan(groups[i].Plan, remainingDiff, redact)
+		g.Plan, truncated = stripPlanToOutline(g.Plan)
+		if len(item.withheld) > 0 {
+			reasons := make([]PlanWithheldReason, 0, len(item.withheld))
+			for r := range item.withheld {
+				reasons = append(reasons, r)
+			}
+			slices.Sort(reasons)
+			g.WithheldReasons = reasons
+		}
 		if truncated {
 			anyTruncated = true
 		}
+		groups[i] = g
 	}
 	return groups, anyTruncated
 }
@@ -755,25 +1114,25 @@ func groupPlansRedacted(items []TargetPlan, totalDiffBudget int, redact func(str
 func boundPlan(plan Plan, remainingDiff int, redact func(string) string) (Plan, int, bool) {
 	out := plan
 	truncated := plan.Truncated
-	if out.EntriesTotal == 0 && len(out.Entries) > 0 {
-		out.EntriesTotal = len(out.Entries)
+	if out.Entries.Total == 0 && len(out.Entries.Items) > 0 {
+		out.Entries.Total = len(out.Entries.Items)
 	}
-	srcEntries := out.Entries
-	if len(srcEntries) > MaxPlanEntriesPerTarget {
-		srcEntries = srcEntries[:MaxPlanEntriesPerTarget]
+	srcEntries := out.Entries.Items
+	if len(srcEntries) > maxPlanEntriesPerTarget {
+		srcEntries = srcEntries[:maxPlanEntriesPerTarget]
 		truncated = true
 	}
 	if len(srcEntries) > 0 {
 		bounded := make([]PlanEntry, len(srcEntries))
 		for i, e := range srcEntries {
 			if e.Note != "" {
-				e.Note = clipDiagnostic(redact, e.Note, MaxDiagnosticBytes)
+				e.Note = clipDiagnostic(redact, e.Note, maxDiagnosticBytes)
 			}
 			if e.Diff != "" {
 				if redact != nil {
 					e.Diff = redact(e.Diff)
 				}
-				capBytes := min(MaxPlanDiffBytes, remainingDiff)
+				capBytes := min(maxPlanDiffBytes, remainingDiff)
 				if capBytes <= 0 {
 					e.Diff = ""
 					e.DiffTruncated = true
@@ -789,115 +1148,38 @@ func boundPlan(plan Plan, remainingDiff int, redact func(string) string) (Plan, 
 			}
 			bounded[i] = e
 		}
-		out.Entries = bounded
+		out.Entries.Items = bounded
 	}
 	out.Truncated = truncated
 	return out, max(remainingDiff, 0), truncated
 }
 
-func boundAppliedEvidence(grp *AppliedGroup, state AppliedState, maxResources, maxCharts int, redact func(string) string) (*AppliedEvidence, bool) {
+func boundAppliedEvidence(grp *AppliedEvidence, state AppliedState, maxResources, maxCharts int, redact func(string) string) (*AppliedEvidence, bool) {
 	if grp == nil {
-		ev := &AppliedEvidence{State: state}
+		ev := &AppliedEvidence{AppliedState: state}
 		if state == AppliedStateOwnerMismatch {
 			ev.Unavailable = "ClusterConfiguration records belong to a different profile UID."
 		}
 		return ev, false
 	}
-	resTotal := len(grp.Resources)
-	chartTotal := len(grp.Charts)
-	truncated := grp.Truncated
-
-	res := grp.Resources
-	if len(res) > maxResources {
-		res = res[:maxResources]
-		truncated = true
+	out := *grp
+	out.Resources.Items = nonNilSlice(slices.Clone(grp.Resources.Items[:min(len(grp.Resources.Items), maxResources)]))
+	out.Charts.Items = nonNilSlice(slices.Clone(grp.Charts.Items[:min(len(grp.Charts.Items), maxCharts)]))
+	for i := range out.Charts.Items {
+		out.Charts.Items[i].RepoURL = redactRepoURL(out.Charts.Items[i].RepoURL, redact)
 	}
-	charts := grp.Charts
-	if len(charts) > maxCharts {
-		charts = charts[:maxCharts]
-		truncated = true
-	}
-	var outRes []AppliedResource
-	if len(res) > 0 {
-		outRes = make([]AppliedResource, len(res))
-		copy(outRes, res)
-	}
-	var outCharts []AppliedChart
-	if len(charts) > 0 {
-		outCharts = make([]AppliedChart, len(charts))
-		for i, c := range charts {
-			if redact != nil && c.RepoURL != "" {
-				c.RepoURL = redact(c.RepoURL)
-			}
-			outCharts[i] = c
-		}
-	}
-	return &AppliedEvidence{
-		State:          AppliedStateRecorded,
-		UID:            grp.UID,
-		Resources:      outRes,
-		Charts:         outCharts,
-		ResourcesTotal: resTotal,
-		ChartsTotal:    chartTotal,
-		Truncated:      truncated,
-	}, truncated
+	return &out, out.Resources.Truncated() || out.Charts.Truncated()
 }
 
-func boundClusterAppliedGroups(groups []AppliedGroup, maxResources, maxCharts int, redact func(string) string) ([]AppliedGroup, bool) {
-	if len(groups) == 0 {
-		return []AppliedGroup{}, false
+func boundClusterAppliedGroups(groups []AppliedEvidence, maxResources, maxCharts int, redact func(string) string) ([]AppliedEvidence, bool) {
+	out := make([]AppliedEvidence, 0, len(groups))
+	var truncated bool
+	for _, group := range groups {
+		bounded, cut := boundAppliedEvidence(&group, group.AppliedState, maxResources, maxCharts, redact)
+		maxResources -= len(bounded.Resources.Items)
+		maxCharts -= len(bounded.Charts.Items)
+		out = append(out, *bounded)
+		truncated = truncated || cut
 	}
-	remRes := maxResources
-	remCharts := maxCharts
-	anyTruncated := false
-	out := make([]AppliedGroup, 0, len(groups))
-	for _, grp := range groups {
-		state := grp.State
-		if state == "" {
-			state = AppliedStateRecorded
-		}
-		g := AppliedGroup{
-			State:           state,
-			Kind:            grp.Kind,
-			Namespace:       grp.Namespace,
-			Name:            grp.Name,
-			UID:             grp.UID,
-			ResourcesTotal:  len(grp.Resources),
-			ChartsTotal:     len(grp.Charts),
-			Truncated:       grp.Truncated,
-			Unavailable:     grp.Unavailable,
-			UnavailableCode: grp.UnavailableCode,
-		}
-		if len(grp.Resources) > 0 {
-			take := min(len(grp.Resources), remRes)
-			if take < len(grp.Resources) {
-				g.Truncated = true
-				anyTruncated = true
-			}
-			if take > 0 {
-				g.Resources = make([]AppliedResource, take)
-				copy(g.Resources, grp.Resources[:take])
-				remRes -= take
-			}
-		}
-		if len(grp.Charts) > 0 {
-			take := min(len(grp.Charts), remCharts)
-			if take < len(grp.Charts) {
-				g.Truncated = true
-				anyTruncated = true
-			}
-			if take > 0 {
-				g.Charts = make([]AppliedChart, take)
-				for i, c := range grp.Charts[:take] {
-					if redact != nil && c.RepoURL != "" {
-						c.RepoURL = redact(c.RepoURL)
-					}
-					g.Charts[i] = c
-				}
-				remCharts -= take
-			}
-		}
-		out = append(out, g)
-	}
-	return out, anyTruncated
+	return out, truncated
 }

@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -71,13 +70,6 @@ func (p *CacheProvider) CacheIdentity() (*k8s.ResourceCache, *k8s.DynamicResourc
 		return nil, nil, nil
 	}
 	return p.cache, p.dynamic, p.discovery
-}
-
-func (p *CacheProvider) ObserveSveltosBlocked(uid types.UID, blocked bool, now time.Time) time.Time {
-	if p == nil || p.cache == nil {
-		return time.Time{}
-	}
-	return p.cache.ObserveSveltosBlocked(uid, blocked, now)
 }
 
 func (p *CacheProvider) DetectProblems(namespaces []string) []k8s.Detection {

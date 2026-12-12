@@ -26,16 +26,13 @@ type profileIdentityKey struct {
 	name      string
 }
 
-// FindManagers evaluates reverse-lookup management evidence for either a spoke
-// Helm release (in.Helm == true) or a Sveltos-annotated Kubernetes object
-// against one management cluster's ClusterSummaries and profiles. Every match
-// requires an exact ownerReference UID join against a supplied profile.
-// Always returns a non-nil slice sorted by evidence rank (winning manager
-// before conflicting claimant).
-func FindManagers(in ManagersInput) []ManagerMatch {
+// EvaluateManagers evaluates reverse-lookup management evidence and reports
+// whether any candidate match was withheld because its target registration
+// could not be verified or the ClusterSummary predates the live registration.
+func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 	matches := []ManagerMatch{}
 	if len(in.Targets) == 0 || len(in.Summaries) == 0 {
-		return matches
+		return matches, false
 	}
 
 	targetSet := make(map[TargetKey]bool, len(in.Targets))
@@ -61,6 +58,9 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 		}
 	}
 
+	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
+
+	partial := false
 	for _, sum := range in.Summaries {
 		if !isSummaryObject(sum) {
 			continue
@@ -82,6 +82,12 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			continue
 		}
 
+		regRead := in.SveltosClustersRead
+		if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
+			regRead = in.CAPIClustersRead
+		}
+		regCovered := regRead.coversNamespace(ref.Namespace)
+
 		for _, owner := range sum.GetOwnerReferences() {
 			if !acceptsManagerOwner(in, owner.Kind, owner.Name, owner.APIVersion) || owner.UID == "" {
 				continue
@@ -102,15 +108,34 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			if evidence == "" {
 				continue
 			}
+			if !regCovered {
+				partial = true
+				continue
+			}
+			resolveRef := ref
+			for _, mc := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+				if normalizeTargetKey(mc.Key()) == key && mc.UID != "" {
+					resolveRef.UID = mc.UID
+					break
+				}
+			}
+			resolved := resolveRegistration(resolveRef, regs)
+			if resolved.UIDMismatch || (resolved.Object != nil && summaryPredatesRegistration(resolved.Object, sum)) {
+				partial = true
+				continue
+			}
+			if resolved.Object == nil {
+				continue
+			}
 			matches = append(matches, ManagerMatch{
-				Profile: ObjectRef{
+				Profile: Ref{
 					Group:     ConfigGroup,
 					Kind:      profile.GetKind(),
 					Namespace: profile.GetNamespace(),
 					Name:      profile.GetName(),
 					UID:       string(profile.GetUID()),
 				},
-				ClusterSummary: ObjectRef{
+				ClusterSummary: Ref{
 					Group:     ConfigGroup,
 					Kind:      "ClusterSummary",
 					Namespace: sum.GetNamespace(),
@@ -119,7 +144,7 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 				},
 				RegisteredAs: ref,
 				Evidence:     evidence,
-				Message:      message,
+				Message:      clipDiagnostic(in.Redact, message, maxDiagnosticBytes),
 			})
 		}
 	}
@@ -134,7 +159,7 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			cmp.Compare(a.Profile.Name, b.Profile.Name),
 		)
 	})
-	return matches
+	return matches, partial
 }
 
 func acceptsManagerOwner(in ManagersInput, kind, name, apiVersion string) bool {
@@ -256,7 +281,7 @@ func classifyManagerEvidence(
 	switch {
 	case dryRun:
 		return EvidenceDryRun, message
-	case IsPaused(profile):
+	case isPaused(profile):
 		return EvidencePaused, message
 	case release.status == "Conflict":
 		return EvidenceConflict, cmp.Or(release.failureMessage, message)
@@ -264,6 +289,8 @@ func classifyManagerEvidence(
 		return "", ""
 	case ef.RawStatus == "Removing" || ef.RawStatus == "AgentRemoving" || sum.GetDeletionTimestamp() != nil:
 		return EvidenceRemoving, message
+	case in.Helm && strings.TrimSpace(release.failureMessage) != "":
+		return EvidenceFailed, release.failureMessage
 	case ef.Failing && in.Helm && !releaseFailed(sum, release, rawFeatureMsg, in.Namespace, in.Name):
 		// One Helm feature covers every chart in the profile; a sibling's
 		// failure is not attributed to this release.

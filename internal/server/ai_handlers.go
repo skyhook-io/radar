@@ -265,7 +265,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	// cache has no informer for built-ins, so it would 400. Mirrors the
 	// group-aware dispatch in handleGetResource.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
-		s.aiListDynamic(w, r, cache, kind, target, namespaces, group, level, skipContext)
+		s.aiListDynamic(w, r, cache, kind, target, authz, namespaces, group, level, skipContext)
 		return
 	}
 
@@ -276,7 +276,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == k8s.ErrUnknownKind {
 		// Fall through to dynamic cache for CRDs
-		s.aiListDynamic(w, r, cache, kind, target, namespaces, group, level, skipContext)
+		s.aiListDynamic(w, r, cache, kind, target, authz, namespaces, group, level, skipContext)
 		return
 	}
 	if err != nil {
@@ -337,7 +337,7 @@ func issueIndexNamespaces(disc *k8s.ResourceDiscovery, namespaces []string, kind
 }
 
 // aiListDynamic handles the CRD/dynamic fallback for AI list.
-func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8s.ResourceCache, kind string, target listTarget, namespaces []string, group string, level aicontext.VerbosityLevel, skipContext bool) {
+func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8s.ResourceCache, kind string, target listTarget, authz listAuthorization, namespaces []string, group string, level aicontext.VerbosityLevel, skipContext bool) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	list, err := readDynamicResourceList(r, cache, kind, group, namespaces, target.explicit, resourceListHardLimit)
 	if err != nil {
@@ -356,7 +356,21 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
-	allItems := s.projectSveltosReportList(r, list.rows)
+	var allItems []*unstructured.Unstructured
+	if authz.reportAccess != nil {
+		proj := s.newSveltosReportProjector(r, "list", authz.reportBudget)
+		proj.SeedAccess(*authz.reportAccess)
+		allItems = proj.ProjectList(r.Context(), list.rows)
+		if len(allItems) < len(list.rows) {
+			s.writeIncompleteAIList(w, target, []resourceapi.Gap{{
+				Code:       readreason.UserPermissionCheckFailed,
+				Namespaces: resourceapi.UnknownNames(),
+			}})
+			return
+		}
+	} else {
+		allItems = s.projectSveltosReportList(r, list.rows)
+	}
 	if !s.checkResourceListSize(w, len(allItems), resourceListHardLimit, target, list.gaps) {
 		return
 	}
@@ -503,7 +517,12 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	if !isUnstructured {
 		obj = k8s.WithTypeMeta(obj)
 	} else if u, ok := obj.(*unstructured.Unstructured); ok {
-		obj = s.projectSveltosReport(r, u, "get")
+		projected := s.projectSveltosReport(r, u, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		obj = projected
 	}
 
 	minified, err := minifyForAI(obj, isUnstructured, level)

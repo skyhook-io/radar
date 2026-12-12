@@ -44,14 +44,15 @@ import (
 // endpoints. Workloads resolve to a pod set for log fan-out; GitOps reconcilers
 // take a no-pods status path.
 type diagnoseCommonInput struct {
-	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); Application/Kustomization/HelmRelease/ClusterProfile/Profile/ClusterSummary; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path"`
+	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); Application/Kustomization/HelmRelease/ClusterProfile/Profile/ClusterSummary/SveltosCluster; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path"`
 	Group     string `json:"group,omitempty" jsonschema:"target API group; set for CRDs or kind collisions (argoproj.io for Rollout); built-ins are inferred"`
-	Probe     bool   `json:"probe,omitempty" jsonschema:"active reachability test for network entry kinds: when true, augment the static trace with DNS/TCP/TLS/HTTP probes as applicable. Explicitly non-HTTP Service ports stop at TCP; Radar does not send them an unrelated HTTP request. Uses direct TCP when Radar is in-cluster, K8s API server proxy from a laptop - the same call works either way. Probes can escalate the static verdict when failures are unanimous on a hop, but never soften broken or unknown. Probe failures attributable to the vantage (e.g. NetworkPolicy blocking Radar's path) can produce false-positive escalations; the per-hop chip carries the granular signal. Costs 0-3s wall time. No effect for non-network kinds."`
+	Probe     bool   `json:"probe,omitempty" jsonschema:"network entry kinds only: augment static trace with DNS/TCP/TLS/HTTP probes (non-HTTP ports stop at TCP). Uses direct TCP in-cluster or API-server proxy locally. Unanimous hop failures escalate; never softens broken/unknown. Vantage blocks can false-escalate (see per-hop chip). Costs 0-3s."`
 	Namespace string `json:"namespace" jsonschema:"resource namespace"`
 	Name      string `json:"name" jsonschema:"resource name"`
-	Container string `json:"container,omitempty" jsonschema:"for targets that collect logs only: container name; defaults to all containers; diagnose a child to choose its own container"`
-	TailLines int    `json:"tail_lines,omitempty" jsonschema:"for targets that collect logs only: lines per Pod/container per stream; default 100, max 1000"`
-	Since     string `json:"since,omitempty" jsonschema:"for targets that collect logs only: duration (e.g. 30s, 10m, 1h); empty = full available log history"`
+	Target    string `json:"target,omitempty" jsonschema:"Sveltos profiles only: <sveltos|capi>/<namespace>/<name> cluster to inspect delivery and targeting for"`
+	Container string `json:"container,omitempty" jsonschema:"log-collecting targets only: container name; defaults to all containers; diagnose a child to choose its own container"`
+	TailLines int    `json:"tail_lines,omitempty" jsonschema:"log-collecting targets only: lines per Pod/container per stream; default 100, max 1000"`
+	Since     string `json:"since,omitempty" jsonschema:"log-collecting targets only: duration (e.g. 30s, 10m, 1h); empty = full available log history"`
 }
 
 // diagnoseInput is the full /mcp contract. InCluster is the only mutating
@@ -143,7 +144,7 @@ type diagnoseResponse struct {
 	GitOpsDiagnosis *gitopsDiagnosis `json:"gitopsDiagnosis,omitempty"`
 	// Sveltos holds derived delivery context for Sveltos ClusterProfile, Profile,
 	// and ClusterSummary diagnoses.
-	Sveltos *diagnoseSveltos `json:"sveltos,omitempty"`
+	Sveltos *resourcecontext.SveltosContext `json:"sveltos,omitempty"`
 	// RunningCode and ConfigRevision are get_resource's cache-only summary of
 	// the commits the containers run and the GitOps revision last deployed,
 	// for the diagnosed workload or, for a Pod, the workload that owns it.
@@ -396,7 +397,7 @@ func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseI
 func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *ownership.Observation) (*diagnoseResponse, error) {
 	kindNorm := normalizeDiagnoseKind(input.Kind)
 	if kindNorm == "" {
-		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Sveltos ClusterProfile/Profile/ClusterSummary, Strimzi KafkaConnector or KafkaConnect, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
+		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Sveltos ClusterProfile/Profile/ClusterSummary/SveltosCluster, Strimzi KafkaConnector or KafkaConnect, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
 	}
 	expectedGroup := workloadDiagnoseGroup(kindNorm)
 	if input.Group != "" && !strings.EqualFold(input.Group, expectedGroup) {

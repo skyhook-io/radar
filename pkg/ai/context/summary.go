@@ -2,6 +2,7 @@ package context
 
 import (
 	"fmt"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"reflect"
 	"strings"
 	"time"
@@ -64,8 +65,8 @@ type ResourceSummary struct {
 	// OpenTelemetryInstrumentation is absent without a readable non-empty
 	// recorded upgrade-block map; absence does not prove no blocks exist.
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
-	Sveltos                      *SveltosProfileSummary               `json:"sveltos,omitempty"`
-	SveltosCluster               *SveltosClusterSummary               `json:"sveltosCluster,omitempty"`
+	Sveltos                      *sveltos.ProfileSummary              `json:"sveltos,omitempty"`
+	SveltosCluster               *sveltos.RegistrationRow             `json:"sveltosCluster,omitempty"`
 
 	// Type-specific fields (only populated when relevant)
 	Image     string   `json:"image,omitempty"`

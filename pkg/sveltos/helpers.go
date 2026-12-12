@@ -1,7 +1,9 @@
 package sveltos
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash"
 	"math"
 	"strconv"
 	"strings"
@@ -129,9 +131,9 @@ func nestedMaxUpdate(obj map[string]any) string {
 	}
 }
 
-func clusterRefFromMap(m map[string]any) (ClusterRef, bool) {
+func clusterRefFromMap(m map[string]any) (Ref, bool) {
 	if m == nil {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	kind, _ := m["kind"].(string)
 	ns, _ := m["namespace"].(string)
@@ -139,15 +141,22 @@ func clusterRefFromMap(m map[string]any) (ClusterRef, bool) {
 	apiVersion, _ := m["apiVersion"].(string)
 	uid, _ := m["uid"].(string)
 	if kind == "" && name == "" {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
-	return ClusterRef{
+	return Ref{
 		Group:     resourceid.GroupFromAPIVersion(apiVersion),
 		Kind:      kind,
 		Namespace: ns,
 		Name:      name,
 		UID:       uid,
 	}, true
+}
+
+func writeDigestField(h hash.Hash, s string) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+	h.Write(lenBuf[:])
+	h.Write([]byte(s))
 }
 
 func parseTimestamp(s string) (time.Time, bool) {

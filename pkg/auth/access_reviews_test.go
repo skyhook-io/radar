@@ -411,3 +411,30 @@ func TestFlight_CanceledCallerWithReadyResult(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessReviews_Cached(t *testing.T) {
+	var a AccessReviews
+	perms := &UserPermissions{connection: "1"}
+	q := AccessReviewQuestion{Verb: "list", Resource: "secrets", Namespace: "default"}
+
+	if _, hit := a.Cached(perms, "1", q); hit {
+		t.Fatal("expected cache miss before Decide")
+	}
+
+	allowed, authoritative := a.Decide(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
+		return true, true
+	})
+	if !allowed || !authoritative {
+		t.Fatalf("fresh authoritative: got (%v, %v), want (true, true)", allowed, authoritative)
+	}
+
+	if got, hit := a.Cached(perms, "1", q); !hit || !got {
+		t.Fatalf("Cached on matching connection: got (%v, %v), want (true, true)", got, hit)
+	}
+	if _, hit := a.Cached(perms, "2", q); hit {
+		t.Fatal("Cached on mismatched connection must miss")
+	}
+	if _, hit := a.Cached(nil, "1", q); hit {
+		t.Fatal("Cached on nil perms must miss")
+	}
+}

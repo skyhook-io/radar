@@ -29,6 +29,7 @@ const (
 	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
+	FamilySveltos           Family = "sveltos"
 	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
@@ -79,6 +80,11 @@ const (
 	ActionVeleroSchedulePause  ActionID = "velero.io/Schedule/pause"
 	ActionVeleroScheduleResume ActionID = "velero.io/Schedule/resume"
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
+
+	ActionSveltosClusterProfilePause  ActionID = "config.projectsveltos.io/ClusterProfile/pause"
+	ActionSveltosClusterProfileResume ActionID = "config.projectsveltos.io/ClusterProfile/resume"
+	ActionSveltosProfilePause         ActionID = "config.projectsveltos.io/Profile/pause"
+	ActionSveltosProfileResume        ActionID = "config.projectsveltos.io/Profile/resume"
 
 	// Node operations.
 	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
@@ -207,6 +213,8 @@ func registerExistingCatalog(r *Registry) error {
 	cnpgPoolerTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Pooler"}
 	veleroScheduleTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Schedule"}
 	veleroBackupTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Backup"}
+	sveltosClusterProfileTarget := resourceid.GroupKind{Group: "config.projectsveltos.io", Kind: "ClusterProfile"}
+	sveltosProfileTarget := resourceid.GroupKind{Group: "config.projectsveltos.io", Kind: "Profile"}
 	genericTarget := resourceid.GroupKind{Group: "k8s", Kind: "Resource"}
 	helmTarget := resourceid.GroupKind{Group: "helm.radar.skyhook.io", Kind: "Release"}
 	capiTarget := resourceid.GroupKind{Group: "cluster.x-k8s.io", Kind: "Cluster"}
@@ -249,6 +257,11 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyVelero, veleroScheduleTarget, "pause"),
 		catalogEntry(FamilyVelero, veleroScheduleTarget, "resume"),
 		catalogEntry(FamilyVelero, veleroBackupTarget, "delete"),
+
+		catalogEntry(FamilySveltos, sveltosClusterProfileTarget, "pause"),
+		catalogEntry(FamilySveltos, sveltosClusterProfileTarget, "resume"),
+		catalogEntry(FamilySveltos, sveltosProfileTarget, "pause"),
+		catalogEntry(FamilySveltos, sveltosProfileTarget, "resume"),
 
 		// Node operations (5).
 		catalogEntry(FamilyNode, nodeTarget, "cordon"),

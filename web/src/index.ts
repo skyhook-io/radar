@@ -111,3 +111,9 @@ export { fetchResourceList, type ResourceListOptions } from './api/client';
 export { normalizeResourceList, type ResourceListBody, type ResourceListResult } from './api/resourceLists';
 export type { ResourceCoverage, ResourceReadCoverage, ResourceListResponse } from '@skyhook-io/k8s-ui';
 export type { SearchCoverageEntry } from './components/ui/searchCoverageNote';
+export {
+  SveltosProfilePause,
+  type SveltosProfilePauseData,
+  type SveltosProfilePauseProps,
+  type SveltosPauseOutcome,
+} from './components/gitops/SveltosProfilePause';

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,28 +65,28 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 	if cfg.GetName() != ClusterConfigurationName(spokeA) {
 		t.Fatalf("config name = %q, want %q", cfg.GetName(), ClusterConfigurationName(spokeA))
 	}
-	if got := ClusterConfigurationName(ClusterRef{Kind: "Cluster", Name: "prod"}); got != "capi--prod" {
+	if got := ClusterConfigurationName(Ref{Kind: "Cluster", Name: "prod"}); got != "capi--prod" {
 		t.Fatalf("CAPI config name = %q, want capi--prod", got)
 	}
 
-	guardrails := ReadAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
-	if guardrails == nil || len(guardrails.Resources) != 2 ||
-		guardrails.Resources[0].Kind != "Namespace" || guardrails.Resources[0].Name != "platform-guardrails" ||
-		guardrails.Resources[1].Kind != "ConfigMap" || guardrails.Resources[1].Namespace != "platform-guardrails" || guardrails.Resources[1].Name != "guardrails" {
-		t.Fatalf("guardrails applied = %+v", guardrails)
+	guardrails, guardrailsState := resolveAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
+	if guardrailsState != AppliedStateRecorded || guardrails == nil || len(guardrails.Resources.Items) != 2 ||
+		guardrails.Resources.Items[0].Kind != "Namespace" || guardrails.Resources.Items[0].Name != "platform-guardrails" ||
+		guardrails.Resources.Items[1].Kind != "ConfigMap" || guardrails.Resources.Items[1].Namespace != "platform-guardrails" || guardrails.Resources.Items[1].Name != "guardrails" {
+		t.Fatalf("guardrails applied = %+v (state=%q)", guardrails, guardrailsState)
 	}
 
-	podinfo := ReadAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
-	if podinfo == nil || len(podinfo.Charts) != 1 ||
-		podinfo.Charts[0].ReleaseNamespace != "podinfo" || podinfo.Charts[0].ReleaseName != "podinfo" || podinfo.Charts[0].ChartVersion != "6.17.0" {
-		t.Fatalf("podinfo applied = %+v", podinfo)
+	podinfo, podinfoState := resolveAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
+	if podinfoState != AppliedStateRecorded || podinfo == nil || len(podinfo.Charts.Items) != 1 ||
+		podinfo.Charts.Items[0].StorageNamespace != "podinfo" || podinfo.Charts.Items[0].ReleaseName != "podinfo" || podinfo.Charts.Items[0].ChartVersion != "6.17.0" {
+		t.Fatalf("podinfo applied = %+v (state=%q)", podinfo, podinfoState)
 	}
-	if podinfo.State != AppliedStateRecorded || podinfo.UID != string(findByName(t, cps, "podinfo").GetUID()) {
-		t.Fatalf("podinfo state/uid = %q/%q, want recorded/%q", podinfo.State, podinfo.UID, findByName(t, cps, "podinfo").GetUID())
+	if podinfo.AppliedState != AppliedStateRecorded || podinfo.Profile.UID != string(findByName(t, cps, "podinfo").GetUID()) {
+		t.Fatalf("podinfo state/uid = %q/%q, want recorded/%q", podinfo.AppliedState, podinfo.Profile.UID, findByName(t, cps, "podinfo").GetUID())
 	}
 
 	// Core resource group "" must serialize explicitly (never omitted).
-	wire, err := json.Marshal(guardrails.Resources[0])
+	wire, err := json.Marshal(guardrails.Resources.Items[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +94,12 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		t.Fatalf("core AppliedResource omitted explicit group: %s", wire)
 	}
 
-	teamA := ReadAppliedForProfile(cfg, findByName(t, ps, "team-a"))
-	if teamA == nil || len(teamA.Resources) != 1 {
-		t.Fatalf("team-a applied = %+v", teamA)
+	teamA, teamAState := resolveAppliedForProfile(cfg, findByName(t, ps, "team-a"))
+	if teamAState != AppliedStateRecorded || teamA == nil || len(teamA.Resources.Items) != 1 {
+		t.Fatalf("team-a applied = %+v (state=%q)", teamA, teamAState)
 	}
 
-	allGroups := ReadAppliedGroups(cfg)
+	allGroups := readAppliedGroups(cfg)
 	if len(allGroups) < 3 {
 		t.Fatalf("expected >=3 applied groups in spoke-a ClusterConfiguration, got %d", len(allGroups))
 	}
@@ -108,15 +109,15 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		// 1. recorded-empty group (podinfo-upgrade-preview exists in spoke-a config with 0 resources/charts)
 		emptyGroupProf := findByName(t, cps, "podinfo-upgrade-preview").DeepCopy()
 		_ = unstructured.SetNestedField(emptyGroupProf.Object, "Continuous", "spec", "syncMode")
-		grp, st := ResolveAppliedForProfile(cfg, emptyGroupProf)
-		if st != AppliedStateRecorded || grp == nil || len(grp.Resources) != 0 || len(grp.Charts) != 0 {
+		grp, st := resolveAppliedForProfile(cfg, emptyGroupProf)
+		if st != AppliedStateRecorded || grp == nil || len(grp.Resources.Items) != 0 || len(grp.Charts.Items) != 0 {
 			t.Fatalf("recorded-empty = (%+v, %q), want non-nil group with state=recorded", grp, st)
 		}
 
 		// 2. ownerMismatch: recreated profile with same name/kind but different UID
 		recreated := findByName(t, cps, "platform-guardrails").DeepCopy()
 		recreated.SetUID("brand-new-uid")
-		grp, st = ResolveAppliedForProfile(cfg, recreated)
+		grp, st = resolveAppliedForProfile(cfg, recreated)
 		if st != AppliedStateOwnerMismatch || grp != nil {
 			t.Fatalf("ownerMismatch = (%+v, %q), want (nil, ownerMismatch)", grp, st)
 		}
@@ -132,12 +133,12 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		var spokeAMismatch *TargetDetail
-		for i := range detailMismatch.Targets {
-			if detailMismatch.Targets[i].Ref.Name == "spoke-a" {
-				spokeAMismatch = &detailMismatch.Targets[i]
+		for i := range detailMismatch.Targets.Items {
+			if detailMismatch.Targets.Items[i].Ref.Name == "spoke-a" {
+				spokeAMismatch = &detailMismatch.Targets.Items[i]
 			}
 		}
-		if spokeAMismatch == nil || spokeAMismatch.Applied == nil || spokeAMismatch.Applied.State != AppliedStateOwnerMismatch || len(spokeAMismatch.Applied.Resources) != 0 {
+		if spokeAMismatch == nil || spokeAMismatch.Applied == nil || spokeAMismatch.Applied.AppliedState != AppliedStateOwnerMismatch || len(spokeAMismatch.Applied.Resources.Items) != 0 {
 			t.Fatalf("profile detail ownerMismatch = %+v", spokeAMismatch)
 		}
 
@@ -145,7 +146,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		missingProf := findByName(t, cps, "platform-guardrails").DeepCopy()
 		missingProf.SetName("never-applied-profile")
 		missingProf.SetUID("never-uid")
-		grp, st = ResolveAppliedForProfile(cfg, missingProf)
+		grp, st = resolveAppliedForProfile(cfg, missingProf)
 		if st != AppliedStateNoProfileGroup || grp != nil {
 			t.Fatalf("noProfileGroup = (%+v, %q), want (nil, noProfileGroup)", grp, st)
 		}
@@ -162,8 +163,8 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if detailNoCfg.Targets[0].Applied == nil || detailNoCfg.Targets[0].Applied.State != AppliedStateNoConfiguration {
-			t.Fatalf("noConfiguration applied = %+v", detailNoCfg.Targets[0].Applied)
+		if detailNoCfg.Targets.Items[0].Applied == nil || detailNoCfg.Targets.Items[0].Applied.AppliedState != AppliedStateNoConfiguration {
+			t.Fatalf("noConfiguration applied = %+v", detailNoCfg.Targets.Items[0].Applied)
 		}
 
 		// 5. unavailable carries the pkg/readreason code
@@ -184,8 +185,8 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ap := detailUnavail.Targets[0].Applied
-		if ap == nil || ap.State != AppliedStateUnavailable || ap.UnavailableCode != readreason.UserForbidden {
+		ap := detailUnavail.Targets.Items[0].Applied
+		if ap == nil || ap.AppliedState != AppliedStateUnavailable || ap.UnavailableCode != readreason.UserForbidden {
 			t.Fatalf("unavailable applied = %+v, want state=unavailable code=user_forbidden", ap)
 		}
 	})
@@ -200,15 +201,18 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads previewed change with diff and withheld Secret diff", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlan(tq, reportFor(tq, "spoke-a"), nil, nil)
-		if len(plan.Pending) != 0 || len(plan.Entries) != 2 || plan.Summary != "2 updates" || !plan.HasWithheld {
+		plan := ReadPlanWithOptions(tq, reportFor(tq, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if plan.State != PlanStateReported || plan.PreviewState != PlanPreviewChanges || len(plan.Pending) != 0 ||
+			len(plan.Entries.Items) != 2 || plan.Entries.Total != 2 || plan.Summary != "2 updates" ||
+			!slices.Equal(plan.WithheldReasons, []PlanWithheldReason{WithheldSecretObject}) ||
+			plan.ActionCounts == nil || plan.ActionCounts.Update != 2 {
 			t.Fatalf("team-quotas plan = %+v", plan)
 		}
-		cm, sec := plan.Entries[0], plan.Entries[1]
-		if cm.Action != "Update" || cm.Kind != "ConfigMap" || cm.Name != "team-quotas" || !strings.Contains(cm.Diff, `+  cpu: "60"`) {
+		cm, sec := plan.Entries.Items[0], plan.Entries.Items[1]
+		if cm.Action != "Update" || cm.Ref.Kind != "ConfigMap" || cm.Ref.Name != "team-quotas" || !strings.Contains(cm.Diff, `+  cpu: "60"`) {
 			t.Fatalf("configmap entry = %+v", cm)
 		}
-		if sec.Action != "Update" || sec.Kind != "Secret" || sec.Withheld != "secret" || sec.Diff != "" {
+		if sec.Action != "Update" || sec.Ref.Kind != "Secret" || sec.WithheldReason != WithheldSecretObject || sec.Diff != "" {
 			t.Fatalf("secret entry = %+v", sec)
 		}
 	})
@@ -221,24 +225,29 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{
 			map[string]any{"chartName": "app", "releaseNamespace": "apps", "action": "Update Values", "message": "--- old\n+++ new\n-  pw: raw\n"},
 		}, "status", "releaseReports")
-		plan := ReadPlan(tq, rep, nil, nil)
-		for _, e := range plan.Entries {
+		plan := ReadPlanWithOptions(tq, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		for _, e := range plan.Entries.Items {
 			if strings.Contains(e.Diff, "raw") || strings.Contains(e.Note, "raw") {
 				t.Fatalf("raw secret/values diff leaked: %+v", e)
 			}
 		}
-		if plan.Entries[0].Withheld != "values" || plan.Entries[2].Withheld != "secret" {
-			t.Fatalf("entries = %+v", plan.Entries)
+		if plan.Entries.Items[0].WithheldReason != WithheldHelmValues || plan.Entries.Items[2].WithheldReason != WithheldSecretObject {
+			t.Fatalf("entries = %+v", plan.Entries.Items)
+		}
+		if !slices.Equal(plan.WithheldReasons, []PlanWithheldReason{WithheldHelmValues, WithheldSecretObject}) {
+			t.Fatalf("withheldReasons = %v", plan.WithheldReasons)
 		}
 	})
 
 	t.Run("keeps conflict and creates of raw-object dry run", func(t *testing.T) {
 		gn := findByName(t, cps, "guardrails-next")
-		plan := ReadPlan(gn, reportFor(gn, "spoke-a"), nil, nil)
-		if len(plan.Entries) != 3 ||
-			plan.Entries[0].Action != "Conflict" || plan.Entries[0].Kind != "ConfigMap" || !strings.Contains(plan.Entries[0].Note, "ClusterProfile platform-guardrails") ||
-			plan.Entries[1].Action != "Create" || plan.Entries[1].Kind != "ConfigMap" ||
-			plan.Entries[2].Action != "Create" || plan.Entries[2].Kind != "Secret" ||
+		plan := ReadPlanWithOptions(gn, reportFor(gn, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if plan.State != PlanStateReported || plan.PreviewState != PlanPreviewWouldConflict ||
+			len(plan.Entries.Items) != 3 || plan.Entries.Total != 3 ||
+			plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 || plan.ActionCounts.Create != 2 ||
+			plan.Entries.Items[0].Action != "Conflict" || plan.Entries.Items[0].Ref.Kind != "ConfigMap" || !strings.Contains(plan.Entries.Items[0].Note, "ClusterProfile platform-guardrails") ||
+			plan.Entries.Items[1].Action != "Create" || plan.Entries.Items[1].Ref.Kind != "ConfigMap" ||
+			plan.Entries.Items[2].Action != "Create" || plan.Entries.Items[2].Ref.Kind != "Secret" ||
 			plan.Summary != "1 conflict · 2 creates" {
 			t.Fatalf("guardrails-next plan = %+v", plan)
 		}
@@ -246,22 +255,23 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads Helm install plan", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		plan := ReadPlan(p, reportFor(p, "spoke-b"), nil, nil)
-		if len(plan.Entries) != 1 || plan.Entries[0].Source != "Helm" || plan.Entries[0].Action != "Install" ||
-			plan.Entries[0].Name != "podinfo-preview" || plan.Entries[0].Version != "6.17.0" || plan.Summary != "1 install" {
+		plan := ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if len(plan.Entries.Items) != 1 || plan.Entries.Items[0].Source != "helm" || plan.Entries.Items[0].Action != "Install" ||
+			plan.Entries.Items[0].Ref.Name != "podinfo-preview" || plan.Entries.Items[0].Version != "6.17.0" ||
+			plan.ActionCounts == nil || plan.ActionCounts.Create != 1 || plan.Summary != "1 install" {
 			t.Fatalf("helm plan = %+v", plan)
 		}
 	})
 
 	t.Run("says pending when report is absent for configured feature", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlan(tq, nil, nil, nil)
-		if len(plan.Pending) != 1 || plan.Pending[0] != "Resources" || plan.Summary != "Plan pending" {
+		plan := ReadPlanWithOptions(tq, nil, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if plan.State != PlanStatePending || plan.PreviewState != "" || len(plan.Pending) != 1 || plan.Pending[0] != "Resources" || plan.Summary != "Plan pending" {
 			t.Fatalf("absent report plan = %+v", plan)
 		}
 	})
 
-	t.Run("unchanged report with pending, previous spec, and failing feature qualifiers", func(t *testing.T) {
+	t.Run("unchanged report omits No Action entries by default and separates freshness and failed fields", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
 		target := spokeRef("spoke-b")
 		rep := reportFor(p, target.Name).DeepCopy()
@@ -270,15 +280,20 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 		sum := findSummaryFor(summaries, p, target.Name)
 
-		current := ReadPlan(p, rep, &target, sum)
-		if current.Summary != "No changes reported" {
-			t.Fatalf("unchanged summary = %q", current.Summary)
+		current := ReadPlanWithOptions(p, rep, &target, sum, ReadPlanOptions{Detail: PlanDetailFull})
+		if current.State != PlanStateReported || current.PreviewState != PlanPreviewClean ||
+			current.Summary != "No changes reported" || len(current.Entries.Items) != 0 ||
+			current.Entries.Total != 0 || current.EntriesExcludedNoAction != 1 ||
+			current.ActionCounts == nil || current.ActionCounts.NoAction != 1 ||
+			current.Freshness == nil || current.Freshness.Status != PlanFreshnessUnknown {
+			t.Fatalf("unchanged plan = %+v", current)
 		}
 
 		stillPending := p.DeepCopy()
 		_ = unstructured.SetNestedSlice(stillPending.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
-		if got := ReadPlan(stillPending, rep, nil, nil).Summary; got != "Plan pending · No changes reported" {
-			t.Fatalf("stillPending summary = %q", got)
+		sp := ReadPlanWithOptions(stillPending, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if sp.Summary != "Plan pending" || sp.PreviewState == PlanPreviewClean || len(sp.Pending) != 1 || sp.Pending[0] != "Resources" {
+			t.Fatalf("stillPending = %+v", sp)
 		}
 
 		updated := p.DeepCopy()
@@ -288,13 +303,14 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(2), "failureMessage": "chart could not be rendered"},
 			map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "no longer configured"},
 		}, "status", "featureSummaries")
-		prev := ReadPlan(updated, rep, &target, retrying)
-		want := "No changes reported · Computed for the previous profile spec · Plan may be partial (Helm failed)"
-		if prev.Summary != want {
-			t.Fatalf("previous+failed summary = %q, want %q", prev.Summary, want)
+		prev := ReadPlanWithOptions(updated, rep, &target, retrying, ReadPlanOptions{Detail: PlanDetailFull})
+		if prev.PreviewState != PlanPreviewError || strings.Contains(prev.Summary, "No changes") ||
+			prev.Freshness == nil || prev.Freshness.Status != PlanFreshnessPreviousSpec || prev.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff ||
+			!slices.Equal(prev.Failed, []string{"Helm"}) {
+			t.Fatalf("previous+failed plan = %+v", prev)
 		}
 
-		groups, _ := GroupPlans([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}}, 0)
+		groups, _ := groupPlansByOutline([]targetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}})
 		if len(groups) != 2 {
 			t.Fatalf("expected 2 distinct plan groups, got %d", len(groups))
 		}
@@ -306,9 +322,9 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		for _, item := range nestedSlice(rep.Object, "status", "releaseReports") {
 			delete(item.(map[string]any), "action")
 		}
-		plan := ReadPlan(p, rep, nil, nil)
-		if plan.Summary != "1 unrecognized action" {
-			t.Fatalf("unrecognized action summary = %q", plan.Summary)
+		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if plan.Summary != "1 unrecognized action · plan may be partial" || plan.ActionCounts == nil || plan.ActionCounts.Other != 1 || plan.PreviewState != PlanPreviewOther {
+			t.Fatalf("unrecognized action plan = %+v", plan)
 		}
 	})
 
@@ -326,25 +342,27 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{resDel("kustomized-object")}, "status", "kustomizeResourceReports")
 		p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
 
-		plan := ReadPlan(p, rep, nil, nil)
-		if len(plan.Pending) != 0 || plan.Summary != "4 deletes" || len(plan.Entries) != 4 ||
-			plan.Entries[0].Name != "podinfo-preview" || plan.Entries[1].Name != "rendered-by-helm" ||
-			plan.Entries[2].Name != "raw-object" || plan.Entries[3].Name != "kustomized-object" {
+		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if len(plan.Pending) != 0 || plan.Summary != "4 deletes" || len(plan.Entries.Items) != 4 ||
+			plan.ActionCounts == nil || plan.ActionCounts.Delete != 4 ||
+			plan.Entries.Items[0].Ref.Name != "podinfo-preview" || plan.Entries.Items[1].Ref.Name != "rendered-by-helm" ||
+			plan.Entries.Items[2].Ref.Name != "raw-object" || plan.Entries.Items[3].Ref.Name != "kustomized-object" {
 			t.Fatalf("deletions plan = %+v", plan)
 		}
 	})
 
-	t.Run("groups identical targets and never merges plans differing past diff cap", func(t *testing.T) {
+	t.Run("groups targets by visible action/ref outline and omits per-target diffs", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		groups, trunc := GroupPlans([]TargetPlan{
-			{Target: spokeRef("spoke-a"), Plan: ReadPlan(p, reportFor(p, "spoke-a"), nil, nil)},
-			{Target: spokeRef("spoke-b"), Plan: ReadPlan(p, reportFor(p, "spoke-b"), nil, nil)},
-		}, 0)
-		if trunc || len(groups) != 1 || len(groups[0].Targets) != 2 {
-			t.Fatalf("identical plans = %+v trunc=%v", groups, trunc)
+		groups, trunc := groupPlansByOutline([]targetPlan{
+			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
+			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
+		})
+		if trunc || len(groups) != 1 || len(groups[0].Targets.Items) != 2 || groups[0].GroupingBasis != PlanGroupBasisActionOutline {
+			t.Fatalf("identical outline plans = %+v trunc=%v", groups, trunc)
 		}
 
-		// Two plans identical for the first 9 KiB and differing after byte 9,000 must stay in 2 groups!
+		// Two plans with the same action/ref outline and differing diffs group together
+		// by outline, with concrete diffs omitted on the group (fetched on selected target).
 		prefix := "--- deployed\n+++ proposed\n" + strings.Repeat(" same line\n", 900)
 		tq := findByName(t, cps, "team-quotas")
 		mkRep := func(cluster, suffix string) *unstructured.Unstructured {
@@ -355,22 +373,22 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			}, "status", "resourceReports")
 			return rep
 		}
-		planA := ReadPlan(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil)
-		planB := ReadPlan(tq, mkRep("spoke-b", "+ beta\n"), nil, nil)
-		if planA.Hash == planB.Hash {
-			t.Fatalf("expected distinct full-content hashes, both %s", planA.Hash)
-		}
-		diffGroups, diffTrunc := GroupPlans([]TargetPlan{
+		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		outlineGroups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: planA},
 			{Target: spokeRef("spoke-b"), Plan: planB},
-		}, 0)
-		if !diffTrunc || len(diffGroups) != 2 {
-			t.Fatalf("expected 2 groups with truncated diffs, got len=%d trunc=%v", len(diffGroups), diffTrunc)
+		})
+		if len(outlineGroups) != 1 || len(outlineGroups[0].Targets.Items) != 2 || outlineGroups[0].GroupingBasis != PlanGroupBasisActionOutline {
+			t.Fatalf("same action/ref outline should merge into 1 group, got %+v", outlineGroups)
 		}
-		for _, g := range diffGroups {
-			if !g.Truncated || !g.Entries[0].DiffTruncated || len(g.Entries[0].Diff) > MaxPlanDiffBytes {
-				t.Fatalf("group diff not capped at 8 KiB: len=%d trunc=%v entryTrunc=%v", len(g.Entries[0].Diff), g.Truncated, g.Entries[0].DiffTruncated)
-			}
+		if outlineGroups[0].Entries.Items[0].Diff != "" || outlineGroups[0].Entries.Items[0].Note != "" {
+			t.Fatalf("grouped outline must omit per-target diff/note, got %+v", outlineGroups[0].Entries.Items[0])
+		}
+		// Selected target retains its own bounded diff.
+		boundedA, _, truncA := boundPlan(planA, maxPlanTotalDiffBytes, nil)
+		if !truncA || !boundedA.Entries.Items[0].DiffTruncated || len(boundedA.Entries.Items[0].Diff) > maxPlanDiffBytes {
+			t.Fatalf("selected target diff not capped at 8 KiB: len=%d trunc=%v", len(boundedA.Entries.Items[0].Diff), truncA)
 		}
 	})
 }
@@ -394,12 +412,12 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		var spokeA *TargetDetail
-		for i := range detail.Targets {
-			if detail.Targets[i].Ref.Name == "spoke-a" {
-				spokeA = &detail.Targets[i]
+		for i := range detail.Targets.Items {
+			if detail.Targets.Items[i].Ref.Name == "spoke-a" {
+				spokeA = &detail.Targets.Items[i]
 			}
 		}
-		if spokeA == nil || spokeA.Applied == nil || len(spokeA.Applied.Charts) != 1 || spokeA.Applied.Charts[0].ReleaseName != "podinfo" {
+		if spokeA == nil || spokeA.Applied == nil || len(spokeA.Applied.Charts.Items) != 1 || spokeA.Applied.Charts.Items[0].ReleaseName != "podinfo" {
 			t.Fatalf("spoke-a applied = %+v", spokeA)
 		}
 
@@ -416,8 +434,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if unavail.Targets[0].Applied == nil || unavail.Targets[0].Applied.State != AppliedStateUnavailable || !strings.Contains(unavail.Targets[0].Applied.Unavailable, "ClusterConfigurations in fleet") {
-			t.Fatalf("unread applied = %+v", unavail.Targets[0].Applied)
+		if unavail.Targets.Items[0].Applied == nil || unavail.Targets.Items[0].Applied.AppliedState != AppliedStateUnavailable || !strings.Contains(unavail.Targets.Items[0].Applied.Unavailable, "ClusterConfigurations in fleet") {
+			t.Fatalf("unread applied = %+v", unavail.Targets.Items[0].Applied)
 		}
 	})
 
@@ -436,11 +454,11 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].Targets) != 2 || detail.PlanOverview[0].Summary != "2 updates" || detail.PlanUnavailableCount != 0 {
-			t.Fatalf("planOverview = %+v unavail=%d", detail.PlanOverview, detail.PlanUnavailableCount)
+		if len(detail.PlanOverview.Items) != 1 || len(detail.PlanOverview.Items[0].Targets.Items) != 2 || detail.PlanOverview.Items[0].Summary != "2 updates" || detail.PlanUnavailableCount != 0 {
+			t.Fatalf("planOverview = %+v unavail=%d", detail.PlanOverview.Items, detail.PlanUnavailableCount)
 		}
-		if detail.Targets[0].Plan == nil || detail.Targets[0].Plan.Summary != "2 updates" {
-			t.Fatalf("target0 plan = %+v", detail.Targets[0].Plan)
+		if detail.Targets.Items[0].Plan == nil || detail.Targets.Items[0].Plan.Summary != "2 updates" {
+			t.Fatalf("target0 plan = %+v", detail.Targets.Items[0].Plan)
 		}
 	})
 
@@ -455,34 +473,24 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		reversed := []any{rrB[1], rrB[0]}
 		_ = unstructured.SetNestedSlice(repB.Object, reversed, "status", "resourceReports")
 
-		pA := ReadPlan(tq, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		pB := ReadPlan(tq, repB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA)
-		if pA.Hash != pB.Hash {
-			t.Fatalf("reordered identical entries produced different hashes: %q vs %q", pA.Hash, pB.Hash)
-		}
-		groups, _ := GroupPlans([]TargetPlan{
+		pA := ReadPlanWithOptions(tq, repA, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
+		pB := ReadPlanWithOptions(tq, repB, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
+		groups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: pA},
 			{Target: spokeRef("spoke-b"), Plan: pB},
-		}, 0)
-		if len(groups) != 1 || len(groups[0].Targets) != 2 {
+		})
+		if len(groups) != 1 || len(groups[0].Targets.Items) != 2 {
 			t.Fatalf("reordered identical plans did not merge: %+v", groups)
 		}
 
-		// Even when summary spec already matches profile spec, an edited profile (generation > 1
-		// or timestamp newer than report's last update) must warn "may predate the latest profile change".
+		// When summary spec matches profile spec, an edited profile (generation > 1)
+		// must not emit a false staleness warning because Sveltos ClusterReport exposes
+		// no generation/revision field.
 		tqEdited := tq.DeepCopy()
 		tqEdited.SetGeneration(2)
-		planEdited := ReadPlan(tqEdited, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		if planEdited.Previous || !planEdited.MayPredateProfile || !strings.Contains(planEdited.Summary, "may predate the latest profile change") {
-			t.Fatalf("edited profile plan = %+v, want MayPredateProfile=true and warning", planEdited)
-		}
-
-		// Profile with newer creation/update timestamp than report's lastAppliedTime also warns.
-		tqNewer := tq.DeepCopy()
-		_ = unstructured.SetNestedField(tqNewer.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
-		planNewer := ReadPlan(tqNewer, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		if !planNewer.MayPredateProfile {
-			t.Fatalf("newer profile timestamp plan = %+v, want MayPredateProfile=true", planNewer)
+		planEdited := ReadPlanWithOptions(tqEdited, repA, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{})
+		if planEdited.Freshness == nil || planEdited.Freshness.Status != PlanFreshnessUnknown || strings.Contains(planEdited.Summary, "may predate") {
+			t.Fatalf("edited profile plan = %+v, want freshness=unknown without false staleness warning", planEdited)
 		}
 	})
 
@@ -507,22 +515,23 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(detail.Applied) < 3 {
-			t.Fatalf("expected >=3 applied groups on spoke-a ClusterDetail, got %d", len(detail.Applied))
+		if len(detail.Applied.Items) < 3 {
+			t.Fatalf("expected >=3 applied groups on spoke-a ClusterDetail, got %d", len(detail.Applied.Items))
 		}
-		var pgRow *ClusterProfileTargeting
-		for i := range detail.Profiles {
-			if detail.Profiles[i].Name == "platform-guardrails" {
-				pgRow = &detail.Profiles[i]
+		var pgRow *ClusterProfileRow
+		for i := range detail.Profiles.Items {
+			if detail.Profiles.Items[i].Profile.Name == "platform-guardrails" {
+				pgRow = &detail.Profiles.Items[i]
 			}
 		}
-		if pgRow == nil || pgRow.RolloutPosition != RolloutCurrent || !pgRow.HasDrift || !pgRow.DriftReconciled {
+		if pgRow == nil || pgRow.Delivery.RolloutPosition != RolloutCurrent || !pgRow.Delivery.HasDrift || !pgRow.Delivery.DriftReconciled {
 			t.Fatalf("spoke-a platform-guardrails row = %+v", pgRow)
 		}
 
-		// On spoke-b, canary-config should report waiting + rolloutPosition=waiting!
+		// On spoke-b, canary-config should report waiting + rolloutPosition=waiting
+		// when wave holder registrations are supplied, and unverified when omitted.
 		spokeBObj := findByName(t, clusters, "spoke-b")
-		detailB, err := BuildClusterDetail(ClusterDetailInput{
+		detailBUnverified, err := BuildClusterDetail(ClusterDetailInput{
 			Context:             "eks-mgmt",
 			Target:              spokeRef("spoke-b"),
 			Registration:        spokeBObj,
@@ -536,13 +545,39 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var canaryRow *ClusterProfileTargeting
-		for i := range detailB.Profiles {
-			if detailB.Profiles[i].Name == "canary-config" {
-				canaryRow = &detailB.Profiles[i]
+		var unvRow *ClusterProfileRow
+		for i := range detailBUnverified.Profiles.Items {
+			if detailBUnverified.Profiles.Items[i].Profile.Name == "canary-config" {
+				unvRow = &detailBUnverified.Profiles.Items[i]
 			}
 		}
-		if canaryRow == nil || canaryRow.State != StateWaiting || canaryRow.RolloutPosition != RolloutWaiting {
+		if unvRow == nil || unvRow.Delivery.State == StateWaiting {
+			t.Fatalf("spoke-b canary-config without holder registrations = %+v, must not infer waiting", unvRow)
+		}
+
+		detailB, err := BuildClusterDetail(ClusterDetailInput{
+			Context:                    "eks-mgmt",
+			Target:                     spokeRef("spoke-b"),
+			Registration:               spokeBObj,
+			RolloutRegistrations:       clusters,
+			ClusterProfiles:            cps,
+			Profiles:                   ps,
+			Summaries:                  summaries,
+			ClusterProfilesRead:        ScopeRead{Complete: true, ClusterComplete: true},
+			ProfilesRead:               fleetRead,
+			SummariesRead:              fleetRead,
+			RolloutSveltosClustersRead: fleetRead,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var canaryRow *ClusterProfileRow
+		for i := range detailB.Profiles.Items {
+			if detailB.Profiles.Items[i].Profile.Name == "canary-config" {
+				canaryRow = &detailB.Profiles.Items[i]
+			}
+		}
+		if canaryRow == nil || canaryRow.Delivery.State != StateWaiting || canaryRow.Delivery.RolloutPosition != RolloutWaiting {
 			t.Fatalf("spoke-b canary-config row = %+v", canaryRow)
 		}
 	})
@@ -591,17 +626,19 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			ReportsRead:         fleetRead,
 			ReportsFullRead:     fleetRead,
 			Limit:               1,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("expected graceful planOverview degradation instead of error: %v", err)
 		}
-		if detail.PlanOverviewTotal != 40 || detail.PlanOverviewOmittedGroups == 0 || !detail.EvidenceTruncated {
-			t.Fatalf("planOverview degradation = total:%d kept:%d omitted:%d trunc:%v",
-				detail.PlanOverviewTotal, len(detail.PlanOverview), detail.PlanOverviewOmittedGroups, detail.EvidenceTruncated)
+		kept, total := len(detail.PlanOverview.Items), detail.PlanOverview.Total
+		if kept > total || total != 40 || kept != 5 || !detail.EvidenceTruncated {
+			t.Fatalf("planOverview = kept:%d total:%d evidenceTruncated:%v, want 5/40 and true", kept, total, detail.EvidenceTruncated)
 		}
-		if len(detail.PlanOverview)+detail.PlanOverviewOmittedGroups != detail.PlanOverviewTotal {
-			t.Fatalf("kept(%d) + omitted(%d) != total(%d)", len(detail.PlanOverview), detail.PlanOverviewOmittedGroups, detail.PlanOverviewTotal)
+		for _, group := range detail.PlanOverview.Items {
+			if group.Entries.Total != 1 || len(group.Entries.Items) != 0 || group.Targets.Total != 1 || len(group.Targets.Items) != 0 || !group.Truncated {
+				t.Fatalf("expected a clipped group with one observed entry and target: %+v", group)
+			}
 		}
 	})
 
@@ -638,16 +675,16 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       cfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail tight applied budget: %v", err)
 		}
-		if len(detail.Applied) != 2 || !detail.AppliedTruncated {
-			t.Fatalf("expected both groups kept (second summary-only), got len=%d trunc=%v: %+v", len(detail.Applied), detail.AppliedTruncated, detail.Applied)
+		if len(detail.Applied.Items) != 2 || !detail.AppliedEvidenceTruncated() {
+			t.Fatalf("expected both groups kept (second summary-only), got len=%d trunc=%v: %+v", len(detail.Applied.Items), detail.AppliedEvidenceTruncated(), detail.Applied.Items)
 		}
-		second := detail.Applied[1]
-		if second.Name != "second-prof" || second.ResourcesTotal != 80 || len(second.Resources) >= 80 || !second.Truncated {
+		second := detail.Applied.Items[1]
+		if second.Profile.Name != "second-prof" || second.Resources.Total != 80 || len(second.Resources.Items) >= 80 || !second.Truncated() {
 			t.Fatalf("second group = %+v, want partial/summary with ResourcesTotal=80, Truncated=true", second)
 		}
 	})
@@ -691,17 +728,17 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       cfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail early large group: %v", err)
 		}
-		if len(detail.Applied) != 6 || detail.AppliedOmittedGroups != 0 || !detail.AppliedTruncated {
+		if len(detail.Applied.Items) != 6 || (detail.Applied.Total-len(detail.Applied.Items)) != 0 || !detail.AppliedEvidenceTruncated() {
 			t.Fatalf("expected all 6 summaries kept with AppliedOmittedGroups=0, got len=%d omitted=%d trunc=%v",
-				len(detail.Applied), detail.AppliedOmittedGroups, detail.AppliedTruncated)
+				len(detail.Applied.Items), (detail.Applied.Total - len(detail.Applied.Items)), detail.AppliedEvidenceTruncated())
 		}
-		if detail.Applied[0].ResourcesTotal != 30 || detail.Applied[5].Name != "p5" || detail.Applied[5].ResourcesTotal != 1 {
-			t.Fatalf("summaries corrupted: first=%+v last=%+v", detail.Applied[0], detail.Applied[5])
+		if detail.Applied.Items[0].Resources.Total != 30 || detail.Applied.Items[5].Profile.Name != "p5" || detail.Applied.Items[5].Resources.Total != 1 {
+			t.Fatalf("summaries corrupted: first=%+v last=%+v", detail.Applied.Items[0], detail.Applied.Items[5])
 		}
 
 		// When summaries alone exceed budget, omit tail groups and report AppliedOmittedGroups.
@@ -729,14 +766,14 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			IncludeApplied:      true,
 			Configuration:       hugeCfg,
 			ConfigurationRead:   fleetRead,
-			ByteBudget:          MinByteBudget,
+			ByteBudget:          minByteBudget,
 		})
 		if err != nil {
 			t.Fatalf("BuildClusterDetail many groups: %v", err)
 		}
-		if detailMany.AppliedOmittedGroups == 0 || len(detailMany.Applied)+detailMany.AppliedOmittedGroups != 60 || !detailMany.AppliedTruncated {
+		if (detailMany.Applied.Total-len(detailMany.Applied.Items)) == 0 || len(detailMany.Applied.Items)+(detailMany.Applied.Total-len(detailMany.Applied.Items)) != 60 || !detailMany.AppliedEvidenceTruncated() {
 			t.Fatalf("expected tail groups omitted summing to 60, got kept=%d omitted=%d trunc=%v",
-				len(detailMany.Applied), detailMany.AppliedOmittedGroups, detailMany.AppliedTruncated)
+				len(detailMany.Applied.Items), (detailMany.Applied.Total - len(detailMany.Applied.Items)), detailMany.AppliedEvidenceTruncated())
 		}
 	})
 
@@ -747,6 +784,9 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			"spec": map[string]any{
 				"syncMode":   "DryRun",
 				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "cm"}},
+				"templateResourceRefs": []any{
+					map[string]any{"identifier": "Creds", "resource": map[string]any{"apiVersion": "v1", "kind": "Secret", "namespace": "team-a", "name": "creds"}},
+				},
 			},
 			"status": map[string]any{
 				"matchingClusters": []any{
@@ -833,26 +873,774 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			t.Fatalf("response leaked team-a report diff to team-b-only full reader: %s", raw)
 		}
 		var targetA, targetB *TargetDetail
-		for i := range detail.Targets {
-			switch detail.Targets[i].Ref.Name {
+		for i := range detail.Targets.Items {
+			switch detail.Targets.Items[i].Ref.Name {
 			case "spoke-a":
-				targetA = &detail.Targets[i]
+				targetA = &detail.Targets.Items[i]
 			case "spoke-b":
-				targetB = &detail.Targets[i]
+				targetB = &detail.Targets.Items[i]
 			}
 		}
-		if targetA == nil || targetA.Plan == nil || targetA.Plan.Detail != PlanDetailStructure || len(targetA.Plan.Entries) != 1 || targetA.Plan.Entries[0].Diff != "" {
-			t.Fatalf("spoke-a should receive structure-only plan from team-a report, got %+v", targetA)
+		if targetA == nil || targetA.Plan == nil || targetA.Plan.Detail != PlanDetailFull || len(targetA.Plan.Entries.Items) != 1 || targetA.Plan.Entries.Items[0].Diff != "" || targetA.Plan.Entries.Items[0].WithheldReason != WithheldSecretSourceProfile {
+			t.Fatalf("spoke-a should receive secretSource-withheld plan from team-a report, got %+v", targetA)
 		}
-		if targetB == nil || targetB.Plan == nil || len(targetB.Plan.Entries) != 0 || len(targetB.Plan.Pending) == 0 {
+		if targetB == nil || targetB.Plan == nil || len(targetB.Plan.Entries.Items) != 0 || len(targetB.Plan.Pending) == 0 {
 			t.Fatalf("spoke-b must ignore forged report stored in team-a (expect pending/no entries), got %+v", targetB)
 		}
-		for _, g := range detail.PlanOverview {
-			for _, ref := range g.Targets {
-				if ref.Name == "spoke-b" && len(g.Entries) != 0 {
+		for _, g := range detail.PlanOverview.Items {
+			for _, ref := range g.Targets.Items {
+				if ref.Name == "spoke-b" && len(g.Entries.Items) != 0 {
 					t.Fatalf("planOverview joined forged team-a report onto spoke-b: %+v", g)
 				}
 			}
 		}
 	})
+}
+
+func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
+	t.Run("shared running example guardrails-next on prod-eks", func(t *testing.T) {
+		prof := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "guardrails-next", "uid": "uid-gn"},
+			"spec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"}},
+			},
+		}}
+		rep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"namespace": "fleet",
+				"name":      "guardrails-next--sveltos--prod-eks",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1",
+					"kind":       "ClusterProfile",
+					"name":       "guardrails-next",
+					"uid":        "uid-gn",
+				}},
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod-eks"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{
+						"action":   "Conflict",
+						"message":  "owned by ClusterProfile baseline-guardrails",
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+					},
+					map[string]any{
+						"action":   "Create",
+						"message":  "--- /dev/null\n+++ proposed\n+mode: enforce\n",
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "audit-policy"},
+					},
+					map[string]any{
+						"action":   "Update",
+						"message":  "--- deployed\n+++ proposed\n+token: super-secret\n",
+						"resource": map[string]any{"group": "", "kind": "Secret", "namespace": "platform-guardrails", "name": "webhook-secret"},
+					},
+					map[string]any{
+						"action":   "No Action",
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "unchanged-1"},
+					},
+					map[string]any{
+						"action":   "No Action",
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "unchanged-2"},
+					},
+				},
+			},
+		}}
+
+		plan := ReadPlanWithOptions(prof, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if plan.State != PlanStateReported {
+			t.Fatalf("state = %q, want %q", plan.State, PlanStateReported)
+		}
+		if plan.PreviewState != PlanPreviewWouldConflict {
+			t.Fatalf("previewState = %q, want %q", plan.PreviewState, PlanPreviewWouldConflict)
+		}
+		if plan.Entries.Total != 3 || len(plan.Entries.Items) != 3 || plan.EntriesExcludedNoAction != 2 {
+			t.Fatalf("entriesTotal=%d len=%d excluded=%d, want 3/3/2", plan.Entries.Total, len(plan.Entries.Items), plan.EntriesExcludedNoAction)
+		}
+		if plan.ActionCounts == nil ||
+			plan.ActionCounts.Create != 1 ||
+			plan.ActionCounts.Update != 1 ||
+			plan.ActionCounts.Conflict != 1 ||
+			plan.ActionCounts.NoAction != 2 ||
+			plan.ActionCounts.Delete != 0 ||
+			plan.ActionCounts.Error != 0 ||
+			plan.ActionCounts.Other != 0 {
+			t.Fatalf("actionCounts = %+v", plan.ActionCounts)
+		}
+		if plan.Freshness == nil || plan.Freshness.Status != PlanFreshnessUnknown || plan.Freshness.Basis != "" {
+			t.Fatalf("freshness = %+v, want status=unknown without invented basis", plan.Freshness)
+		}
+		if !slices.Equal(plan.WithheldReasons, []PlanWithheldReason{WithheldSecretObject}) {
+			t.Fatalf("withheldReasons = %v, want [%s]", plan.WithheldReasons, WithheldSecretObject)
+		}
+		if plan.Entries.Items[2].Ref.Kind != "Secret" || plan.Entries.Items[2].WithheldReason != WithheldSecretObject || plan.Entries.Items[2].Diff != "" {
+			t.Fatalf("secret entry = %+v, want withheld secret_object without diff", plan.Entries.Items[2])
+		}
+	})
+
+	t.Run("exact upstream Helm release actions and previewState precedence", func(t *testing.T) {
+		rep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "helm-all"},
+			"status": map[string]any{
+				"releaseReports": []any{
+					map[string]any{"action": "Install", "releaseNamespace": "apps", "releaseName": "r-install", "chartVersion": "1.0.0"},
+					map[string]any{"action": "Upgrade", "releaseNamespace": "apps", "releaseName": "r-upgrade", "chartVersion": "2.0.0"},
+					map[string]any{"action": "Update Values", "releaseNamespace": "apps", "releaseName": "r-values", "message": "--- old\n+++ new\n"},
+					map[string]any{"action": "Delete", "releaseNamespace": "apps", "releaseName": "r-delete"},
+					map[string]any{"action": "Conflict", "releaseNamespace": "apps", "releaseName": "r-conflict"},
+					map[string]any{"action": "No Action", "releaseNamespace": "apps", "releaseName": "r-noop"},
+					map[string]any{"action": "CustomFutureAction", "releaseNamespace": "apps", "releaseName": "r-other"},
+				},
+				"resourceReports": []any{
+					map[string]any{"action": "Error", "message": "failed to dry-run", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "bad"}},
+				},
+			},
+		}}
+
+		plan := ReadPlanWithOptions(nil, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		// Error outranks Conflict -> previewState must be "error".
+		if plan.PreviewState != PlanPreviewError {
+			t.Fatalf("previewState = %q, want %q", plan.PreviewState, PlanPreviewError)
+		}
+		if plan.ActionCounts == nil ||
+			plan.ActionCounts.Create != 1 ||
+			plan.ActionCounts.Update != 2 ||
+			plan.ActionCounts.Delete != 1 ||
+			plan.ActionCounts.Conflict != 1 ||
+			plan.ActionCounts.Error != 1 ||
+			plan.ActionCounts.NoAction != 1 ||
+			plan.ActionCounts.Other != 1 {
+			t.Fatalf("actionCounts = %+v, want create=1 update=2 delete=1 conflict=1 error=1 noAction=1 other=1", plan.ActionCounts)
+		}
+		if plan.EntriesExcludedNoAction != 1 || plan.Entries.Total != 7 {
+			t.Fatalf("entriesTotal=%d excluded=%d, want 7/1", plan.Entries.Total, plan.EntriesExcludedNoAction)
+		}
+		if !slices.Contains(plan.WithheldReasons, WithheldHelmValues) {
+			t.Fatalf("withheldReasons = %v, want helm_values", plan.WithheldReasons)
+		}
+		if plan.Entries.Items[0].Category != PlanEntryCategoryHelmRelease ||
+			plan.Entries.Items[0].Ref.ReleaseName != "r-install" ||
+			plan.Entries.Items[0].Ref.ReleaseNamespace != "apps" {
+			t.Fatalf("helm entry typed fields = %+v", plan.Entries.Items[0])
+		}
+		if plan.Entries.Items[len(plan.Entries.Items)-1].Category != PlanEntryCategoryResource {
+			t.Fatalf("resource entry category = %q, want %q", plan.Entries.Items[len(plan.Entries.Items)-1].Category, PlanEntryCategoryResource)
+		}
+
+		// Clean report (only No Action) -> previewState = clean, entries empty.
+		cleanRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "clean"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "No Action", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "ok"}},
+				},
+			},
+		}}
+		clean := ReadPlanWithOptions(nil, cleanRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if clean.PreviewState != PlanPreviewClean || clean.Entries.Total != 0 || clean.EntriesExcludedNoAction != 1 {
+			t.Fatalf("clean plan = %+v", clean)
+		}
+	})
+
+	t.Run("unknown actions, mixed no-action with failed or pending features, empty status, and typed withholding", func(t *testing.T) {
+		// Only unknown action -> previewState = other (never changes), partial cue in summary.
+		unknownRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "unknown-only"},
+			"status": map[string]any{
+				"releaseReports": []any{
+					map[string]any{"action": "FutureAction", "chartName": "acme/web", "releaseNamespace": "apps", "releaseName": "web", "chartVersion": "1.2.3"},
+				},
+			},
+		}}
+		uPlan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if uPlan.PreviewState != PlanPreviewOther {
+			t.Fatalf("only-unknown previewState = %q, want %q", uPlan.PreviewState, PlanPreviewOther)
+		}
+		if !strings.Contains(uPlan.Summary, "partial") || strings.Contains(uPlan.Summary, "No changes") {
+			t.Fatalf("only-unknown summary = %q, want partial cue without No changes", uPlan.Summary)
+		}
+		if len(uPlan.Entries.Items) != 1 || uPlan.Entries.Items[0].Ref.ChartName != "acme/web" || uPlan.Entries.Items[0].Ref.ReleaseName != "web" || uPlan.Entries.Items[0].Ref.ReleaseNamespace != "apps" {
+			t.Fatalf("helm chart/release identity = %+v", uPlan.Entries.Items)
+		}
+
+		// Mixed No Action Helm report + failed Resources feature -> previewState = error, never "No changes".
+		profBoth := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "mixed"},
+			"spec": map[string]any{
+				"syncMode":   "DryRun",
+				"helmCharts": []any{map[string]any{"chartName": "acme/web", "releaseName": "web", "releaseNamespace": "apps"}},
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+			},
+		}}
+		helmNoopRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "mixed--sveltos--spoke-a"},
+			"status": map[string]any{
+				"releaseReports": []any{
+					map[string]any{"action": "No Action", "releaseNamespace": "apps", "releaseName": "web"},
+				},
+			},
+		}}
+		failedSummary := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "mixed-sveltos-spoke-a"},
+			"spec":       map[string]any{"clusterProfileSpec": profBoth.Object["spec"]},
+			"status": map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Helm", "status": "Provisioned"},
+					map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "template error"},
+				},
+			},
+		}}
+		mixedFail := ReadPlanWithOptions(profBoth, helmNoopRep, nil, failedSummary, ReadPlanOptions{Detail: PlanDetailFull})
+		if mixedFail.PreviewState != PlanPreviewError {
+			t.Fatalf("No Action + failed feature previewState = %q, want %q", mixedFail.PreviewState, PlanPreviewError)
+		}
+		if strings.Contains(mixedFail.Summary, "No changes") {
+			t.Fatalf("No Action + failed feature summary = %q, must not claim No changes", mixedFail.Summary)
+		}
+
+		// Multiple features reporting at different times: Helm reported No Action while Resources is still pending -> never clean / No changes.
+		partialReport := ReadPlanWithOptions(profBoth, helmNoopRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if partialReport.PreviewState == PlanPreviewClean {
+			t.Fatalf("Helm No Action with Resources pending previewState = %q, must not be clean", partialReport.PreviewState)
+		}
+		if strings.Contains(partialReport.Summary, "No changes") || len(partialReport.Pending) != 1 || partialReport.Pending[0] != "Resources" {
+			t.Fatalf("partial multi-feature plan = %+v", partialReport)
+		}
+
+		// Empty initialized status -> pending.
+		emptyRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "empty"},
+			"status": map[string]any{
+				"resourceReports": []any{},
+				"releaseReports":  []any{},
+			},
+		}}
+		emptyPlan := ReadPlanWithOptions(profBoth, emptyRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		if emptyPlan.State != PlanStatePending || emptyPlan.PreviewState != "" {
+			t.Fatalf("empty initialized status plan = %+v, want pending", emptyPlan)
+		}
+
+		unresolvedPlan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{
+			Detail:          PlanDetailStructure,
+			StructureReason: PlanStructureOwnerUnresolved,
+		})
+		if unresolvedPlan.StructureReason != PlanStructureOwnerUnresolved || !slices.Contains(unresolvedPlan.WithheldReasons, WithheldOwnerUnresolved) {
+			t.Fatalf("unresolved structure plan = %+v, want structureReason=owner_unresolved", unresolvedPlan)
+		}
+
+		// Typed withheldContent distinguishes diff vs non-diff message on secret-source profiles.
+		secretSrcRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"namespace": "fleet", "name": "sec-src"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "message": "--- a\n+++ b\n+secret", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+					map[string]any{"action": "Conflict", "message": "already owned by other", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg2"}},
+				},
+			},
+		}}
+		secPlan := ReadPlanWithOptions(nil, secretSrcRep, nil, nil, ReadPlanOptions{
+			Detail:               PlanDetailFull,
+			WithholdSecretSource: true,
+		})
+		if len(secPlan.Entries.Items) != 2 ||
+			secPlan.Entries.Items[0].WithheldContent != WithheldContentDiff ||
+			secPlan.Entries.Items[1].WithheldContent != WithheldContentMessage {
+			t.Fatalf("secret-source withheldContent = %+v, want [diff, message]", secPlan.Entries.Items)
+		}
+	})
+}
+
+func TestDescribeObjectAndReport_AllFiveDrawerFacts(t *testing.T) {
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "rules"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod-eks"}},
+		},
+	}}
+	pf := DescribeObject(prof)
+	if pf == nil || pf.Profile == nil || pf.Profile.DetailTarget == nil ||
+		pf.Profile.DetailTarget.Kind != "ClusterProfile" ||
+		pf.Profile.DetailTarget.Group != ConfigGroup ||
+		pf.Profile.DetailTarget.Name != "guardrails-next" ||
+		pf.Profile.DetailLabel != "Open dry-run plan" || pf.Profile.Source.Count != 1 {
+		t.Fatalf("profile drawer facts = %+v", pf)
+	}
+
+	sc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "prod-eks"},
+		"spec":       map[string]any{"workloadIdentity": map[string]any{"clientID": "abc"}},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy", "version": "v1.31.0"},
+	}}
+	cf := DescribeObject(sc)
+	if cf == nil || cf.Cluster == nil || !cf.Cluster.HasWorkloadIdentity ||
+		cf.Cluster.DetailTarget == nil || cf.Cluster.DetailTarget.Kind != "SveltosCluster" ||
+		cf.Cluster.DetailTarget.Group != ClusterGroup ||
+		cf.Cluster.DetailTarget.Namespace != "fleet" || cf.Cluster.DetailTarget.Name != "prod-eks" ||
+		cf.Cluster.DetailLabel != "Open managed cluster" {
+		t.Fatalf("cluster drawer facts = %+v", cf)
+	}
+	wire, err := json.Marshal(cf.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"profileCount", "profilesPartial", "healthEligibleProfiles", "unevaluatedProfiles", "delivery"} {
+		if strings.Contains(string(wire), `"`+field+`":`) {
+			t.Fatalf("cluster drawer emitted uncomputed %s: %s", field, wire)
+		}
+	}
+
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "guardrails-next-sveltos-prod-eks",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"name":       "guardrails-next",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod-eks", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"failureMessage": "Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io \"x\": the object has been modified",
+		},
+	}}
+	sf := DescribeObject(sum)
+	if sf == nil || sf.Summary == nil || sf.Summary.OwnerProfile == nil || sf.Summary.OwnerProfile.Name != "guardrails-next" ||
+		!sf.Summary.IsOptimisticLockConflict || sf.Summary.DetailTarget == nil ||
+		sf.Summary.DetailTarget.Kind != "ClusterProfile" || sf.Summary.DetailTarget.Name != "guardrails-next" ||
+		sf.Summary.Target == nil || sf.Summary.Target.Name != "prod-eks" {
+		t.Fatalf("summary drawer facts = %+v", sf)
+	}
+
+	cc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "sveltos--prod-eks",
+			"labels":    map[string]any{"projectsveltos.io/cluster-name": "prod-eks", "projectsveltos.io/cluster-type": "Sveltos"},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{
+				map[string]any{
+					"clusterProfileName": "podinfo",
+					"Features": []any{
+						map[string]any{
+							"featureID": "Resources",
+							"resources": []any{map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+						},
+					},
+				},
+			},
+		},
+	}}
+	ccf := DescribeObject(cc)
+	if ccf == nil || ccf.Configuration == nil || !ccf.Configuration.HasStatus || ccf.Configuration.Groups.Items[0].Resources.Total != 1 ||
+		ccf.Configuration.Target == nil || ccf.Configuration.DetailTarget == nil ||
+		ccf.Configuration.DetailTarget.Kind != "SveltosCluster" || ccf.Configuration.DetailTarget.Name != "prod-eks" {
+		t.Fatalf("configuration drawer facts = %+v", ccf)
+	}
+
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "guardrails-next--sveltos--prod-eks",
+			"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"name":       "guardrails-next",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod-eks"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{"action": "Conflict", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform", "name": "guardrails"}},
+			},
+		},
+	}}
+	rf := DescribeReport(rep, ReadPlanOptions{Detail: PlanDetailFull})
+	if rf == nil || rf.OwnerProfile == nil || rf.OwnerProfile.Name != "guardrails-next" || rf.Plan == nil ||
+		rf.Plan.PreviewState != PlanPreviewWouldConflict ||
+		rf.DetailTarget == nil || rf.DetailTarget.Kind != "ClusterProfile" || rf.DetailTarget.Name != "guardrails-next" {
+		t.Fatalf("report drawer facts = %+v", rf)
+	}
+}
+
+func TestPlanFreshnessProducerThroughWire(t *testing.T) {
+	mkProf := func(cmName string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "dryrun-freshness", "uid": "uid-fresh"},
+			"spec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": cmName}},
+			},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				},
+			},
+		}}
+	}
+	mkSum := func(cmName string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet",
+				"name":      "dryrun-freshness-sveltos-spoke-a",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "dryrun-freshness", "uid": "uid-fresh",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      "spoke-a",
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode":   "DryRun",
+					"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": cmName}},
+				},
+			},
+		}}
+	}
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"namespace": "fleet",
+			"name":      "dryrun-freshness--sveltos--spoke-a",
+			"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "dryrun-freshness", "uid": "uid-fresh",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{"action": "Update", "message": "+k: v", "resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg-v2"}},
+			},
+		},
+	}}
+
+	// Matching spec copy -> freshness stays unknown (never claims current or mayPredateChange).
+	matchedDetail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:             "ctx",
+		Profile:             mkProf("cfg-v2"),
+		Summaries:           []*unstructured.Unstructured{mkSum("cfg-v2")},
+		Reports:             []*unstructured.Unstructured{rep},
+		SummariesRead:       ScopeRead{Complete: true},
+		ReportsRead:         ScopeRead{Complete: true},
+		IncludeEvidence:     true,
+		IncludePlanOverview: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchedWire, err := json.Marshal(matchedDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(matchedWire), "mayPredateChange") || strings.Contains(string(matchedWire), "summary_reconcile_heuristic") {
+		t.Fatalf("removed freshness tokens appeared on wire: %s", matchedWire)
+	}
+	if len(matchedDetail.PlanOverview.Items) != 1 || matchedDetail.PlanOverview.Items[0].Freshness.Status != PlanFreshnessUnknown {
+		t.Fatalf("matching spec planOverview freshness = %+v, want unknown", matchedDetail.PlanOverview.Items)
+	}
+
+	// Differing summary spec copy -> freshness is previousSpec with spec_copy_diff basis on wire.
+	staleDetail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:             "ctx",
+		Profile:             mkProf("cfg-v2"),
+		Summaries:           []*unstructured.Unstructured{mkSum("cfg-v1")},
+		Reports:             []*unstructured.Unstructured{rep},
+		SummariesRead:       ScopeRead{Complete: true},
+		ReportsRead:         ScopeRead{Complete: true},
+		IncludeEvidence:     true,
+		IncludePlanOverview: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleWire, err := json.Marshal(staleDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded ProfileDetail
+	if err := json.Unmarshal(staleWire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.PlanOverview.Items) != 1 ||
+		decoded.PlanOverview.Items[0].Freshness.Status != PlanFreshnessPreviousSpec ||
+		decoded.PlanOverview.Items[0].Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
+		t.Fatalf("decoded stale planOverview freshness = %+v, want previousSpec / spec_copy_diff", decoded.PlanOverview.Items)
+	}
+	if len(decoded.Targets.Items) != 1 || decoded.Targets.Items[0].Plan == nil ||
+		decoded.Targets.Items[0].Plan.Freshness.Status != PlanFreshnessPreviousSpec ||
+		decoded.Targets.Items[0].Plan.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
+		t.Fatalf("decoded target evidence plan freshness = %+v, want previousSpec / spec_copy_diff", decoded.Targets.Items)
+	}
+}
+
+func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "mixed", "uid": "cp-mixed"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "tpl"}},
+		},
+	}}
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed--sveltos--spoke"},
+		"status": map[string]any{
+			"releaseReports": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "web", "action": "Conflict", "message": "already managed by ClusterProfile/other"},
+			},
+		},
+	}}
+
+	// Real Resources failure alongside Helm conflict: PreviewState must be error,
+	// preserving both Failed=["Resources"] and ActionCounts.Conflict=1.
+	sumRealErr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed-sum"},
+		"spec": map[string]any{
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "tpl"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage},
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "template render error"},
+			},
+		},
+	}}
+	planErr := ReadPlanWithOptions(prof, rep, nil, sumRealErr, ReadPlanOptions{Detail: PlanDetailFull})
+	if planErr.PreviewState != PlanPreviewError {
+		t.Fatalf("mixed conflict+feature error previewState = %q, want %q", planErr.PreviewState, PlanPreviewError)
+	}
+	if !slices.Equal(planErr.Failed, []string{"Resources"}) {
+		t.Fatalf("plan.Failed = %v, want [Resources]", planErr.Failed)
+	}
+	if planErr.ActionCounts == nil || planErr.ActionCounts.Conflict != 1 {
+		t.Fatalf("plan.ActionCounts = %+v, want Conflict=1 preserved", planErr.ActionCounts)
+	}
+
+	// Helm conflict-only failure (explained by helmReleaseSummaries Conflict) stays wouldConflict.
+	sumConflictOnly := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"namespace": "fleet", "name": "mixed-sum"},
+		"spec": map[string]any{
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "cannot manage chart apps/web. already managed by ClusterProfile/other"},
+			},
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Conflict", "conflictMessage": "already managed by ClusterProfile/other"},
+			},
+		},
+	}}
+	planConflict := ReadPlanWithOptions(prof, rep, nil, sumConflictOnly, ReadPlanOptions{Detail: PlanDetailFull})
+	if planConflict.PreviewState != PlanPreviewWouldConflict || len(planConflict.Failed) != 0 {
+		t.Fatalf("helm-conflict-only plan = previewState %q failed %v, want wouldConflict and empty failed", planConflict.PreviewState, planConflict.Failed)
+	}
+}
+
+func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "tight-dry", "uid": "cp-tight"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "rules"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "active-1"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "active-2"},
+			},
+		},
+	}}
+	var sums, reps []*unstructured.Unstructured
+	mkOwner := []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "tight-dry", "uid": "cp-tight"}}
+	for i := 1; i <= 2; i++ {
+		name := fmt.Sprintf("active-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{"namespace": "fleet", "name": "sum-" + name, "uid": "uid-" + name, "ownerReferences": mkOwner},
+			"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": name, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+		reps = append(reps, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterReport",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "tight-dry--sveltos--" + name, "uid": "rep-" + name,
+				"labels":          map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": mkOwner,
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": name},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{
+						"action":   "Update",
+						"message":  "--- a\n+++ b\n+" + strings.Repeat("x", 3000),
+						"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "apps", "name": "cfg-" + name},
+					},
+				},
+			},
+		}})
+	}
+	// 3 unmatched DryRun removal previews + 3 deleting cleanup summaries.
+	for i := 1; i <= 3; i++ {
+		rName := fmt.Sprintf("rem-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{"namespace": "fleet", "name": "sum-" + rName, "uid": "uid-" + rName, "ownerReferences": mkOwner},
+			"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": rName, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+		cName := fmt.Sprintf("clean-%d", i)
+		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": "fleet", "name": "sum-" + cName, "uid": "uid-" + cName,
+				"deletionTimestamp": "2026-12-08T18:00:00Z",
+				"ownerReferences":   mkOwner,
+			},
+			"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": cName, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		}})
+	}
+
+	baseIn := ProfileDetailInput{
+		Context:             "ctx",
+		Profile:             prof,
+		Summaries:           sums,
+		Reports:             reps,
+		SummariesRead:       allRead,
+		ReportsRead:         allRead,
+		ReportsFullRead:     allRead,
+		IncludePlanOverview: true,
+		ByteBudget:          minByteBudget,
+	}
+	first, err := BuildProfileDetail(baseIn)
+	if err != nil {
+		t.Fatalf("first BuildProfileDetail: %v", err)
+	}
+	if first.Cleanup.Total != 3 || first.RemovalPreviews.Total != 3 {
+		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.Cleanup.Total, first.RemovalPreviews.Total)
+	}
+	// Drain removal previews from first page.
+	gotRemovals := len(first.RemovalPreviews.Items)
+	rCur := first.RemovalPreviews.NextCursor
+	for steps := 0; rCur != "" && steps < 10; steps++ {
+		in := baseIn
+		in.RemovalPreviewsCursor = rCur
+		page, err := BuildProfileDetail(in)
+		if err != nil {
+			t.Fatalf("removal page %d: %v", steps+1, err)
+		}
+		if len(page.RemovalPreviews.Items) == 0 {
+			t.Fatalf("removal page %d returned 0 rows with cursor", steps+1)
+		}
+		gotRemovals += len(page.RemovalPreviews.Items)
+		rCur = page.RemovalPreviews.NextCursor
+	}
+	if gotRemovals != 3 {
+		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews.Items), (first.RemovalPreviews.NextCursor != ""), first.RemovalPreviews.NextCursor)
+	}
+}
+
+func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntryWithheldReason(t *testing.T) {
+	entryRef := PlanEntryRef{Kind: "ConfigMap", Namespace: "apps", Name: "cfg"}
+	directPlan := targetPlan{
+		Target: Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-a", Name: "spoke-a"},
+		Plan: Plan{
+			State:        PlanStateReported,
+			Detail:       PlanDetailFull,
+			PreviewState: PlanPreviewChanges,
+			Summary:      "1 update",
+			ActionCounts: &PlanActionCounts{Update: 1},
+			Entries: newPage([]PlanEntry{
+				{Source: "resources", Category: PlanEntryCategoryResource, Action: "Update", Ref: entryRef, Diff: "--- a\n+++ b\n"},
+			}),
+		},
+	}
+	d1WithheldPlan := targetPlan{
+		Target: Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		Plan: Plan{
+			State:           PlanStateReported,
+			Detail:          PlanDetailFull,
+			PreviewState:    PlanPreviewChanges,
+			Summary:         "1 update",
+			ActionCounts:    &PlanActionCounts{Update: 1},
+			WithheldReasons: []PlanWithheldReason{WithheldSecretSourceProfile},
+			Entries: newPage([]PlanEntry{
+				{Source: "resources", Category: PlanEntryCategoryResource, Action: "Update", Ref: entryRef, WithheldReason: WithheldSecretSourceProfile, WithheldContent: WithheldContentDiff},
+			}),
+		},
+	}
+
+	gAB, _ := groupPlansByOutline([]targetPlan{directPlan, d1WithheldPlan})
+	gBA, _ := groupPlansByOutline([]targetPlan{d1WithheldPlan, directPlan})
+	for label, groups := range map[string][]PlanGroup{"direct-first": gAB, "withheld-first": gBA} {
+		if len(groups) != 1 || len(groups[0].Targets.Items) != 2 {
+			t.Fatalf("%s: groups = %+v, want 1 merged group with 2 targets", label, groups)
+		}
+		if !slices.Equal(groups[0].WithheldReasons, []PlanWithheldReason{WithheldSecretSourceProfile}) {
+			t.Fatalf("%s: group WithheldReasons = %v, want [secret_source_profile]", label, groups[0].WithheldReasons)
+		}
+		if len(groups[0].Entries.Items) != 1 || groups[0].Entries.Items[0].WithheldReason != "" {
+			t.Fatalf("%s: outline entry retained per-target withheldReason: %+v", label, groups[0].Entries.Items)
+		}
+	}
 }

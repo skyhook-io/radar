@@ -13,7 +13,7 @@ import { switchInProgress } from './api/contextSwitch'
 import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
-import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, gitOpsDetailTargetForResource, isSveltosDetailRouteTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
@@ -955,11 +955,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       navigateToHelmRelease(resource.namespace, resource.name, undefined, investigationRunID)
       return
     }
-    const gitOpsPath = gitOpsRouteForResource({
+    const gitOpsResource = {
       apiVersion: resource.group ? `${resource.group}/v1` : 'v1',
       kind: resource.kind,
       metadata: { namespace: resource.namespace ?? '', name: resource.name },
-    })
+    }
+    const gitOpsTarget = gitOpsDetailTargetForResource(gitOpsResource)
+    if (gitOpsTarget && isSveltosDetailRouteTarget(gitOpsTarget) && navCustomization.resolveGitOpsDetailRoute) {
+      goHost(navCustomization.resolveGitOpsDetailRoute(gitOpsTarget))
+      return
+    }
+    const gitOpsPath = gitOpsRouteForResource(gitOpsResource)
     if (gitOpsPath) {
       const destination = new URL(withCrossViewParams(gitOpsPath, searchParams.toString()), window.location.origin)
       if (investigationRunID === null) destination.searchParams.delete('ai-run')
@@ -968,7 +974,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       return
     }
     navigateToResourceList(resource, investigationRunID)
-  }, [navigate, navigateToHelmRelease, navigateToResourceList, searchParams])
+  }, [goHost, navCustomization, navigate, navigateToHelmRelease, navigateToResourceList, searchParams])
 
   // Collapse the over-list fullscreen back to the drawer = drop ?full=1 (and the
   // resource-scoped ?tab) in place. The button means "collapse THIS to a drawer"
@@ -1425,7 +1431,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['applications'] })
         }
         if (s.gitopsRowsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-rows-main'] })
-        if (s.sveltosOverviewChanged) queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview'] })
+        if (s.sveltosOverviewChanged) {
+          invalidateSveltosQueries(queryClient, { overview: true })
+        }
         if (s.gitopsCountsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-resource-counts'] })
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }) // health reflects status updates
         slowInvalidationRef.current = { updatedKinds: new Set(), capiUpdated: false, gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
@@ -1669,6 +1677,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
+      const hostTarget = {
+        kind: resourceKind,
+        group: nodeGroup || undefined,
+        namespace: namespace || undefined,
+        name: node.name,
+      }
+      if (navCustomization.resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(hostTarget)) {
+        goHost(navCustomization.resolveGitOpsDetailRoute(hostTarget))
+        return
+      }
       navigate(gitOpsPath)
       return
     }
@@ -1679,7 +1697,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigate, navigateToResource])
+  }, [goHost, navCustomization, navigate, navigateToResource])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')

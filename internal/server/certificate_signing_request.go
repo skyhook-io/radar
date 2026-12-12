@@ -5,6 +5,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/csr"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
@@ -27,7 +28,7 @@ func newResourceReadResponse(read topology.ResourceWithRelationships) resourceRe
 			details := csr.Describe(u.Object, time.Now())
 			out.CertificateSigningRequest = &details
 		}
-		out.Sveltos = sveltos.DescribeObject(u)
+		out.Sveltos = sveltos.DescribeObjectRedacted(u, aicontext.RedactSecrets)
 	}
 	return out
 }

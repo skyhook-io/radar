@@ -1,3 +1,4 @@
+import { clsx } from 'clsx'
 import { CrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
 import { useResourceCrossClusterManagers } from '../../hooks/useCrossClusterManagers'
 import { podDebugAccessKey } from '../../api/podDebug'
@@ -28,8 +29,13 @@ import {
   type ServingResourceDetail,
   type AuditFinding,
   dedupeResourceRefs,
+  gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
+  isSveltosDetailRouteTarget,
   gitOpsOwnerFromRelationships,
+  resolveSveltosDetailPath,
+  sveltosTargetUrlParam,
+  type SveltosDetailNavigation,
   isDiagnoseKind,
   isRolloutKind,
   canSetWorkloadImages,
@@ -66,6 +72,7 @@ import {
   relatedResourcePath,
   buildWorkloadPath,
   namespacesFromSearch,
+  withCrossViewParams,
   type NavigateToResource,
 } from '../../utils/navigation'
 import {
@@ -140,7 +147,26 @@ import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { capacityActionForIssue } from '../issues/IssuesPane'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
-import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames, sveltosManagerClaims } from '@skyhook-io/k8s-ui'
+import {
+  AuditAlerts,
+  getRadarUpgradeRequirement,
+  ResourceIssuesSection,
+  ReachabilityView,
+  TraceSummary,
+  InClusterConsentDialog,
+  traceFingerprint,
+  staticPollUnreliable,
+  summarizeInClusterTests,
+  type Trace as NetworkTrace,
+  type InClusterCapability,
+  inClusterConsentGiven,
+  consentRequestRows,
+  getDefaultLogContainerName,
+  getLogContainerNames,
+  getInitContainerNames,
+  sveltosManagerClaims,
+  isSveltosProfileKind,
+} from '@skyhook-io/k8s-ui'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
 import { ScheduledWorkloadLogsViewer } from '../logs/ScheduledWorkloadLogsViewer'
@@ -800,8 +826,14 @@ export function WorkloadView({
         queryKey: ['workload-source', getApiBase(), apiKind.toLowerCase(), namespace, name],
         type: 'active',
       }),
+      ...(isSveltosProfileKind(apiKind.toLowerCase(), identityGroup) ? [
+        queryClient.refetchQueries({
+          queryKey: ['sveltos', 'profile', getApiBase(), apiKind, namespace, name],
+          type: 'active',
+        }),
+      ] : []),
     ])
-  }, [apiKind, effectiveGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
+  }, [apiKind, effectiveGroup, identityGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
   const podWorkloadOwner = useMemo(
     () => podWorkloadOwnerFromRelationships(apiKind, namespace, relationships, resource),
     [apiKind, namespace, relationships, resource],
@@ -816,7 +848,6 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
-  const sveltosFacts = resourceResponse?.sveltos
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -1094,8 +1125,18 @@ export function WorkloadView({
   )
 
   const navigateRouter = useNavigate()
+  const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const handleOpenGitOpsResource = useCallback(
     (ref: GitOpsOwnerRef) => {
+      if (resolveGitOpsDetailRoute) {
+        const target = gitOpsDetailTargetForOwner(ref)
+        if (target && isSveltosDetailRouteTarget(target)) {
+          const url = resolveGitOpsDetailRoute(target)
+          if (onHostNavigate) onHostNavigate(url)
+          else window.location.assign(url)
+          return
+        }
+      }
       const params = new URLSearchParams()
       const namespaces = searchParams.get('namespaces')
       if (namespaces) params.set('namespaces', namespaces)
@@ -1104,11 +1145,33 @@ export function WorkloadView({
         search: params.toString(),
       })
     },
-    [navigateRouter, searchParams],
+    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
   )
   const handleNavigateGitOpsPath = useCallback(
-    (path: string) => navigateRouter(path),
-    [navigateRouter],
+    (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
+    [navigateRouter, searchParams],
+  )
+  const handleOpenSveltosDetail = useCallback(
+    (detailTarget: SveltosDetailNavigation) => {
+      if (resolveGitOpsDetailRoute) {
+        const url = resolveGitOpsDetailRoute({
+          kind: detailTarget.kind,
+          group: detailTarget.group,
+          namespace: detailTarget.namespace,
+          name: detailTarget.name,
+          target: detailTarget.target ? sveltosTargetUrlParam(detailTarget.target) : undefined,
+        })
+        if (onHostNavigate) {
+          onHostNavigate(url)
+        } else {
+          window.location.assign(url)
+        }
+        return
+      }
+      const path = resolveSveltosDetailPath(detailTarget)
+      navigateRouter(withCrossViewParams(path, searchParams.toString()))
+    },
+    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
   )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something
@@ -1391,6 +1454,7 @@ export function WorkloadView({
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
   const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const sveltosFacts = resourceResponse?.sveltos
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&
@@ -1750,6 +1814,7 @@ export function WorkloadView({
         helmOwnerSource={helmOwnerSource}
         onOpenHelmRelease={handleOpenHelmRelease}
         onNavigateGitOpsPath={handleNavigateGitOpsPath}
+        onOpenSveltosDetail={handleOpenSveltosDetail}
         onOpenLiveTraffic={offerLiveTraffic ? openLiveTraffic : undefined}
       />
       <CreateResourceDialog
@@ -2596,8 +2661,9 @@ export function MetricsTabContent({
 
   const setupHint = setup && <DatadogSetupHint owner={setup === 'owner'} />
   if (rightsizing || !expanded) {
+    // Hidden when nothing inside renders, so a kind without metrics leaves no gap in the drawer.
     return (
-      <div className={fill ? 'h-full overflow-auto' : undefined}>
+      <div className={clsx(fill && 'h-full overflow-auto', '[&:not(:has(>:not(:empty)))]:hidden')}>
         {setupHint}
         {expanded
           ? <PrometheusChartsGrid {...workload} resource={resource} fill={false} showRightsizing={false} />

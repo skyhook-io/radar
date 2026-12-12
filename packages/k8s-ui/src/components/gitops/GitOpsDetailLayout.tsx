@@ -4,10 +4,10 @@ import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { gitOpsDenialMessage, uniqueGitOpsPermissions, type GitOpsPermission } from '../../utils/gitops-permissions'
 import { PaneLoader } from '../ui/PaneLoader'
 import { AlertBanner } from '../ui/drawer-components'
-import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailCrumb, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
 
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
-import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights'
+import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailCrumb, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
+import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
@@ -282,9 +282,9 @@ export interface GitOpsDetailLayoutProps {
 // ---------------------------------------------------------------------------
 
 const DETAIL_TABS: readonly GitOpsDetailTabItem<GitOpsDetailTab>[] = [
-  { id: 'topology', label: 'Topology', icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden /> },
-  { id: 'changes', label: 'Resources', icon: <GitCommit className="h-4 w-4 shrink-0" aria-hidden /> },
-  { id: 'activity', label: 'Activity', icon: <Clock3 className="h-4 w-4 shrink-0" aria-hidden /> },
+  { id: 'topology', label: 'Topology', icon: GitBranch },
+  { id: 'changes', label: 'Resources', icon: GitCommit },
+  { id: 'activity', label: 'Activity', icon: Clock3 },
 ]
 
 export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
@@ -415,9 +415,12 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     </>
   ) : undefined
 
-  const parentLabel = parent ? `${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}` : ''
-  const parentCrumb: GitOpsDetailCrumb | undefined = parent && onNavigateParent
-    ? { label: parentLabel, onClick: onNavigateParent, title: `Open parent: ${parentLabel}` }
+  const breadcrumbs: GitOpsDetailCrumb[] | undefined = parent && onNavigateParent
+    ? [{
+        label: `${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}`,
+        onClick: onNavigateParent,
+        title: `Open parent: ${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}`,
+      }]
     : undefined
 
   const headerBadges = (
@@ -460,18 +463,22 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     </>
   )
 
-  const headerFacts = (
-    <>
-      {!terminating && (detail || parts?.revision) && (
-        <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} />
-      )}
-      {terminating && detail?.destination && (
-        <div className="min-w-0 text-[11px]"><GitOpsDetailFact label="Destination" value={detail.destination} /></div>
-      )}
-    </>
+  const headerFacts = !terminating && (detail || parts?.revision) ? (
+    <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} />
+  ) : terminating && detail?.destination ? (
+    <div className="min-w-0 text-[11px]"><GitOpsDetailFact label="Destination" value={detail.destination} /></div>
+  ) : undefined
+
+  const hasActionsBlock = Boolean(
+    (isArgoApp && argo) ||
+    (isFlux && flux) ||
+    resumeBlockedReason ||
+    resumeUpgrade ||
+    denialReasons.length > 0 ||
+    props.permissionCheckUnavailable,
   )
 
-  const headerActions = (
+  const headerActions = hasActionsBlock ? (
     <>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {isArgoApp && argo && (
@@ -623,14 +630,20 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
         <p className="text-[11px] text-theme-text-tertiary">Couldn't check your permissions. You can still try.</p>
       )}
     </>
-  )
+  ) : undefined
+
+  const headerFooter = props.actionPermissions?.['sync-with-source']?.unsupported && props.actionDisabledReasons?.['sync-with-source'] ? (
+    <p className="mt-2 text-xs text-theme-text-tertiary">
+      {props.actionDisabledReasons?.['sync-with-source']}
+    </p>
+  ) : undefined
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       {!fullscreen && (
         <GitOpsDetailHeader
           onNavigateRoot={onNavigateRoot}
-          parentCrumb={parentCrumb}
+          breadcrumbs={breadcrumbs}
           title={`${identity.namespace ? `${identity.namespace}/` : ''}${identity.name}`}
           badges={headerBadges}
           toolLabel={identity.toolLabel}
@@ -639,13 +652,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
           freshness={parts?.timing}
           facts={headerFacts}
           actions={headerActions}
-          footer={
-            props.actionPermissions?.['sync-with-source']?.unsupported && props.actionDisabledReasons?.['sync-with-source'] && (
-              <p className="mt-2 text-xs text-theme-text-tertiary">
-                {props.actionDisabledReasons?.['sync-with-source']}
-              </p>
-            )
-          }
+          footer={headerFooter}
         />
       )}
       {!fullscreen && (
@@ -699,6 +706,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
         <div className={bodyShellClass}>
           {fullscreen && coverageNotice}
           <GitOpsDetailTabBar
+            ariaLabel="GitOps detail view"
             tabs={DETAIL_TABS}
             activeTab={activeTab}
             onTabChange={onTabChange}
@@ -709,7 +717,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            end={tabBarEnd}
+            right={tabBarEnd}
           />
 
           {renderTabBody({ tab: activeTab, fullscreen })}
@@ -722,6 +730,8 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 
 // ---------------------------------------------------------------------------
 // Small subcomponents kept private to keep the public surface narrow.
+// ActionButton is tightly coupled to the layout's visual language; if a
+// caller needs it standalone we can export it later.
 // ---------------------------------------------------------------------------
 
 function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revision?: ReactNode }) {

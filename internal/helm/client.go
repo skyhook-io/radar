@@ -1833,27 +1833,47 @@ func helmListAllIncludes(rel *release.Release) bool {
 	return action.ListAll&action.ListAll.FromName(rel.Info.Status.String()) != 0
 }
 
+var ErrDecodedReleaseTooLarge = errors.New("decoded Helm release exceeds byte budget")
+
 func decodeHelmReleaseData(data string) (*release.Release, error) {
+	rel, _, err := decodeHelmReleaseDataBounded(data, 0)
+	return rel, err
+}
+
+func decodeHelmReleaseDataBounded(data string, maxBytes int64) (*release.Release, int64, error) {
 	b, err := base64.StdEncoding.DecodeString(data)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(b) > 3 && bytes.Equal(b[0:3], []byte{0x1f, 0x8b, 0x08}) {
 		r, err := gzip.NewReader(bytes.NewReader(b))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		defer r.Close()
-		b, err = io.ReadAll(r)
-		if err != nil {
-			return nil, err
+		if maxBytes > 0 {
+			limited, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+			if err != nil {
+				return nil, int64(len(limited)), err
+			}
+			if int64(len(limited)) > maxBytes {
+				return nil, maxBytes, ErrDecodedReleaseTooLarge
+			}
+			b = limited
+		} else {
+			b, err = io.ReadAll(r)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
+	} else if maxBytes > 0 && int64(len(b)) > maxBytes {
+		return nil, maxBytes, ErrDecodedReleaseTooLarge
 	}
 	var rel release.Release
 	if err := json.Unmarshal(b, &rel); err != nil {
-		return nil, err
+		return nil, int64(len(b)), err
 	}
-	return &rel, nil
+	return &rel, int64(len(b)), nil
 }
 
 // computeResourceHealth analyzes owned resources and returns overall health

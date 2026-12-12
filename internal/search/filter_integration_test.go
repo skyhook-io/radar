@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/filter"
+	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 // Filter integration tests — exercise the full Search() walker with
@@ -147,7 +150,23 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 		kinds:   map[schema.GroupVersionResource]string{gvr: "ClusterReport"},
 	}
 
-	// Local / no-auth: visible non-secret diff is searchable, while Secret diff and inline secret are redacted before matching, CEL, and raw hits.
+	// Broad free-text search (no kind:ClusterReport) matches identity/structure only, not diff text.
+	broadDiffRes, err := Search(context.Background(), p, Parse(visibleChange), Options{Include: IncludeRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(broadDiffRes.Hits) != 0 {
+		t.Fatalf("broad search without kind:ClusterReport matched diff text: %+v", broadDiffRes.Hits)
+	}
+	broadStructRes, err := Search(context.Background(), p, Parse("prof--sveltos--spoke-a"), Options{Include: IncludeRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(broadStructRes.Hits) != 1 {
+		t.Fatalf("broad search missed ClusterReport identity match: %+v", broadStructRes.Hits)
+	}
+
+	// Local / no-auth: explicit kind:ClusterReport searches authorized diff text while Secret diff and inline secret are redacted before matching, CEL, and raw hits.
 	res, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{Include: IncludeRaw})
 	if err != nil {
 		t.Fatal(err)
@@ -200,5 +219,217 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 	}
 	if len(deniedRes.Hits) != 0 {
 		t.Fatalf("denied DynamicKindAccess returned ClusterReport hits: %+v", deniedRes.Hits)
+	}
+
+	// Secret-source projection prevents matching withheld diff text via token or CEL filter,
+	// while still letting name searches return the withheld object without leaking the diff.
+	secretSourceRes, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{
+		Include:              IncludeRaw,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretSourceRes.Hits) != 0 {
+		t.Fatalf("secret-source projection matched withheld diff via token search: %+v", secretSourceRes.Hits)
+	}
+	secretSourceCEL, err := Search(context.Background(), p, Parse("kind:ClusterReport"), Options{
+		Include:              IncludeRaw,
+		Filter:               fVisible,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretSourceCEL.Hits) != 0 {
+		t.Fatalf("secret-source projection matched withheld diff via CEL filter: %+v", secretSourceCEL.Hits)
+	}
+	nameRes, err := Search(context.Background(), p, Parse("kind:ClusterReport prof--sveltos--spoke-a"), Options{
+		Include:              IncludeRaw,
+		ProjectSveltosReport: k8score.RedactSveltosClusterReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nameRes.Hits) != 1 {
+		t.Fatalf("expected 1 ClusterReport hit by name under secret-source projection, got %+v", nameRes.Hits)
+	}
+	nameWire, _ := json.Marshal(nameRes.Hits[0])
+	if strings.Contains(string(nameWire), visibleChange) || !strings.Contains(string(nameWire), k8score.SveltosSecretSourceWithheld) {
+		t.Fatalf("secret-source name hit wire = %s, want SveltosSecretSourceWithheld without visibleChange", nameWire)
+	}
+}
+
+func TestSearchSveltosReportOrderingExistenceBeforeCountAndIdentityBeforeProject(t *testing.T) {
+	crGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+	mkReport := func(name, appLabel string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": "fleet",
+				"labels":    map[string]any{"app": appLabel},
+			},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "message": "payload-" + name, "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+				},
+			},
+		}}
+	}
+	repDenied := mkReport("rep-denied", "web")
+	repExcluded := mkReport("rep-excluded", "other")
+	repMatch := mkReport("rep-match", "web")
+
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			crGVR: {repDenied, repExcluded, repMatch},
+		},
+		kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+		namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+	}
+
+	projected := map[string]int{}
+	res, err := Search(context.Background(), p, Parse("kind:ClusterReport label:app=web"), Options{
+		Include: IncludeNone,
+		CanReadSveltosReport: func(u *unstructured.Unstructured) bool {
+			return u.GetName() != "rep-denied"
+		},
+		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			projected[u.GetName()]++
+			return k8score.RedactSveltosClusterReportWithCopy(u, nil)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Searched != 2 {
+		t.Fatalf("res.Searched = %d, want 2 (denied report excluded before counting)", res.Searched)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Name != "rep-match" {
+		t.Fatalf("hits = %+v, want only rep-match", res.Hits)
+	}
+	if projected["rep-denied"] != 0 || projected["rep-excluded"] != 0 {
+		t.Fatalf("denied or label-excluded reports were projected: %+v", projected)
+	}
+	if projected["rep-match"] != 0 {
+		t.Fatalf("IncludeNone identity-only match projected report content unnecessarily: %+v", projected)
+	}
+
+	// Token search still projects the matching report while skipping label-excluded rows.
+	projected = map[string]int{}
+	tokenRes, err := Search(context.Background(), p, Parse("kind:ClusterReport label:app=web payload-rep-match"), Options{
+		Include: IncludeRaw,
+		CanReadSveltosReport: func(u *unstructured.Unstructured) bool {
+			return u.GetName() != "rep-denied"
+		},
+		ProjectSveltosReport: func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			projected[u.GetName()]++
+			return k8score.RedactSveltosClusterReportWithCopy(u, nil)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokenRes.Hits) != 1 || tokenRes.Hits[0].Name != "rep-match" {
+		t.Fatalf("token hits = %+v, want rep-match", tokenRes.Hits)
+	}
+	if projected["rep-excluded"] != 0 || projected["rep-match"] != 1 {
+		t.Fatalf("projected counts = %+v, want rep-excluded=0 rep-match=1", projected)
+	}
+}
+
+func TestSearchUnscopedClusterReportNoObjectDerivedSARLeak(t *testing.T) {
+	crGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+	mkReport := func(ns, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"name": name, "namespace": ns},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg"}},
+				},
+			},
+		}}
+	}
+
+	runUnscoped := func(hiddenCount int) (Result, []string) {
+		objs := []*unstructured.Unstructured{mkReport("z-fleet", "rep-z")}
+		for i := 0; i < hiddenCount; i++ {
+			objs = append(objs, mkReport(fmt.Sprintf("a-%02d", i), fmt.Sprintf("rep-%02d", i)))
+		}
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{crGVR: objs},
+			kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+			namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+		}
+		var probedNS []string
+		res, err := Search(context.Background(), p, Parse("rep"), Options{
+			DynamicKindAccess: &DynamicKindAccess{
+				ClusterWide: func(group, resource string) (bool, bool) {
+					return false, true
+				},
+				InNamespaces: func(group, resource string, namespaces []string) ([]string, []string) {
+					probedNS = append(probedNS, namespaces...)
+					var allowed []string
+					for _, ns := range namespaces {
+						if ns == "z-fleet" {
+							allowed = append(allowed, ns)
+						}
+					}
+					return allowed, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, probedNS
+	}
+
+	res0, probed0 := runUnscoped(0)
+	res40, probed40 := runUnscoped(40)
+	if len(probed0) != 0 || len(probed40) != 0 {
+		t.Fatalf("unscoped search issued object-derived ClusterReport SARs: 0-hidden=%v 40-hidden=%v", probed0, probed40)
+	}
+	b0, _ := json.Marshal(res0)
+	b40, _ := json.Marshal(res40)
+	if string(b0) != string(b40) {
+		t.Fatalf("unscoped search response differed with hidden ClusterReports:\n0-hidden:  %s\n40-hidden: %s", b0, b40)
+	}
+
+	// Explicit namespace narrowing to z-fleet still finds the readable report.
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{crGVR: {mkReport("a-00", "rep-00"), mkReport("z-fleet", "rep-z")}},
+		kinds:      map[schema.GroupVersionResource]string{crGVR: "ClusterReport"},
+		namespaced: map[schema.GroupVersionResource]bool{crGVR: true},
+	}
+	var explicitProbed []string
+	scopedRes, err := Search(context.Background(), p, Parse("rep"), Options{
+		Selection: readscope.Selection{Namespaces: []string{"z-fleet"}},
+		DynamicKindAccess: &DynamicKindAccess{
+			ClusterWide: func(string, string) (bool, bool) { return false, true },
+			InNamespaces: func(_ string, _ string, namespaces []string) ([]string, []string) {
+				explicitProbed = append(explicitProbed, namespaces...)
+				var allowed []string
+				for _, ns := range namespaces {
+					if ns == "z-fleet" {
+						allowed = append(allowed, ns)
+					}
+				}
+				return allowed, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopedRes.Hits) != 1 || scopedRes.Hits[0].Name != "rep-z" {
+		t.Fatalf("explicit z-fleet hits = %+v, want [rep-z]", scopedRes.Hits)
+	}
+	if len(explicitProbed) != 1 || explicitProbed[0] != "z-fleet" {
+		t.Fatalf("explicit z-fleet probed namespaces = %v, want [z-fleet]", explicitProbed)
 	}
 }

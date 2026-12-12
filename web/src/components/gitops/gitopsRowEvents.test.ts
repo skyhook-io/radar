@@ -1,3 +1,4 @@
+import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { isGitOpsCountGroup, type K8sEvent } from '@skyhook-io/k8s-ui'
 import {
@@ -7,8 +8,6 @@ import {
   changesSveltosExplainCandidates,
   changesSveltosTargeting,
   gitopsTableChange,
-  invalidateSveltosClusterQueries,
-  invalidateSveltosProfileQueries,
   invalidateSveltosQueries,
   isCAPIClusterEvent,
   isSveltosSetEvent,
@@ -181,22 +180,42 @@ describe('gitopsTableChange', () => {
 })
 
 describe('Sveltos explanation invalidation', () => {
-  it('invalidates profile explain and explain-candidates queries alongside profile delivery', () => {
-    const invalidateQueries = vi.fn()
-    invalidateSveltosProfileQueries({ invalidateQueries })
-    const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
-    expect(keys).toContainEqual(['sveltos', 'profile'])
-    expect(keys).toContainEqual(['sveltos', 'profile-explain'])
-    expect(keys).toContainEqual(['sveltos', 'profile-explain-candidates'])
-  })
+  it('marks loaded delivery pages stale and refreshes single-page reads after a ClusterSummary event', async () => {
+    const client = new QueryClient()
+    const paged = { pages: ['first', 'second'], pageParams: [undefined, 'cursor'] }
+    const single = { pages: ['first'], pageParams: [undefined] }
+    const keys = [
+      ['sveltos', 'overview', '/api', '', 'profiles'],
+      ['sveltos', 'overview', '/api', '', 'registrations'],
+      ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'baseline'],
+    ]
+    const observe = (queryKey: string[], initialData: typeof paged, queryFn: () => Promise<string>) =>
+      new InfiniteQueryObserver(client, {
+        queryKey, initialData, queryFn, initialPageParam: undefined,
+        getNextPageParam: () => undefined, staleTime: Infinity,
+      }).subscribe(() => {})
+    const pagedFetch = vi.fn(async () => 'updated')
+    const singleFetch = vi.fn(async () => 'updated')
+    const singleKey = ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'other']
+    const unsubscribe = [
+      ...keys.map(key => observe(key, paged, pagedFetch)),
+      observe(singleKey, single, singleFetch),
+    ]
+    try {
+      const change = gitopsTableChange('ClusterSummary', 'config.projectsveltos.io', 'update')
+      invalidateSveltosQueries(client, { profile: change.sveltos })
+      invalidateSveltosQueries(client, { overview: change.sveltos })
 
-  it('invalidates cluster non-targeting and profile explain queries alongside cluster delivery', () => {
-    const invalidateQueries = vi.fn()
-    invalidateSveltosClusterQueries({ invalidateQueries })
-    const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
-    expect(keys).toContainEqual(['sveltos', 'cluster'])
-    expect(keys).toContainEqual(['sveltos', 'cluster-non-targeting'])
-    expect(keys).toContainEqual(['sveltos', 'profile-explain'])
+      for (const key of keys) {
+        expect(client.getQueryData(key)).toEqual(paged)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+      }
+      expect(pagedFetch).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(client.getQueryData(singleKey)).toEqual({ ...single, pages: ['updated'] }))
+    } finally {
+      unsubscribe.forEach(stop => stop())
+      client.clear()
+    }
   })
 
   it('invalidates open explanation queries on Set/ClusterSet changes without churning delivery queries', () => {

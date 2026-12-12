@@ -10,8 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func spokeRef(name string) ClusterRef {
-	return ClusterRef{
+func spokeRef(name string) Ref {
+	return Ref{
 		Group:     ClusterGroup,
 		Kind:      "SveltosCluster",
 		Namespace: "fleet",
@@ -57,9 +57,9 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 				continue
 			}
 			clusterName := nestedString(s.Object, "spec", "clusterName")
-			got := ComputeRolloutPosition(owner, spokeRef(clusterName), s)
+			got := parseRolloutWave(owner).position(spokeRef(clusterName).Key(), s, true)
 			if got != RolloutCurrent {
-				t.Errorf("%s (%s): ComputeRolloutPosition = %q, want %q", s.GetName(), owner.GetName(), got, RolloutCurrent)
+				t.Errorf("%s (%s): rollout position = %q, want %q", s.GetName(), owner.GetName(), got, RolloutCurrent)
 			}
 			checked++
 		}
@@ -72,18 +72,18 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		edge := findByName(t, cps, "edge")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
 		sum := findSummaryFor(summaries, edge, "spoke-a")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != RolloutPrevious {
-			t.Fatalf("ComputeRolloutPosition = %q, want %q", got, RolloutPrevious)
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutPrevious {
+			t.Fatalf("rollout position = %q, want %q", got, RolloutPrevious)
 		}
 	})
 
 	t.Run("cluster outside active wave reads waiting", func(t *testing.T) {
 		canary := findByName(t, cps, "canary-config")
-		if got := ComputeRolloutPosition(canary, spokeRef("spoke-b"), findSummaryFor(summaries, canary, "spoke-b")); got != RolloutWaiting {
-			t.Fatalf("spoke-b ComputeRolloutPosition = %q, want %q", got, RolloutWaiting)
+		if got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true); got != RolloutWaiting {
+			t.Fatalf("spoke-b rollout position = %q, want %q", got, RolloutWaiting)
 		}
-		if got := ComputeRolloutPosition(canary, spokeRef("spoke-a"), findSummaryFor(summaries, canary, "spoke-a")); got != RolloutCurrent {
-			t.Fatalf("spoke-a ComputeRolloutPosition = %q, want %q", got, RolloutCurrent)
+		if got := parseRolloutWave(canary).position(spokeRef("spoke-a").Key(), findSummaryFor(summaries, canary, "spoke-a"), true); got != RolloutCurrent {
+			t.Fatalf("spoke-a rollout position = %q, want %q", got, RolloutCurrent)
 		}
 	})
 
@@ -114,7 +114,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-c"},
 				}, "status", "matchingClusters")
-				got := ComputeRolloutPosition(canary, spokeRef("spoke-b"), findSummaryFor(summaries, canary, "spoke-b"))
+				got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true)
 				if got != tc.want {
 					t.Fatalf("maxUpdate=%v: got %q, want %q", tc.maxUpdate, got, tc.want)
 				}
@@ -128,10 +128,10 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(sum.Object, "OneTime", "spec", "clusterProfileSpec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, "OneTime", "spec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != "" {
-			t.Fatalf("OneTime ComputeRolloutPosition = %q, want empty", got)
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != "" {
+			t.Fatalf("OneTime rollout position = %q, want empty", got)
 		}
-		d := ReadDelivery(edge, []*unstructured.Unstructured{sum}, ScopeReadFromCoverage(fleetCoverage()))
+		d := ReadDeliveryWithOptions(edge, []*unstructured.Unstructured{sum}, ScopeReadFromCoverage(fleetCoverage()), DeliveryOptions{})
 		for _, td := range d.Targets {
 			if td.Detail.Ref.Name == "spoke-a" && td.Detail.State != StateDelivered {
 				t.Fatalf("OneTime spoke-a state = %q, want delivered", td.Detail.State)
@@ -145,7 +145,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(edge.Object, float64(100), "spec", "tier")
 		_ = unstructured.SetNestedField(sum.Object, int64(100), "spec", "clusterProfileSpec", "tier")
 		_ = unstructured.SetNestedMap(sum.Object, map[string]any{}, "spec", "clusterProfileSpec", "extraEmpty")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != RolloutCurrent {
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutCurrent {
 			t.Fatalf("normalized float/empty comparison = %q, want current", got)
 		}
 	})
@@ -181,7 +181,7 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 		"kind":       "SveltosCluster",
 		"namespace":  "fleet",
 		"name":       "spoke-c",
-		"uid":        "spoke-c",
+		"uid":        "fleet-spoke-c",
 	}
 	allRegs := append(append([]*unstructured.Unstructured{}, clusters...), makeReadySveltosCluster("fleet", "spoke-c", true, false))
 
@@ -220,6 +220,31 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 	if len(dHalted.RolloutHaltedBy) != 2 || dHalted.RolloutHaltedBy[0].Name != "spoke-a" || dHalted.RolloutHaltedBy[1].Name != "spoke-b" {
 		t.Fatalf("halted wave = %+v, want [spoke-a, spoke-b]", dHalted.RolloutHaltedBy)
 	}
+	var haltedSpokeC *TargetDelivery
+	for i := range dHalted.Targets {
+		if dHalted.Targets[i].Detail.Ref.Name == "spoke-c" {
+			haltedSpokeC = &dHalted.Targets[i]
+		}
+	}
+	if haltedSpokeC == nil || haltedSpokeC.Detail.Reason != "Waiting for a rollout slot: updates on spoke-a, spoke-b are failing" {
+		t.Fatalf("halted wave waiting reason = %+v", haltedSpokeC)
+	}
+
+	// Single progressing slot (non-failing) keeps "Sveltos is updating ...".
+	progressing := canary.DeepCopy()
+	_ = unstructured.SetNestedSlice(progressing.Object, []any{second, third}, "status", "matchingClusters")
+	_ = unstructured.SetNestedSlice(progressing.Object, []any{second}, "status", "updatingClusters", "clusters")
+	dProg := ReadDeliveryWithOptions(progressing, summaries, fleetRead, DeliveryOptions{Registrations: allRegs})
+	var progSpokeC *TargetDelivery
+	for i := range dProg.Targets {
+		if dProg.Targets[i].Detail.Ref.Name == "spoke-c" {
+			progSpokeC = &dProg.Targets[i]
+		}
+	}
+	if len(dProg.RolloutHaltedBy) != 0 || progSpokeC == nil || progSpokeC.Detail.State != StateWaiting ||
+		progSpokeC.Detail.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-b" {
+		t.Fatalf("progressing single-slot waiting = %+v haltedBy=%+v", progSpokeC, dProg.RolloutHaltedBy)
+	}
 }
 
 func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
@@ -237,7 +262,7 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			t.Fatalf("paused spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
-			t.Fatalf("paused spoke-b state = %q, want not-started", d.Targets[1].Detail.State)
+			t.Fatalf("paused spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
 		}
 	})
 
@@ -251,7 +276,7 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			t.Fatalf("unready spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
-			t.Fatalf("unready spoke-b state = %q, want not-started", d.Targets[1].Detail.State)
+			t.Fatalf("unready spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
 		}
 	})
 
@@ -405,19 +430,19 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 		}
 	})
 
-	t.Run("HasActiveRolloutWave is true only when wave is actually full and unpaused", func(t *testing.T) {
+	t.Run("hasVisibleActiveRolloutWave is true only when wave is actually full and unpaused", func(t *testing.T) {
 		notFull := canary.DeepCopy()
 		_ = unstructured.SetNestedField(notFull.Object, int64(5), "spec", "maxUpdate")
-		if HasActiveRolloutWave(notFull) {
-			t.Fatal("HasActiveRolloutWave must be false when updatingClusters(1) < maxUpdate(5)")
+		if hasVisibleActiveRolloutWave(notFull, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be false when updatingClusters(1) < maxUpdate(5)")
 		}
-		if !HasActiveRolloutWave(canary) {
-			t.Fatal("HasActiveRolloutWave must be true when updatingClusters(1) >= maxUpdate(1)")
+		if !hasVisibleActiveRolloutWave(canary, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be true when updatingClusters(1) >= maxUpdate(1)")
 		}
 		pausedCanary := canary.DeepCopy()
 		pausedCanary.SetAnnotations(map[string]string{PauseAnnotation: "true"})
-		if HasActiveRolloutWave(pausedCanary) {
-			t.Fatal("HasActiveRolloutWave must be false on paused profile")
+		if hasVisibleActiveRolloutWave(pausedCanary, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be false on paused profile")
 		}
 	})
 }
@@ -473,7 +498,7 @@ func TestReadDeliveryFull5kWaveWith5kWaiting(t *testing.T) {
 			break
 		}
 	}
-	if !strings.HasPrefix(waitingReason, "Waiting for a rollout slot: Sveltos is updating spoke-00000") || len(waitingReason) > MaxDiagnosticBytes {
+	if !strings.HasPrefix(waitingReason, "Waiting for a rollout slot: Sveltos is updating spoke-00000") || len(waitingReason) > maxDiagnosticBytes {
 		t.Fatalf("unexpected clipped waiting reason (len=%d): %q", len(waitingReason), waitingReason)
 	}
 }
@@ -530,7 +555,7 @@ func TestFeatureDrift(t *testing.T) {
 
 	t.Run("platform-guardrails reports reconciled drift and podinfo has none", func(t *testing.T) {
 		pg := findByName(t, cps, "platform-guardrails")
-		d := ReadDelivery(pg, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(pg, summaries, fleetRead, DeliveryOptions{})
 		if !d.HasDrift || d.DriftTargets != 0 {
 			t.Fatalf("platform-guardrails drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
 		}
@@ -557,7 +582,7 @@ func TestFeatureDrift(t *testing.T) {
 		}
 
 		podinfo := findByName(t, cps, "podinfo")
-		dp := ReadDelivery(podinfo, summaries, fleetRead)
+		dp := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
 		if dp.HasDrift || dp.DriftTargets != 0 {
 			t.Fatalf("podinfo should not have drift: hasDrift=%v driftTargets=%d", dp.HasDrift, dp.DriftTargets)
 		}
@@ -568,7 +593,7 @@ func TestFeatureDrift(t *testing.T) {
 		sum := findSummaryFor(summaries, pg, "spoke-a")
 		fs := nestedSlice(sum.Object, "status", "featureSummaries")
 		fs[0].(map[string]any)["status"] = "Failed"
-		d := ReadDelivery(pg, []*unstructured.Unstructured{sum}, fleetRead)
+		d := ReadDeliveryWithOptions(pg, []*unstructured.Unstructured{sum}, fleetRead, DeliveryOptions{})
 		if !d.HasDrift || d.DriftTargets != 1 {
 			t.Fatalf("unreconciled drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
 		}
@@ -593,7 +618,7 @@ func TestFeatureDrift(t *testing.T) {
 				},
 			},
 		}
-		drift := extractFeatureDrift(f)
+		drift := extractFeatureDrift(f, false)
 		if drift == nil || !drift.Reconciled || !drift.Truncated || len(drift.Latest) != 2 || len(drift.Other) != 1 || drift.OtherLabel != "Earlier" {
 			t.Fatalf("drift = %+v", drift)
 		}
@@ -601,7 +626,7 @@ func TestFeatureDrift(t *testing.T) {
 		f["driftHistory"].(map[string]any)["resources"] = []any{
 			map[string]any{"kind": "ConfigMap", "namespace": "fleet", "name": "later", "detectedTime": "2026-12-06T09:52:00Z"},
 		}
-		drift2 := extractFeatureDrift(f)
+		drift2 := extractFeatureDrift(f, false)
 		if drift2 == nil || len(drift2.Latest) != 0 || len(drift2.Other) != 1 || drift2.OtherLabel != "Other detections" {
 			t.Fatalf("drift2 = %+v", drift2)
 		}
@@ -656,13 +681,97 @@ func TestCAPIV1Beta1WaitingTargetStaysEligibleForRollout(t *testing.T) {
 		t.Fatalf("v1beta1 CAPI waiting target = state:%q pos:%q, want waiting/waiting", waitState, waitPos)
 	}
 	// Selector explanation still stays conservative for pre-v1beta2 CAPI clusters.
-	exp := ExplainTargeting(TargetingInput{
+	exp := explainTargeting(targetingInput{
 		Profile:             profile,
-		Cluster:             ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
+		Cluster:             Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
 		Registration:        regWait,
 		SiblingProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
 	})
 	if exp.Verdict != VerdictUnknown {
 		t.Fatalf("selector explanation for v1beta1 CAPI = %+v, want unknown", exp)
 	}
+}
+
+func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
+	onlyTeamA := func(ns string) bool { return ns == "team-a" }
+	teamARead := ScopeRead{Covers: onlyTeamA}
+	visibleRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-a"}
+	visibleRefB := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-b"}
+	hiddenRef := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "secret-b", "name": "hidden-1"}
+	hiddenRef2 := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "secret-b", "name": "hidden-2"}
+	regA := makeReadySveltosCluster("team-a", "spoke-a", true, false)
+	regB := makeReadySveltosCluster("team-a", "spoke-b", true, false)
+
+	t.Run("integer maxUpdate keeps visible target invariant when hidden wave holder is added", func(t *testing.T) {
+		mkCP := func(updating []any) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": "app", "uid": "cp-int"},
+				"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+				"status": map[string]any{
+					"matchingClusters": []any{visibleRef, hiddenRef},
+					"updatingClusters": map[string]any{"clusters": updating},
+				},
+			}}
+		}
+		dWithout := ReadDeliveryWithOptions(mkCP(nil), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		dWith := ReadDeliveryWithOptions(mkCP([]any{hiddenRef}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		if len(dWithout.Targets) != 1 || len(dWith.Targets) != 1 {
+			t.Fatalf("targets len: without=%d with=%d", len(dWithout.Targets), len(dWith.Targets))
+		}
+		a, b := dWithout.Targets[0].Detail, dWith.Targets[0].Detail
+		if a.State == StateWaiting || a.State != b.State || a.Reason != b.Reason || a.RolloutPosition != b.RolloutPosition {
+			t.Fatalf("hidden wave holder changed visible target: without=%+v with=%+v", a, b)
+		}
+		if dWithout.Counts != dWith.Counts || dWithout.Partial != dWith.Partial {
+			t.Fatalf("hidden wave holder changed counts/partial: without=%+v with=%+v", dWithout.Counts, dWith.Counts)
+		}
+	})
+
+	t.Run("percentage maxUpdate stays invariant when hidden matches are added", func(t *testing.T) {
+		mkPctCP := func(matching []any) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+				"metadata": map[string]any{"name": "pct-app", "uid": "cp-pct"},
+				"spec":     map[string]any{"syncMode": "Continuous", "maxUpdate": "50%"},
+				"status": map[string]any{
+					"matchingClusters": matching,
+					"updatingClusters": map[string]any{"clusters": []any{visibleRef}},
+				},
+			}}
+		}
+		dSmall := ReadDeliveryWithOptions(mkPctCP([]any{visibleRef, visibleRefB}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA, regB},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		dLarge := ReadDeliveryWithOptions(mkPctCP([]any{visibleRef, visibleRefB, hiddenRef, hiddenRef2}), nil, teamARead, DeliveryOptions{
+			Registrations:          []*unstructured.Unstructured{regA, regB},
+			TargetNamespaceAllowed: onlyTeamA,
+		})
+		var smallB, largeB TargetDetail
+		for _, td := range dSmall.Targets {
+			if td.Detail.Ref.Name == "spoke-b" {
+				smallB = td.Detail
+			}
+		}
+		for _, td := range dLarge.Targets {
+			if td.Detail.Ref.Name == "spoke-b" {
+				largeB = td.Detail
+			}
+		}
+		if smallB.State == StateWaiting || smallB.State != largeB.State || smallB.Reason != largeB.Reason {
+			t.Fatalf("hidden matches changed percentage rollout state: small=%+v large=%+v", smallB, largeB)
+		}
+		planSmall := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{mkPctCP([]any{visibleRef, visibleRefB})}, nil, onlyTeamA)
+		planLarge := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{mkPctCP([]any{visibleRef, visibleRefB, hiddenRef, hiddenRef2})}, nil, onlyTeamA)
+		if !slices.Equal(planSmall.SveltosClusterNamespaces, planLarge.SveltosClusterNamespaces) {
+			t.Fatalf("hidden matches changed percentage plan: small=%+v large=%+v", planSmall, planLarge)
+		}
+	})
 }

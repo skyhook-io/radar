@@ -1,17 +1,22 @@
-import { Badge } from '../ui/Badge'
+import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { SveltosTargetBadge } from './SveltosTargetList'
-import type { SveltosTargetExplanation } from './sveltos-display'
+import type { SveltosTargetExplanation, SveltosTargetingVerdict } from './sveltos-display'
 
 export interface SveltosTargetingEvidenceProps {
   explanation: SveltosTargetExplanation
 }
 
+function verdictSeverity(verdict: SveltosTargetingVerdict): BadgeSeverity {
+  if (verdict === 'match') return 'success'
+  if (verdict === 'unknown') return 'warning'
+  return 'neutral'
+}
+
 export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEvidenceProps) {
   const {
     verdict,
-    checks: rawChecks,
-    checksTotal,
-    checksTruncated,
+    reason,
+    checks: { items: checkItems, total: checksTotal },
     recorded,
     disagreement,
     delivery,
@@ -20,24 +25,27 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
     clusterPaused,
     disconnected,
   } = explanation
-  const checks = rawChecks ?? []
+  const checks = checkItems ?? []
   const deliveryReason = delivery?.reason
 
   return (
     <div className="space-y-2 text-xs text-theme-text-secondary">
+      {reason && (
+        <p className="font-medium text-theme-text-primary">{reason}</p>
+      )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span>
           Radar’s evaluation{' '}
-          <Badge severity="neutral">
-            {verdict === 'match' ? 'Matches' : verdict === 'no-match' ? 'Doesn’t match' : 'Can’t tell'}
+          <Badge severity={verdictSeverity(verdict)}>
+            {verdict === 'match' ? 'Matches' : verdict === 'noMatch' ? 'Doesn’t match' : 'Can’t tell'}
           </Badge>
         </span>
         <span>
           Sveltos’ status{' '}
-          <Badge severity="neutral">
+          <Badge severity={recorded === 'match' ? 'info' : 'neutral'}>
             {recorded === 'match'
               ? 'Target recorded'
-              : recorded === 'not-evaluated'
+              : recorded === 'notEvaluated'
                 ? 'Targets not evaluated'
                 : 'No target recorded'}
           </Badge>
@@ -56,15 +64,15 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
         <ul className="space-y-1">
           {checks.map(({ result, text }, index) => (
             <li key={index} className="flex items-baseline gap-2">
-              <Badge severity="neutral" size="sm">
-                {result === 'match' ? 'Yes' : result === 'no-match' ? 'No' : 'Unknown'}
+              <Badge severity={verdictSeverity(result)} size="sm">
+                {result === 'match' ? 'Yes' : result === 'noMatch' ? 'No' : 'Unknown'}
               </Badge>
               <span className="break-words">{text}</span>
             </li>
           ))}
         </ul>
       )}
-      {checksTruncated && (
+      {checks.length < checksTotal && (
         <p className="text-theme-text-tertiary">
           {checksTotal !== undefined && checksTotal > checks.length
             ? `Showing ${checks.length} of ${checksTotal} checks to fit the response size limit.`

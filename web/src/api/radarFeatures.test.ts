@@ -136,7 +136,7 @@ describe('radarSpecSupport for a feature whose flag shipped with its endpoint', 
 describe('guardRadarFeature', () => {
   const versions = { currentVersion: 'v1.7.2', latestVersion: 'v1.15.0' }
 
-  it.each(['workloadRestartPreconditions', 'argoRollback', 'argoAutoSyncEnable', 'datadogRightsizing', 'replicaSetLogs', 'substrateHealthMetrics', 'sveltosEvidence', 'sveltosTargeting'] as const)(
+  it.each(['workloadRestartPreconditions', 'argoRollback', 'argoAutoSyncEnable', 'datadogRightsizing', 'replicaSetLogs', 'substrateHealthMetrics'] as const)(
     'sends a request for %s only after support is confirmed', async feature => {
       const request = vi.fn(async () => 'ok')
       await expect(guardRadarFeature(feature, 'unknown', versions, request)).rejects.toThrow(/not been confirmed/)

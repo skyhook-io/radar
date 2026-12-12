@@ -37,6 +37,8 @@ export function useGitOpsWriteGuard({
   relationshipsUnavailable = false,
   declaredManager,
   evidencePaths: requestedPaths,
+  checkLiveManager = false,
+  apiBase: explicitApiBase,
   enabled = true,
 }: {
   target: GitOpsWriteTarget
@@ -54,9 +56,15 @@ export function useGitOpsWriteGuard({
   /** A manager the server detected on its own (e.g. "Argo CD"). When the
    *  browser can't resolve an owner, ownership is unknown rather than absent. */
   declaredManager?: string | null
+  /** Check the live target even when the cached ownership names no manager. */
+  checkLiveManager?: boolean
+  /** Override the Radar API base when a host targets a specific cluster without mutating global apiBase. */
+  apiBase?: string
   enabled?: boolean
 }): GitOpsWriteGuardState {
-  const needsTarget = enabled && !resolved && relationships === undefined
+  const normalizedExplicitApiBase = explicitApiBase ? explicitApiBase.replace(/\/+$/, '') : undefined
+  const effectiveApiBase = normalizedExplicitApiBase ?? getApiBase()
+  const needsTarget = enabled && !resolved && relationships === undefined && !relationshipsUnavailable
   const targetQuery = useResource<any>(
     needsTarget ? kindToPluralWithGroup(target.kind, target.group) : '',
     target.namespace,
@@ -64,7 +72,7 @@ export function useGitOpsWriteGuard({
     target.group || undefined,
     // Keyed by API base: a host can point one QueryClient at several clusters
     // (Radar Hub's fleet Diagnose panel), and the shared resource keys aren't.
-    { enabled: needsTarget, cacheScope: getApiBase() },
+    { enabled: needsTarget, cacheScope: effectiveApiBase, apiBase: normalizedExplicitApiBase },
   )
   const ownRelationships = relationships ?? targetQuery.relationships
   const ownResolution = useResolvedGitOpsOwner({
@@ -75,7 +83,8 @@ export function useGitOpsWriteGuard({
     relationships: ownRelationships,
     resource: resource ?? targetQuery.data,
     enabled: enabled && !resolved,
-    cacheScope: getApiBase(),
+    cacheScope: effectiveApiBase,
+    apiBase: normalizedExplicitApiBase,
   })
   const ownership = resolved ?? ownResolution
 
@@ -105,27 +114,37 @@ export function useGitOpsWriteGuard({
   }, [ownership.owner, ownership.helmOwner])
   // An Argo owner without a namespace is still asked about: the server finds
   // the Application whose status lists the object.
-  const canFetchEvidence = (managed || needsManagerEvidence) && !lookupPending && !targetLookupFailed && !ownership.lookupError
+  const canFetchEvidence = !lookupPending && (checkLiveManager || ((managed || needsManagerEvidence) && !targetLookupFailed && !ownership.lookupError))
 
-  const evidenceFeature = useRadarFeature('gitopsWriteEvidence')
+  const evidenceFeature = useRadarFeature('gitopsWriteEvidence', { enabled: enabled && !normalizedExplicitApiBase })
   const evidenceQuery = useQuery({
     // The API base identifies the cluster when a host switches it (Radar Hub).
-    queryKey: ['gitops-write-evidence', getApiBase(), target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...evidenceFeature.gatedKey],
-    queryFn: () =>
-      evidenceFeature.guard(() =>
-        fetchGitOpsWriteEvidence({
-          kind: target.kind,
-          group: target.group,
-          namespace: target.namespace,
-          name: target.name,
-          paths,
-          owner: ownerRef ?? undefined,
-        }),
-      ),
+    queryKey: ['gitops-write-evidence', effectiveApiBase, target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...(normalizedExplicitApiBase ? [] : evidenceFeature.gatedKey)],
+    queryFn: () => {
+      const request = () =>
+        fetchGitOpsWriteEvidence(
+          {
+            kind: target.kind,
+            group: target.group,
+            namespace: target.namespace,
+            name: target.name,
+            paths,
+            owner: ownerRef ?? undefined,
+          },
+          normalizedExplicitApiBase ? { apiBase: normalizedExplicitApiBase } : undefined,
+        )
+      return normalizedExplicitApiBase ? request() : evidenceFeature.guard(request)
+    },
     enabled: enabled && canFetchEvidence,
     staleTime: 0,
     retry: false,
   })
+
+  // React Query keeps earlier data after a failed refetch, and while the query
+  // is disabled (an unreadable target or owner); an exemption it carried may no
+  // longer hold.
+  const evidence = evidenceQuery.isError || !canFetchEvidence ? undefined : evidenceQuery.data
+  const liveManagerAnswered = Boolean(evidence?.manager && !evidence.managerUnavailable && evidence.manager.state !== 'unknown')
 
   const targetRelationshipsMissing = needsTarget && targetQuery.data != null && targetQuery.relationships == null
   const unresolvedDeclaredManager = !manager && Boolean(declaredManager) && !managed && !lookupPending
@@ -134,16 +153,11 @@ export function useGitOpsWriteGuard({
     ? `Radar couldn't read this resource, ${unknownOwner}`
     : ownership.lookupError
       ? `Radar couldn't read the resource that owns this one, ${unknownOwner}`
-      : relationshipsUnavailable || targetRelationshipsMissing || ownership.relationshipsUnavailable
+      : (relationshipsUnavailable || targetRelationshipsMissing || ownership.relationshipsUnavailable) && !liveManagerAnswered
         ? `Radar hasn't mapped this resource's owners yet, ${unknownOwner}`
         : unresolvedDeclaredManager
           ? `Its labels mark it as managed by ${declaredManager}, but Radar couldn't find the owner to check whether it would revert this change.`
           : null
-
-  // React Query keeps earlier data after a failed refetch, and while the query
-  // is disabled (an unreadable target or owner); an exemption it carried may no
-  // longer hold.
-  const evidence = evidenceQuery.isError || !canFetchEvidence ? undefined : evidenceQuery.data
 
   // Argo CD 3's tracking id omits the namespace of Applications in its own
   // namespace, and the browser's namespace view may hide them; take the

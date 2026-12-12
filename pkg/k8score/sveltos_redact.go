@@ -8,10 +8,21 @@ import (
 
 const sveltosConfigGroup = "config.projectsveltos.io"
 
-// Messages Radar puts in place of a withheld Sveltos dry-run diff.
+// SveltosWithheldReason identifies why Radar withheld a dry-run diff or message.
+type SveltosWithheldReason string
+
 const (
-	SveltosSecretDiffWithheld = "Radar withheld this diff: it holds the contents of a Secret."
-	SveltosValuesDiffWithheld = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
+	SveltosWithheldSecretObject        SveltosWithheldReason = "secret_object"
+	SveltosWithheldHelmValues          SveltosWithheldReason = "helm_values"
+	SveltosWithheldSecretSourceProfile SveltosWithheldReason = "secret_source_profile"
+	SveltosWithheldOwnerUnresolved     SveltosWithheldReason = "owner_unresolved"
+)
+
+// Messages Radar puts in place of a withheld Sveltos dry-run diff or message.
+const (
+	SveltosSecretDiffWithheld   = "Radar withheld this diff: it holds the contents of a Secret."
+	SveltosValuesDiffWithheld   = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
+	SveltosSecretSourceWithheld = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
 )
 
 // sveltosReportEntryLists are the ClusterReport status arrays whose entries
@@ -95,7 +106,7 @@ func RedactSveltosClusterReportWith(obj map[string]any, redact func(string) stri
 			return
 		}
 		message, ok := e["message"].(string)
-		if !ok || message == "" || message == SveltosSecretDiffWithheld || message == SveltosValuesDiffWithheld {
+		if !ok || message == "" || message == SveltosSecretDiffWithheld || message == SveltosValuesDiffWithheld || message == SveltosSecretSourceWithheld {
 			return
 		}
 		e["message"] = redact(message)
@@ -111,6 +122,42 @@ func RedactSveltosClusterReportWith(obj map[string]any, redact func(string) stri
 	for _, entry := range releases {
 		e, _ := entry.(map[string]any)
 		redactEntryMessage(e)
+	}
+}
+
+// RedactSveltosClusterReportSecretSource withholds Secret and Helm-values
+// unified diffs and replaces every remaining non-empty report message (diffs
+// and Sveltos status/error messages alike) with SveltosSecretSourceWithheld.
+func RedactSveltosClusterReportSecretSource(obj map[string]any) {
+	if !isSveltosClusterReportMap(obj) {
+		return
+	}
+	RedactSveltosClusterReport(obj)
+	status, _ := obj["status"].(map[string]any)
+	if status == nil {
+		return
+	}
+	withholdEntryMessage := func(e map[string]any) {
+		if e == nil {
+			return
+		}
+		message, ok := e["message"].(string)
+		if !ok || message == "" || message == SveltosSecretDiffWithheld || message == SveltosValuesDiffWithheld {
+			return
+		}
+		e["message"] = SveltosSecretSourceWithheld
+	}
+	for _, list := range sveltosReportEntryLists {
+		entries, _ := status[list].([]any)
+		for _, entry := range entries {
+			e, _ := entry.(map[string]any)
+			withholdEntryMessage(e)
+		}
+	}
+	releases, _ := status["releaseReports"].([]any)
+	for _, entry := range releases {
+		e, _ := entry.(map[string]any)
+		withholdEntryMessage(e)
 	}
 }
 
@@ -175,10 +222,10 @@ func ProjectSveltosClusterReportStructure(obj map[string]any) {
 	obj["status"] = projected
 }
 
-// RedactSveltosReportCopy returns a deep copy of a Sveltos ClusterReport with
+// RedactSveltosClusterReportWithCopy returns a deep copy of a Sveltos ClusterReport with
 // Secret/Helm-values diffs withheld and remaining messages passed through redact.
 // Non-ClusterReport objects are returned unchanged.
-func RedactSveltosReportCopy(u *unstructured.Unstructured, redact func(string) string) *unstructured.Unstructured {
+func RedactSveltosClusterReportWithCopy(u *unstructured.Unstructured, redact func(string) string) *unstructured.Unstructured {
 	if !IsSveltosClusterReport(u) {
 		return u
 	}
@@ -187,10 +234,23 @@ func RedactSveltosReportCopy(u *unstructured.Unstructured, redact func(string) s
 	return cp
 }
 
-// ProjectSveltosReportStructureCopy returns a deep copy of a Sveltos
+// RedactSveltosClusterReportSecretSourceCopy returns a deep copy of a Sveltos
+// ClusterReport with Secret/Helm-values diffs withheld and all remaining
+// non-empty diffs and Sveltos messages replaced by SveltosSecretSourceWithheld.
+// Non-ClusterReport objects are returned unchanged.
+func RedactSveltosClusterReportSecretSourceCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if !IsSveltosClusterReport(u) {
+		return u
+	}
+	cp := u.DeepCopy()
+	RedactSveltosClusterReportSecretSource(cp.Object)
+	return cp
+}
+
+// ProjectSveltosClusterReportStructureCopy returns a deep copy of a Sveltos
 // ClusterReport stripped to entry structure only. Non-ClusterReport objects
 // are returned unchanged.
-func ProjectSveltosReportStructureCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
+func ProjectSveltosClusterReportStructureCopy(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if !IsSveltosClusterReport(u) {
 		return u
 	}

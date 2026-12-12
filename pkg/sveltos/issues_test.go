@@ -15,18 +15,18 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"featureID":           "Helm",
 		"status":              "Provisioning",
 		"consecutiveFailures": int64(3),
-		"failureMessage":      DryRunMessage,
+		"failureMessage":      dryRunMessage,
 	}, true)
-	if benignRetry.Failing || benignRetry.Retrying || !benignRetry.BenignDryRun || benignRetry.DisplayStatus != "Dry run" {
+	if benignRetry.Failing || benignRetry.Retrying || benignRetry.DisplayStatus != "Dry run" {
 		t.Fatalf("benign DryRun retry = %+v", benignRetry)
 	}
 
 	benignNonRetriable := EffectiveFeatureState(map[string]any{
 		"featureID":      "Helm",
 		"status":         "FailedNonRetriable",
-		"failureMessage": DryRunMessage,
+		"failureMessage": dryRunMessage,
 	}, true)
-	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || !benignNonRetriable.BenignDryRun || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
+	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
 		t.Fatalf("benign DryRun FailedNonRetriable = %+v", benignNonRetriable)
 	}
 
@@ -35,7 +35,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"status":         "FailedNonRetriable",
 		"failureMessage": "cannot manage chart",
 	}, true)
-	if !realNonRetriable.Failing || !realNonRetriable.NonRetriable || realNonRetriable.BenignDryRun {
+	if !realNonRetriable.Failing || !realNonRetriable.NonRetriable {
 		t.Fatalf("real DryRun FailedNonRetriable = %+v", realNonRetriable)
 	}
 
@@ -45,7 +45,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"consecutiveFailures": int64(3),
 		"failureMessage":      "chart version not found",
 	}, true)
-	if !realRetry.Failing || !realRetry.Retrying || realRetry.BenignDryRun || realRetry.DisplayStatus != "Failed · retrying" {
+	if !realRetry.Failing || !realRetry.Retrying || realRetry.DisplayStatus != "Failed · retrying" {
 		t.Fatalf("real DryRun retry = %+v", realRetry)
 	}
 }
@@ -65,22 +65,22 @@ func TestEvaluateObjectIssuesClusterNotReadyGrace(t *testing.T) {
 		return u
 	}
 
-	if got := EvaluateObjectIssues(mkCluster(30*time.Second, map[string]any{"ready": false}), now); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(30*time.Second, map[string]any{"ready": false}), now, nil); len(got) != 0 {
 		t.Fatalf("within 60s grace should suppress SveltosClusterNotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(60*time.Second, map[string]any{"ready": false}), now); len(got) != 1 || got[0].Reason != "SveltosClusterNotReady" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(60*time.Second, map[string]any{"ready": false}), now, nil); len(got) != 1 || got[0].Reason != "SveltosClusterNotReady" {
 		t.Fatalf("at 60s should emit SveltosClusterNotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
 		t.Fatalf("Down takes precedence over NotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(10*time.Second, map[string]any{"ready": false, "connectionStatus": "Down"}), now); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
-		t.Fatalf("Down fires immediately, without the NotReady grace, got %+v", got)
+	if got := EvaluateObjectIssuesRedacted(mkCluster(10*time.Second, map[string]any{"ready": false, "connectionStatus": "Down"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
+		t.Fatalf("Down bypasses the readiness grace period, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
 		t.Fatalf("failureMessage fires immediately, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(2*time.Minute, map[string]any{}), now); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(2*time.Minute, map[string]any{}), now, nil); len(got) != 0 {
 		t.Fatalf("omitted ready should not fire, got %+v", got)
 	}
 }
@@ -110,7 +110,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var reasons []string
 	var releaseMsgs []string
 	for _, f := range got {
@@ -135,7 +135,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 	u.Object["status"].(map[string]any)["helmReleaseSummaries"] = []any{
 		map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Managing", "failureMessage": "chart missing"},
 	}
-	gotBare := EvaluateObjectIssues(u, time.Now())
+	gotBare := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var bareReasons []string
 	for _, f := range gotBare {
 		bareReasons = append(bareReasons, f.Reason)
@@ -153,7 +153,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 		map[string]any{"releaseNamespace": "team-a", "releaseName": "web", "status": "Managing", "failureMessage": "timeout"},
 		map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Managing", "failureMessage": "timeout"},
 	}
-	gotKeyed := EvaluateObjectIssues(u, time.Now())
+	gotKeyed := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var keyedReleases []string
 	for _, f := range gotKeyed {
 		if f.Reason == "SveltosReleaseFailed" {
@@ -177,7 +177,7 @@ func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T)
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	if len(got) != 1 || got[0].Reason != "SveltosHelmConflict" || got[0].Fingerprint != "/chart" {
 		t.Fatalf("conflict finding = %+v, want Fingerprint=/chart", got)
 	}
@@ -186,17 +186,17 @@ func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T)
 	}
 
 	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
-	gotDry := EvaluateObjectIssues(u, time.Now())
+	gotDry := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	if len(gotDry) != 1 || gotDry[0].Reason != "SveltosHelmWouldConflict" || gotDry[0].Fingerprint != "/chart" {
 		t.Fatalf("dry-run conflict finding = %+v, want Fingerprint=/chart", gotDry)
 	}
 }
 
 func TestDiagnosticRedactionRunsBeforeClipping(t *testing.T) {
-	// Place a secret across the truncation cut point (MaxDiagnosticBytes - len(diagnosticTruncatedSuffix))
+	// Place a secret across the truncation cut point (maxDiagnosticBytes - len(diagnosticTruncatedSuffix))
 	// so clipping before redaction would leave a leaked prefix like "password=exa".
 	secret := "password=example-password"
-	longMsg := strings.Repeat("a", MaxDiagnosticBytes-len(diagnosticTruncatedSuffix)-12) + secret
+	longMsg := strings.Repeat("a", maxDiagnosticBytes-len(diagnosticTruncatedSuffix)-12) + secret
 	redact := func(s string) string {
 		return strings.ReplaceAll(s, secret, "password= [REDACTED]")
 	}
@@ -261,27 +261,18 @@ func TestEvaluateObjectIssuesProfileFailedTargetUIDAndCurrentFilter(t *testing.T
 			},
 		},
 	}}
-	for _, kind := range []string{"ClusterProfile", "Profile"} {
-		t.Run(kind, func(t *testing.T) {
-			profile := u.DeepCopy()
-			profile.SetKind(kind)
-			if kind == "Profile" {
-				profile.SetNamespace("fleet")
-			}
-			got := EvaluateObjectIssues(profile, time.Now())
-			if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
-				t.Fatalf("profile failed targets = %+v", got)
-			}
-		})
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
+	if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
+		t.Fatalf("profile failed targets = %+v", got)
 	}
 }
 
 func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
-	mkSummary := func(lastDetected, lastApplied string, resources []any) *unstructured.Unstructured {
+	mkSummary := func(status, lastDetected, lastApplied string, resources []any) *unstructured.Unstructured {
 		fs := map[string]any{
 			"featureID": "Resources",
-			"status":    "Provisioned",
+			"status":    status,
 			"driftHistory": map[string]any{
 				"lastDetectedTime": lastDetected,
 				"resources":        resources,
@@ -308,18 +299,18 @@ func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 		map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg", "detectedTime": "2026-12-06T12:05:00Z"},
 	}
 
-	// Within 5m grace -> suppressed, though underlying FeatureDrift remains intact.
-	withinGrace := mkSummary("2026-12-06T12:06:00Z", "2026-12-06T12:00:00Z", drifted)
-	if got := EvaluateObjectIssues(withinGrace, now); len(got) != 0 {
+	// Within 5m grace while Provisioning (unreconciled) -> suppressed, though underlying FeatureDrift remains intact.
+	withinGrace := mkSummary("Provisioning", "2026-12-06T12:06:00Z", "2026-12-06T12:00:00Z", drifted)
+	if got := EvaluateObjectIssuesRedacted(withinGrace, now, nil); len(got) != 0 {
 		t.Fatalf("within 5m grace should suppress SveltosDriftDetected, got %+v", got)
 	}
 	if facts := DescribeObject(withinGrace); facts == nil || facts.Summary == nil || facts.Summary.Features[0].Drift == nil || facts.Summary.Features[0].Drift.Reconciled {
 		t.Fatalf("underlying FeatureDrift must stay intact during grace: %+v", facts)
 	}
 
-	// At/past 5m grace and unreconciled -> emitted.
-	pastGrace := mkSummary("2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
-	got := EvaluateObjectIssues(pastGrace, now)
+	// At/past 5m grace and unreconciled (Provisioning) -> emitted.
+	pastGrace := mkSummary("Provisioning", "2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
+	got := EvaluateObjectIssuesRedacted(pastGrace, now, nil)
 	if len(got) != 1 || got[0].Reason != "SveltosDriftDetected" || got[0].Fingerprint != "drift/Resources" {
 		t.Fatalf("at 5m grace = %+v, want SveltosDriftDetected", got)
 	}
@@ -327,191 +318,223 @@ func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 		t.Fatalf("drift issue message = %q, want drifted resource name", got[0].Message)
 	}
 
-	// Reconciled (lastAppliedTime >= lastDetectedTime) -> suppressed even past grace.
-	reconciled := mkSummary("2026-12-06T12:00:00Z", "2026-12-06T12:01:00Z", drifted)
-	if got := EvaluateObjectIssues(reconciled, now); len(got) != 0 {
-		t.Fatalf("reconciled drift should not raise issue, got %+v", got)
+	// Reconciled (Provisioned) -> suppressed even when spoke clock (lastDetectedTime) is ahead of mgmt clock (lastAppliedTime).
+	reconciledSkewed := mkSummary("Provisioned", "2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
+	if got := EvaluateObjectIssuesRedacted(reconciledSkewed, now, nil); len(got) != 0 {
+		t.Fatalf("reconciled drift under spoke clock skew should not raise issue, got %+v", got)
+	}
+	if facts := DescribeObject(reconciledSkewed); facts == nil || facts.Summary == nil || facts.Summary.Features[0].Drift == nil || !facts.Summary.Features[0].Drift.Reconciled {
+		t.Fatalf("reconciled drift under clock skew should report Reconciled=true: %+v", facts)
 	}
 
 	// Zero now -> suppressed.
-	if got := EvaluateObjectIssues(pastGrace, time.Time{}); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(pastGrace, time.Time{}, nil); len(got) != 0 {
 		t.Fatalf("zero now should suppress drift issue, got %+v", got)
 	}
 }
 
-func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
-	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
-
-	t.Run("new dependency on a week-old summary starts grace at blocked onset, not creationTimestamp", func(t *testing.T) {
-		sum := &unstructured.Unstructured{Object: map[string]any{
+func TestDryRunPlanConflictDeliveryAndPlan(t *testing.T) {
+	mkProfile := func(syncMode string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1",
-			"kind":       "ClusterSummary",
-			"metadata": map[string]any{
-				"name":              "app-sveltos-spoke-a",
-				"namespace":         "fleet",
-				"creationTimestamp": now.Add(-7 * 24 * time.Hour).Format(time.RFC3339),
-				"ownerReferences": []any{map[string]any{
-					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-app",
-				}},
-			},
-			"spec": map[string]any{
-				"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
-				"clusterProfileSpec": map[string]any{"dependsOn": []any{"base"}},
-			},
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "guardrails-next", "uid": "cp-gn"},
+			"spec":       map[string]any{"syncMode": syncMode},
 			"status": map[string]any{
-				"dependencies":     "waiting on ClusterProfile base",
-				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				},
 			},
 		}}
-
-		// First observed now -> within 5m grace despite 7-day-old creationTimestamp.
-		evFresh := EvaluateTargetBlocked(TargetBlockedInput{
-			Summary:       sum,
-			ObservedSince: now.Add(-1 * time.Minute),
-			Now:           now,
-		})
-		if !evFresh.Blocked || evFresh.PastGrace {
-			t.Fatalf("week-old summary freshly blocked = %+v, want Blocked=true PastGrace=false", evFresh)
+	}
+	mkSummary := func(syncMode string, helmSummaries []any) *unstructured.Unstructured {
+		status := map[string]any{}
+		if len(helmSummaries) > 0 {
+			status["helmReleaseSummaries"] = helmSummaries
 		}
-
-		// Observed for >= 5m -> past grace.
-		evOldObs := EvaluateTargetBlocked(TargetBlockedInput{
-			Summary:       sum,
-			ObservedSince: now.Add(-6 * time.Minute),
-			Now:           now,
-		})
-		if !evOldObs.Blocked || !evOldObs.PastGrace || !evOldObs.Onset.Equal(now.Add(-6*time.Minute)) {
-			t.Fatalf("observed past grace = %+v, want PastGrace=true", evOldObs)
-		}
-
-		// When Sveltos records a blocked transition timestamp on status.conditions, that timestamp drives grace.
-		sumWithCond := sum.DeepCopy()
-		_ = unstructured.SetNestedSlice(sumWithCond.Object, []any{
-			map[string]any{
-				"type":               "Dependencies",
-				"status":             "False",
-				"reason":             "BlockedOnDependencies",
-				"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
-			},
-		}, "status", "conditions")
-		evCondYoung := EvaluateTargetBlocked(TargetBlockedInput{
-			Summary:       sumWithCond,
-			ObservedSince: now.Add(-10 * time.Minute),
-			Now:           now,
-		})
-		if !evCondYoung.OnsetFromSveltos || evCondYoung.PastGrace {
-			t.Fatalf("condition transition 2m ago = %+v, want OnsetFromSveltos=true PastGrace=false", evCondYoung)
-		}
-	})
-
-	t.Run("staged update uses summary embedded dependsOn (base-v1), never current profile (base-v2)", func(t *testing.T) {
-		mkCP := func(name, uid string) *unstructured.Unstructured {
-			return &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
-				"metadata": map[string]any{"name": name, "uid": uid},
-				"status": map[string]any{
-					"matchingClusters": []any{
-						map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
-					},
-				},
-			}}
-		}
-		mkSum := func(name, ownerName, ownerUID, status string) *unstructured.Unstructured {
-			return &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
-				"metadata": map[string]any{
-					"name": name, "namespace": "fleet",
-					"ownerReferences": []any{map[string]any{
-						"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": ownerName, "uid": ownerUID,
-					}},
-				},
-				"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
-				"status": map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": status}}},
-			}}
-		}
-		baseV1CP := mkCP("base-v1", "cp-v1")
-		baseV2CP := mkCP("base-v2", "cp-v2")
-		appCP := mkCP("app", "cp-app")
-		_ = unstructured.SetNestedStringSlice(appCP.Object, []string{"base-v2"}, "spec", "dependsOn")
-
-		sumApp := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
-			"metadata": map[string]any{
-				"name": "app-sveltos-spoke-a", "namespace": "fleet",
-				"ownerReferences": []any{map[string]any{
-					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-app",
-				}},
-			},
-			"spec": map[string]any{
-				"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
-				"clusterProfileSpec": map[string]any{"dependsOn": []any{"base-v1"}},
-			},
-			"status": map[string]any{
-				"dependencies":     "waiting on ClusterProfile base-v1",
-				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
-			},
-		}}
-		sumV1 := mkSum("base-v1-sveltos-spoke-a", "base-v1", "cp-v1", "Provisioning")
-		sumV2 := mkSum("base-v2-sveltos-spoke-a", "base-v2", "cp-v2", "Failed")
-
-		ev := EvaluateTargetBlocked(TargetBlockedInput{
-			Summary:            sumApp,
-			DependencyProfiles: []*unstructured.Unstructured{baseV1CP, baseV2CP, appCP},
-			TargetSummaries:    []*unstructured.Unstructured{sumV1, sumV2, sumApp},
-			TargetSummariesOK:  true,
-			ObservedSince:      now,
-			Now:                now,
-		})
-		if ev.FailingDepName != "" {
-			t.Fatalf("staged update blamed %q (%s), want no failing dep (base-v1 is provisioning, base-v2 is only on current profile)", ev.FailingDepName, ev.FailingDepState)
-		}
-		if len(ev.Blockers) != 1 || ev.Blockers[0] != "base-v1" {
-			t.Fatalf("blockers = %v, want [base-v1]", ev.Blockers)
-		}
-	})
-}
-
-func TestEvaluateObjectIssuesSummaryFeatureStates(t *testing.T) {
-	mkSummary := func(syncMode string, features ...any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1",
 			"kind":       "ClusterSummary",
-			"metadata":   map[string]any{"name": "sum", "namespace": "fleet"},
-			"spec":       map[string]any{"clusterProfileSpec": map[string]any{"syncMode": syncMode}},
-			"status":     map[string]any{"featureSummaries": features},
+			"metadata": map[string]any{
+				"name":      "guardrails-next-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace":   "fleet",
+				"clusterName":        "spoke-a",
+				"clusterType":        "Sveltos",
+				"clusterProfileSpec": map[string]any{"syncMode": syncMode},
+			},
+			"status": status,
 		}}
 	}
-	waiting := mkSummary("",
-		map[string]any{"featureID": "Helm", "status": "Provisioning"},
-		map[string]any{"featureID": "Resources", "status": "Blocked"})
-	waiting.Object["status"].(map[string]any)["dependencies"] = "A dependency is not fully deployed yet"
-
-	cases := []struct {
-		name    string
-		summary *unstructured.Unstructured
-		reasons []string
-	}{
-		{"waiting and provisioning do not fail", waiting, nil},
-		// Live Sveltos v1.18: a failing health check alternates Failed and
-		// Provisioning on every retry, keeping the message and the count.
-		{"a retry after a failure is still a failure", mkSummary("",
-			map[string]any{"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227),
-				"failureMessage": "health check 'canary-ready' for feature Resources failed"}), []string{"SveltosFeatureFailed"}},
-		{"dry run retry is not a failure", mkSummary("DryRun",
-			map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(3), "failureMessage": DryRunMessage}), nil},
-		{"dry run no-op is not a failure", mkSummary("DryRun",
-			map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage}), nil},
-		{"dry run non-retriable no-op is not a failure", mkSummary("DryRun",
-			map[string]any{"featureID": "Helm", "status": "FailedNonRetriable", "failureMessage": DryRunMessage}), nil},
+	mkReport := func(status map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      "guardrails-next--sveltos--spoke-a",
+				"namespace": "fleet",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+			"status": status,
+		}}
 	}
-	for _, tc := range cases {
+
+	conflictReport := mkReport(map[string]any{
+		"resourceReports": []any{
+			map[string]any{
+				"action":   "Conflict",
+				"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+			},
+		},
+	})
+
+	fleetRead := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
+	reports := []*unstructured.Unstructured{conflictReport}
+
+	// Dry-run profile + dry-run summary with current Conflict report -> StateWouldConflict in delivery & PlanPreviewWouldConflict in Plan.
+	dConflict := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dConflict.Targets) != 1 || dConflict.Targets[0].Detail.State != StateWouldConflict {
+		t.Fatalf("dry-run conflict delivery = %+v, want StateWouldConflict", dConflict.Targets)
+	}
+	if !strings.Contains(dConflict.Targets[0].Detail.Reason, "platform-guardrails/guardrails") {
+		t.Fatalf("reason = %q, want platform-guardrails/guardrails", dConflict.Targets[0].Detail.Reason)
+	}
+	plan := ReadPlanWithOptions(mkProfile("DryRun"), conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	if plan.PreviewState != PlanPreviewWouldConflict || plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 {
+		t.Fatalf("plan = %+v, want wouldConflict", plan)
+	}
+
+	// Sync mode mismatch (either profile or summary non-DryRun) -> never StateWouldConflict.
+	dContProf := ReadDeliveryWithOptions(mkProfile("Continuous"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dContProf.Targets) == 1 && dContProf.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("profile=Continuous summary=DryRun = %+v, must not be wouldConflict", dContProf.Targets[0].Detail)
+	}
+	dContSum := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("Continuous", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dContSum.Targets) == 1 && dContSum.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("profile=DryRun summary=Continuous = %+v, must not be wouldConflict", dContSum.Targets[0].Detail)
+	}
+
+	// Stale report (profile spec changed relative to summary snapshot) -> previousSpec, not wouldConflict.
+	editedProfile := mkProfile("DryRun")
+	_ = unstructured.SetNestedSlice(editedProfile.Object, []any{map[string]any{"kind": "ConfigMap", "name": "other"}}, "spec", "policyRefs")
+	dStale := ReadDeliveryWithOptions(editedProfile, []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dStale.Targets) != 1 || dStale.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("stale report delivery = %+v, must not be wouldConflict", dStale.Targets)
+	}
+	stalePlan := ReadPlanWithOptions(editedProfile, conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	if stalePlan.Freshness == nil || stalePlan.Freshness.Status != PlanFreshnessPreviousSpec {
+		t.Fatalf("stale plan freshness = %+v, want previousSpec", stalePlan.Freshness)
+	}
+
+	// Generation 2 with matching specs and a Conflict report -> StateWouldConflict.
+	gen2Profile := mkProfile("DryRun")
+	gen2Profile.SetGeneration(2)
+	dGen2 := ReadDeliveryWithOptions(gen2Profile, []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dGen2.Targets) != 1 || dGen2.Targets[0].Detail.State != StateWouldConflict {
+		t.Fatalf("gen2 matching specs delivery = %+v, want StateWouldConflict", dGen2.Targets)
+	}
+
+	// No ClusterReport -> StateDryRun (not wouldConflict).
+	dNoRep := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{})
+	if len(dNoRep.Targets) != 1 || dNoRep.Targets[0].Detail.State != StateDryRun {
+		t.Fatalf("no reports delivery = %+v, want StateDryRun", dNoRep.Targets)
+	}
+}
+
+func TestEvaluateObjectIssuesFeatureAndClusterStates(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, kind, syncMode string
+		status                      map[string]any
+		reasons                     []string
+	}{
+		{
+			name: "feature failures and summary failure", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"failureMessage": "summary rejected",
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"},
+					map[string]any{"featureID": "Kustomize", "status": "FailedNonRetriable"},
+				},
+			},
+			reasons: []string{"SveltosFeatureFailed", "SveltosFeatureFailed", "SveltosSummaryFailure"},
+		},
+		{
+			name: "conflict loser is reported once", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "FailedNonRetriable",
+					"failureMessage": "cannot manage chart podinfo/podinfo. ClusterSummary podinfo-sveltos-spoke-a managing it.\n"}},
+				"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Conflict",
+					"conflictMessage": "ClusterSummary podinfo-sveltos-spoke-a managing it"}},
+			},
+			reasons: []string{"SveltosHelmConflict"},
+		},
+		{
+			name: "waiting and provisioning do not fail", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Helm", "status": "Provisioning"},
+					map[string]any{"featureID": "Resources", "status": "Blocked"},
+				},
+				"dependencies": "A dependency is not fully deployed yet",
+			},
+		},
+		{
+			// Live Sveltos v1.18: a failing health check alternates Failed and
+			// Provisioning on every retry, keeping the message and the count.
+			name: "a retry after a failure is still a failure", group: "config.projectsveltos.io", kind: "ClusterSummary",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227),
+				"failureMessage": "health check 'canary-ready' for feature Resources failed"}}},
+			reasons: []string{"SveltosFeatureFailed"},
+		},
+		{
+			name: "dry run retry is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(3),
+				"failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "dry run no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "dry run non-retriable no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "FailedNonRetriable", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
+			name: "no readiness is not a failure", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{},
+		},
+		{
+			name: "connection down with failure", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{"connectionStatus": "Down", "failureMessage": "timed out"}, reasons: []string{"SveltosConnectionDown"},
+		},
+		{
+			name: "failure with connection healthy", group: "lib.projectsveltos.io", kind: "SveltosCluster",
+			status: map[string]any{"connectionStatus": "Healthy", "failureMessage": "probe failed"}, reasons: []string{"SveltosClusterFailure"},
+		},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": tc.group + "/v1beta1", "kind": tc.kind,
+				"metadata": map[string]any{"name": "example", "namespace": "fleet"},
+				"spec":     map[string]any{"clusterProfileSpec": map[string]any{"syncMode": tc.syncMode}},
+				"status":   tc.status,
+			}}
 			var reasons []string
-			for _, f := range EvaluateObjectIssues(tc.summary, time.Now()) {
-				reasons = append(reasons, f.Reason)
+			for _, issue := range EvaluateObjectIssuesRedacted(u, time.Now(), nil) {
+				reasons = append(reasons, issue.Reason)
 			}
+			slices.Sort(reasons)
 			if !slices.Equal(reasons, tc.reasons) {
-				t.Fatalf("reasons = %v, want %v", reasons, tc.reasons)
+				t.Fatalf("issue reasons = %v, want %v", reasons, tc.reasons)
 			}
 		})
 	}

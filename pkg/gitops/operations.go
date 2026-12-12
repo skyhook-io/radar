@@ -103,6 +103,14 @@ var (
 	ErrResourceSuspended = errors.New("resource is suspended")
 	// ErrSyncWithSourceUnsupported means there is no reconcilable source. HTTP 400.
 	ErrSyncWithSourceUnsupported = errors.New("sync with source is not supported for this resource")
+	// ErrVersionChanged: a version-bound write detected that the target object
+	// changed (or was recreated with a new UID) since it was reviewed. HTTP 409.
+	ErrVersionChanged = errors.New("the profile changed since you opened it; review it again")
+	// ErrInvalidSveltosKind: the requested Sveltos kind is not ClusterProfile or Profile. HTTP 400.
+	ErrInvalidSveltosKind = errors.New("invalid Sveltos profile kind")
+	// ErrPauseMutationNotApplied: Kubernetes accepted the pause/resume patch
+	// but returned the object without the requested pause annotation state. HTTP 409.
+	ErrPauseMutationNotApplied = errors.New("pause annotation mutation did not take effect")
 )
 
 // PartialSyncError records accepted reconcile requests, not controller completion.

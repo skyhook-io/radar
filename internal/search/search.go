@@ -243,7 +243,12 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	// loading or failed.
 
 	// Typed kinds.
+	visited := 0
+	visitBudgetHit := false
 	for _, tk := range typedKinds {
+		if visitBudgetHit {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
@@ -333,6 +338,11 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				return Result{}, err
 			}
 			if opts.visit != nil {
+				if opts.maxVisited > 0 && visited >= opts.maxVisited {
+					visitBudgetHit = true
+					break
+				}
+				visited++
 				if m, err := meta.Accessor(obj); err == nil && (inScope == nil || inScope[m.GetNamespace()]) {
 					opts.visit(ScannedObject{Kind: tk.Kind, Group: tk.Group, Object: m})
 				}
@@ -372,18 +382,26 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	}
 
 	// Dynamic kinds (CRDs and built-ins without typed listers).
-	gvrs, catalogErr := p.DynamicResources()
-	incompleteDiscovery := errors.Is(catalogErr, errIncompleteDiscovery)
-	if catalogErr != nil && !incompleteDiscovery {
-		cov.catalog(listErrorReason(catalogErr))
-	} else if incompleteDiscovery && len(q.KindFilter) == 0 {
-		cov.narrowed[resourceapi.NarrowedByKindCollection] = true
+	var gvrs []schema.GroupVersionResource
+	var catalogErr error
+	var incompleteDiscovery bool
+	if !visitBudgetHit {
+		gvrs, catalogErr = p.DynamicResources()
+		incompleteDiscovery = errors.Is(catalogErr, errIncompleteDiscovery)
+		if catalogErr != nil && !incompleteDiscovery {
+			cov.catalog(listErrorReason(catalogErr))
+		} else if incompleteDiscovery && len(q.KindFilter) == 0 {
+			cov.narrowed[resourceapi.NarrowedByKindCollection] = true
+		}
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
+		p.PrepareDynamicObservations(gvrs)
 	}
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	p.PrepareDynamicObservations(gvrs)
 	for _, gvr := range gvrs {
+		if visitBudgetHit {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
@@ -444,13 +462,19 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		if gated {
 			clusterAllowed, clusterAuthoritative = opts.DynamicKindAccess.ClusterWide(gvr.Group, gvr.Resource)
 		}
+		isSveltosReport := gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports"
 		checkItems := gated && !clusterAllowed
 		unknownAccessScope := checkItems && namespaces == nil
 		if checkItems {
 			if namespaces == nil {
 				// Namespace membership cannot enumerate a cluster-wide reader's
-				// exact-kind scope. Only individually authorized items can be kept.
+				// exact-kind scope. Only individually authorized items can be kept;
+				// callers requiring hidden-object SAR invariance and ClusterReport
+				// skip object-derived exact SAR probes here.
 				cov.kindGap(kind, gvr.Group, deniedReason(clusterAuthoritative), true)
+				if opts.noObjectDerivedExactSAR || isSveltosReport {
+					continue
+				}
 				accessNarrowed = true
 			} else {
 				allowed, unchecked := opts.DynamicKindAccess.InNamespaces(gvr.Group, gvr.Resource, namespaces)
@@ -630,7 +654,9 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, accessNarrowed || len(allowed) > 0)
 			}
 		}
-		res.Searched += len(items)
+		if !isSveltosReport {
+			res.Searched += len(items)
+		}
 		var inScope map[string]bool
 		if !clusterScoped {
 			inScope = namespaceSet(opts.Selection.Namespaces)
@@ -639,9 +665,49 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
+			isReportObj := k8score.IsSveltosClusterReport(u)
+			var projectedReport *unstructured.Unstructured
+			reportProjected := false
+			projectReportObj := func() *unstructured.Unstructured {
+				if !isReportObj {
+					return u
+				}
+				if reportProjected {
+					return projectedReport
+				}
+				reportProjected = true
+				if opts.ProjectSveltosReport != nil {
+					projectedReport = opts.ProjectSveltosReport(u)
+				} else {
+					projectedReport = k8score.RedactSveltosClusterReportWithCopy(u, aicontext.RedactSecrets)
+				}
+				return projectedReport
+			}
+			if isReportObj {
+				if opts.CanReadSveltosReport != nil {
+					if !opts.CanReadSveltosReport(u) {
+						continue
+					}
+				} else if opts.ProjectSveltosReport != nil {
+					if projectReportObj() == nil {
+						continue
+					}
+				}
+			}
+			if isSveltosReport {
+				res.Searched++
+			}
 			if opts.visit != nil {
+				if opts.maxVisited > 0 && visited >= opts.maxVisited {
+					visitBudgetHit = true
+					break
+				}
+				visited++
 				if inScope == nil || inScope[u.GetNamespace()] {
-					opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: u})
+					visitObj := projectReportObj()
+					if visitObj != nil {
+						opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: visitObj})
+					}
 				}
 				continue
 			}
@@ -651,19 +717,31 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				continue
 			}
 			// The hard filters read identity only, so an object they reject
-			// never has its content (or a Trivy report's findings) built.
+			// never has its content (or a Sveltos/Trivy report's payload) built.
 			query := queryFor(clusterScoped)
 			if !matchesModifiers(query, c) {
 				continue
 			}
 			matchObject := u
 			hitObject := u
+			explicitReportQuery := isReportObj && len(q.KindFilter) > 0
+			if isReportObj {
+				if explicitReportQuery {
+					if len(q.Tokens) > 0 || opts.Filter != nil || opts.Include != IncludeNone || opts.SummaryBuilder != nil {
+						matchObject = projectReportObj()
+						if matchObject == nil {
+							continue
+						}
+						hitObject = matchObject
+					}
+				} else if len(q.Tokens) > 0 || opts.Filter != nil {
+					matchObject = k8score.ProjectSveltosClusterReportStructureCopy(u)
+				}
+			}
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)
 				c.Annotations = matchObject.GetAnnotations()
-			} else if k8score.IsSveltosClusterReport(u) {
-				matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
 				hitObject = matchObject
 			}
 			if len(q.Tokens) > 0 {
@@ -690,6 +768,12 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 					continue
 				}
 				if !ok {
+					continue
+				}
+			}
+			if isReportObj && !explicitReportQuery && (opts.Include != IncludeNone || opts.SummaryBuilder != nil) {
+				hitObject = projectReportObj()
+				if hitObject == nil {
 					continue
 				}
 			}
@@ -826,6 +910,12 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	}
 	res.Hits = hits
 	res.Total = len(hits)
+	if opts.visitedOut != nil {
+		*opts.visitedOut = visited
+	}
+	if opts.budgetExceeded != nil {
+		*opts.budgetExceeded = visitBudgetHit
+	}
 	return res, nil
 }
 

@@ -12,6 +12,22 @@ import (
 // can see hundreds of namespaces.
 const MaxAccessChecks = 64
 
+// NewAccessBudget creates a per-request SAR budget seeded with limit checks.
+func NewAccessBudget(limit int32) *atomic.Int32 {
+	if limit < 0 {
+		limit = 0
+	}
+	var b atomic.Int32
+	b.Store(limit)
+	return &b
+}
+
+// ConsumeAccessBudget spends one check from budget, reporting false when budget
+// is nil or exhausted.
+func ConsumeAccessBudget(budget *atomic.Int32) bool {
+	return budget != nil && budget.Add(-1) >= 0
+}
+
 // BudgetedNamespaceAccess partitions a finite namespace set using cached
 // decisions and fresh checks. Nil and empty inputs both mean no members; empty
 // outputs may be nil. Denied members are omitted from both outputs. Results
@@ -24,13 +40,15 @@ const MaxAccessChecks = 64
 func BudgetedNamespaceAccess(ctx context.Context, namespaces []string, budget *atomic.Int32, cached func(ns string) (allowed, ok bool), check func(ns string) (allowed, answered bool)) (allowed, unchecked []string) {
 	var pending []string
 	for _, ns := range namespaces {
-		if v, ok := cached(ns); ok {
-			if v {
-				allowed = append(allowed, ns)
+		if cached != nil {
+			if v, ok := cached(ns); ok {
+				if v {
+					allowed = append(allowed, ns)
+				}
+				continue
 			}
-			continue
 		}
-		if ctx.Err() != nil || budget.Add(-1) < 0 {
+		if ctx.Err() != nil || !ConsumeAccessBudget(budget) {
 			unchecked = append(unchecked, ns)
 			continue
 		}
@@ -103,12 +121,13 @@ func ClusterFirstNamespaceAccess(ctx context.Context, namespaces []string, budge
 	if namespaces == nil {
 		return []string{}, []string{""}, nil
 	}
+	nsBudget := budget
 	if len(unknown) > 0 {
 		// A failed cluster check cannot invalidate known namespace decisions.
 		// Leave the rest unchecked without starting more reviews.
-		budget = new(atomic.Int32)
+		nsBudget = NewAccessBudget(0)
 	}
-	allowed, unchecked = BudgetedNamespaceAccess(ctx, namespaces, budget, cached, check)
+	allowed, unchecked = BudgetedNamespaceAccess(ctx, namespaces, nsBudget, cached, check)
 	decided := make(map[string]bool, len(allowed)+len(unchecked))
 	for _, ns := range allowed {
 		decided[ns] = true

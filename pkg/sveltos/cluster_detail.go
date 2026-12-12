@@ -3,9 +3,9 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -17,13 +17,13 @@ import (
 // SveltosCluster or CAPI Cluster registration. A nil object or a CAPI Cluster
 // (which carries no Sveltos connection status) yields an unknown verdict
 // (Ready == nil, Connected == false, Disconnected == false).
-func ReadRegistrationConnection(reg *unstructured.Unstructured) RegistrationConnection {
+func ReadRegistrationConnection(reg *unstructured.Unstructured) registrationConnection {
 	return readRegistrationConnection(reg, nil)
 }
 
-func readRegistrationConnection(reg *unstructured.Unstructured, redact func(string) string) RegistrationConnection {
+func readRegistrationConnection(reg *unstructured.Unstructured, redact func(string) string) registrationConnection {
 	if !isSveltosClusterObject(reg) {
-		return RegistrationConnection{}
+		return registrationConnection{}
 	}
 	connStatus := nestedString(reg.Object, "status", "connectionStatus")
 	failMsg := nestedString(reg.Object, "status", "failureMessage")
@@ -43,12 +43,12 @@ func readRegistrationConnection(reg *unstructured.Unstructured, redact func(stri
 		outConnStatus = redact(outConnStatus)
 	}
 
-	return RegistrationConnection{
+	return registrationConnection{
 		Ready:            ready,
 		Connected:        connected,
 		Disconnected:     disconnected,
 		ConnectionStatus: outConnStatus,
-		Reason:           clipDiagnostic(redact, failMsg, MaxDiagnosticBytes),
+		Reason:           clipDiagnostic(redact, failMsg, maxDiagnosticBytes),
 	}
 }
 
@@ -62,55 +62,98 @@ type clusterProfileEntry struct {
 	delivery  Delivery
 	target    TargetDelivery
 	apiVer    string
-	targetRef ClusterRef
+	targetRef Ref
 }
 
-// BuildClusterRows constructs sorted RegistrationOverview rows with per-cluster
+// buildClusterRows constructs sorted RegistrationRow rows with per-cluster
 // delivery rollups across readable SveltosCluster registrations and
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
-func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
+func buildClusterRows(in clusterRowsInput) []RegistrationRow {
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, regs, in.Redact)
+	targetAllowed := in.TargetNamespaceAllowed
+	if targetAllowed == nil && in.DisplayNamespaceAllowed == nil {
+		targetAllowed = in.RegistrationNamespaceAllowed
+	}
+	evaluated := evaluateProfiles(
+		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
+		in.SummariesRead, regs, targetAllowed, in.DisplayNamespaceAllowed,
+		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
+		in.Redact,
+	)
 	return buildRegistrationRows(in, evaluated, true, nil)
 }
 
 func evaluateProfiles(
-	clusterProfiles, profiles, summaries []*unstructured.Unstructured,
+	clusterProfiles, profiles, summaries, reports []*unstructured.Unstructured,
 	summariesRead ScopeRead,
 	regs map[TargetKey]*unstructured.Unstructured,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
 ) []evaluatedProfile {
-	byOwner := indexSummaries(summaries)
+	idx := &evidenceIndex{
+		SummariesByOwner: indexSummaries(summaries),
+		Registrations:    regs,
+	}
+	if len(reports) > 0 {
+		idx.ReportsByOwner = indexReports(reports)
+	}
+	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, callerAllowed, displayAllowed, rolloutSCRead, rolloutCAPIRead, redact)
+}
+
+func evaluateProfilesIndexed(
+	clusterProfiles, profiles []*unstructured.Unstructured,
+	idx *evidenceIndex,
+	summariesRead ScopeRead,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
+	redact func(string) string,
+) []evaluatedProfile {
 	out := make([]evaluatedProfile, 0, len(clusterProfiles)+len(profiles))
 	for _, list := range [][]*unstructured.Unstructured{clusterProfiles, profiles} {
 		for _, p := range list {
 			if !isProfileObject(p) {
 				continue
 			}
-			var owned []*unstructured.Unstructured
-			if uid := string(p.GetUID()); uid != "" {
-				owned = byOwner[uid]
-			}
 			out = append(out, evaluatedProfile{
-				profile:  p,
-				delivery: readDeliveryIndexed(p, owned, summariesRead, regs, redact),
+				profile: p,
+				delivery: readDeliveryIndexed(
+					p, idx.OwnedSummaries(p), idx.OwnedReports(p),
+					summariesRead, idx.Registrations, callerAllowed, displayAllowed,
+					rolloutSCRead, rolloutCAPIRead, redact,
+				),
 			})
 		}
 	}
 	return out
 }
 
-func registrationFromSveltosCluster(sc *unstructured.Unstructured, redact func(string) string) RegistrationOverview {
+func registrationFromSveltosCluster(sc *unstructured.Unstructured, redact func(string) string) RegistrationRow {
 	ns := sc.GetNamespace()
 	name := sc.GetName()
-	ref := ClusterRef{
+	ref := Ref{
 		Group:     ClusterGroup,
 		Kind:      "SveltosCluster",
 		Namespace: ns,
 		Name:      name,
 		UID:       string(sc.GetUID()),
 	}
-	facts := describeCluster(sc, redact)
+	conn := readRegistrationConnection(sc, redact)
+	paused, _ := nestedBool(sc.Object, "spec", "paused")
+	pullMode, _ := nestedBool(sc.Object, "spec", "pullMode")
+	hasWorkloadIdentity := hasNonNilField(sc.Object, "spec", "workloadIdentity")
+	kubeconfigSecret := nestedString(sc.Object, "spec", "kubeconfigName")
+	if kubeconfigSecret == "" && !pullMode && !hasWorkloadIdentity && name != "" {
+		kubeconfigSecret = name + "-sveltos-kubeconfig"
+	}
+	version := nestedString(sc.Object, "status", "version")
+	if redact != nil && version != "" {
+		version = redact(version)
+	}
 	var labels map[string]string
 	if l := sc.GetLabels(); len(l) > 0 {
 		labels = maps.Clone(l)
@@ -119,25 +162,26 @@ func registrationFromSveltosCluster(sc *unstructured.Unstructured, redact func(s
 	if apiVersion == "" {
 		apiVersion = ClusterGroup + "/v1beta1"
 	}
-	return RegistrationOverview{
+	return RegistrationRow{
 		Ref:                 ref,
 		APIVersion:          apiVersion,
 		Labels:              labels,
 		Registered:          true,
-		Ready:               facts.Ready,
-		Disconnected:        facts.Disconnected,
-		ConnectionStatus:    facts.ConnectionStatus,
-		Reason:              facts.FailureMessage,
-		KubernetesVersion:   facts.KubernetesVersion,
-		Paused:              facts.Paused,
-		PullMode:            facts.PullMode,
-		AgentLastReportTime: facts.AgentLastReportTime,
-		KubeconfigSecret:    facts.KubeconfigSecret,
+		Ready:               conn.Ready,
+		Disconnected:        conn.Disconnected,
+		ConnectionStatus:    conn.ConnectionStatus,
+		Reason:              conn.Reason,
+		KubernetesVersion:   version,
+		Paused:              paused,
+		PullMode:            pullMode,
+		AgentLastReportTime: nestedString(sc.Object, "status", "agentLastReportTime"),
+		KubeconfigSecret:    kubeconfigSecret,
+		HasWorkloadIdentity: hasWorkloadIdentity,
 	}
 }
 
-func registrationFromCAPICluster(target ClusterRef, capiObj *unstructured.Unstructured) RegistrationOverview {
-	reg := RegistrationOverview{
+func registrationFromCAPICluster(target Ref, capiObj *unstructured.Unstructured) RegistrationRow {
+	reg := RegistrationRow{
 		Ref: target,
 	}
 	if !isCAPIClusterObject(capiObj) {
@@ -158,18 +202,28 @@ func registrationFromCAPICluster(target ClusterRef, capiObj *unstructured.Unstru
 	return reg
 }
 
-func buildRegistrationRows(
-	in ClusterRowsInput,
-	evaluated []evaluatedProfile,
-	withRollups bool,
-	resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity,
-) []RegistrationOverview {
-	byKey := make(map[TargetKey]RegistrationOverview)
+// RegistrationDestinationTarget describes the registration to resolve for destination matching.
+func RegistrationDestinationTarget(reg *unstructured.Unstructured) DestinationTarget {
+	insecure, _ := nestedBool(reg.Object, "spec", "workloadIdentity", "insecureSkipTLSVerify")
+	pull, _ := nestedBool(reg.Object, "spec", "pullMode")
+	return DestinationTarget{
+		PullMode:                 pull,
+		Endpoint:                 nestedString(reg.Object, "spec", "workloadIdentity", "endpoint"),
+		CASecretName:             nestedString(reg.Object, "spec", "workloadIdentity", "caSecretRef", "name"),
+		WorkloadIdentityInsecure: insecure,
+		SecretName:               cmp.Or(nestedString(reg.Object, "spec", "kubeconfigName"), reg.GetName()+"-sveltos-kubeconfig"),
+		SecretKey:                nestedString(reg.Object, "spec", "kubeconfigKeyName"),
+	}
+}
+
+func buildRegistrationRows(in clusterRowsInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationRow {
+	byKey := make(map[TargetKey]RegistrationRow)
 	var targets map[TargetKey]DestinationTarget
 	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
 		targets = make(map[TargetKey]DestinationTarget)
 	}
 
+	liveRegs := make(map[TargetKey]*unstructured.Unstructured, len(in.SveltosClusters)+len(in.CAPIClusters))
 	for _, sc := range in.SveltosClusters {
 		if sc == nil {
 			continue
@@ -183,15 +237,10 @@ func buildRegistrationRows(
 			continue
 		}
 		reg := registrationFromSveltosCluster(sc, in.Redact)
-		key := reg.Ref.Key()
-		byKey[key] = reg
+		byKey[reg.Ref.Key()] = reg
+		liveRegs[reg.Ref.Key()] = sc
 		if targets != nil {
-			targets[key] = DestinationTarget{
-				PullMode:   reg.PullMode,
-				Endpoint:   nestedString(sc.Object, "spec", "workloadIdentity", "endpoint"),
-				SecretName: cmp.Or(reg.KubeconfigSecret, name+"-sveltos-kubeconfig"),
-				SecretKey:  nestedString(sc.Object, "spec", "kubeconfigKeyName"),
-			}
+			targets[reg.Ref.Key()] = RegistrationDestinationTarget(sc)
 		}
 	}
 
@@ -207,7 +256,7 @@ func buildRegistrationRows(
 		if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ns) {
 			continue
 		}
-		ref := ClusterRef{
+		ref := Ref{
 			Group:     CAPIGroup,
 			Kind:      "Cluster",
 			Namespace: ns,
@@ -216,11 +265,14 @@ func buildRegistrationRows(
 		}
 		reg := registrationFromCAPICluster(ref, cc)
 		byKey[reg.Ref.Key()] = reg
+		liveRegs[reg.Ref.Key()] = cc
 	}
 
 	var byTarget map[TargetKey][]clusterProfileEntry
+	var staleMismatch map[TargetKey]bool
 	if withRollups {
 		byTarget = make(map[TargetKey][]clusterProfileEntry)
+		staleMismatch = make(map[TargetKey]bool)
 		for _, ep := range evaluated {
 			rawAPIVersions := matchingClusterAPIVersions(ep.profile)
 			for _, td := range ep.delivery.Targets {
@@ -232,6 +284,11 @@ func buildRegistrationRows(
 					continue
 				}
 				key := ref.Key()
+				resolved := resolveRegistration(ref, liveRegs)
+				if td.Detail.StaleRegistration || resolved.UIDMismatch {
+					staleMismatch[key] = true
+					continue
+				}
 				apiVersion := rawAPIVersions[key]
 				byTarget[key] = append(byTarget[key], clusterProfileEntry{
 					profile:   ep.profile,
@@ -242,7 +299,7 @@ func buildRegistrationRows(
 				})
 				existing, exists := byKey[key]
 				if !exists {
-					byKey[key] = RegistrationOverview{
+					byKey[key] = RegistrationRow{
 						Ref:        ref,
 						APIVersion: apiVersion,
 					}
@@ -281,7 +338,7 @@ func buildRegistrationRows(
 							continue
 						}
 					}
-					byKey[key] = RegistrationOverview{
+					byKey[key] = RegistrationRow{
 						Ref:        ref,
 						APIVersion: apiVersion,
 					}
@@ -320,11 +377,13 @@ func buildRegistrationRows(
 		}
 	}
 
-	regs := make([]RegistrationOverview, 0, len(byKey))
+	regs := make([]RegistrationRow, 0, len(byKey))
 	for key, reg := range byKey {
 		if withRollups {
+			entries := byTarget[key]
+			sortClusterProfileEntries(entries)
 			unevaluated := globalUnevaluated + nsUnevaluated[reg.Ref.Namespace]
-			applyClusterRollup(&reg, byTarget[key], in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated)
+			applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated, staleMismatch[key])
 		}
 		if in.IncludeDestinations && !in.DestinationsDisabled {
 			if dest, ok := normDests[key]; ok {
@@ -357,116 +416,56 @@ func matchingClusterAPIVersions(profile *unstructured.Unstructured) map[TargetKe
 	return out
 }
 
+func sortClusterProfileEntries(entries []clusterProfileEntry) {
+	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
+		return cmp.Or(
+			cmp.Compare(stateRank(a.target.Detail.State), stateRank(b.target.Detail.State)),
+			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
+			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
+			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
+		)
+	})
+}
+
 func applyClusterRollup(
-	reg *RegistrationOverview,
+	reg *RegistrationRow,
 	entries []clusterProfileEntry,
 	cpRead, pRead, sumRead ScopeRead,
 	unevaluatedProfiles int,
+	staleMismatch bool,
 ) {
 	ns := reg.Ref.Namespace
 	profilesPartial := !cpRead.ClusterComplete || !pRead.coversNamespace(ns)
 	summariesGap := !sumRead.coversNamespace(ns)
+	targetPartial := slices.ContainsFunc(entries, func(e clusterProfileEntry) bool {
+		return e.target.Detail.Historical || e.target.Detail.StaleRegistration || e.target.RegistrationUnverified
+	})
 
-	counts := DeliveryCounts{Total: len(entries)}
-	var hasProblem bool
-	for _, e := range entries {
-		st := e.target.Detail.State
-		if st == StateCleanup {
-			counts.Cleanup++
-		} else {
-			incrementStateCount(&counts, st)
-		}
-		if st == StateFailed || st == StateConflict || st == StateBlocked {
-			hasProblem = true
-		}
+	reg.Partial = profilesPartial || staleMismatch || targetPartial || (len(entries) > 0 && summariesGap)
+	rollup, healthEligible := buildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
+	reg.RegistrationProfileCounts = &RegistrationProfileCounts{
+		ProfileCount:           len(entries),
+		HealthEligibleProfiles: healthEligible,
+		ProfilesPartial:        profilesPartial,
+		UnevaluatedProfiles:    unevaluatedProfiles,
 	}
-	counts.Attention = counts.Failed + counts.Conflict + counts.WouldConflict
-
-	reg.ProfileCount = len(entries)
-	reg.ProfilesPartial = profilesPartial
-	reg.UnevaluatedProfiles = unevaluatedProfiles
-	reg.Counts = &counts
-	reg.HasDeliveryProblem = hasProblem
-	reg.Partial = profilesPartial || (len(entries) > 0 && summariesGap)
-	if len(entries) > 0 {
-		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap)
-	} else if unevaluatedProfiles > 0 {
-		reg.DeliveryLabel = unevaluatedProfilesLabel(unevaluatedProfiles)
-	} else if profilesPartial {
-		reg.DeliveryLabel = "Unknown"
-	} else {
-		reg.DeliveryLabel = "—"
-	}
+	reg.Delivery = &rollup
 }
 
-func unevaluatedProfilesLabel(n int) string {
-	if n == 1 {
-		return "1 paused profile's targets not evaluated"
-	}
-	return fmt.Sprintf("%d paused profiles' targets not evaluated", n)
-}
-
-func buildClusterDeliveryLabel(counts DeliveryCounts, incomplete bool) string {
-	var parts []string
-	appendState := func(state TargetState, n int) {
-		if n <= 0 {
-			return
-		}
-		prefix := ""
-		if incomplete && state != StateUnknown {
-			prefix = "≥"
-		}
-		parts = append(parts, fmt.Sprintf("%s%d %s", prefix, n, strings.ToLower(targetStateLabel(state))))
-	}
-	for _, state := range StateOrder {
-		appendState(state, countForState(counts, state))
-	}
-	appendState(StateCleanup, counts.Cleanup)
-	return strings.Join(parts, " · ")
-}
-
-func countForState(counts DeliveryCounts, state TargetState) int {
-	switch state {
-	case StateFailed:
-		return counts.Failed
-	case StateConflict:
-		return counts.Conflict
-	case StateWouldConflict:
-		return counts.WouldConflict
-	case StateBlocked:
-		return counts.Blocked
-	case StateProvisioning:
-		return counts.Provisioning
-	case StateWaiting:
-		return counts.Waiting
-	case StatePrevious:
-		return counts.Previous
-	case StateNotStarted:
-		return counts.NotStarted
-	case StateUnknown:
-		return counts.Unknown
-	case StatePaused:
-		return counts.Paused
-	case StateDryRun:
-		return counts.DryRun
-	case StateDelivered:
-		return counts.Delivered
-	case StateCleanup:
-		return counts.Cleanup
-	default:
-		return 0
-	}
-}
-
-func compareRegistrationOverview(a, b RegistrationOverview) int {
-	rank := func(r RegistrationOverview) int {
+func compareRegistrationOverview(a, b RegistrationRow) int {
+	rank := func(r RegistrationRow) int {
 		if r.Disconnected {
 			return 0
 		}
-		if r.HasDeliveryProblem {
-			return 1
+		if r.Delivery != nil {
+			switch r.Delivery.Urgency {
+			case DeliveryUrgencyCritical:
+				return 1
+			case DeliveryUrgencyWarning:
+				return 2
+			}
 		}
-		return 2
+		return 3
 	}
 	return cmp.Or(
 		cmp.Compare(rank(a), rank(b)),
@@ -478,7 +477,7 @@ func compareRegistrationOverview(a, b RegistrationOverview) int {
 
 // BuildClusterDetail constructs the single-cluster detail response with its
 // registration connection verdict, worst-first targeting profiles evaluated via
-// ReadDelivery, per-kind coverage, bounded metadata, and an encoded-byte budget
+// ReadDeliveryWithOptions, per-kind coverage, bounded metadata, and an encoded-byte budget
 // check.
 func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	detail, _, err := buildClusterDetail(in)
@@ -494,25 +493,25 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	budget := in.ByteBudget
 	if budget <= 0 {
 		budget = DefaultByteBudget
-	} else if budget < MinByteBudget {
-		budget = MinByteBudget
+	} else if budget < minByteBudget {
+		budget = minByteBudget
 	}
 
-	ctx := truncateDiagnostic(in.Context, MaxDiagnosticBytes)
+	ctx := truncateDiagnostic(in.Context, maxDiagnosticBytes)
 	target := in.Target
 	if target.Group == "" {
 		k := normalizeTargetKey(target.Key())
 		target.Group = k.Group
 	}
 
-	var reg RegistrationOverview
+	var reg RegistrationRow
 	switch {
 	case isSveltosClusterObject(in.Registration):
 		reg = registrationFromSveltosCluster(in.Registration, in.Redact)
 	case isCAPIClusterObject(in.Registration):
 		reg = registrationFromCAPICluster(target, in.Registration)
 	default:
-		reg = RegistrationOverview{
+		reg = RegistrationRow{
 			Ref:               target,
 			RegistrationState: in.RegistrationState,
 		}
@@ -521,7 +520,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	var envelopeTruncated []string
 	if len(reg.Labels) > 0 {
 		var cut bool
-		reg.Labels, cut = capStringMap(reg.Labels, MaxEnvelopeLabels, maxSpecStringBytes)
+		reg.Labels, cut = capStringMap(reg.Labels, maxEnvelopeLabels, maxSpecStringBytes)
 		if cut {
 			envelopeTruncated = append(envelopeTruncated, "registration.labels")
 		}
@@ -530,14 +529,31 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	reg.KubeconfigSecret = truncateDiagnostic(reg.KubeconfigSecret, maxSpecStringBytes)
 
 	targetKey := reg.Ref.Key()
-	var singleReg map[TargetKey]*unstructured.Unstructured
-	if in.Registration != nil {
-		singleReg = indexRegistrations([]*unstructured.Unstructured{in.Registration})
+	rolloutReg := in.Registration
+	if in.HasRolloutRegistration {
+		rolloutReg = in.RolloutRegistration
 	}
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, singleReg, in.Redact)
+	var regLists [][]*unstructured.Unstructured
+	if len(in.RolloutRegistrations) > 0 {
+		regLists = append(regLists, in.RolloutRegistrations)
+	}
+	if rolloutReg != nil {
+		regLists = append(regLists, []*unstructured.Unstructured{rolloutReg})
+	}
+	rolloutRegs := indexRegistrations(regLists...)
+	evaluated := evaluateProfiles(
+		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
+		in.SummariesRead, rolloutRegs, in.TargetNamespaceAllowed, nil,
+		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead, in.Redact,
+	)
+	var liveRegMap map[TargetKey]*unstructured.Unstructured
+	if in.Registration != nil {
+		liveRegMap = indexRegistrations([]*unstructured.Unstructured{in.Registration})
+	}
 	var entries []clusterProfileEntry
 	var nonTargetingEvaluated []evaluatedProfile
 	var unevaluatedCount int
+	var staleMismatch bool
 	for _, ep := range evaluated {
 		if ep.delivery.TargetsNotEvaluated &&
 			(ep.profile.GetKind() == "ClusterProfile" || ep.profile.GetNamespace() == reg.Ref.Namespace) {
@@ -546,6 +562,11 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		matched := false
 		for _, td := range ep.delivery.Targets {
 			if td.Detail.Ref.Key() == targetKey {
+				resolved := resolveRegistration(td.Detail.Ref, liveRegMap)
+				if td.Detail.StaleRegistration || resolved.UIDMismatch {
+					staleMismatch = true
+					break
+				}
 				entries = append(entries, clusterProfileEntry{
 					profile:   ep.profile,
 					delivery:  ep.delivery,
@@ -561,35 +582,19 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		}
 	}
 
-	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount)
+	sortClusterProfileEntries(entries)
+	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount, staleMismatch)
 
-	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
-		return cmp.Or(
-			cmp.Compare(StateRank(a.target.Detail.State), StateRank(b.target.Detail.State)),
-			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
-			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
-			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
-		)
-	})
-
-	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
+	allTargeting := make([]ClusterProfileRow, 0, len(entries))
 	for _, e := range entries {
 		d := e.target.Detail
-		allTargeting = append(allTargeting, ClusterProfileTargeting{
-			Kind:            e.profile.GetKind(),
-			Namespace:       e.profile.GetNamespace(),
-			Name:            e.profile.GetName(),
-			UID:             string(e.profile.GetUID()),
-			SyncMode:        e.delivery.SyncMode,
-			Paused:          e.delivery.Paused,
-			State:           d.State,
-			Cleaning:        d.Cleaning,
-			RolloutPosition: d.RolloutPosition,
-			HasDrift:        d.HasDrift,
-			DriftReconciled: d.DriftReconciled,
-			Reason:          d.Reason,
-			LastApplied:     d.LastApplied,
-			SummaryRef:      d.SummaryRef,
+		allTargeting = append(allTargeting, ClusterProfileRow{
+			Profile:              Ref{Group: ConfigGroup, Kind: e.profile.GetKind(), Namespace: e.profile.GetNamespace(), Name: e.profile.GetName(), UID: string(e.profile.GetUID())},
+			Delivery:             &d.TargetSummary,
+			SyncMode:             e.delivery.SyncMode,
+			StopMatchingBehavior: d.StopMatchingBehavior,
+			Paused:               e.delivery.Paused,
+			PauseState:           e.delivery.PauseState,
 		})
 	}
 
@@ -607,8 +612,6 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			in.Profiles,
 			in.ClusterSets,
 			in.Sets,
-			nil,
-			nil,
 		)
 		siblingVisits = targetIdx.siblingVisits
 	}
@@ -636,7 +639,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		compact compactTargetingOutcome
 	}
 
-	var nonTargetingPage []NonTargetingProfile
+	var nonTargetingPage []ClusterProfileRow
 	var nonTargetingTotal, ntOffset, ntLimit, ntStart int
 	if in.IncludeNonTargeting {
 		ntOffset = max(in.NonTargetingOffset, 0)
@@ -676,24 +679,22 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		nonTargetingTotal = len(candidates)
 		ntStart = min(ntOffset, nonTargetingTotal)
 		pageCandidates := candidates[ntStart:min(ntStart+ntLimit, nonTargetingTotal)]
-		nonTargetingPage = make([]NonTargetingProfile, 0, len(pageCandidates))
+		nonTargetingPage = make([]ClusterProfileRow, 0, len(pageCandidates))
 		for _, cand := range pageCandidates {
 			setScopeRead, siblingScopeRead := scopesForProfile(cand.ep.profile)
-			nonTargetingPage = append(nonTargetingPage, NonTargetingProfile{
-				Kind:        cand.kind,
-				Namespace:   cand.ns,
-				Name:        cand.name,
-				UID:         string(cand.ep.profile.GetUID()),
+			nonTargetingPage = append(nonTargetingPage, ClusterProfileRow{
+				Profile:     Ref{Group: ConfigGroup, Kind: cand.kind, Namespace: cand.ns, Name: cand.name, UID: string(cand.ep.profile.GetUID())},
 				SyncMode:    cand.ep.delivery.SyncMode,
 				Paused:      cand.ep.delivery.Paused,
-				Explanation: targetIdx.explainFull(cand.ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact),
+				PauseState:  cand.ep.delivery.PauseState,
+				Explanation: new(targetIdx.explainFull(cand.ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact)),
 			})
 		}
 	}
 
-	var disagreementsSample []NonTargetingProfile
+	var disagreementsSample []ClusterProfileRow
 	var disagreementsTotal int
-	var disagreementsTruncated bool
+
 	var disagreementsLowerBound bool
 	if in.IncludeTargetingExplanations {
 		sampleLimit := in.TargetingDisagreementsLimit
@@ -724,22 +725,20 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			)
 		})
 		disagreementsTotal = len(recordedDisagreements) + len(unrecordedDisagreements)
-		disagreementsTruncated = disagreementsTotal > sampleLimit
-		disagreementsSample = make([]NonTargetingProfile, 0, min(disagreementsTotal, sampleLimit))
+
+		disagreementsSample = make([]ClusterProfileRow, 0, min(disagreementsTotal, sampleLimit))
 		for _, e := range recordedDisagreements {
 			if len(disagreementsSample) >= sampleLimit {
 				break
 			}
 			setScopeRead, siblingScopeRead := scopesForProfile(e.profile)
 			ts := e.target.Detail.TargetSummary
-			disagreementsSample = append(disagreementsSample, NonTargetingProfile{
-				Kind:        e.profile.GetKind(),
-				Namespace:   e.profile.GetNamespace(),
-				Name:        e.profile.GetName(),
-				UID:         string(e.profile.GetUID()),
+			disagreementsSample = append(disagreementsSample, ClusterProfileRow{
+				Profile:     Ref{Group: ConfigGroup, Kind: e.profile.GetKind(), Namespace: e.profile.GetNamespace(), Name: e.profile.GetName(), UID: string(e.profile.GetUID())},
 				SyncMode:    e.delivery.SyncMode,
 				Paused:      e.delivery.Paused,
-				Explanation: targetIdx.explainFull(e.profile, e.target.Summary, &ts, setScopeRead, siblingScopeRead, in.Redact),
+				PauseState:  e.delivery.PauseState,
+				Explanation: new(targetIdx.explainFull(e.profile, e.target.Summary, &ts, setScopeRead, siblingScopeRead, in.Redact)),
 			})
 		}
 		for _, ep := range unrecordedDisagreements {
@@ -747,14 +746,12 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 				break
 			}
 			setScopeRead, siblingScopeRead := scopesForProfile(ep.profile)
-			disagreementsSample = append(disagreementsSample, NonTargetingProfile{
-				Kind:        ep.profile.GetKind(),
-				Namespace:   ep.profile.GetNamespace(),
-				Name:        ep.profile.GetName(),
-				UID:         string(ep.profile.GetUID()),
+			disagreementsSample = append(disagreementsSample, ClusterProfileRow{
+				Profile:     Ref{Group: ConfigGroup, Kind: ep.profile.GetKind(), Namespace: ep.profile.GetNamespace(), Name: ep.profile.GetName(), UID: string(ep.profile.GetUID())},
 				SyncMode:    ep.delivery.SyncMode,
 				Paused:      ep.delivery.Paused,
-				Explanation: targetIdx.explainFull(ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact),
+				PauseState:  ep.delivery.PauseState,
+				Explanation: new(targetIdx.explainFull(ep.profile, nil, nil, setScopeRead, siblingScopeRead, in.Redact)),
 			})
 		}
 		disagreementsLowerBound = targetingDisagreementsInputIncomplete(in, reg.Ref.Namespace, coverage)
@@ -771,53 +768,75 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		}
 	}
 
-	var allApplied []AppliedGroup
-	var appliedTruncated bool
+	var allApplied []AppliedEvidence
+
 	var appliedState AppliedState
 	var appliedUnavailableCode readreason.Code
 	if in.IncludeApplied {
 		switch {
 		case in.Configuration != nil:
 			appliedState = AppliedStateRecorded
-			allApplied, appliedTruncated = boundClusterAppliedGroups(
-				ReadAppliedGroups(in.Configuration),
-				MaxClusterAppliedResources,
-				MaxClusterAppliedCharts,
+			rawGroups := readAppliedGroups(in.Configuration)
+			summaryByProfile := make(map[appliedProfileKey]*unstructured.Unstructured, len(entries))
+			for _, e := range entries {
+				summaryByProfile[appliedProfileKey{e.profile.GetKind(), e.profile.GetNamespace(), e.profile.GetName()}] = e.target.Summary
+			}
+			for i := range rawGroups {
+				pk := appliedProfileKey{rawGroups[i].Profile.Kind, rawGroups[i].Profile.Namespace, rawGroups[i].Profile.Name}
+				if in.RegistrationState == RegistrationNotRegistered ||
+					appliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
+					rawGroups[i].Historical = true
+					partial = true
+				}
+			}
+			allApplied, _ = boundClusterAppliedGroups(
+				rawGroups,
+				maxClusterAppliedResources,
+				maxClusterAppliedCharts,
 				in.Redact,
 			)
 		case in.ConfigurationRead.coversNamespace(reg.Ref.Namespace):
 			appliedState = AppliedStateNoConfiguration
-			allApplied = []AppliedGroup{}
+			allApplied = []AppliedEvidence{}
 		default:
 			appliedState = AppliedStateUnavailable
 			appliedUnavailableCode = in.ConfigurationRead.gapCodeFor(reg.Ref.Namespace, coverage["clusterconfigurations"])
-			allApplied = []AppliedGroup{}
+			allApplied = []AppliedEvidence{}
 		}
 	}
 
 	detail := ClusterDetail{
-		Context:                                 ctx,
-		Registration:                            reg,
-		Profiles:                                []ClusterProfileTargeting{},
-		ProfilesTotal:                           len(allTargeting),
-		NonTargetingTotal:                       nonTargetingTotal,
-		Offset:                                  ntOffset,
-		Limit:                                   ntLimit,
-		AppliedState:                            appliedState,
-		AppliedUnavailableCode:                  appliedUnavailableCode,
-		AppliedTruncated:                        appliedTruncated,
-		EnvelopeTruncated:                       envelopeTruncated,
-		Partial:                                 partial,
-		Coverage:                                coverage,
-		TargetingDisagreements:                  disagreementsSample,
-		TargetingDisagreementsTotal:             disagreementsTotal,
-		TargetingDisagreementsTruncated:         disagreementsTruncated,
+		Context:      ctx,
+		Registration: reg,
+		Profiles:     newPage(allTargeting),
+
+		AppliedState:           appliedState,
+		AppliedUnavailableCode: appliedUnavailableCode,
+
+		EnvelopeTruncated:      envelopeTruncated,
+		Partial:                partial,
+		Coverage:               coverage,
+		TargetingDisagreements: Page[ClusterProfileRow]{Items: disagreementsSample, Total: disagreementsTotal},
+
 		TargetingDisagreementsTotalIsLowerBound: disagreementsLowerBound,
 	}
+	if in.IncludeNonTargeting {
+		detail.NonTargeting = &Page[ClusterProfileRow]{
+			Items: nonNilSlice(nonTargetingPage), Total: nonTargetingTotal,
+		}
+		if next := ntStart + len(detail.NonTargeting.Items); next < nonTargetingTotal {
 
-	packClusterDetail(&detail, allTargeting, nonTargetingPage, ntStart, nonTargetingTotal, in.IncludeNonTargeting, allApplied, in.IncludeApplied, budget)
-	finalized, err := finalizeClusterDetail(detail, budget)
-	return finalized, siblingVisits, err
+			detail.NonTargeting.NextCursor = strconv.Itoa(next)
+		}
+	}
+	if in.IncludeApplied {
+		detail.Applied = newPage(allApplied)
+	}
+
+	if err := boundClusterDetail(&detail, ntStart, nonTargetingTotal, in.IncludeNonTargeting, in.IncludeApplied, budget); err != nil {
+		return ClusterDetail{}, siblingVisits, err
+	}
+	return detail, siblingVisits, nil
 }
 
 func targetingDisagreementsInputIncomplete(in ClusterDetailInput, clusterNS string, coverage map[string]*resourceapi.Coverage) bool {
@@ -858,251 +877,152 @@ func profileMatchesQuery(kind, namespace, name, lowerQuery string) bool {
 	return strings.Contains(strings.ToLower(kind), lowerQuery)
 }
 
-func packClusterDetail(
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func boundClusterDetail(
 	detail *ClusterDetail,
-	allTargeting []ClusterProfileTargeting,
-	nonTargetingPage []NonTargetingProfile,
 	ntStart, ntTotal int,
-	includeNonTargeting bool,
-	allApplied []AppliedGroup,
-	includeApplied bool,
+	includeNonTargeting, includeApplied bool,
 	budget int,
-) {
-	probe := *detail
-	probe.Profiles = []ClusterProfileTargeting{}
-	probe.ProfilesTruncated = true
-	if includeNonTargeting {
-		probe.NonTargeting = []NonTargetingProfile{}
-		probe.NonTargetingTruncated = true
-		probe.NonTargetingOmitted = ntTotal
-		if ntStart+1 < ntTotal {
-			probe.HasMore = true
-			next := ntTotal
-			probe.NextOffset = &next
+) error {
+	fits := func() (bool, error) {
+		wire, err := json.Marshal(detail)
+		if err != nil {
+			return false, err
 		}
+		return len(wire)+1 <= budget, nil
 	}
-	if includeApplied {
-		probe.Applied = []AppliedGroup{}
-		probe.AppliedOmittedGroups = len(allApplied)
-		probe.AppliedTruncated = true
+	if ok, err := fits(); err != nil || ok {
+		return err
 	}
-	probe.Partial = true
-	// Account for the trailing newline added by the HTTP JSON writer.
-	used := jsonLen(probe) + 1
+	detail.Partial = true
 
-	packed := make([]ClusterProfileTargeting, 0, len(allTargeting))
-	for _, row := range allTargeting {
-		delta := jsonLen(row)
-		if len(packed) > 0 {
-			delta++
-		}
-		if used+delta > budget {
-			if len(packed) == 0 {
-				bounded := boundClusterProfileTargeting(row, max(0, budget-used))
-				packed = append(packed, bounded)
-				used += jsonLen(bounded)
-			}
-			if len(packed) < len(allTargeting) {
-				detail.ProfilesTruncated = true
-				detail.Partial = true
-			}
-			break
-		}
-		packed = append(packed, row)
-		used += delta
-	}
-	detail.Profiles = packed
-
-	if includeNonTargeting {
-		packedNT := make([]NonTargetingProfile, 0, len(nonTargetingPage))
-		omitted := 0
-		for _, row := range nonTargetingPage {
-			comma := 0
-			if len(packedNT) > 0 {
-				comma = 1
-			}
-			delta := comma + jsonLen(row)
-			if used+delta <= budget {
-				packedNT = append(packedNT, row)
-				used += delta
-				continue
-			}
-			// Try bounding checks/reason; if even the minimum bounded row does
-			// not fit, drop it rather than appending oversized and failing the response.
-			if avail := budget - used - comma; avail > 0 {
-				bounded := boundNonTargetingProfile(row, avail)
-				if bDelta := comma + jsonLen(bounded); used+bDelta <= budget {
-					packedNT = append(packedNT, bounded)
-					used += bDelta
-					detail.NonTargetingTruncated = true
-					detail.Partial = true
-					continue
+	disagreements := &detail.TargetingDisagreements
+	clipDisagreements := func() error {
+		for len(disagreements.Items) > 0 {
+			checksClipped := false
+			for i := range disagreements.Items {
+				checks := &disagreements.Items[i].Explanation.Checks
+				if n := len(checks.Items); n > 0 {
+					checks.Items = checks.Items[:n/2]
+					checksClipped = true
 				}
 			}
-			detail.NonTargetingTruncated = true
-			detail.Partial = true
-			if len(packedNT) == 0 {
-				omitted = 1
+			if !checksClipped {
+				break
 			}
-			break
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
 		}
-		detail.NonTargeting = packedNT
-		detail.NonTargetingOmitted = omitted
-		if next := ntStart + len(packedNT) + omitted; next < ntTotal {
-			detail.HasMore = true
-			detail.NextOffset = &next
+		for len(disagreements.Items) > 0 {
+			disagreements.Items = disagreements.Items[:len(disagreements.Items)/2]
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
+		return ErrDetailTooLarge
+	}
+	if sample := disagreements.Items; len(sample) > 0 {
+		// Preserve the existing cluster sections when the sample alone pushes them over budget.
+		disagreements.Items = sample[:0]
+		coreFits, err := fits()
+		disagreements.Items = sample
+		if err != nil {
+			return err
+		}
+		if coreFits {
+			return clipDisagreements()
 		}
 	}
 
-	if includeApplied {
-		packedApplied := make([]AppliedGroup, 0, len(allApplied))
-		groupLens := make([]int, 0, len(allApplied))
-		// Pass 1: reserve every group's identity, state, and totals before filling
-		// rows so an early large group cannot starve later group summaries.
-		for _, grp := range allApplied {
-			summary := grp
-			summary.Resources = nil
-			summary.Charts = nil
-			if len(grp.Resources) > 0 || len(grp.Charts) > 0 {
-				summary.Truncated = true
-			}
-			sLen := jsonLen(summary)
-			delta := sLen
-			if len(packedApplied) > 0 {
-				delta++
-			}
-			if used+delta <= budget {
-				packedApplied = append(packedApplied, summary)
-				groupLens = append(groupLens, sLen)
-				used += delta
-				continue
-			}
-			detail.AppliedOmittedGroups = len(allApplied) - len(packedApplied)
-			detail.AppliedTruncated = true
-			detail.Partial = true
-			break
-		}
-		// Pass 2: fill rows in group order while budget remains.
-		for i := range packedApplied {
-			full := allApplied[i]
-			if len(full.Resources) == 0 && len(full.Charts) == 0 {
-				continue
-			}
-			baseLen := groupLens[i]
-			fullLen := jsonLen(full)
-			if used-baseLen+fullLen <= budget {
-				packedApplied[i] = full
-				used = used - baseLen + fullLen
-				continue
-			}
-			partialGrp := packedApplied[i]
-			partialGrp.Truncated = true
-			detail.AppliedTruncated = true
-			detail.Partial = true
-			resExhausted := false
-			for _, r := range full.Resources {
-				if len(partialGrp.Resources) == 0 {
-					cand := partialGrp
-					cand.Resources = []AppliedResource{r}
-					candLen := jsonLen(cand)
-					if used-baseLen+candLen > budget {
-						resExhausted = true
-						break
-					}
-					partialGrp = cand
-					used = used - baseLen + candLen
-					baseLen = candLen
-					continue
-				}
-				delta := 1 + jsonLen(r)
-				if used+delta > budget {
-					resExhausted = true
-					break
-				}
-				partialGrp.Resources = append(partialGrp.Resources, r)
-				used += delta
-				baseLen += delta
-			}
-			if !resExhausted {
-				for _, ch := range full.Charts {
-					if len(partialGrp.Charts) == 0 {
-						cand := partialGrp
-						cand.Charts = []AppliedChart{ch}
-						candLen := jsonLen(cand)
-						if used-baseLen+candLen > budget {
-							break
-						}
-						partialGrp = cand
-						used = used - baseLen + candLen
-						baseLen = candLen
-						continue
-					}
-					delta := 1 + jsonLen(ch)
-					if used+delta > budget {
-						break
-					}
-					partialGrp.Charts = append(partialGrp.Charts, ch)
-					used += delta
-					baseLen += delta
-				}
-			}
-			packedApplied[i] = partialGrp
-		}
-		detail.Applied = packedApplied
-	}
-}
+	if includeApplied && len(detail.Applied.Items) > 0 {
+		stripped := make([]AppliedEvidence, len(detail.Applied.Items))
+		for i, g := range detail.Applied.Items {
+			if len(g.Resources.Items) > 0 || len(g.Charts.Items) > 0 {
+				g.Resources.Items = []AppliedResource{}
+				g.Charts.Items = []AppliedChart{}
 
-func boundClusterProfileTargeting(row ClusterProfileTargeting, maxBytes int) ClusterProfileTargeting {
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation = nil
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Reason = truncateDiagnostic(firstReasonLine(row.Reason), 256)
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Reason = ""
-	row.SummaryRef = nil
-	row.LastApplied = ""
-	return row
-}
-
-func boundNonTargetingProfile(row NonTargetingProfile, maxBytes int) NonTargetingProfile {
-	if row.Explanation.Checks == nil {
-		row.Explanation.Checks = []TargetingCheck{}
-	}
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	if len(row.Explanation.Checks) > 0 {
-		if row.Explanation.ChecksTotal == 0 {
-			row.Explanation.ChecksTotal = len(row.Explanation.Checks)
+			}
+			stripped[i] = g
 		}
-		row.Explanation.Checks = []TargetingCheck{}
-		row.Explanation.ChecksTruncated = true
-	}
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation.Reason = truncateDiagnostic(firstReasonLine(row.Explanation.Reason), 256)
-	if jsonLen(row) <= maxBytes {
-		return row
-	}
-	row.Explanation.Reason = ""
-	row.Explanation.Delivery = nil
-	return row
-}
+		detail.Applied.Items = stripped
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+		for len(detail.Applied.Items) > 0 {
+			detail.Applied.Items = detail.Applied.Items[:len(detail.Applied.Items)/2]
 
-func finalizeClusterDetail(detail ClusterDetail, budget int) (ClusterDetail, error) {
-	wire, err := json.Marshal(detail)
-	if err != nil {
-		return ClusterDetail{}, err
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
 	}
-	if len(wire)+1 > budget {
-		return ClusterDetail{}, ErrDetailTooLarge
+
+	if includeNonTargeting && len(detail.NonTargeting.Items) > 0 {
+		compacted := make([]ClusterProfileRow, len(detail.NonTargeting.Items))
+		for i, row := range detail.NonTargeting.Items {
+			if len(row.Explanation.Checks.Items) > 0 {
+				row.Explanation = new(*row.Explanation)
+				row.Explanation.Checks.Items = []TargetingCheck{}
+			}
+			row.Explanation.Reason = truncateDiagnostic(firstReasonLine(row.Explanation.Reason), 256)
+			row.Explanation.Delivery = nil
+			compacted[i] = row
+		}
+		detail.NonTargeting.Items = compacted
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+		for len(detail.NonTargeting.Items) > 0 {
+			detail.NonTargeting.Items = detail.NonTargeting.Items[:len(detail.NonTargeting.Items)/2]
+			next := ntStart + max(1, len(detail.NonTargeting.Items))
+			if next < ntTotal {
+
+				detail.NonTargeting.NextCursor = strconv.Itoa(next)
+			} else {
+
+				detail.NonTargeting.NextCursor = ""
+			}
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
 	}
-	return detail, nil
+
+	if len(detail.Profiles.Items) > 0 {
+		compacted := make([]ClusterProfileRow, len(detail.Profiles.Items))
+		for i, row := range detail.Profiles.Items {
+			row.Explanation = nil
+			row.Delivery = new(*row.Delivery)
+			row.Delivery.Reason = truncateDiagnostic(firstReasonLine(row.Delivery.Reason), 256)
+			compacted[i] = row
+		}
+		detail.Profiles.Items = compacted
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+		for len(detail.Profiles.Items) > 1 {
+			detail.Profiles.Items = detail.Profiles.Items[:len(detail.Profiles.Items)/2]
+
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
+		row := detail.Profiles.Items[0]
+		row.Delivery.Reason = ""
+		row.Delivery.SummaryRef = nil
+		row.Delivery.LastApplied = ""
+		detail.Profiles.Items[0] = row
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+
+	return clipDisagreements()
 }

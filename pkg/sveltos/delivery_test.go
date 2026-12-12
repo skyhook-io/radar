@@ -247,7 +247,6 @@ func TestEffectiveFeatureState(t *testing.T) {
 		wantFailing      bool
 		wantRetrying     bool
 		wantNonRetriable bool
-		wantBenignDryRun bool
 		wantCleaning     bool
 		wantFailMsg      string
 		wantLastApplied  string
@@ -282,28 +281,25 @@ func TestEffectiveFeatureState(t *testing.T) {
 			wantFailMsg:  "health check failed",
 		},
 		{
-			name:             "dry run benign failure message normalized to Dry run",
-			feature:          map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
-			dryRun:           true,
-			wantDisplay:      "Dry run",
-			wantBenignDryRun: true,
-			wantFailMsg:      "",
-			wantLastApplied:  "2026-12-05T21:04:29Z",
+			name:        "dry run benign failure message normalized to Dry run",
+			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage, "lastAppliedTime": "2026-12-05T21:04:29Z"},
+			dryRun:      true,
+			wantDisplay: "Dry run",
+			wantFailMsg: "",
 		},
 		{
 			name:        "dry run message on non-dry-run profile is still a failure",
-			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": DryRunMessage},
+			feature:     map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": dryRunMessage},
 			dryRun:      false,
 			wantDisplay: "Failed",
 			wantFailing: true,
-			wantFailMsg: DryRunMessage,
+			wantFailMsg: dryRunMessage,
 		},
 		{
-			name:            "dry run raw-object Provisioning without retry failure normalizes to Dry run",
-			feature:         map[string]any{"featureID": "Resources", "status": "Provisioning", "lastAppliedTime": "2026-12-05T21:04:21Z"},
-			dryRun:          true,
-			wantDisplay:     "Dry run",
-			wantLastApplied: "2026-12-05T21:04:21Z",
+			name:        "dry run raw-object Provisioning without retry failure normalizes to Dry run",
+			feature:     map[string]any{"featureID": "Resources", "status": "Provisioning", "lastAppliedTime": "2026-12-05T21:04:21Z"},
+			dryRun:      true,
+			wantDisplay: "Dry run",
 		},
 		{
 			name:         "dry run never erases a real retrying failure",
@@ -334,19 +330,18 @@ func TestEffectiveFeatureState(t *testing.T) {
 				got.Failing != tc.wantFailing ||
 				got.Retrying != tc.wantRetrying ||
 				got.NonRetriable != tc.wantNonRetriable ||
-				got.BenignDryRun != tc.wantBenignDryRun ||
 				got.Cleaning != tc.wantCleaning ||
 				got.FailureMessage != tc.wantFailMsg ||
 				got.LastAppliedTime != tc.wantLastApplied {
-				t.Fatalf("EffectiveFeatureState = %+v, want display=%q failing=%v retrying=%v nonRetriable=%v benign=%v cleaning=%v msg=%q lastApplied=%q",
-					got, tc.wantDisplay, tc.wantFailing, tc.wantRetrying, tc.wantNonRetriable, tc.wantBenignDryRun, tc.wantCleaning, tc.wantFailMsg, tc.wantLastApplied)
+				t.Fatalf("EffectiveFeatureState = %+v, want display=%q failing=%v retrying=%v nonRetriable=%v cleaning=%v msg=%q lastApplied=%q",
+					got, tc.wantDisplay, tc.wantFailing, tc.wantRetrying, tc.wantNonRetriable, tc.wantCleaning, tc.wantFailMsg, tc.wantLastApplied)
 			}
 		})
 	}
 }
 
 func TestReadDeliveryV118Cases(t *testing.T) {
-	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18.json")
+	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	unseen := map[string]any{
 		"apiVersion": "lib.projectsveltos.io/v1beta1",
@@ -357,8 +352,8 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 
 	t.Run("partial rollout without counting Managing as delivered", func(t *testing.T) {
 		podinfo := findByName(t, cps, "podinfo")
-		d := ReadDelivery(podinfo, summaries, fleetRead)
-		if d.DeliveryLabel != "1/2 delivered · 1 failed" || d.Counts.Total != 2 || d.Counts.Delivered != 1 || d.Counts.Failed != 1 || d.Counts.Attention != 1 {
+		d := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
+		if d.DeliveryLabel != "1/2 delivered · 1 failed" || d.Counts.Total != 2 || d.StateCounts[StateDelivered] != 1 || d.StateCounts[StateFailed] != 1 || (d.Counts.Failed+d.Counts.WouldConflict) != 1 {
 			t.Fatalf("podinfo delivery = %+v", d)
 		}
 		src := extractProfileSource(podinfo)
@@ -368,15 +363,15 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			t.Fatalf("podinfo source = %+v", src)
 		}
 
-		monitoring := ReadDelivery(findByName(t, cps, "podinfo-monitoring"), summaries, fleetRead)
+		monitoring := ReadDeliveryWithOptions(findByName(t, cps, "podinfo-monitoring"), summaries, fleetRead, DeliveryOptions{})
 		if monitoring.Worst != StateBlocked || monitoring.BoardState != StateBlocked {
 			t.Fatalf("podinfo-monitoring worst=%q board=%q", monitoring.Worst, monitoring.BoardState)
 		}
 
 		teamA := findByName(t, ps, "team-a")
-		teamADel := ReadDelivery(teamA, summaries, fleetRead)
+		teamADel := ReadDeliveryWithOptions(teamA, summaries, fleetRead, DeliveryOptions{})
 		teamASrc := extractProfileSource(teamA)
-		if teamADel.DeliveryLabel != "2/2 delivered" || teamASrc.Label != "1 referenced ConfigMap/Secret" {
+		if teamADel.DeliveryLabel != "2/2 delivered" || teamASrc.Label != "1 ConfigMap/Secret" {
 			t.Fatalf("team-a label=%q source=%+v", teamADel.DeliveryLabel, teamASrc)
 		}
 	})
@@ -410,7 +405,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			}
 			caughtUp = append(caughtUp, cp)
 		}
-		d := ReadDelivery(configured, caughtUp, fleetRead)
+		d := ReadDeliveryWithOptions(configured, caughtUp, fleetRead, DeliveryOptions{})
 		hasResources := slices.ContainsFunc(d.Targets[0].Detail.Features, func(f FeatureDetail) bool {
 			return f.FeatureID == "Resources" && f.Status == "Not reported"
 		})
@@ -422,7 +417,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 	t.Run("summary holding older spec reads as previous version", func(t *testing.T) {
 		configured := findByName(t, cps, "podinfo")
 		_ = unstructured.SetNestedSlice(configured.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
-		d := ReadDelivery(configured, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(configured, summaries, fleetRead, DeliveryOptions{})
 		var spokeA *TargetDelivery
 		for i := range d.Targets {
 			if d.Targets[i].Detail.Ref.Name == "spoke-a" {
@@ -444,25 +439,25 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		other.SetNamespace("other")
 		other.SetUID("other-uid")
 		_ = unstructured.SetNestedSlice(other.Object, []any{unseen}, "status", "matchingClusters")
-		dOther := ReadDelivery(other, summaries, fleetRead)
+		dOther := ReadDeliveryWithOptions(other, summaries, fleetRead, DeliveryOptions{})
 		if dOther.Targets[0].Summary != nil {
 			t.Fatalf("expected no summary for other namespace/uid, got %v", dOther.Targets[0].Summary)
 		}
 
-		// Same UID in another namespace must still not join a Profile's summaries from fleet.
+		// Same UID in another namespace must neither keep cross-namespace matches nor join fleet summaries.
 		wrongNS := base.DeepCopy()
 		wrongNS.SetNamespace("other")
-		dWrongNS := ReadDelivery(wrongNS, summaries, fleetRead)
-		if dWrongNS.Targets[0].Summary != nil || len(dWrongNS.Cleanup) != 0 {
-			t.Fatalf("cross-namespace Profile joined fleet summaries: targets=%+v cleanup=%+v", dWrongNS.Targets, dWrongNS.Cleanup)
+		dWrongNS := ReadDeliveryWithOptions(wrongNS, summaries, fleetRead, DeliveryOptions{})
+		if len(dWrongNS.Targets) != 0 || len(dWrongNS.Cleanup) != 0 {
+			t.Fatalf("cross-namespace Profile joined fleet targets/summaries: targets=%+v cleanup=%+v", dWrongNS.Targets, dWrongNS.Cleanup)
 		}
 
 		replaced := base.DeepCopy()
 		replaced.SetUID("new-uid")
-		dReplaced := ReadDelivery(replaced, summaries, fleetRead)
+		dReplaced := ReadDeliveryWithOptions(replaced, summaries, fleetRead, DeliveryOptions{})
 		for _, row := range dReplaced.Targets {
 			if row.Absence != StateNotStarted {
-				t.Fatalf("recreated profile expected not-started, got %+v", row)
+				t.Fatalf("recreated profile expected notStarted, got %+v", row)
 			}
 		}
 	})
@@ -471,7 +466,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		base := findByName(t, cps, "podinfo")
 		mc := nestedSlice(base.Object, "status", "matchingClusters")
 		_ = unstructured.SetNestedSlice(base.Object, append(slices.Clone(mc), unseen), "status", "matchingClusters")
-		d := ReadDelivery(base, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(base, summaries, fleetRead, DeliveryOptions{})
 		if d.DeliveryLabel != "≥1/3 delivered · ≥1 failed · 1 unknown" {
 			t.Fatalf("label = %q", d.DeliveryLabel)
 		}
@@ -481,19 +476,19 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			t.Fatalf("states = %v, absence = %q", gotStates, d.Targets[1].Absence)
 		}
 
-		notStarted := ReadDelivery(findByName(t, cps, "podinfo"), nil, fleetRead)
+		notStarted := ReadDeliveryWithOptions(findByName(t, cps, "podinfo"), nil, fleetRead, DeliveryOptions{})
 		if notStarted.Targets[0].Absence != StateNotStarted || notStarted.DeliveryLabel != "0/2 delivered · 2 not started" {
 			t.Fatalf("notStarted = %+v", notStarted)
 		}
 
-		unknown := ReadDelivery(findByName(t, cps, "podinfo"), nil, ScopeRead{})
+		unknown := ReadDeliveryWithOptions(findByName(t, cps, "podinfo"), nil, ScopeRead{}, DeliveryOptions{})
 		if unknown.Targets[0].Absence != StateUnknown || unknown.DeliveryLabel != "Delivery count unknown · 2 unknown" {
 			t.Fatalf("unknown = %+v", unknown)
 		}
 	})
 
 	t.Run("dry run applied nothing and OneTime mode note", func(t *testing.T) {
-		preview := ReadDelivery(findByName(t, cps, "podinfo-upgrade-preview"), summaries, fleetRead)
+		preview := ReadDeliveryWithOptions(findByName(t, cps, "podinfo-upgrade-preview"), summaries, fleetRead, DeliveryOptions{})
 		if preview.DeliveryLabel != "Dry run · nothing applied" {
 			t.Fatalf("preview label = %q", preview.DeliveryLabel)
 		}
@@ -505,8 +500,8 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		if preview.Targets[0].Detail.Features[0].Status != "Dry run" {
 			t.Fatalf("dry run feature status = %q", preview.Targets[0].Detail.Features[0].Status)
 		}
-		if got := ModeNote("OneTime"); got != "OneTime: later spec changes are not applied" {
-			t.Fatalf("OneTime ModeNote = %q", got)
+		if got := modeNote("OneTime"); got == nil || got.Code != "one_time" || got.Text != "OneTime: later spec changes are not applied" {
+			t.Fatalf("OneTime ModeNote = %+v", got)
 		}
 
 		// DryRun with real failures uses "needs attention" (singular) / "need attention" (plural) and outranks dry-run board state.
@@ -516,14 +511,14 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		sumA.Object["status"] = map[string]any{
 			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "repo 500"}},
 		}
-		dOneFail := ReadDelivery(previewProf, []*unstructured.Unstructured{sumA, sumB}, fleetRead)
+		dOneFail := ReadDeliveryWithOptions(previewProf, []*unstructured.Unstructured{sumA, sumB}, fleetRead, DeliveryOptions{})
 		if dOneFail.DeliveryLabel != "Dry run · nothing applied · 1 needs attention" || dOneFail.BoardState != StateFailed {
 			t.Fatalf("dry run 1 real failure: label=%q board=%q", dOneFail.DeliveryLabel, dOneFail.BoardState)
 		}
 		sumB.Object["status"] = map[string]any{
 			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioning", "failureMessage": "repo 500", "consecutiveFailures": int64(2)}},
 		}
-		dTwoFail := ReadDelivery(previewProf, []*unstructured.Unstructured{sumA, sumB}, fleetRead)
+		dTwoFail := ReadDeliveryWithOptions(previewProf, []*unstructured.Unstructured{sumA, sumB}, fleetRead, DeliveryOptions{})
 		if dTwoFail.DeliveryLabel != "Dry run · nothing applied · 2 need attention" || dTwoFail.BoardState != StateFailed {
 			t.Fatalf("dry run 2 real failures (incl retry): label=%q board=%q", dTwoFail.DeliveryLabel, dTwoFail.BoardState)
 		}
@@ -533,14 +528,14 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		for _, annVal := range []string{"true", ""} {
 			paused := findByName(t, cps, "podinfo")
 			paused.SetAnnotations(map[string]string{PauseAnnotation: annVal})
-			if !IsPaused(paused) || !PauseAnnotationPresent(paused) {
+			if !isPaused(paused) || !PauseAnnotationPresent(paused) {
 				t.Fatalf("annotation %q should mark profile paused", annVal)
 			}
-			d := ReadDelivery(paused, summaries, fleetRead)
+			d := ReadDeliveryWithOptions(paused, summaries, fleetRead, DeliveryOptions{})
 			if d.DeliveryLabel != "1/2 delivered · 1 failed · Paused" {
 				t.Fatalf("paused label = %q", d.DeliveryLabel)
 			}
-			noSums := ReadDelivery(paused, nil, fleetRead)
+			noSums := ReadDeliveryWithOptions(paused, nil, fleetRead, DeliveryOptions{})
 			if noSums.Targets[0].Absence != StatePaused {
 				t.Fatalf("paused missing summary absence = %q", noSums.Targets[0].Absence)
 			}
@@ -553,14 +548,14 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			"reconciliationSuspended": true,
 			"suspensionReason":        "ClusterProfile is paused",
 		}
-		d := ReadDelivery(paused, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(paused, summaries, fleetRead, DeliveryOptions{})
 		if !d.Paused || !d.TargetsNotEvaluated || d.DeliveryLabel != "Paused · targets not evaluated" || len(d.Cleanup) != 0 || d.Worst != "" {
 			t.Fatalf("targetsNotEvaluated delivery = %+v", d)
 		}
 
 		empty := findByName(t, cps, "podinfo")
 		empty.Object["status"] = map[string]any{"matchingClusters": []any{}}
-		dEmpty := ReadDelivery(empty, nil, fleetRead)
+		dEmpty := ReadDeliveryWithOptions(empty, nil, fleetRead, DeliveryOptions{})
 		if dEmpty.TargetsNotEvaluated || dEmpty.DeliveryLabel != "No matching clusters" || dEmpty.Counts.Total != 0 {
 			t.Fatalf("empty matchingClusters = %+v", dEmpty)
 		}
@@ -576,7 +571,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			"matchingClusters": []any{first},
 			"failedClusters":   []any{map[string]any{"clusterRef": former, "failureMessage": "old failure"}},
 		}
-		d := ReadDelivery(changed, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(changed, summaries, fleetRead, DeliveryOptions{})
 		if len(d.Targets) != 1 || len(d.Cleanup) != 1 || !d.Cleanup[0].Unmatched || d.Cleanup[0].Ref.Name != "spoke-b" || d.DeliveryLabel != "1/1 delivered · 1 cleanup record" {
 			t.Fatalf("former target cleanup = %+v", d)
 		}
@@ -601,7 +596,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			"matchingClusters": []any{firstWithUID},
 			"failedClusters":   []any{map[string]any{"clusterRef": staleRef, "failureMessage": "stale cluster uid"}},
 		}
-		dUID := ReadDelivery(uidMismatch, summaries, fleetRead)
+		dUID := ReadDeliveryWithOptions(uidMismatch, summaries, fleetRead, DeliveryOptions{})
 		if dUID.Targets[0].Detail.State != StateDelivered || dUID.Targets[0].Detail.ProfileFailure != "" {
 			t.Fatalf("UID-mismatched failedCluster should be ignored, got %+v", dUID.Targets[0])
 		}
@@ -615,7 +610,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			"matchingClusters": []any{first},
 			"failedClusters":   []any{map[string]any{"clusterRef": first, "failureMessage": "update failed"}},
 		}
-		d := ReadDelivery(changed, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(changed, summaries, fleetRead, DeliveryOptions{})
 		row := d.Targets[0]
 		if row.Delivered || !row.NeedsAttention || row.Detail.ProfileFailure != "update failed" ||
 			len(row.Detail.Features) != 1 || row.Detail.Features[0].Status != "Provisioned" ||
@@ -626,8 +621,8 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 
 	t.Run("losing Helm claimant is in conflict and keeps independent failures", func(t *testing.T) {
 		rivalProfile := findByName(t, cps, "podinfo-rival")
-		rival := ReadDelivery(rivalProfile, summaries, fleetRead)
-		if rival.DeliveryLabel != "0/1 delivered · 1 in conflict" || rival.Counts.Failed != 0 || !rival.Targets[0].NeedsAttention || rival.Targets[0].Detail.State != StateConflict {
+		rival := ReadDeliveryWithOptions(rivalProfile, summaries, fleetRead, DeliveryOptions{})
+		if rival.DeliveryLabel != "0/1 delivered · 1 in conflict" || rival.StateCounts[StateFailed] != 0 || !rival.Targets[0].NeedsAttention || rival.Targets[0].Detail.State != StateConflict {
 			t.Fatalf("rival = %+v", rival)
 		}
 		if len(rival.Targets[0].Detail.HelmReleases) != 1 || !strings.Contains(rival.Targets[0].Detail.HelmReleases[0].ConflictMessage, "podinfo-sveltos-spoke-a") {
@@ -637,7 +632,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		// DryRun conflict -> wouldConflict.
 		dryRival := rivalProfile.DeepCopy()
 		_ = unstructured.SetNestedField(dryRival.Object, "DryRun", "spec", "syncMode")
-		dDryRival := ReadDelivery(dryRival, summaries, fleetRead)
+		dDryRival := ReadDeliveryWithOptions(dryRival, summaries, fleetRead, DeliveryOptions{})
 		if dDryRival.Targets[0].Detail.State != StateWouldConflict || dDryRival.BoardState != StateWouldConflict {
 			t.Fatalf("dryRival state=%q boardState=%q", dDryRival.Targets[0].Detail.State, dDryRival.BoardState)
 		}
@@ -646,7 +641,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		mixed := rival.Targets[0].Summary.DeepCopy()
 		fs := nestedSlice(mixed.Object, "status", "featureSummaries")
 		_ = unstructured.SetNestedSlice(mixed.Object, append(slices.Clone(fs), map[string]any{"featureID": "Resources", "status": "Failed"}), "status", "featureSummaries")
-		dMixed := ReadDelivery(rivalProfile, []*unstructured.Unstructured{mixed}, fleetRead)
+		dMixed := ReadDeliveryWithOptions(rivalProfile, []*unstructured.Unstructured{mixed}, fleetRead, DeliveryOptions{})
 		if dMixed.DeliveryLabel != "0/1 delivered · 1 failed" || dMixed.Targets[0].Detail.State != StateFailed {
 			t.Fatalf("mixed failure + conflict = %+v", dMixed)
 		}
@@ -654,7 +649,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 
 	t.Run("blocked and provisioning targets are not failures", func(t *testing.T) {
 		monProfile := findByName(t, cps, "podinfo-monitoring")
-		mon := ReadDelivery(monProfile, summaries, fleetRead)
+		mon := ReadDeliveryWithOptions(monProfile, summaries, fleetRead, DeliveryOptions{})
 		if mon.DeliveryLabel != "1/2 delivered · 1 blocked" || mon.Worst != StateBlocked ||
 			mon.Targets[0].Detail.State != StateBlocked || mon.Targets[0].NeedsAttention || mon.Targets[0].Delivered {
 			t.Fatalf("monitoring = %+v", mon)
@@ -664,26 +659,26 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		waiting.Object["status"] = map[string]any{
 			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
 		}
-		dProv := ReadDelivery(monProfile, []*unstructured.Unstructured{ready, waiting}, fleetRead)
+		dProv := ReadDeliveryWithOptions(monProfile, []*unstructured.Unstructured{ready, waiting}, fleetRead, DeliveryOptions{})
 		if dProv.DeliveryLabel != "1/2 delivered · 1 in progress" || dProv.Targets[0].Detail.State != StateProvisioning {
 			t.Fatalf("provisioning = %+v", dProv)
 		}
 	})
 
 	t.Run("worst first ordering and DryRun board bucket before summaries", func(t *testing.T) {
-		podinfo := ReadDelivery(findByName(t, cps, "podinfo"), summaries, fleetRead)
+		podinfo := ReadDeliveryWithOptions(findByName(t, cps, "podinfo"), summaries, fleetRead, DeliveryOptions{})
 		if podinfo.Targets[0].Detail.State != StateFailed || podinfo.Targets[1].Detail.State != StateDelivered || podinfo.Worst != StateFailed {
 			t.Fatalf("podinfo ordering = %+v", podinfo)
 		}
 
 		preview := findByName(t, cps, "podinfo-upgrade-preview")
-		noSums := ReadDelivery(preview, nil, fleetRead)
+		noSums := ReadDeliveryWithOptions(preview, nil, fleetRead, DeliveryOptions{})
 		if noSums.Worst != StateNotStarted || noSums.BoardState != StateDryRun {
 			t.Fatalf("dry run without summaries: worst=%q board=%q", noSums.Worst, noSums.BoardState)
 		}
 		untargeted := preview.DeepCopy()
 		untargeted.Object["status"] = map[string]any{"matchingClusters": []any{}}
-		dUntargeted := ReadDelivery(untargeted, nil, fleetRead)
+		dUntargeted := ReadDeliveryWithOptions(untargeted, nil, fleetRead, DeliveryOptions{})
 		if dUntargeted.Worst != "" || dUntargeted.BoardState != StateDryRun {
 			t.Fatalf("untargeted dry run: worst=%q board=%q", dUntargeted.Worst, dUntargeted.BoardState)
 		}
@@ -691,7 +686,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 
 	t.Run("active summary beats terminating summary for same target and matched cleaning stays in total", func(t *testing.T) {
 		base := findByName(t, cps, "podinfo")
-		dBase := ReadDelivery(base, summaries, fleetRead)
+		dBase := ReadDeliveryWithOptions(base, summaries, fleetRead, DeliveryOptions{})
 		active := dBase.Targets[1].Summary.DeepCopy() // spoke-a Provisioned
 		terminating := active.DeepCopy()
 		terminating.SetName(active.GetName() + "-old")
@@ -700,7 +695,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		_ = unstructured.SetNestedSlice(terminating.Object, []any{map[string]any{"featureID": "Helm", "status": "Removing"}}, "status", "featureSummaries")
 
 		// Both terminating (first) and active present: active must win for the target row, while terminating lands in cleanup.
-		dBoth := ReadDelivery(base, []*unstructured.Unstructured{terminating, active}, fleetRead)
+		dBoth := ReadDeliveryWithOptions(base, []*unstructured.Unstructured{terminating, active}, fleetRead, DeliveryOptions{})
 		var spokeA TargetDelivery
 		for _, r := range dBoth.Targets {
 			if r.Detail.Ref.Name == "spoke-a" {
@@ -716,13 +711,13 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 		_ = unstructured.SetNestedSlice(termFailed.Object, []any{
 			map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "uninstall failed"},
 		}, "status", "featureSummaries")
-		dTermFail := ReadDelivery(base, []*unstructured.Unstructured{termFailed}, fleetRead)
+		dTermFail := ReadDeliveryWithOptions(base, []*unstructured.Unstructured{termFailed}, fleetRead, DeliveryOptions{})
 		for _, r := range dTermFail.Targets {
 			if r.Detail.Ref.Name == "spoke-a" {
 				spokeA = r
 			}
 		}
-		if spokeA.Detail.State != StateFailed || !spokeA.Detail.Cleaning || dTermFail.Counts.Total != 2 || len(dTermFail.Cleanup) != 1 || dTermFail.Cleanup[0].State != StateFailed {
+		if spokeA.Detail.State != StateFailed || !spokeA.Detail.Cleaning || dTermFail.Counts.Total != 2 || len(dTermFail.Cleanup) != 1 || dTermFail.Cleanup[0].RecordedState != StateFailed {
 			t.Fatalf("terminating failing summary: spokeA=%+v counts=%+v cleanup=%+v", spokeA, dTermFail.Counts, dTermFail.Cleanup)
 		}
 	})
@@ -769,9 +764,9 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := ReadDeliveryWithOptions(p, summaries, fleetRead, DeliveryOptions{Registrations: clusters})
 			if d.Worst != want.worst || d.BoardState != want.boardState || d.DeliveryLabel != want.label ||
-				d.Counts.Total != want.total || d.Counts.Attention != want.attention {
+				d.Counts.Total != want.total || (d.Counts.Failed+d.Counts.WouldConflict) != want.attention {
 				t.Fatalf("%s: got worst=%q board=%q label=%q total=%d attn=%d; want worst=%q board=%q label=%q total=%d attn=%d",
-					name, d.Worst, d.BoardState, d.DeliveryLabel, d.Counts.Total, d.Counts.Attention,
+					name, d.Worst, d.BoardState, d.DeliveryLabel, d.Counts.Total, (d.Counts.Failed + d.Counts.WouldConflict),
 					want.worst, want.boardState, want.label, want.total, want.attention)
 			}
 		})
@@ -783,15 +778,15 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		if len(d.Targets) != 2 ||
 			d.Targets[0].Detail.Ref.Name != "spoke-a" || d.Targets[0].Detail.State != StateFailed || d.Targets[0].Detail.RolloutPosition != RolloutCurrent || !strings.Contains(d.Targets[0].Detail.Reason, "canary-ready") ||
 			d.Targets[1].Detail.Ref.Name != "spoke-b" || d.Targets[1].Detail.State != StateWaiting || d.Targets[1].Detail.RolloutPosition != RolloutWaiting ||
-			d.Targets[1].Detail.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-a" ||
+			d.Targets[1].Detail.Reason != "Waiting for a rollout slot: the update on spoke-a is failing" ||
 			len(d.RolloutHaltedBy) != 1 || d.RolloutHaltedBy[0].Name != "spoke-a" {
 			t.Fatalf("canary targets = %+v haltedBy=%+v", d.Targets, d.RolloutHaltedBy)
 		}
 
-		// Without registrations, Radar cannot verify spoke-b's eligibility, so it stays not-started.
-		dNoReg := ReadDelivery(canary, summaries, fleetRead)
+		// Without registrations, Radar cannot verify holder eligibility, so it omits inferred waiting/halted attribution and shows spoke-b's recorded state (notStarted).
+		dNoReg := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{})
 		if dNoReg.Targets[1].Detail.State != StateNotStarted || len(dNoReg.RolloutHaltedBy) != 0 {
-			t.Fatalf("without registrations: spoke-b=%q haltedBy=%+v, want not-started and not halted", dNoReg.Targets[1].Detail.State, dNoReg.RolloutHaltedBy)
+			t.Fatalf("without registrations: spoke-b=%+v haltedBy=%+v, want notStarted and not halted", dNoReg.Targets[1].Detail, dNoReg.RolloutHaltedBy)
 		}
 
 		// Retrying cycle: mutating canary's summary feature to Provisioning keeps spoke-a Failed.
@@ -810,7 +805,7 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 			}
 			retrying = append(retrying, cp)
 		}
-		dRetry := ReadDelivery(canary, retrying, fleetRead)
+		dRetry := ReadDeliveryWithOptions(canary, retrying, fleetRead, DeliveryOptions{})
 		if dRetry.Targets[0].Detail.State != StateFailed ||
 			dRetry.Targets[0].Detail.Features[0].Status != "Failed · retrying" ||
 			dRetry.Targets[0].Detail.Features[0].ConsecutiveFailures <= 0 {
@@ -818,11 +813,14 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		}
 	})
 
-	t.Run("team-quotas preserves lastAppliedTime on DryRun", func(t *testing.T) {
+	t.Run("team-quotas keeps DryRun timestamp as attempt evidence, not lastApplied", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		d := ReadDelivery(tq, summaries, fleetRead)
-		if d.LastApplied != "2026-12-05T21:04:21Z" {
-			t.Fatalf("team-quotas lastApplied = %q, want 2026-12-05T21:04:21Z", d.LastApplied)
+		d := ReadDeliveryWithOptions(tq, summaries, fleetRead, DeliveryOptions{})
+		if d.LastApplied != "" {
+			t.Fatalf("team-quotas lastApplied = %q, want empty on DryRun", d.LastApplied)
+		}
+		if len(d.Targets) == 0 || d.Targets[0].Detail.LastAttemptTime != "2026-12-05T21:04:21Z" {
+			t.Fatalf("team-quotas target lastAttemptTime = %+v, want 2026-12-05T21:04:21Z", d.Targets)
 		}
 	})
 }
@@ -910,20 +908,20 @@ func TestHelmTargets(t *testing.T) {
 	}}
 
 	// With summary: reads summary.spec.clusterProfileSpec (not profile.spec) + helmReleaseSummaries, deduped.
-	got := HelmTargets(profile, summary)
+	got := helmTargets(profile, summary)
 	want := []HelmTarget{
 		{ReleaseNamespace: "podinfo", ReleaseName: "podinfo.v1"},
 		{ReleaseNamespace: "podinfo", ReleaseName: "spoke-a"},
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("HelmTargets(profile, summary) = %+v, want %+v", got, want)
+		t.Fatalf("helmTargets(profile, summary) = %+v, want %+v", got, want)
 	}
 
 	// Without summary: falls back to profile.spec, filtering templated & invalid entries.
-	gotNoSum := HelmTargets(profile, nil)
+	gotNoSum := helmTargets(profile, nil)
 	wantNoSum := []HelmTarget{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo"}}
 	if !slices.Equal(gotNoSum, wantNoSum) {
-		t.Fatalf("HelmTargets(profile, nil) = %+v, want %+v", gotNoSum, wantNoSum)
+		t.Fatalf("helmTargets(profile, nil) = %+v, want %+v", gotNoSum, wantNoSum)
 	}
 }
 
@@ -962,13 +960,13 @@ func TestReadDeliveryCappedVsUncappedCoverage(t *testing.T) {
 		},
 	}}
 
-	dUncapped := ReadDelivery(profile, nil, uncappedRead)
+	dUncapped := ReadDeliveryWithOptions(profile, nil, uncappedRead, DeliveryOptions{})
 	if len(dUncapped.Targets) != 1 || dUncapped.Targets[0].Detail.State != StateNotStarted || dUncapped.Partial {
-		t.Fatalf("uncapped delivery = state=%q partial=%v, want not-started partial=false",
+		t.Fatalf("uncapped delivery = state=%q partial=%v, want notStarted partial=false",
 			dUncapped.Targets[0].Detail.State, dUncapped.Partial)
 	}
 
-	dCapped := ReadDelivery(profile, nil, cappedRead)
+	dCapped := ReadDeliveryWithOptions(profile, nil, cappedRead, DeliveryOptions{})
 	if len(dCapped.Targets) != 1 || dCapped.Targets[0].Detail.State != StateUnknown || !dCapped.Partial {
 		t.Fatalf("capped delivery = state=%q partial=%v, want unknown partial=true",
 			dCapped.Targets[0].Detail.State, dCapped.Partial)
@@ -1026,8 +1024,8 @@ func TestReadDeliverySummaryTieBreaksBothOrders(t *testing.T) {
 		olderProv := makeSum("app-sveltos-spoke-a-old", "2026-12-05T10:00:00Z", "", "Provisioned", "")
 		newerFail := makeSum("app-sveltos-spoke-a-new", "2026-12-05T11:00:00Z", "", "Failed", "newer failed")
 
-		d1 := ReadDelivery(profile, []*unstructured.Unstructured{olderProv, newerFail}, fleetRead)
-		d2 := ReadDelivery(profile, []*unstructured.Unstructured{newerFail, olderProv}, fleetRead)
+		d1 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{olderProv, newerFail}, fleetRead, DeliveryOptions{})
+		d2 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{newerFail, olderProv}, fleetRead, DeliveryOptions{})
 		if d1.BoardState != StateFailed || d2.BoardState != StateFailed ||
 			d1.Targets[0].Detail.SummaryRef.Name != "app-sveltos-spoke-a-new" ||
 			d2.Targets[0].Detail.SummaryRef.Name != "app-sveltos-spoke-a-new" {
@@ -1041,8 +1039,8 @@ func TestReadDeliverySummaryTieBreaksBothOrders(t *testing.T) {
 		sumA := makeSum("app-a", "2026-12-05T10:00:00Z", "", "Provisioned", "")
 		sumB := makeSum("app-b", "2026-12-05T10:00:00Z", "", "Failed", "boom")
 
-		d1 := ReadDelivery(profile, []*unstructured.Unstructured{sumA, sumB}, fleetRead)
-		d2 := ReadDelivery(profile, []*unstructured.Unstructured{sumB, sumA}, fleetRead)
+		d1 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{sumA, sumB}, fleetRead, DeliveryOptions{})
+		d2 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{sumB, sumA}, fleetRead, DeliveryOptions{})
 		if d1.BoardState != StateDelivered || d2.BoardState != StateDelivered ||
 			d1.Targets[0].Detail.SummaryRef.Name != "app-a" ||
 			d2.Targets[0].Detail.SummaryRef.Name != "app-a" {
@@ -1056,8 +1054,8 @@ func TestReadDeliverySummaryTieBreaksBothOrders(t *testing.T) {
 		active := makeSum("app-active", "2026-12-05T10:00:00Z", "", "Provisioned", "")
 		terminating := makeSum("app-term", "2026-12-05T12:00:00Z", "2026-12-05T12:05:00Z", "Failed", "dying")
 
-		d1 := ReadDelivery(profile, []*unstructured.Unstructured{active, terminating}, fleetRead)
-		d2 := ReadDelivery(profile, []*unstructured.Unstructured{terminating, active}, fleetRead)
+		d1 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{active, terminating}, fleetRead, DeliveryOptions{})
+		d2 := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{terminating, active}, fleetRead, DeliveryOptions{})
 		if d1.BoardState != StateDelivered || d2.BoardState != StateDelivered ||
 			d1.Targets[0].Detail.SummaryRef.Name != "app-active" ||
 			d2.Targets[0].Detail.SummaryRef.Name != "app-active" {
@@ -1127,7 +1125,7 @@ func TestHelmReleaseBadgeUsesSummarySnapshotSyncMode(t *testing.T) {
 
 	// Profile switched to DryRun while summary snapshot is still Continuous:
 	// target classifies as wouldConflict, release badge stays Conflict.
-	dContinuous := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary("Continuous")}, fleetRead)
+	dContinuous := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{makeSummary("Continuous")}, fleetRead, DeliveryOptions{})
 	if dContinuous.Targets[0].Detail.State != StateWouldConflict ||
 		len(dContinuous.Targets[0].Detail.HelmReleases) != 1 ||
 		dContinuous.Targets[0].Detail.HelmReleases[0].Status != "Conflict" {
@@ -1136,7 +1134,7 @@ func TestHelmReleaseBadgeUsesSummarySnapshotSyncMode(t *testing.T) {
 	}
 
 	// Once summary snapshot switches to DryRun, release badge becomes Would conflict.
-	dDryRun := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary("DryRun")}, fleetRead)
+	dDryRun := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{makeSummary("DryRun")}, fleetRead, DeliveryOptions{})
 	if dDryRun.Targets[0].Detail.State != StateWouldConflict ||
 		len(dDryRun.Targets[0].Detail.HelmReleases) != 1 ||
 		dDryRun.Targets[0].Detail.HelmReleases[0].Status != "Would conflict" {
@@ -1194,7 +1192,7 @@ func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
 	// Feature error loses its "permission denied" suffix when clipped, so the
 	// release error is no longer repeated in the sent feature text.
 	clippedSum := makeSummary(strings.Repeat("x", 5000)+"permission denied", "permission denied")
-	dClipped := ReadDelivery(profile, []*unstructured.Unstructured{clippedSum}, fleetRead)
+	dClipped := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{clippedSum}, fleetRead, DeliveryOptions{})
 	rel := dClipped.Targets[0].Detail.HelmReleases[0]
 	if rel.RepeatsFeatureFailure || rel.FailureMessage != "permission denied" {
 		t.Fatalf("clipped feature failure should not suppress release error: repeats=%v msg=%q", rel.RepeatsFeatureFailure, rel.FailureMessage)
@@ -1206,7 +1204,7 @@ func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
 
 	// Unclipped matching suffix naming the release marks RepeatsFeatureFailure=true.
 	shortSum := makeSummary("upgrade apps/app failed: permission denied\n", "permission denied")
-	dShort := ReadDelivery(profile, []*unstructured.Unstructured{shortSum}, fleetRead)
+	dShort := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{shortSum}, fleetRead, DeliveryOptions{})
 	if !dShort.Targets[0].Detail.HelmReleases[0].RepeatsFeatureFailure {
 		t.Fatalf("expected RepeatsFeatureFailure=true when unclipped feature text names the release and ends with release error")
 	}
@@ -1216,7 +1214,7 @@ func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
 		"upgrade failed: permission denied\n",
 		"upgrade apps/other failed: permission denied\n",
 	} {
-		dOther := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary(featErr, "permission denied")}, fleetRead)
+		dOther := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{makeSummary(featErr, "permission denied")}, fleetRead, DeliveryOptions{})
 		if dOther.Targets[0].Detail.HelmReleases[0].RepeatsFeatureFailure {
 			t.Fatalf("feature error %q should not suppress apps/app release error", featErr)
 		}
@@ -1228,16 +1226,327 @@ func TestTargetReasonPrefersSpecificFailureOverBookkeeping(t *testing.T) {
 	releases := []HelmReleaseDetail{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo", FailureMessage: `chart "podinfo" matching 99.0.0 not found`}}
 	features := []EffectiveFeature{{FeatureID: "Helm", Failing: true, FailureMessage: "helm install failed"}}
 
-	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", "", features, releases, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, conflict, "", nil, "", "", features, releases, nil, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
 		t.Fatalf("release failure should lead, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", features, nil, nil); got != "Helm: helm install failed" {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "", "", nil, "", "", features, nil, nil, nil); got != "Helm: helm install failed" {
 		t.Fatalf("feature failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", "", nil, nil, nil); got != "summary failed" {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "summary failed", "", nil, "", "", nil, nil, nil, nil); got != "summary failed" {
 		t.Fatalf("summary failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", nil, nil, nil); got != conflict {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "", "", nil, "", "", nil, nil, nil, nil); got != conflict {
 		t.Fatalf("profile failure is the fallback, got %q", got)
 	}
+}
+
+func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
+	fleetRead := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
+
+	mkProfile := func(syncMode string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "guardrails-next", "uid": "cp-gn"},
+			"spec": map[string]any{
+				"syncMode":   syncMode,
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+			},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+				},
+			},
+		}}
+	}
+	mkSummary := func(cluster, syncMode, featStatus string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "guardrails-next-sveltos-" + cluster,
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      cluster,
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode":   syncMode,
+					"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+				},
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": featStatus}},
+			},
+		}}
+	}
+	mkReport := func(cluster string, entries []any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      "guardrails-next--sveltos--" + cluster,
+				"namespace": "fleet",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": cluster},
+			"status": map[string]any{"resourceReports": entries},
+		}}
+	}
+
+	oneConflict := mkReport("spoke-a", []any{
+		map[string]any{
+			"action":   "Conflict",
+			"message":  "secret-should-not-appear-in-reason",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+		},
+		map[string]any{
+			"action":   "Create",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "audit"},
+		},
+	})
+	twoConflicts := mkReport("spoke-b", []any{
+		map[string]any{
+			"action":   "Conflict",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+		},
+		map[string]any{
+			"action":   "Conflict",
+			"resource": map[string]any{"group": "apps", "kind": "Deployment", "namespace": "platform-guardrails", "name": "enforcer"},
+		},
+	})
+	noConflict := mkReport("spoke-a", []any{
+		map[string]any{
+			"action":   "Create",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "audit"},
+		},
+	})
+
+	t.Run("dry-run target with Conflict entry classifies as WouldConflict", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "DryRun", "Provisioning"),
+			mkSummary("spoke-b", "DryRun", "Provisioning"),
+		}
+		d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict, twoConflicts},
+		})
+		if d.Worst != StateWouldConflict || d.BoardState != StateWouldConflict {
+			t.Fatalf("worst=%q boardState=%q, want wouldConflict", d.Worst, d.BoardState)
+		}
+		if d.StateCounts[StateWouldConflict] != 2 || (d.Counts.Failed+d.Counts.WouldConflict) != 2 || d.StateCounts[StateDryRun] != 0 {
+			t.Fatalf("counts = %+v, want wouldConflict=2 attention=2 dryRun=0", d.Counts)
+		}
+		if !strings.Contains(d.DeliveryLabel, "2 would conflict") {
+			t.Fatalf("deliveryLabel = %q, want 2 would conflict", d.DeliveryLabel)
+		}
+		wantA := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+		wantB := "ConfigMap platform-guardrails/guardrails and 1 more would conflict with another profile"
+		if d.Targets[0].Detail.State != StateWouldConflict || d.Targets[0].Detail.Reason != wantA || !d.Targets[0].NeedsAttention {
+			t.Fatalf("spoke-a = %+v, want wouldConflict with %q", d.Targets[0].Detail, wantA)
+		}
+		if d.Targets[1].Detail.State != StateWouldConflict || d.Targets[1].Detail.Reason != wantB || !d.Targets[1].NeedsAttention {
+			t.Fatalf("spoke-b = %+v, want wouldConflict with %q", d.Targets[1].Detail, wantB)
+		}
+		if strings.Contains(d.Targets[0].Detail.Reason, "secret-should-not-appear") {
+			t.Fatalf("plan conflict reason leaked report message: %q", d.Targets[0].Detail.Reason)
+		}
+	})
+
+	t.Run("non-dry-run target ignores ClusterReport conflicts", func(t *testing.T) {
+		p := mkProfile("Continuous")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "Continuous", "Provisioned"),
+			mkSummary("spoke-b", "Continuous", "Provisioned"),
+		}
+		d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict, twoConflicts},
+		})
+		if d.Worst != StateDelivered || d.BoardState != StateDelivered || d.StateCounts[StateWouldConflict] != 0 || d.StateCounts[StateConflict] != 0 {
+			t.Fatalf("non-dry-run profile affected by ClusterReport: worst=%q board=%q counts=%+v", d.Worst, d.BoardState, d.Counts)
+		}
+	})
+
+	t.Run("no ClusterReport or no Conflict action leaves DryRun unchanged", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "DryRun", "Provisioning"),
+			mkSummary("spoke-b", "DryRun", "Provisioning"),
+		}
+		dNone := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{})
+		if dNone.Worst != StateDryRun || dNone.BoardState != StateDryRun || dNone.StateCounts[StateDryRun] != 2 || dNone.StateCounts[StateWouldConflict] != 0 {
+			t.Fatalf("without reports = worst=%q board=%q counts=%+v", dNone.Worst, dNone.BoardState, dNone.Counts)
+		}
+		dClean := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{noConflict},
+		})
+		if dClean.Worst != StateDryRun || dClean.BoardState != StateDryRun || dClean.StateCounts[StateDryRun] != 2 || dClean.StateCounts[StateWouldConflict] != 0 {
+			t.Fatalf("without conflict action = worst=%q board=%q counts=%+v", dClean.Worst, dClean.BoardState, dClean.Counts)
+		}
+	})
+
+	findTarget := func(t *testing.T, d Delivery, name string) TargetDelivery {
+		t.Helper()
+		for _, td := range d.Targets {
+			if td.Detail.Ref.Name == name {
+				return td
+			}
+		}
+		t.Fatalf("target %q not found in %+v", name, d.Targets)
+		return TargetDelivery{}
+	}
+
+	t.Run("syncMode mismatch between profile and summary ignores ClusterReport conflicts", func(t *testing.T) {
+		// Profile switched from DryRun to Continuous while summary still records DryRun.
+		pCont := mkProfile("Continuous")
+		drySums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		dCont := ReadDeliveryWithOptions(pCont, drySums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dCont.StateCounts[StateWouldConflict] != 0 || dCont.StateCounts[StateConflict] != 0 || findTarget(t, dCont, "spoke-a").Detail.State == StateWouldConflict {
+			t.Fatalf("profile=Continuous summary=DryRun counted plan conflict: counts=%+v targets=%+v", dCont.Counts, dCont.Targets)
+		}
+
+		// Profile switched from Continuous to DryRun while summary still records Continuous.
+		pDry := mkProfile("DryRun")
+		contSums := []*unstructured.Unstructured{mkSummary("spoke-a", "Continuous", "Provisioned")}
+		dDry := ReadDeliveryWithOptions(pDry, contSums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dDry.StateCounts[StateWouldConflict] != 0 || dDry.StateCounts[StateConflict] != 0 || dDry.BoardState != StateDryRun {
+			t.Fatalf("profile=DryRun summary=Continuous counted plan conflict: board=%q counts=%+v targets=%+v", dDry.BoardState, dDry.Counts, dDry.Targets)
+		}
+	})
+
+	t.Run("stale ClusterReport leaves DryRun target as plain dryRun", func(t *testing.T) {
+		// Spec mismatch (previous plan): profile policyRefs changed after summary snapshot.
+		pEditedSpec := mkProfile("DryRun")
+		_ = unstructured.SetNestedSlice(pEditedSpec.Object, []any{
+			map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails-v2"},
+		}, "spec", "policyRefs")
+		sums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		dPrev := ReadDeliveryWithOptions(pEditedSpec, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dPrev.StateCounts[StateWouldConflict] != 0 || dPrev.BoardState != StateDryRun || findTarget(t, dPrev, "spoke-a").Detail.State == StateWouldConflict {
+			t.Fatalf("previous plan classified as wouldConflict: board=%q state=%q counts=%+v", dPrev.BoardState, findTarget(t, dPrev, "spoke-a").Detail.State, dPrev.Counts)
+		}
+
+		// Generation > 1 with matching specs still counts conflicts: ClusterReports carry no profile-generation field.
+		pGen2 := mkProfile("DryRun")
+		pGen2.SetGeneration(2)
+		dGen2 := ReadDeliveryWithOptions(pGen2, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dGen2.StateCounts[StateWouldConflict] != 1 || dGen2.BoardState != StateWouldConflict || findTarget(t, dGen2, "spoke-a").Detail.State != StateWouldConflict {
+			t.Fatalf("gen2 matching-spec plan = state:%q board:%q counts:%+v, want wouldConflict", findTarget(t, dGen2, "spoke-a").Detail.State, dGen2.BoardState, dGen2.Counts)
+		}
+	})
+
+	t.Run("duplicate ClusterReports prefer canonical name deterministically regardless of order", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		canonicalClean := noConflict.DeepCopy()
+		_ = unstructured.SetNestedField(canonicalClean.Object, "2026-12-05T20:00:00Z", "metadata", "creationTimestamp")
+
+		nonCanonicalConflict := oneConflict.DeepCopy()
+		nonCanonicalConflict.SetName("guardrails-next-restored-copy")
+		_ = unstructured.SetNestedField(nonCanonicalConflict.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
+
+		for name, order := range map[string][]*unstructured.Unstructured{
+			"canonical first": {canonicalClean, nonCanonicalConflict},
+			"canonical last":  {nonCanonicalConflict, canonicalClean},
+		} {
+			d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{Reports: order})
+			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateDryRun || d.StateCounts[StateWouldConflict] != 0 {
+				t.Fatalf("%s: non-canonical report overrode canonical clean report: state=%q", name, got)
+			}
+		}
+
+		// When neither report has the canonical name, the most recently updated wins regardless of order.
+		oldNonCanon := noConflict.DeepCopy()
+		oldNonCanon.SetName("copy-a")
+		_ = unstructured.SetNestedField(oldNonCanon.Object, "2026-12-05T20:00:00Z", "metadata", "creationTimestamp")
+		newNonCanon := oneConflict.DeepCopy()
+		newNonCanon.SetName("copy-b")
+		_ = unstructured.SetNestedField(newNonCanon.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
+		for name, order := range map[string][]*unstructured.Unstructured{
+			"newer first": {newNonCanon, oldNonCanon},
+			"newer last":  {oldNonCanon, newNonCanon},
+		} {
+			d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{Reports: order})
+			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateWouldConflict {
+				t.Fatalf("%s: expected newer non-canonical report to win, got state=%q", name, got)
+			}
+		}
+	})
+
+	t.Run("live EKS fixture guardrails-next across Overview, ProfileDetail, and ClusterDetail", func(t *testing.T) {
+		cps, _, summaries, clusters, _, reports := loadFullEKSFixture(t)
+		gn := findByName(t, cps, "guardrails-next")
+		ov, err := BuildOverview(OverviewInput{
+			Installed:            new(true),
+			ClusterProfiles:      []*unstructured.Unstructured{gn},
+			Summaries:            summaries,
+			Reports:              reports,
+			SveltosClusters:      clusters,
+			ClusterProfilesRead:  ScopeRead{ClusterComplete: true},
+			ProfilesRead:         fleetRead,
+			SummariesRead:        fleetRead,
+			IncludeProfiles:      true,
+			IncludeRegistrations: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildOverview: %v", err)
+		}
+		if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Delivery.State != StateWouldConflict || ov.Profiles.Items[0].Delivery.Counts.WouldConflict != 2 {
+			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles.Items)
+		}
+		if len(ov.Registrations.Items) == 0 || ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Counts.WouldConflict != 1 {
+			t.Fatalf("overview registration rollup = %+v, want wouldConflict=1", ov.Registrations.Items)
+		}
+
+		pd, err := BuildProfileDetail(ProfileDetailInput{
+			Profile:       gn,
+			Summaries:     summaries,
+			SummariesRead: fleetRead,
+			Reports:       reports,
+		})
+		if err != nil {
+			t.Fatalf("BuildProfileDetail: %v", err)
+		}
+		if pd.Delivery.State != StateWouldConflict || pd.Delivery.Counts.WouldConflict != 2 || len(pd.Targets.Items) != 2 || pd.Targets.Items[0].State != StateWouldConflict {
+			t.Fatalf("profileDetail guardrails-next = delivery=%+v targets=%+v", pd.Delivery, pd.Targets)
+		}
+		wantReason := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+		if pd.Targets.Items[0].Reason != wantReason {
+			t.Fatalf("profileDetail target reason = %q, want %q", pd.Targets.Items[0].Reason, wantReason)
+		}
+
+		spokeA := findByName(t, clusters, "spoke-a")
+		cd, err := BuildClusterDetail(ClusterDetailInput{
+			Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Registration:        spokeA,
+			ClusterProfiles:     []*unstructured.Unstructured{gn},
+			Summaries:           summaries,
+			Reports:             reports,
+			ClusterProfilesRead: ScopeRead{ClusterComplete: true},
+			ProfilesRead:        fleetRead,
+			SummariesRead:       fleetRead,
+		})
+		if err != nil {
+			t.Fatalf("BuildClusterDetail: %v", err)
+		}
+		if len(cd.Profiles.Items) != 1 || cd.Profiles.Items[0].Delivery.State != StateWouldConflict || cd.Profiles.Items[0].Delivery.Reason != wantReason {
+			t.Fatalf("clusterDetail profiles = %+v, want wouldConflict with %q", cd.Profiles.Items, wantReason)
+		}
+	})
 }

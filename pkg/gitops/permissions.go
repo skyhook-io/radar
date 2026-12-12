@@ -25,8 +25,11 @@ func (e *PermissionDenied) Error() string { return e.Err.Error() }
 func (e *PermissionDenied) Unwrap() error { return e.Err }
 func (e *PermissionDenied) Summary() string {
 	tool := "Flux"
-	if e.Group == "argoproj.io" {
+	switch e.Group {
+	case "argoproj.io":
 		tool = "Argo CD"
+	case SveltosConfigGroup:
+		tool = "Sveltos"
 	}
 	label := tool + " " + e.Kind
 	if e.Kind == "" {
@@ -38,6 +41,9 @@ func (e *PermissionDenied) Summary() string {
 	verb := e.Verb
 	if verb == "get" {
 		verb = "read"
+	}
+	if e.Namespace == "" {
+		return fmt.Sprintf("Kubernetes denied permission to %s %s.", verb, label)
 	}
 	return fmt.Sprintf("Kubernetes denied permission to %s %s in %s.", verb, label, e.Namespace)
 }
@@ -56,7 +62,11 @@ type AdmissionDenied struct {
 func (e *AdmissionDenied) Error() string { return e.Err.Error() }
 func (e *AdmissionDenied) Unwrap() error { return e.Err }
 func (e *AdmissionDenied) Summary() string {
-	summary := fmt.Sprintf("Request for %s %s/%s rejected by %s %s", e.Target.Kind, e.Target.Namespace, e.Target.Name, e.Mechanism, e.Policy)
+	target := e.Target.Name
+	if e.Target.Namespace != "" {
+		target = e.Target.Namespace + "/" + e.Target.Name
+	}
+	summary := fmt.Sprintf("Request for %s %s rejected by %s %s", e.Target.Kind, target, e.Mechanism, e.Policy)
 	if e.Message == "" {
 		return summary + "."
 	}
@@ -80,6 +90,8 @@ func ClassifyPermissionError(err error, verb string, gvr schema.GroupVersionReso
 	}
 	kind := "Application"
 	if entry, lookupErr := ResolveFluxKind(gvr.Resource); lookupErr == nil {
+		kind = entry.Kind
+	} else if entry, lookupErr := ResolveSveltosKind(gvr.Resource); lookupErr == nil && gvr.Group == entry.GVR.Group {
 		kind = entry.Kind
 	}
 	message := forbiddenEnvelope.ReplaceAllString(status.Status().Message, "")

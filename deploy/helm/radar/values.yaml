@@ -672,6 +672,8 @@ cloud:
     integrationWrite:
       argocd:
         owner: true
+      sveltos:
+        owner: true
       velero:
         owner: true
       # CNPG defaults on for built-in admin and cluster-admin Owner roles.
@@ -800,8 +802,9 @@ traffic:
 sveltos:
   destinations:
     enabled: true
-    # Optional exact kubeconfig Secret names for installations without the
-    # usual Argo destination Secret read grant. Honors rbac.namespaces.
+    # Optional exact kubeconfig and workload-identity CA (spec.workloadIdentity.caSecretRef)
+    # Secret names for installations without the usual Argo destination Secret read grant.
+    # Honors rbac.namespaces.
     secretNames: []
 
 # Argo CD integration (GitOps deep diff)

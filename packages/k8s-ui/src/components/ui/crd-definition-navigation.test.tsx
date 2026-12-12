@@ -122,6 +122,8 @@ it("navigates from instance metadata to its cluster-scoped definition", async ()
       (b) => b.textContent === "cacti.plants.example.io",
     );
     expect(button).toBeDefined();
+    expect(button?.getAttribute("title")).toBe("cacti.plants.example.io");
+    expect(button?.className).toContain("truncate");
     await act(async () => button!.click());
     expect(onNavigate).toHaveBeenCalledWith({
       kind: "CustomResourceDefinition",

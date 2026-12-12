@@ -1,7 +1,6 @@
 package sveltos
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -11,217 +10,13 @@ import (
 )
 
 const (
-	// ClusterNotReadyGrace suppresses brief SveltosCluster startup flaps when
+	// clusterNotReadyGrace suppresses brief SveltosCluster startup flaps when
 	// status.ready is false without a Down connection or failureMessage.
-	ClusterNotReadyGrace = 60 * time.Second
-	// DriftDetectedGrace gives Sveltos a reconcile window to self-heal detected
+	clusterNotReadyGrace = 60 * time.Second
+	// driftDetectedGrace gives Sveltos a reconcile window to self-heal detected
 	// drift before raising SveltosDriftDetected.
-	DriftDetectedGrace = 5 * time.Minute
-	// TargetBlockedGrace avoids noise during normal ordered dependency startup
-	// waves when no dependency is known to be failing or conflicting.
-	TargetBlockedGrace = 5 * time.Minute
+	driftDetectedGrace = 5 * time.Minute
 )
-
-// DependencyBlockers returns the subset of dependsOn profile names mentioned in
-// a ClusterSummary's status.dependencies text, or all of dependsOn when no
-// individual name appears.
-func DependencyBlockers(dependencies string, dependsOn []string) []string {
-	return dependencyBlockers(meaningfulDependencies(dependencies), dependsOn)
-}
-
-// SummaryHasBlockedFeature reports whether summary is active (not deleting or
-// paused) and has at least one feature in the Blocked display state.
-func SummaryHasBlockedFeature(summary *unstructured.Unstructured) bool {
-	if summary == nil || summary.GetDeletionTimestamp() != nil || IsPaused(summary) {
-		return false
-	}
-	dryRun := SummarySyncMode(summary) == "DryRun"
-	for _, item := range nestedSlice(summary.Object, "status", "featureSummaries") {
-		fm, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if EffectiveFeatureState(fm, dryRun).DisplayStatus == "Blocked" {
-			return true
-		}
-	}
-	return false
-}
-
-// SummaryBlockedTransitionTime returns the timestamp Sveltos recorded for
-// entering the blocked state (from status.conditions or blocked feature status
-// transition times). It intentionally never falls back to creationTimestamp so
-// a newly added dependency on an old ClusterSummary gets a fresh grace window.
-func SummaryBlockedTransitionTime(summary *unstructured.Unstructured) (time.Time, bool) {
-	if summary == nil {
-		return time.Time{}, false
-	}
-	var latest time.Time
-	consider := func(ts time.Time) {
-		if !ts.IsZero() && ts.After(latest) {
-			latest = ts
-		}
-	}
-	for _, raw := range nestedSlice(summary.Object, "status", "conditions") {
-		cm, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		condType := strings.ToLower(nestedString(cm, "type"))
-		condStatus := nestedString(cm, "status")
-		reason := strings.ToLower(nestedString(cm, "reason"))
-		msg := strings.ToLower(nestedString(cm, "message"))
-		isBlockedCond := strings.Contains(reason, "blocked") ||
-			strings.Contains(reason, "dependenc") ||
-			(strings.Contains(condType, "dependenc") && condStatus == "False") ||
-			(condStatus == "False" && (strings.Contains(msg, "blocked") || strings.Contains(msg, "dependenc")))
-		if !isBlockedCond {
-			continue
-		}
-		if ts, ok := parseTimestamp(nestedString(cm, "lastTransitionTime")); ok {
-			consider(ts)
-		}
-	}
-	dryRun := SummarySyncMode(summary) == "DryRun"
-	for _, raw := range nestedSlice(summary.Object, "status", "featureSummaries") {
-		fm, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if EffectiveFeatureState(fm, dryRun).DisplayStatus != "Blocked" {
-			continue
-		}
-		if ts, ok := parseTimestamp(cmp.Or(nestedString(fm, "lastTransitionTime"), nestedString(fm, "transitionTime"))); ok {
-			consider(ts)
-		}
-	}
-	if latest.IsZero() {
-		return time.Time{}, false
-	}
-	return latest, true
-}
-
-// TargetBlockedInput feeds EvaluateTargetBlocked.
-type TargetBlockedInput struct {
-	Summary            *unstructured.Unstructured
-	DependencyProfiles []*unstructured.Unstructured
-	TargetSummaries    []*unstructured.Unstructured
-	TargetSummariesOK  bool
-	// ObservedSince is Radar's first observation of this summary in the Blocked
-	// state, used only when Sveltos recorded no blocked transition timestamp.
-	ObservedSince time.Time
-	Now           time.Time
-	Redact        func(string) string
-}
-
-// BlockedEvaluation is the pure pkg/sveltos verdict for SveltosTargetBlocked.
-type BlockedEvaluation struct {
-	Blocked          bool
-	Onset            time.Time
-	OnsetFromSveltos bool
-	PastGrace        bool
-	DependenciesText string
-	Blockers         []string
-	FailingDepKind   string
-	FailingDepNS     string
-	FailingDepName   string
-	FailingDepState  TargetState
-	SubjectMessage   string
-	FullMessage      string
-}
-
-// EvaluateTargetBlocked evaluates whether a ClusterSummary is blocked, its
-// blocked-state onset and grace eligibility, and whether any dependency from
-// the summary's embedded spec.clusterProfileSpec.dependsOn is currently failing
-// or in conflict on that cluster.
-func EvaluateTargetBlocked(in TargetBlockedInput) BlockedEvaluation {
-	sum := in.Summary
-	if !SummaryHasBlockedFeature(sum) {
-		return BlockedEvaluation{}
-	}
-
-	onset, fromSveltos := SummaryBlockedTransitionTime(sum)
-	if !fromSveltos {
-		onset = in.ObservedSince
-	}
-	pastGrace := !onset.IsZero() && !in.Now.IsZero() && in.Now.Sub(onset) >= TargetBlockedGrace
-
-	rawDeps := strings.TrimSpace(nestedString(sum.Object, "status", "dependencies"))
-	depsText := clipDiagnostic(in.Redact, meaningfulDependencies(rawDeps), MaxDiagnosticBytes)
-	subject := summarySubject(sum)
-	subjectMsg := subject + ": delivery is blocked waiting on dependencies."
-	if depsText != "" {
-		subjectMsg = fmt.Sprintf("%s: delivery is blocked. %s", subject, depsText)
-	}
-	if in.Redact != nil {
-		subjectMsg = in.Redact(subjectMsg)
-	}
-
-	// Blocker attribution uses the summary's embedded dependency list (what
-	// Sveltos itself checks), never the current profile's spec.dependsOn.
-	embeddedDeps := nestedStringSlice(sum.Object, "spec", "clusterProfileSpec", "dependsOn")
-	blockers := dependencyBlockers(meaningfulDependencies(rawDeps), embeddedDeps)
-
-	ev := BlockedEvaluation{
-		Blocked:          true,
-		Onset:            onset,
-		OnsetFromSveltos: fromSveltos,
-		PastGrace:        pastGrace,
-		DependenciesText: depsText,
-		Blockers:         blockers,
-		SubjectMessage:   subjectMsg,
-	}
-
-	if len(blockers) > 0 && in.TargetSummariesOK {
-		targetRef, hasTarget := SummaryTarget(sum)
-		ownerKind, ownerNS, _, _, hasOwner := SummaryOwner(sum)
-		if hasTarget && hasOwner {
-			nsScope := ScopeRead{
-				Covers: func(ns string) bool { return ns == sum.GetNamespace() },
-			}
-			targetKey := targetRef.Key()
-			for _, bName := range blockers {
-				var depProf *unstructured.Unstructured
-				for _, c := range in.DependencyProfiles {
-					if c != nil && c.GetKind() == ownerKind && c.GetNamespace() == ownerNS && c.GetName() == bName {
-						depProf = c
-						break
-					}
-				}
-				if depProf == nil {
-					continue
-				}
-				depDel := ReadDelivery(depProf, in.TargetSummaries, nsScope)
-				for _, td := range depDel.Targets {
-					if td.Detail.Ref.Key() == targetKey {
-						st := td.Detail.State
-						if st == StateFailed || st == StateConflict || st == StateWouldConflict {
-							ev.FailingDepKind = ownerKind
-							ev.FailingDepNS = ownerNS
-							ev.FailingDepName = bName
-							ev.FailingDepState = st
-							depLabel := ownerKind + " " + bName
-							if ownerNS != "" {
-								depLabel = ownerKind + " " + ownerNS + "/" + bName
-							}
-							fullMsg := fmt.Sprintf("%s: delivery is blocked because dependency %s is %s.", subject, depLabel, st)
-							if in.Redact != nil {
-								fullMsg = in.Redact(fullMsg)
-							}
-							ev.FullMessage = fullMsg
-						}
-						break
-					}
-				}
-				if ev.FailingDepName != "" {
-					break
-				}
-			}
-		}
-	}
-
-	return ev
-}
 
 // ObjectFinding is one live operational issue derived from a single Sveltos
 // object without cross-object joins.
@@ -268,13 +63,8 @@ func SummaryOwner(summary *unstructured.Unstructured) (kind, namespace, name, ui
 	return "", "", "", "", false
 }
 
-// EvaluateObjectIssues derives single-object operational findings for
-// SveltosCluster, ClusterSummary, ClusterProfile, and Profile objects.
-func EvaluateObjectIssues(u *unstructured.Unstructured, now time.Time) []ObjectFinding {
-	return EvaluateObjectIssuesRedacted(u, now, nil)
-}
-
-// EvaluateObjectIssuesRedacted behaves like EvaluateObjectIssues and runs
+// EvaluateObjectIssuesRedacted derives single-object operational findings for
+// SveltosCluster, ClusterSummary, ClusterProfile, and Profile objects and runs
 // redact over free-text diagnostic fields before clipping.
 func EvaluateObjectIssuesRedacted(u *unstructured.Unstructured, now time.Time, redact func(string) string) []ObjectFinding {
 	if u == nil {
@@ -299,18 +89,18 @@ func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time, redact f
 	switch {
 	case c.ConnectionStatus == "Down":
 		message := fmt.Sprintf("Sveltos can't reach cluster %s/%s, so it can't deliver or update profiles there.", u.GetNamespace(), u.GetName())
-		if c.FailureMessage != "" {
-			message += " " + c.FailureMessage
+		if c.Reason != "" {
+			message += " " + c.Reason
 		}
 		return []ObjectFinding{{Reason: "SveltosConnectionDown", Message: message}}
-	case c.FailureMessage != "":
+	case c.Reason != "":
 		return []ObjectFinding{{
 			Reason:  "SveltosClusterFailure",
-			Message: fmt.Sprintf("Sveltos cluster %s/%s: %s", u.GetNamespace(), u.GetName(), c.FailureMessage),
+			Message: fmt.Sprintf("Sveltos cluster %s/%s: %s", u.GetNamespace(), u.GetName(), c.Reason),
 		}}
 	case c.Ready != nil && !*c.Ready:
 		created := u.GetCreationTimestamp().Time
-		if !created.IsZero() && now.Sub(created) < ClusterNotReadyGrace {
+		if !created.IsZero() && now.Sub(created) < clusterNotReadyGrace {
 			return nil
 		}
 		return []ObjectFinding{{
@@ -326,7 +116,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 	var out []ObjectFinding
 	subject := summarySubject(u)
 
-	summaryFailure := clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes)
+	summaryFailure := clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), maxDiagnosticBytes)
 	if summaryFailure != "" {
 		out = append(out, ObjectFinding{
 			Reason:  "SveltosSummaryFailure",
@@ -335,7 +125,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 	}
 
 	specCopy := nestedMap(u.Object, "spec", "clusterProfileSpec")
-	dryRun := SummarySyncMode(u) == "DryRun"
+	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
 	effective, featureDetails := evaluateFeatures(specCopy, u, dryRun, redact)
 	helmDetails, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
 
@@ -355,7 +145,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 		if ef.NonRetriable {
 			message = fmt.Sprintf("%s: %s delivery failed and Sveltos will not retry it.", subject, id)
 		}
-		if detail := clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes); detail != "" {
+		if detail := clipDiagnostic(redact, ef.FailureMessage, maxDiagnosticBytes); detail != "" {
 			message += " " + detail
 		}
 		if id == "Helm" {
@@ -373,7 +163,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 			continue
 		}
 		detectedAt, ok := parseTimestamp(fd.Drift.LastDetected)
-		if !ok || now.IsZero() || now.Sub(detectedAt) < DriftDetectedGrace {
+		if !ok || now.IsZero() || now.Sub(detectedAt) < driftDetectedGrace {
 			continue
 		}
 		id := fd.FeatureID
@@ -401,7 +191,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 		}
 		out = append(out, ObjectFinding{
 			Reason:      "SveltosDriftDetected",
-			Message:     clipDiagnostic(redact, msg, MaxDiagnosticBytes),
+			Message:     clipDiagnostic(redact, msg, maxDiagnosticBytes),
 			Fingerprint: "drift/" + id,
 		})
 	}
@@ -436,7 +226,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 }
 
 func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
-	d := readDeliveryIndexed(u, nil, ScopeRead{}, nil, redact)
+	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, nil, nil, ScopeRead{}, ScopeRead{}, redact)
 	profileLabel := "ClusterProfile " + u.GetName()
 	if u.GetKind() == "Profile" {
 		profileLabel = "Profile " + u.GetNamespace() + "/" + u.GetName()

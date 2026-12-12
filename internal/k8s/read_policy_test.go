@@ -1,10 +1,12 @@
 package k8s
 
 import (
+	"context"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -166,17 +168,76 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 	}
 }
 
-func TestReadAuthorizingResourceMapsOnlySveltosReportReads(t *testing.T) {
-	for _, tt := range []struct{ group, resource, verb, wantResource string }{
-		{"config.projectsveltos.io", "clusterreports", "list", "clustersummaries"},
-		{"config.projectsveltos.io", "clusterreports", "get", "clustersummaries"},
-		{"config.projectsveltos.io", "clusterreports", "watch", "clustersummaries"},
-		{"config.projectsveltos.io", "clusterreports", "delete", "clusterreports"},
-		{"openreports.io", "clusterreports", "list", "clusterreports"},
-		{"config.projectsveltos.io", "clusterconfigurations", "list", "clusterconfigurations"},
-	} {
-		if group, resource := ReadAuthorizingResource(tt.group, tt.resource, tt.verb); group != tt.group || resource != tt.wantResource {
-			t.Errorf("%s/%s %s → %s/%s, want %s", tt.group, tt.resource, tt.verb, group, resource, tt.wantResource)
+func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
+	ctx := context.Background()
+
+	// Tier 1: exact clusterreports allowed even when clustersummaries is denied.
+	t.Run("tier1_exact_without_summaries", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clusterreports", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessFullRedacted || !d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 1 full redacted", d)
 		}
-	}
+	})
+
+	// Tier 2: clustersummaries allowed, exact clusterreports denied.
+	t.Run("tier2_summary_reader", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clustersummaries", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessSummaryD1 || !d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 2 summary D1", d)
+		}
+	})
+
+	// Exact clusterreports check unanswered while clustersummaries is cached allowed -> folds into D1.
+	t.Run("exact_budget_exhausted_after_summary_folds_into_d1", func(t *testing.T) {
+		budget := readscope.NewAccessBudget(0)
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Budget: budget,
+			Cached: func(_, res, _, _ string) (bool, bool) {
+				if res == "clustersummaries" {
+					return true, true
+				}
+				return false, false
+			},
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clustersummaries", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessSummaryD1 || !d.Allowed() || d.Checked {
+			t.Fatalf("got %+v, want D1 summary access with Checked=false", d)
+		}
+	})
+
+	// Tier 4a: neither allowed (checked denial).
+	t.Run("tier4_denied", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, _, _, _ string) (bool, bool) {
+				return false, true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessDenied || d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 4 checked denial", d)
+		}
+	})
+
+	// Tier 4b: budget exhausted before summary check (unchecked denial).
+	t.Run("tier4_budget_exhausted_before_summary", func(t *testing.T) {
+		budget := readscope.NewAccessBudget(0)
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Budget: budget,
+			Check: func(_ context.Context, _, _, _, _ string) (bool, bool) {
+				return true, true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessDenied || d.Allowed() || d.Checked {
+			t.Fatalf("got %+v, want Tier 4 unchecked denial", d)
+		}
+	})
 }
