@@ -14,13 +14,17 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"k8s.io/client-go/kubernetes"
 )
 
 // The execute route runs under the API's 60-second request timeout, so the
 // drain (evictions plus the wait for the pods to leave) must finish well inside it.
 var nodeDrainTimeout = 45 * time.Second
 
-const maxDrainMessagePods = 10
+const (
+	nodeDrainFinalCheckTimeout = 5 * time.Second
+	maxDrainMessagePods        = 10
+)
 
 func init() {
 	registerEngineActions(registerNodeDrainAction)
@@ -168,11 +172,10 @@ func registerNodeDrainAction(e *Engine) error {
 		case k8score.DrainUnconfirmed:
 			return &ExecuteResult{Outcome: pkgactions.OutcomeAccepted}, nil
 		default:
-			msg := drainIncompleteMessage(call.Target.Name, result)
-			if partial := drainPartialOutcome(result); partial != nil {
+			if partial, msg := reconcileDrainPartialOutcome(ctx, call.TypedClient, call.Target.Name, opts, result); partial != nil {
 				return nil, ErrPartiallyApplied(msg, partial)
 			}
-			return nil, ErrDispatchUnknown(msg, nil)
+			return nil, ErrDispatchUnknown(drainIncompleteMessage(call.Target.Name, result), nil)
 		}
 	}
 
@@ -197,22 +200,12 @@ func nodeDrainWarnings(plan *k8score.DrainPlan, mayBlock, leftBehind int) []pkga
 }
 
 func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
-	accepted := fmt.Sprintf("%d evictions were", len(r.EvictedPods))
-	if len(r.EvictedPods) == 1 {
-		accepted = "1 eviction was"
-	}
-	parts := []string{fmt.Sprintf("drain of Node %s is incomplete: the node is cordoned and %s accepted", node, accepted)}
-	if len(r.PendingPods) > 0 {
-		parts = append(parts, "still on the node: "+cappedList(r.PendingPods))
-	}
-	if len(r.Errors) > 0 {
+	var failed []string
+	for _, e := range r.Errors {
 		// Each entry is "namespace/name: <Kubernetes error>"; only the pod is
 		// returned, since the error text can carry admission or policy details.
-		failed := make([]string, len(r.Errors))
-		for i, e := range r.Errors {
-			failed[i], _, _ = strings.Cut(e, ": ")
-		}
-		parts = append(parts, "evictions that failed: "+cappedList(failed))
+		podName, _, _ := strings.Cut(e, ": ")
+		failed = append(failed, podName)
 	}
 	var left []string
 	for _, d := range r.SkippedPods {
@@ -220,10 +213,104 @@ func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
 			left = append(left, d.Namespace+"/"+d.Name+" ("+d.Reason+")")
 		}
 	}
+	return formatDrainIncompleteMessage(node, len(r.EvictedPods), r.PendingPods, failed, left)
+}
+
+func formatDrainIncompleteMessage(node string, evictedCount int, pending, failed, left []string) string {
+	accepted := fmt.Sprintf("%d evictions were", evictedCount)
+	if evictedCount == 1 {
+		accepted = "1 eviction was"
+	}
+	parts := []string{fmt.Sprintf("drain of Node %s is incomplete: the node is cordoned and %s accepted", node, accepted)}
+	if len(pending) > 0 {
+		parts = append(parts, "still on the node: "+cappedList(pending))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, "evictions that failed: "+cappedList(failed))
+	}
 	if len(left) > 0 {
 		parts = append(parts, "left in place: "+cappedList(left))
 	}
 	return strings.Join(parts, "; ")
+}
+
+func drainPartialMessage(node string, evictedCount int, remaining []pkgactions.RemainingObject) string {
+	var pending, failed, left []string
+	for _, item := range remaining {
+		name := item.Object.Namespace + "/" + item.Object.Name
+		switch item.State {
+		case pkgactions.RemainingTerminating:
+			pending = append(pending, name)
+		case pkgactions.RemainingPDBBlocked, pkgactions.RemainingNotAttempted:
+			failed = append(failed, name)
+		case pkgactions.RemainingLeftInPlace:
+			left = append(left, name+" ("+item.Reason+")")
+		}
+	}
+	return formatDrainIncompleteMessage(node, evictedCount, pending, failed, left)
+}
+
+// reconcileDrainPartialOutcome verifies candidate remaining pods against a final
+// node pod listing so pods that finished or disappeared during the drain wait are
+// never reported as still blocking. Any failed check or unaccounted blocking pod
+// falls back to dispatch_unknown (nil).
+func reconcileDrainPartialOutcome(
+	ctx context.Context,
+	client kubernetes.Interface,
+	nodeName string,
+	opts k8score.DrainOptions,
+	r *k8score.DrainResult,
+) (*pkgactions.PartialOutcome, string) {
+	candidates := drainPartialCandidates(r)
+	if len(candidates) == 0 {
+		return nil, ""
+	}
+	finalCtx, cancel := context.WithTimeout(ctx, nodeDrainFinalCheckTimeout)
+	defer cancel()
+	list, err := client.CoreV1().Pods("").List(finalCtx, metav1.ListOptions{
+		FieldSelector: "spec.nodeName=" + nodeName,
+	})
+	if err != nil {
+		return nil, ""
+	}
+	present := make(map[types.UID]bool, len(list.Items))
+	candidateUIDs := make(map[types.UID]struct{}, len(candidates))
+	for _, c := range candidates {
+		candidateUIDs[types.UID(c.Object.UID)] = struct{}{}
+	}
+	for i := range list.Items {
+		pod := list.Items[i]
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		present[pod.UID] = pod.DeletionTimestamp != nil
+		if _, known := candidateUIDs[pod.UID]; !known {
+			decision := k8score.ClassifyPodForDrain(pod, opts, nil)
+			if decision.Outcome != k8score.DrainOutcomeSkip || decision.BlocksDrain() {
+				return nil, ""
+			}
+		}
+	}
+	reconciled := make([]pkgactions.RemainingObject, 0, len(candidates))
+	for _, c := range candidates {
+		deleting, ok := present[types.UID(c.Object.UID)]
+		if !ok {
+			continue
+		}
+		if c.State == pkgactions.RemainingTerminating && !deleting {
+			return nil, ""
+		}
+		if deleting && c.State != pkgactions.RemainingTerminating {
+			c.State = pkgactions.RemainingTerminating
+			c.Reason = ""
+		}
+		reconciled = append(reconciled, c)
+	}
+	partial := finishPartialOutcome(reconciled)
+	if partial == nil {
+		return nil, ""
+	}
+	return partial, drainPartialMessage(nodeName, len(r.EvictedPods), reconciled)
 }
 
 // drainPartialOutcome lists the pods an incomplete drain left on the node, or
@@ -232,6 +319,10 @@ func drainIncompleteMessage(node string, r *k8score.DrainResult) string {
 // deleted after its eviction was reported accepted, pods the final check could
 // not see, or pods outside the approval.
 func drainPartialOutcome(r *k8score.DrainResult) *pkgactions.PartialOutcome {
+	return finishPartialOutcome(drainPartialCandidates(r))
+}
+
+func drainPartialCandidates(r *k8score.DrainResult) []pkgactions.RemainingObject {
 	if r.Outcome != k8score.DrainIncomplete || len(r.UnconfirmedPods) > 0 || r.VerificationError != "" || len(r.UnapprovedPods) > 0 {
 		return nil
 	}
@@ -262,6 +353,10 @@ func drainPartialOutcome(r *k8score.DrainResult) *pkgactions.PartialOutcome {
 			remaining = append(remaining, pkgactions.RemainingObject{Object: pod(d.Namespace, d.Name, d.UID), State: pkgactions.RemainingLeftInPlace, Reason: d.Reason})
 		}
 	}
+	return remaining
+}
+
+func finishPartialOutcome(remaining []pkgactions.RemainingObject) *pkgactions.PartialOutcome {
 	if len(remaining) == 0 {
 		return nil
 	}

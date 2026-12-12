@@ -676,3 +676,83 @@ func TestDrainPartialOutcomeNeedsEveryRemainingPodAccountedFor(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeDrainReconcilesDepartedBlockingPods(t *testing.T) {
+	shortenNodeDrainTimeout(t)
+	client, _ := newDrainTestClient(t)
+	var once sync.Once
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		if a.GetNamespace() == "data" {
+			// While db-0 stays PDB-blocked, the skipped bare pod finishes and leaves the node.
+			once.Do(func() {
+				_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "bare")
+			})
+			return true, nil, pdbRefusal()
+		}
+		return false, nil, nil
+	})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodePartiallyApplied || actErr.Dispatch != pkgactions.DispatchPartial {
+		t.Fatalf("execute err = %+v, want partially_applied", actErr)
+	}
+	want := &pkgactions.PartialOutcome{
+		Remaining: []pkgactions.RemainingObject{
+			{Object: pkgactions.ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "data", Name: "db-0", UID: "db-0-uid"}, State: pkgactions.RemainingPDBBlocked},
+		},
+		RemainingTotal: 1,
+	}
+	if !reflect.DeepEqual(actErr.Partial, want) {
+		t.Fatalf("partial = %+v, want %+v", actErr.Partial, want)
+	}
+	if strings.Contains(actErr.Message, "shop/bare") {
+		t.Fatalf("message still mentions departed bare pod: %q", actErr.Message)
+	}
+}
+
+func TestNodeDrainStaysUnknownWhenFinalReconcileFailsWithoutEvictions(t *testing.T) {
+	shortenNodeDrainTimeout(t)
+	client := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1", ResourceVersion: "41"}},
+		drainTestPod("data", "db-0", "StatefulSet", map[string]string{"app": "db"}),
+		drainTestPod("shop", "bare", "", nil),
+		drainTestPDB("data", "db-pdb", "db", 0),
+	)
+	var refused sync.Once
+	var failLists bool
+	var mu sync.Mutex
+	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		refused.Do(func() {
+			mu.Lock()
+			failLists = true
+			mu.Unlock()
+		})
+		return true, nil, pdbRefusal()
+	})
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		shouldFail := failLists
+		mu.Unlock()
+		if shouldFail {
+			return true, nil, apierrors.NewServiceUnavailable("pods unavailable")
+		}
+		return false, nil, nil
+	})
+	prev, err := previewDrain(t, client, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+	if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown || actErr.Partial != nil {
+		t.Fatalf("execute err = %+v, want dispatch_unknown when final reconcile fails", actErr)
+	}
+}
