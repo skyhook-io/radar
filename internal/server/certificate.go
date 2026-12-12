@@ -1,9 +1,13 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log"
+	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -67,13 +71,22 @@ type certificatesEnvelope struct {
 //     cluster-wide, else empty (none).
 //   - slice in → the per-namespace secrets-listable subset (possibly empty).
 func (s *Server) secretReadableNamespaces(r *http.Request, namespaces []string) []string {
+	readable, _ := s.secretReadableNamespacesDecision(r, namespaces)
+	return readable
+}
+
+// secretReadableNamespacesDecision is secretReadableNamespaces that also
+// reports whether every permission check answered; a failed check leaves its
+// namespace out without it being known to be denied.
+func (s *Server) secretReadableNamespacesDecision(r *http.Request, namespaces []string) ([]string, bool) {
 	if namespaces == nil {
-		if s.canRead(r, "", "secrets", "", "list") {
-			return nil
+		allowed, decided := s.canReadDecision(r, "", "secrets", "", "list")
+		if allowed {
+			return nil, decided
 		}
-		return []string{}
+		return []string{}, decided
 	}
-	return s.filterNamespacesByCanRead(r, "", "secrets", "list", namespaces)
+	return s.filterNamespacesByCanReadDecision(r, "", "secrets", "list", namespaces)
 }
 
 func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +380,107 @@ type DashboardCertificateHealth struct {
 	Warning  int `json:"warning"`
 	Critical int `json:"critical"`
 	Expired  int `json:"expired"`
+	// Partial: some of the scope's Secrets were not read, by the caller's
+	// access or Radar's collection, so the counts may be short.
+	Partial bool `json:"partial,omitempty"`
+	// Unread: the caller may read Secrets nowhere in scope and no cert-manager
+	// Certificate stood in, so the zero counts say nothing. Set with Partial.
+	Unread bool `json:"unread,omitempty"`
+	// CertManager counts the certificates taken from cert-manager Certificates
+	// in namespaces whose TLS Secrets weren't read. Other TLS Secrets there
+	// stay unknown, so it comes with Partial.
+	CertManager int `json:"certManager,omitempty"`
+	// Soonest names the certificates that expire first, expired ones included,
+	// up to dashboardSoonestCerts of them.
+	Soonest []DashboardCertificate `json:"soonest,omitempty"`
+}
+
+// DashboardCertificate is one certificate and the days until it expires;
+// negative once it has.
+type DashboardCertificate struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	DaysLeft  int    `json:"daysLeft"`
+}
+
+const dashboardSoonestCerts = 5
+
+func (h *DashboardCertificateHealth) noteSoonest(c DashboardCertificate) {
+	i, _ := slices.BinarySearchFunc(h.Soonest, c, func(a, b DashboardCertificate) int {
+		if a.DaysLeft != b.DaysLeft {
+			return a.DaysLeft - b.DaysLeft
+		}
+		if a.Namespace != b.Namespace {
+			return strings.Compare(a.Namespace, b.Namespace)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	if i >= dashboardSoonestCerts {
+		return
+	}
+	h.Soonest = slices.Insert(h.Soonest, i, c)
+	if len(h.Soonest) > dashboardSoonestCerts {
+		h.Soonest = h.Soonest[:dashboardSoonestCerts]
+	}
+}
+
+// collectedAmong narrows the namespaces a caller may read Secrets in (nil:
+// all) to those Radar collects them in (nil: all), the ones a TLS Secret read
+// actually covered.
+func collectedAmong(allowed, collected []string) []string {
+	switch {
+	case collected == nil:
+		return allowed
+	case allowed == nil:
+		return collected
+	}
+	out := []string{}
+	for _, ns := range allowed {
+		if slices.Contains(collected, ns) {
+			out = append(out, ns)
+		}
+	}
+	return out
+}
+
+// addCertManagerHealth counts, by expiry, the cert-manager Certificates in
+// namespaces (nil: all) that lie outside secretNamespaces (nil: all), where
+// the TLS Secret read didn't reach. A Certificate not yet issued has no
+// expiry and isn't counted. It returns how many it counted.
+func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespaces, secretNamespaces []string, health *DashboardCertificateHealth, now time.Time) int {
+	if secretNamespaces == nil {
+		return 0
+	}
+	items, err := cache.ListDynamicWithGroup(ctx, "certificates", "", "cert-manager.io")
+	if err != nil {
+		if !errors.Is(err, k8s.ErrUnknownDynamicKind) {
+			log.Printf("[certificate] cert-manager Certificate list failed for dashboard health: %v", err)
+		}
+		return 0
+	}
+	added := 0
+	for _, it := range items {
+		in := projectCertManagerCert(it.Object)
+		if in.NotAfter == nil || !topology.MatchesNamespace(namespaces, in.Namespace) || slices.Contains(secretNamespaces, in.Namespace) {
+			continue
+		}
+		added++
+		days := int(math.Floor(in.NotAfter.Sub(now).Hours() / 24))
+		health.noteSoonest(DashboardCertificate{Namespace: in.Namespace, Name: in.Name, DaysLeft: days})
+		switch {
+		case !in.NotAfter.After(now):
+			health.Expired++
+		case days < certExpiryCriticalDays:
+			health.Critical++
+		case days < certExpiryWarningDays:
+			health.Warning++
+		default:
+			health.Healthy++
+		}
+	}
+	health.Total += added
+	health.CertManager += added
+	return added
 }
 
 // getDashboardCertificateHealth scans TLS secrets in the given
@@ -391,8 +505,10 @@ func (s *Server) getDashboardCertificateHealth(cache *k8s.ResourceCache, namespa
 	}
 
 	health := &DashboardCertificateHealth{}
-	for _, ce := range expiry {
+	for key, ce := range expiry {
 		health.Total++
+		ns, name, _ := strings.Cut(key, "/")
+		health.noteSoonest(DashboardCertificate{Namespace: ns, Name: name, DaysLeft: ce.DaysLeft})
 		switch {
 		case ce.Expired:
 			health.Expired++

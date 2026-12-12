@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOpenCostSummary } from '../../api/client'
-import { CostCard } from './CostCard'
+import { CostCard } from './homeStatusCards'
 
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
@@ -32,7 +32,7 @@ describe('CostCard namespace scope', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <CostCard namespaces={['team-a', 'team-b']} />
+          <CostCard namespaces={['team-a', 'team-b']} onNavigate={() => {}} />
         </QueryClientProvider>,
       )
     })
@@ -45,14 +45,14 @@ describe('CostCard namespace scope', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <CostCard namespaces={['team-a']} />
+          <CostCard namespaces={['team-a']} onNavigate={() => {}} />
         </QueryClientProvider>,
       )
     })
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <CostCard namespaces={['team-b']} />
+          <CostCard namespaces={['team-b']} onNavigate={() => {}} />
         </QueryClientProvider>,
       )
     })
@@ -62,14 +62,12 @@ describe('CostCard namespace scope', () => {
     expect(client.getQueryCache().findAll({ queryKey: ['opencost-summary'] })).toHaveLength(2)
   })
 
-  it.each([
-    { label: 'omitted', namespaces: undefined },
-    { label: 'empty', namespaces: [] },
-  ])('keeps the unfiltered request for no namespaces ($label)', async ({ namespaces }) => {
+  it('keeps the unfiltered request for no namespaces', async () => {
+    const namespaces: string[] = []
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <CostCard namespaces={namespaces} />
+          <CostCard namespaces={namespaces} onNavigate={() => {}} />
         </QueryClientProvider>,
       )
     })
@@ -88,7 +86,7 @@ describe('CostCard namespace scope', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <CostCard namespaces={['team-a']} />
+          <CostCard namespaces={['team-a']} onNavigate={() => {}} />
           <UnscopedCost />
         </QueryClientProvider>,
       )
@@ -113,7 +111,7 @@ describe('CostCard unavailable answers', () => {
     await act(async () => {
       localRoot.render(
         <QueryClientProvider client={client}>
-          <CostCard />
+          <CostCard namespaces={[]} onNavigate={() => {}} />
         </QueryClientProvider>,
       )
     })

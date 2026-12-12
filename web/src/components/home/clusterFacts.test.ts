@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clusterIdentity, minorsBehind } from "./ClusterHealthCard";
+import { clusterIdentity, minorsBehind } from "./clusterFacts";
 
 describe("minorsBehind", () => {
   it("counts minors between plain versions", () => {

@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DashboardResponse } from '../../api/client'
+
+const inventory = vi.hoisted(() => ({ value: undefined as unknown }))
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/client')>()),
+  useHelmInventory: () => ({ data: inventory.value }),
+}))
+
+const { CertificatesCard, HelmCard } = await import('./homeStatusCards')
+const { UnreadAreasLine, UnreadAreasProvider } = await import('./homeUnread')
+
+let root: ReturnType<typeof createRoot>
+let host: HTMLDivElement
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  host = document.createElement('div')
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  vi.unstubAllGlobals()
+  inventory.value = undefined
+})
+
+async function renderInLine(node: React.ReactNode) {
+  await act(async () => root.render(<UnreadAreasProvider render={(areas) => <UnreadAreasLine areas={areas} />}>{node}</UnreadAreasProvider>))
+  return host.textContent ?? ''
+}
+
+const dashboard = (certificateHealth: DashboardResponse['certificateHealth']) => ({ certificateHealth, resourceCounts: {} }) as unknown as DashboardResponse
+
+describe('areas Radar could read nothing of', () => {
+  it('names Helm in one line when neither its records nor labelled objects are readable', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'complete' } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 0, releases: [], restricted: true }} />)
+    expect(text).toBe('Not readable here: Helm.')
+  })
+
+  it('names Certificates in one line when no Secret or cert-manager Certificate is readable', async () => {
+    const text = await renderInLine(<CertificatesCard data={dashboard({ total: 0, healthy: 0, warning: 0, critical: 0, expired: 0, partial: true, unread: true })} onNavigate={() => {}} />)
+    expect(text).toBe('Not readable here: Certificates.')
+  })
+
+  it('keeps a card that has something to show, and no line', async () => {
+    const text = await renderInLine(<CertificatesCard data={dashboard({ total: 2, healthy: 2, warning: 0, critical: 0, expired: 0, partial: true, certManager: 2 })} onNavigate={() => {}} />)
+    expect(text).not.toContain('Not readable here')
+    expect(text).toContain('2 cert-manager certificates')
+    expect(text).toContain('other TLS Secrets weren’t read')
+  })
+})
+
+describe('Helm releases found from labels', () => {
+  const observed = (name: string, extra: object = {}) => ({ name, namespace: 'apps', chart: name, chartVersion: '1.0.0', resourceCount: 3, resourceHealth: 'healthy', ...extra })
+
+  it('lists them, puts an unhealthy one first, and never gives an all-clear', async () => {
+    inventory.value = { releases: [], observed: [observed('api'), observed('billing', { resourceHealth: 'degraded', healthIssue: 'CrashLoopBackOff' })], storageDenied: { extent: 'all' } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 0, releases: [], restricted: true }} />)
+    expect(text).toContain('1 with unhealthy workloads')
+    expect(text.indexOf('billing')).toBeLessThan(text.indexOf('api'))
+    expect(text).toContain('CrashLoopBackOff')
+    expect(text).toContain('release status not read')
+    expect(text).not.toContain('All deployed')
+    expect(text).not.toContain('Couldn')
+    expect(text).not.toContain('Not readable here')
+  })
+
+  it('keeps an unhealthy labelled release beside releases Helm’s records list', async () => {
+    inventory.value = {
+      releases: [{ name: 'web', namespace: 'team-a', chart: 'web', chartVersion: '1', appVersion: '1', status: 'deployed', revision: 1, updated: '2026-12-01T00:00:00Z', resourceHealth: 'healthy' }],
+      observed: [observed('billing', { namespace: 'team-b', resourceHealth: 'degraded', healthIssue: 'CrashLoopBackOff' })],
+      storageDenied: { extent: 'some' },
+      objectCoverage: { status: 'complete' },
+    }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 1, releases: [] }} />)
+    expect(text).toContain('1 unhealthy')
+    expect(text.indexOf('billing')).toBeLessThan(text.indexOf('web'))
+    expect(text).toContain('CrashLoopBackOff')
+  })
+})

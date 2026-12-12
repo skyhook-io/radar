@@ -110,6 +110,7 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
+const HELM_SUMMARY_REFRESH_INTERVAL_MS = 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
 // While Radar is still loading part of the cluster, the answer changes within
@@ -514,6 +515,18 @@ export interface DashboardMetrics {
   // Namespaces whose pods were summed into requestsMillis/requestPercent.
   // Omitted when requests cover the whole cluster or from an older Radar.
   requestsNamespaces?: ReadNameSet;
+  // The caller may list Pods nowhere in scope: the request fields are 0 because
+  // nothing was summed, so requests are unknown.
+  requestsUnavailable?: boolean;
+  // Pods are still loading: the request fields are zeros, not a measurement.
+  requestsLoading?: boolean;
+  // The Pods read failed: the request fields are zeros, not a measurement.
+  requestsFailed?: boolean;
+  // Ready nodes with no metrics-server sample; their usage is missing, so in use is a floor.
+  usageMissingNodes?: number;
+  // Nodes left out of usage because they are not Ready or only just joined;
+  // capacity still counts them, so the in-use share is a lower bound.
+  usageUnreportedNodes?: number;
 }
 
 export interface MetricSummary {
@@ -532,7 +545,7 @@ export interface DashboardResourceCounts {
     failed: number;
     succeeded: number;
   };
-  deployments: { total: number; available: number; unavailable: number };
+  deployments: { total: number; available: number; unavailable: number; scaledToZero?: number };
   statefulSets: WorkloadCount;
   daemonSets: WorkloadCount;
   services: number;
@@ -547,6 +560,12 @@ export interface DashboardResourceCounts {
   secrets: number;
   pvcs: { total: number; bound: number; pending: number; unbound: number };
   restricted?: string[]; // Resource kinds the user cannot list due to RBAC
+  // Pods were counted in only some namespaces of the scope: pod figures are floors.
+  podsPartial?: boolean;
+  // The Pods read failed: pod figures are zeros, not a count.
+  podsFailed?: boolean;
+  // Kinds whose permission check errored, so whether they can be listed is unknown.
+  accessUnchecked?: string[];
 }
 
 export interface DashboardChange {
@@ -556,6 +575,48 @@ export interface DashboardChange {
   changeType: string;
   summary: string;
   timestamp: string;
+}
+
+export type NodeFleetBucket = 'ready' | 'notReady' | 'cordoned' | 'removing';
+
+export interface DashboardNodePools {
+  // At most 12 pools, those with an unhealthy node first, then the largest.
+  pools: DashboardNodePool[];
+  poolCount: number;
+  podsAllocatable: number;
+  // Nodes, in every pool, not ready, being removed while unhealthy, or under pressure; each once.
+  unhealthy: number;
+}
+
+export interface DashboardNodePool {
+  // The Capacity group ID when the Capacity views recognize the pool.
+  id: string;
+  name: string;
+  // What named the pool; role and machineType group nodes that carry no pool label. Absent from older Radar.
+  source?: 'label' | 'role' | 'machineType' | 'none';
+  instanceTypes: string[];
+  instanceTypeCount: number;
+  versions: string[];
+  karpenter: boolean;
+  counts: { total: number; ready: number; notReady: number; cordoned: number; removing: number; removingUnhealthy: number };
+  // Overlaps the counts: a Ready node can be under pressure.
+  pressure: number;
+  // Not ready, being removed while unhealthy, or under pressure; each node once.
+  unhealthy: number;
+  cpuUsagePercent?: number;
+  memoryUsagePercent?: number;
+  // Millicores and MiB, like MetricSummary.
+  cpuAllocatableMillis: number;
+  memoryAllocatableMiB: number;
+  cpuUsageMillis?: number;
+  memoryUsageMiB?: number;
+  // Nodes left out of the pool's usage (not Ready, or only just joined); set
+  // even when no node reported, so usage can be absent with this above zero.
+  usageUnreportedNodes?: number;
+  // Ready nodes in the pool with no metrics-server sample; in use is then a floor.
+  usageMissingNodes?: number;
+  // Only for pools small enough to draw one by one.
+  nodes?: { name: string; bucket: NodeFleetBucket; pressure?: boolean; cpuPercent?: number; memoryPercent?: number }[];
 }
 
 export interface DashboardTrafficSummary {
@@ -590,13 +651,6 @@ export interface DashboardHelmSummary {
   // and releases. Absent when everything in scope was read, on a restricted or
   // failed answer, and from an older Radar.
   unreadNamespaces?: ReadGapSet<string>;
-}
-
-export interface DashboardCRDCount {
-  kind: string;
-  name: string;
-  group: string;
-  count: number;
 }
 
 // Re-export shared types from k8s-ui — single source of truth
@@ -697,6 +751,15 @@ export interface DashboardCertificateHealth {
   warning: number;
   critical: number;
   expired: number;
+  // Secrets were readable in only some of the namespaces asked for.
+  partial?: boolean;
+  // No Secret and no cert-manager Certificate was read, so nothing was checked.
+  unread?: boolean;
+  // Certificates counted from cert-manager where TLS Secrets weren't read;
+  // other TLS Secrets there stay unknown.
+  certManager?: number;
+  /** The certificates that expire first, expired ones included; up to five. */
+  soonest?: { namespace: string; name: string; daysLeft: number }[];
 }
 
 export interface DashboardNetworkPolicyCoverage {
@@ -713,9 +776,15 @@ export interface DashboardNetworkPolicyCoverage {
 }
 
 export interface DashboardGitOpsControllers {
-  // Aggregate roll-up across all detected controllers.
-  status: "healthy" | "degraded" | "crashing";
+  // Aggregate roll-up across all detected controllers. "unknown": some
+  // controller namespaces' Pods couldn't be listed and nothing read was worse.
+  status: "healthy" | "degraded" | "crashing" | "unknown";
   controllers: DashboardGitOpsController[];
+  // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
+  unreadNamespaces?: string[];
+  // Tools ("argocd", "fluxcd") whose controller namespace the caller can't list
+  // Pods in, including one they can't see. Older Radars omit it.
+  uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
@@ -755,13 +824,12 @@ export interface DashboardResponse {
     minVersion: string;
     maxVersion: string;
   } | null;
+  // Absent when the caller can't list nodes, or from a Radar that predates it.
+  nodePools?: DashboardNodePools;
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
+  nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)
-}
-
-export interface DashboardCRDsResponse {
-  topCRDs: DashboardCRDCount[];
 }
 
 export function useDashboard(
@@ -1360,18 +1428,6 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, r
   });
 }
 
-// CRD counts - loaded lazily after main dashboard
-export function useDashboardCRDs(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardCRDsResponse>({
-    queryKey: ["dashboard-crds", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/crds${params}`),
-    staleTime: 30000, // 30 seconds - less frequent updates
-    refetchInterval: 60000, // Refresh every minute
-  });
-}
-
 // Helm summary - loaded lazily after main dashboard (Helm SDK lists K8s secrets, ~2-3s)
 export function useDashboardHelm(namespaces: string[] = []) {
   const params =
@@ -1380,7 +1436,7 @@ export function useDashboardHelm(namespaces: string[] = []) {
     queryKey: ["dashboard-helm", namespaces],
     queryFn: () => fetchJSON(`/dashboard/helm${params}`),
     staleTime: 30000,
-    refetchInterval: 60000,
+    refetchInterval: HELM_SUMMARY_REFRESH_INTERVAL_MS,
   });
 }
 
@@ -3548,14 +3604,18 @@ export function isListTooLargeError(error: unknown): error is ApiError {
 // List resources - queryKey includes group for cache sharing with ResourcesView
 export function useResources<T>(
   kind: string,
-  namespace?: string,
+  // One namespace, or several (the picker's selection); none reads every namespace the caller can.
+  namespace?: string | string[],
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number },
+  // summary: the server's summary projection, which drops bulky status such as
+  // GitOps managed-resource lists; it is cached apart from the full list.
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number; summary?: boolean },
 ) {
   const loadingInterval = useMemo(() => createListRefetchInterval(options?.refetchInterval), [options?.refetchInterval])
+  const nsKey = Array.isArray(namespace) ? [...namespace].sort().join(',') : (namespace ?? '')
   const query = useQuery<ResourceListResult<T>>({
-    queryKey: ["resources", kind, group, namespace, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: namespace ? [namespace] : [], group, signal }),
+    queryKey: ["resources", kind, group, nsKey || undefined, ...(options?.cacheScope ? [options.cacheScope] : []), ...(options?.summary ? ['summary'] : [])],
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
@@ -7039,7 +7099,10 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
-export function useHelmInventory(namespaces: string[] = []) {
+// `poll` makes a summary (Home) refresh at the dashboard's pace: a settled
+// inventory otherwise stops polling, and a release can fail or its workloads
+// break or recover while it's on screen.
+export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
@@ -7052,7 +7115,16 @@ export function useHelmInventory(namespaces: string[] = []) {
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
-    refetchInterval: (query) => helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
+    // Where Helm's storage is denied, each read also scans the caller's objects
+    // for release stamps, so a summary repeats it only at the Helm summary's
+    // slower pace; the releases it can read still fail and recover meanwhile.
+    refetchInterval: (query) => {
+      const settling = helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount)
+      if (!options?.poll) return settling
+      const steady = query.state.data?.storageDenied ? HELM_SUMMARY_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS
+      // While the inventory is still settling, its faster pace wins.
+      return settling === false ? steady : Math.min(settling, steady)
+    },
   });
 }
 
