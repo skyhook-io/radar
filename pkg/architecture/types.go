@@ -50,17 +50,18 @@ type GraphCoverage struct {
 // DomainEdge aggregates cross-domain (or domain -> external/backbone) links
 // for the Level-1 Inter-Domain Map on large clusters.
 type DomainEdge struct {
-	ID            string   `json:"id"`
-	Source        string   `json:"source"` // Domain ID or External/Backbone Node ID
-	Target        string   `json:"target"` // Domain ID or External/Backbone Node ID
-	LinkCount     int      `json:"linkCount"`
-	ObservedCount int      `json:"observedCount,omitempty"`
-	ConfigCount   int      `json:"configCount,omitempty"`
-	InferredCount int      `json:"inferredCount,omitempty"`
-	Protocols     []string `json:"protocols,omitempty"`
-	RequestRate   float64  `json:"requestRate,omitempty"`
-	Connections   int64    `json:"connections,omitempty"`
-	Health        string   `json:"health,omitempty"` // ok | warning | error
+	ID               string   `json:"id"`
+	Source           string   `json:"source"` // Domain ID or External/Backbone Node ID
+	Target           string   `json:"target"` // Domain ID or External/Backbone Node ID
+	LinkCount        int      `json:"linkCount"`
+	ObservedCount    int      `json:"observedCount,omitempty"`
+	ConfigCount      int      `json:"configCount,omitempty"`
+	InferredCount    int      `json:"inferredCount,omitempty"`
+	Protocols        []string `json:"protocols,omitempty"`
+	RequestRate      float64  `json:"requestRate,omitempty"`
+	Connections      int64    `json:"connections,omitempty"`
+	Health           string   `json:"health,omitempty"` // ok | warning | error
+	DirectionUnknown bool     `json:"directionUnknown,omitempty"`
 }
 
 // Node represents a collapsed semantic component in the architecture.
@@ -106,13 +107,13 @@ type Provenance struct {
 
 // Edge represents a directed dependency between two semantic Nodes.
 type Edge struct {
-	ID         string               `json:"id"`
-	Source     string               `json:"source"`
-	Target     string               `json:"target"`
-	Kind       EdgeKind             `json:"kind"`
-	Protocol   string               `json:"protocol,omitempty"`
-	Port       int                  `json:"port,omitempty"`
-	Evidence   []string             `json:"evidence,omitempty"`
+	ID               string               `json:"id"`
+	Source           string               `json:"source"`
+	Target           string               `json:"target"`
+	Kind             EdgeKind             `json:"kind"`
+	Protocol         string               `json:"protocol,omitempty"`
+	Port             int                  `json:"port,omitempty"`
+	Evidence         []string             `json:"evidence,omitempty"`
 	Via              []string             `json:"via,omitempty"`
 	Contracted       bool                 `json:"contracted,omitempty"`
 	DirectionUnknown bool                 `json:"directionUnknown,omitempty"`
@@ -133,14 +134,14 @@ type ObservedEdgeMetrics struct {
 
 // Domain groups related business components into a bounded system/subsystem.
 type Domain struct {
-	ID         string       `json:"id"`
-	Name       string       `json:"name"`
-	Source     string       `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | namespace
-	Reason     string       `json:"reason"`
-	Namespaces []string     `json:"namespaces,omitempty"`
-	NodeIDs    []string     `json:"nodeIds"`
-	Counts     LayerCounts  `json:"counts"`
-	Status     string       `json:"status"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Source     string      `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | namespace
+	Reason     string      `json:"reason"`
+	Namespaces []string    `json:"namespaces,omitempty"`
+	NodeIDs    []string    `json:"nodeIds"`
+	Counts     LayerCounts `json:"counts"`
+	Status     string      `json:"status"`
 }
 
 // LayerCounts summarizes component counts inside a domain or cluster.
@@ -190,7 +191,7 @@ type Snapshot struct {
 	Entries       []EntryInput
 	Flows         []FlowInput
 	TrafficSource string
-	ConfigMaps map[string]map[string]string // "ns/name" -> key -> value
+	ConfigMaps    map[string]map[string]string // "ns/name" -> key -> value
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
@@ -206,26 +207,26 @@ type Snapshot struct {
 }
 
 type WorkloadInput struct {
-	Kind              string
-	Namespace         string
-	Name              string
-	Labels            map[string]string
-	Annotations       map[string]string
-	PodLabels         map[string]string
-	OwnerKind         string
-	OwnerGroup        string
-	OwnerName         string
-	ReadyReplicas     int
-	DesiredReplicas   int
-	Status            string // healthy | degraded | unhealthy | neutral
-	Containers        []ContainerInput
-	ImagePullSecrets  []string
-	HasPVC            bool
-	HasHPA            bool
-	HasServiceMonitor bool
-	ManagedBy         string // e.g. "ArgoCD/boutique", "Flux/apps"
-	ManagedByKind     string // ArgoCD | Flux | Helm
-	ManagedByName     string
+	Kind                   string
+	Namespace              string
+	Name                   string
+	Labels                 map[string]string
+	Annotations            map[string]string
+	PodLabels              map[string]string
+	OwnerKind              string
+	OwnerGroup             string
+	OwnerName              string
+	ReadyReplicas          int
+	DesiredReplicas        int
+	Status                 string // healthy | degraded | unhealthy | neutral
+	Containers             []ContainerInput
+	ImagePullSecrets       []string
+	HasPVC                 bool
+	HasHPA                 bool
+	HasServiceMonitor      bool
+	ManagedBy              string // e.g. "ArgoCD/boutique", "Flux/apps"
+	ManagedByKind          string // ArgoCD | Flux | Helm
+	ManagedByName          string
 	GitRepo                string
 	HelmChart              string
 	HelmRelease            string
@@ -279,6 +280,9 @@ type ServiceInput struct {
 	Ports        []ServicePortInput
 	Selector     map[string]string
 	Labels       map[string]string
+	// ReadyEndpoints is the verified ready backend count (from ready Pods matching
+	// Selector when Pods cache is complete). Nil means backend readiness is unknown.
+	ReadyEndpoints *int
 }
 
 type ServicePortInput struct {
@@ -303,6 +307,7 @@ type EntryTarget struct {
 	ServiceNamespace string
 	ServiceName      string
 	Port             int
+	Protocol         string
 	Path             string
 	// NonServiceRef is true for non-Service backends (e.g. TraefikService, cloud bucket)
 	// so they are never falsely flagged as a missing Kubernetes Service.
@@ -310,24 +315,24 @@ type EntryTarget struct {
 }
 
 type FlowInput struct {
-	SourceKind      string // Workload | Pod | Service | External | Host | Unknown
-	SourceNamespace string
-	SourceName      string
-	SourceWorkload  string
-	SourceIP        string
-	DestKind        string
-	DestNamespace   string
-	DestName        string
-	DestWorkload    string
-	DestIP          string
-	Protocol        string
-	L7Protocol      string
-	Port            int
-	Connections     int64
-	FlowCount       int64
-	BytesSent       int64
-	BytesRecv       int64
-	RequestRate     float64
+	SourceKind       string // Workload | Pod | Service | External | Host | Unknown
+	SourceNamespace  string
+	SourceName       string
+	SourceWorkload   string
+	SourceIP         string
+	DestKind         string
+	DestNamespace    string
+	DestName         string
+	DestWorkload     string
+	DestIP           string
+	Protocol         string
+	L7Protocol       string
+	Port             int
+	Connections      int64
+	FlowCount        int64
+	BytesSent        int64
+	BytesRecv        int64
+	RequestRate      float64
 	ErrorRate        float64
 	LatencyP95Ms     float64
 	DirectionUnknown bool

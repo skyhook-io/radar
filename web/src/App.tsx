@@ -678,12 +678,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [drawerInitialTab, setDrawerInitialTab] = useState<'detail' | 'yaml'>('detail')
   const [selectedHelmRelease, setSelectedHelmRelease] = useState<SelectedHelmRelease | null>(null)
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(getInitialState().topologyMode)
-  // Remap legacy ?mode=traffic links to Architecture only when the connected Radar supports it.
+  // Sync topologyMode when client-side navigation supplies a remembered ?mode= param,
+  // and remap legacy ?mode=traffic -> architecture only when the connected Radar supports it.
+  const urlTopologyMode = searchParams.get('mode') as TopologyMode | null
   useEffect(() => {
-    if (archFeature.support === 'supported' && topologyMode === 'traffic') {
+    if (mainView !== 'topology') return
+    if (urlTopologyMode && ['resources', 'traffic', 'architecture', 'fleet'].includes(urlTopologyMode)) {
+      const resolved: TopologyMode =
+        urlTopologyMode === 'traffic' && archFeature.support === 'supported'
+          ? 'architecture'
+          : urlTopologyMode
+      if (resolved !== topologyMode) {
+        setTopologyMode(resolved)
+      }
+    } else if (archFeature.support === 'supported' && topologyMode === 'traffic') {
       setTopologyMode('architecture')
     }
-  }, [archFeature.support, topologyMode])
+  }, [mainView, urlTopologyMode, archFeature.support, topologyMode])
   const [groupingMode, setGroupingMode] = useState<GroupingMode>(getInitialState().grouping)
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state

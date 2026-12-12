@@ -350,6 +350,9 @@ func Build(snap Snapshot) *Graph {
 
 		rep := members[0]
 		nodeID := fmt.Sprintf("app/%s/%s", gk.ns, gk.app)
+		if gk.svc != "" && gk.svc != gk.app {
+			nodeID = fmt.Sprintf("app/%s/%s/%s", gk.ns, gk.svc, gk.app)
+		}
 		override := matchOverride(snap.LayerOverrides, gk.ns, rep.Kind, gk.app)
 		scraperNS := 0
 		for _, m := range members {
@@ -559,13 +562,22 @@ func Build(snap Snapshot) *Graph {
 				acc.edge.Observed.Connections += obs.Connections
 				acc.edge.Observed.FlowCount += obs.FlowCount
 				acc.edge.Observed.RequestRate += obs.RequestRate
+				acc.edge.Observed.ErrorRate += obs.ErrorRate
 				acc.edge.Observed.BytesSent += obs.BytesSent
 				acc.edge.Observed.BytesRecv += obs.BytesRecv
-				if obs.ErrorRate > acc.edge.Observed.ErrorRate {
-					acc.edge.Observed.ErrorRate = obs.ErrorRate
-				}
 				if obs.LatencyP95Ms > acc.edge.Observed.LatencyP95Ms {
 					acc.edge.Observed.LatencyP95Ms = obs.LatencyP95Ms
+				}
+				// Recompute health from merged RequestRate & ErrorRate totals so multi-flow
+				// edges never inherit stale first-observation health.
+				acc.edge.Observed.Health = "ok"
+				if acc.edge.Observed.RequestRate > 0 && acc.edge.Observed.ErrorRate > 0 {
+					ratio := acc.edge.Observed.ErrorRate / acc.edge.Observed.RequestRate
+					if ratio > 0.05 {
+						acc.edge.Observed.Health = "error"
+					} else if ratio > 0.01 {
+						acc.edge.Observed.Health = "warning"
+					}
 				}
 			}
 		}
@@ -707,7 +719,7 @@ func Build(snap Snapshot) *Graph {
 		}
 		for _, t := range entry.Targets {
 			tNS := firstNonEmpty(t.ServiceNamespace, entry.Namespace)
-			proto := protocolForPort(t.Port, "http")
+			proto := firstNonEmpty(t.Protocol, protocolForPort(t.Port, "http"))
 			ev := fmt.Sprintf("%s %s -> %s", entry.Kind, label, t.ServiceName)
 			if t.Path != "" && t.Path != "/" {
 				ev += " (" + t.Path + ")"
@@ -728,11 +740,20 @@ func Build(snap Snapshot) *Graph {
 				} else if svc.Type == "ExternalName" {
 					eh.resolvedTargets++
 					eh.readyTargets++
+				} else if svc.ReadyEndpoints != nil {
+					// Ground-truth ready pod/endpoint count from covered Pods cache:
+					// handles Argo Rollouts, standalone Pods, StrimziPodSets, and scaled-to-zero Deployments accurately.
+					eh.resolvedTargets++
+					if *svc.ReadyEndpoints > 0 {
+						eh.readyTargets++
+					} else {
+						eh.unreadyTargets++
+					}
 				} else if len(targets) > 0 {
 					eh.resolvedTargets++
 					targetReady := false
 					for _, tid := range targets {
-						if tn := nodesByID[tid]; tn != nil && (tn.ReadyReplicas > 0 || tn.DesiredReplicas == 0 || tn.Status == "healthy") {
+						if tn := nodesByID[tid]; tn != nil && tn.ReadyReplicas > 0 {
 							targetReady = true
 							break
 						}
@@ -742,13 +763,9 @@ func Build(snap Snapshot) *Graph {
 					} else if !snap.WorkloadsUnavailable {
 						eh.unreadyTargets++
 					}
-				} else if len(svc.Selector) == 0 {
-					// Headless/manual Endpoints Service (no selector) — do not falsely flag as missing.
-					eh.resolvedTargets++
-					eh.readyTargets++
-				} else if !snap.WorkloadsUnavailable {
-					eh.unreadyTargets++
 				}
+				// When svc.ReadyEndpoints == nil and len(targets) == 0 (e.g. selectorless Service or
+				// custom controller we didn't collect), leave readiness unknown rather than falsely warning.
 			}
 			for _, targetID := range targets {
 				if tn := nodesByID[targetID]; tn != nil && tn.Layer == LayerPlatform {
@@ -783,18 +800,14 @@ func Build(snap Snapshot) *Graph {
 				en.Status = combineWorstStatus(en.Status, "degraded")
 				en.Badges = appendUnique(en.Badges, "Missing backend")
 				en.Reason += fmt.Sprintf(" — target Service %s not found", strings.Join(eh.missingServices, ", "))
-			} else if eh.resolvedTargets == 0 && !snap.WorkloadsUnavailable {
-				en.Status = combineWorstStatus(en.Status, "degraded")
-				en.Badges = appendUnique(en.Badges, "0 ready")
-				en.Reason += " — target Service selects no active workloads"
 			} else if eh.readyTargets == 0 && eh.unreadyTargets > 0 {
 				en.Status = combineWorstStatus(en.Status, "degraded")
 				en.Badges = appendUnique(en.Badges, "0 ready")
-				en.Reason += " — target workloads have 0 ready replicas"
+				en.Reason += " — target Service has 0 ready endpoints"
 			} else if eh.unreadyTargets > 0 {
 				en.Status = combineWorstStatus(en.Status, "degraded")
 				en.Badges = appendUnique(en.Badges, "Degraded backend")
-				en.Reason += fmt.Sprintf(" — %d of %d routed backends have 0 ready replicas", eh.unreadyTargets, eh.inScopeServiceTargets)
+				en.Reason += fmt.Sprintf(" — %d of %d routed backends have 0 ready endpoints", eh.unreadyTargets, eh.inScopeServiceTargets)
 			} else if en.Status == "neutral" && eh.readyTargets > 0 {
 				en.Status = "healthy"
 			}
@@ -919,9 +932,12 @@ func Build(snap Snapshot) *Graph {
 			LatencyP95Ms: f.LatencyP95Ms,
 			Health:       health,
 		})
-		if f.DirectionUnknown {
-			if acc := edgesMap[srcID+"->"+dstID]; acc != nil {
-				acc.edge.DirectionUnknown = true
+		if acc := edgesMap[srcID+"->"+dstID]; acc != nil {
+			// Only keep DirectionUnknown if every observed edge on this pair is unoriented.
+			if acc.edge.Observed != nil && acc.edge.Observed.FlowCount == f.FlowCount {
+				acc.edge.DirectionUnknown = f.DirectionUnknown
+			} else if !f.DirectionUnknown {
+				acc.edge.DirectionUnknown = false
 			}
 		}
 	}

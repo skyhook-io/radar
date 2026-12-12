@@ -1303,7 +1303,9 @@ async function computeSystemMapLayout(
       labelBgStyle: { fill: 'var(--bg-raised)', fillOpacity: 0.94 },
       labelBgPadding: [5, 3] as [number, number],
       labelBgBorderRadius: 4,
-      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
+      markerEnd: e.directionUnknown
+        ? undefined
+        : { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
       style: {
         stroke,
         strokeWidth: isObs ? 2.2 : 1.6,
@@ -1392,7 +1394,65 @@ function SystemMapSurface({
   }, [domains, domainEdges, backboneNodes, externalNodes])
 
   useEffect(() => {
-    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) return
+    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) {
+      // Structure unchanged: refresh Overview domain status/techs, component nodes,
+      // and domain-edge metrics/health in place so live refreshes and exports never go stale.
+      const domById = new Map(domains.map((d) => [d.id, d]))
+      const compById = new Map([...backboneNodes, ...externalNodes].map((n) => [n.id, n]))
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.type === 'systemDomain') {
+            const fresh = domById.get(n.id)
+            if (!fresh) return n
+            const cur = n.data as SystemDomainNodeData
+            const freshTechs = domainTechs.get(n.id) ?? []
+            if (cur.domain === fresh && cur.techs === freshTechs) return n
+            return { ...n, data: { ...cur, domain: fresh, techs: freshTechs } }
+          }
+          if (n.type === 'archComponent') {
+            const fresh = compById.get(n.id)
+            if (!fresh) return n
+            const cur = n.data as ArchFlowNodeData
+            if (cur.arch === fresh) return n
+            return { ...n, data: { ...cur, arch: fresh } }
+          }
+          return n
+        }),
+      )
+      const deById = new Map(domainEdges.map((e) => [e.id, e]))
+      setEdges((prev) =>
+        prev.map((rfEdge) => {
+          const fresh = deById.get(rfEdge.id)
+          if (!fresh) return rfEdge
+          const isObs = (fresh.observedCount ?? 0) > 0
+          const stroke =
+            fresh.health === 'error'
+              ? 'var(--status-error, #EF4444)'
+              : fresh.health === 'warning'
+                ? 'var(--status-warning, #F59E0B)'
+                : isObs
+                  ? 'var(--accent)'
+                  : 'var(--text-tertiary)'
+          const labelParts = [`${fresh.linkCount} ${fresh.linkCount === 1 ? 'link' : 'links'}`]
+          if (fresh.protocols && fresh.protocols.length > 0) labelParts.push(fresh.protocols.slice(0, 2).join('/'))
+          return {
+            ...rfEdge,
+            label: prev.length <= 16 ? labelParts.join(' · ') : undefined,
+            markerEnd: fresh.directionUnknown
+              ? undefined
+              : { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
+            style: {
+              ...rfEdge.style,
+              stroke,
+              strokeWidth: isObs ? 2.2 : 1.6,
+              strokeDasharray: isObs ? undefined : '5 4',
+              opacity: isObs ? 0.92 : 0.78,
+            },
+          }
+        }),
+      )
+      return
+    }
     let cancelled = false
     const run = ++runRef.current
     if (lastLayoutKeyRef.current === '') setLayingOut(true)
@@ -1420,7 +1480,7 @@ function SystemMapSurface({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, layoutRetry, drillIntoDomain, setNodes, setEdges, fitView])
+  }, [layoutKey, layoutRetry, domains, domainEdges, backboneNodes, externalNodes, domainTechs, drillIntoDomain, setNodes, setEdges, fitView])
 
   // Contextual zoom cue on Overview: when the user zooms in over a group card
   // (zoom >= 1.35), highlight it and show a non-intrusive "Open <group>" pill.
@@ -1771,11 +1831,14 @@ function ArchitectureGraphSurface({
     })
   }, [edges, activeFocusId, isMacroZoom])
 
-  // Pan & zoom smoothly to a node chosen via TopologySearch
+  // Pan & zoom smoothly to a node chosen via TopologySearch — consumed ONCE per search
+  // selection so later background refreshes never hijack the user's viewport.
+  const consumedFocusNonceRef = useRef<number>(0)
   useEffect(() => {
-    if (!focusTarget) return
+    if (!focusTarget || focusTarget.nonce === consumedFocusNonceRef.current) return
     const targetExists = nodes.some((n) => n.id === focusTarget.id)
     if (!targetExists) return
+    consumedFocusNonceRef.current = focusTarget.nonce
     requestAnimationFrame(() => {
       fitView({ nodes: [{ id: focusTarget.id }], padding: 0.65, maxZoom: 1.15, duration: 350 })
     })
@@ -1883,7 +1946,7 @@ export function ArchitectureCanvas({
   const apiBase = getApiBase()
   const nsKey = namespaces.join(',')
   const isClusterReady = Boolean(clusterKey)
-  const { data: graph, isLoading, isFetching, error, refetch } = useQuery<ArchGraph>({
+  const { data: liveGraph, isLoading, isFetching, error, refetch } = useQuery<ArchGraph>({
     queryKey: ['architecture', apiBase, clusterKey ?? '', nsKey, ...archFeature.gatedKey],
     queryFn: ({ signal }) =>
       archFeature.guard(() => {
@@ -1898,6 +1961,33 @@ export function ArchitectureCanvas({
     refetchOnWindowFocus: false,
     retry: shouldRetryRadarQuery,
   })
+
+  // Freeze the presented snapshot while Paused (even if an in-flight response lands
+  // or deferred_ready triggers an invalidation). Manual Refresh explicitly updates it,
+  // and resuming immediately applies/fetches the latest snapshot.
+  const [frozenGraph, setFrozenGraph] = useState<ArchGraph | undefined>(undefined)
+  const manualRefreshNonceRef = useRef(0)
+  const prevPausedRef = useRef(topologyPaused)
+  useEffect(() => {
+    if (topologyPaused && !prevPausedRef.current) {
+      setFrozenGraph(liveGraph)
+    } else if (!topologyPaused && prevPausedRef.current) {
+      setFrozenGraph(undefined)
+      void refetch()
+    }
+    prevPausedRef.current = topologyPaused
+  }, [topologyPaused, liveGraph, refetch])
+
+  const handleManualRefresh = useCallback(() => {
+    manualRefreshNonceRef.current++
+    void refetch().then((res) => {
+      if (topologyPaused && res.data) {
+        setFrozenGraph(res.data)
+      }
+    })
+  }, [refetch, topologyPaused])
+
+  const graph = topologyPaused ? (frozenGraph ?? liveGraph) : liveGraph
 
   const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
     clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },
@@ -2325,18 +2415,28 @@ export function ArchitectureCanvas({
     return m
   }, [graph])
 
+  // Search across ALL authorized business components (not limited to the currently
+  // focused group) so `/` always finds and jumps cleanly across groups and Ego views.
   const searchVisibleNodes = useMemo<TopologyNode[]>(() => {
-    if (!derived) return []
-    return derived.visibleNodes.map((n) => ({
-      id: n.id,
-      kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
-      name: n.name,
-      status: (n.status === 'healthy' || n.status === 'degraded' || n.status === 'unhealthy'
-        ? n.status
-        : 'unknown') as TopologyNode['status'],
-      data: { namespace: n.namespace || roleDisplayName(n.layer) },
-    }))
-  }, [derived])
+    if (!graph) return []
+    const hiddenSet = new Set(overrides.hiddenIds)
+    const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
+    return rawNodes
+      .filter((n) => {
+        if (hiddenSet.has(n.id)) return false
+        const effLayer = overrides.layers[n.id] ?? n.layer
+        return showPlatformOnCanvas || effLayer !== 'platform'
+      })
+      .map((n) => ({
+        id: n.id,
+        kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
+        name: n.name,
+        status: (n.status === 'healthy' || n.status === 'degraded' || n.status === 'unhealthy'
+          ? n.status
+          : 'unknown') as TopologyNode['status'],
+        data: { namespace: n.namespace || roleDisplayName(overrides.layers[n.id] ?? n.layer) },
+      }))
+  }, [graph, overrides, showPlatformOnCanvas])
 
   const searchAllNodes = useMemo<TopologyNode[]>(() => {
     if (!graph) return []
@@ -2487,24 +2587,22 @@ export function ArchitectureCanvas({
                       ? `Live (${graph.trafficSource}, sampled)`
                       : `Live (${graph.trafficSource})`
                     : hasPartial
-                      ? 'Partial config'
-                      : notConn
-                        ? 'Config only'
-                        : 'Cluster config'
+                      ? 'Partial'
+                      : 'Config only'
                   const tip = hasPartial
                     ? `${cov!.partialReasons!.join(' · ')}`
                     : graph.trafficActive
                       ? truncated
-                        ? `Showing sampled live traffic from ${graph.trafficSource} (capped at 2,000 flows) combined with routes and inferred config links.`
-                        : `Showing live network traffic from ${graph.trafficSource} combined with routes and inferred config links.`
+                        ? `Showing sampled live traffic from ${graph.trafficSource} (capped at 2,000 flows) combined with routes and inferred links.`
+                        : `Showing live network traffic from ${graph.trafficSource} combined with routes and inferred links.`
                       : notConn
-                        ? `${graph.trafficSource ?? 'Traffic source'} is installed but not connected — open Live Traffic to connect. Currently showing routes and inferred config links.`
-                        : 'Mapped from Ingress/Gateway routes, Services, and inferred app config (connect Hubble, Istio, or Caretta to add live traffic).'
+                        ? `${graph.trafficSource ?? 'Traffic source'} is installed but not connected — open Live Traffic to connect. Currently showing routes and inferred links.`
+                        : 'Mapped from Ingress/Gateway routes, Services, and inferred app config (connect Hubble, Istio, or Caretta in Live Traffic to add live flows).'
                   return (
                     <>
-                      <span className="hidden xl:inline">·</span>
+                      <span>·</span>
                       <Tooltip content={tip} position="bottom">
-                        <span className="hidden xl:inline-flex items-center gap-1.5 text-theme-text-secondary whitespace-nowrap cursor-help">
+                        <span className="inline-flex items-center gap-1.5 text-theme-text-secondary whitespace-nowrap cursor-help">
                           <span
                             className={clsx(
                               'h-1.5 w-1.5 rounded-full shrink-0',
@@ -2683,7 +2781,7 @@ export function ArchitectureCanvas({
           <Tooltip content="Refresh architecture diagram" position="bottom">
             <button
               type="button"
-              onClick={() => refetch()}
+              onClick={handleManualRefresh}
               disabled={isFetching}
               className="p-1.5 rounded-lg border border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors disabled:opacity-50"
             >
@@ -2858,13 +2956,22 @@ export function ArchitectureCanvas({
                   archFeature.upgrade ?? { feature: 'Architecture views' }
                 }
               />
-              <button
-                type="button"
-                onClick={() => onTopologyModeChange('resources')}
-                className="btn-brand-muted px-3 py-1.5 text-xs"
-              >
-                Switch to Resources topology
-              </button>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onTopologyModeChange('traffic')}
+                  className="btn-brand px-3 py-1.5 text-xs"
+                >
+                  Open Network Flow
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTopologyModeChange('resources')}
+                  className="btn-brand-muted px-3 py-1.5 text-xs"
+                >
+                  Switch to Resources
+                </button>
+              </div>
             </div>
           </div>
         ) : (!isClusterReady || isLoading) && !graph ? (

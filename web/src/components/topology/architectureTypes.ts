@@ -128,6 +128,7 @@ export interface ArchDomainEdge {
   requestRate?: number
   connections?: number
   health?: 'ok' | 'warning' | 'error'
+  directionUnknown?: boolean
 }
 
 export interface ArchCoverage {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,9 +36,16 @@ type archMemoEntry struct {
 	expiresAt time.Time
 }
 
+type archInflightCall struct {
+	done  chan struct{}
+	graph *architecture.Graph
+	err   error
+}
+
 var (
 	archMemoMu   sync.Mutex
 	archMemoData = map[string]archMemoEntry{}
+	archInflight = map[string]*archInflightCall{}
 )
 
 const (
@@ -123,7 +131,28 @@ func BuildArchitectureGraph(
 		since = archMaxSince
 	}
 
-	// Short per-connection memoization so concurrent tabs share one graph build.
+	// Enforce --namespace-scope pin uniformly across both REST and MCP callers.
+	if k8s.ForceNamespaceScope {
+		target := conn.NamespaceScopeTarget()
+		switch {
+		case target == "":
+			return architecture.Build(architecture.Snapshot{
+				PartialReasons: []string{"No accessible namespace under active --namespace-scope"},
+			}), nil
+		case len(namespaces) == 0:
+			namespaces = []string{target}
+		default:
+			if !slices.Contains(namespaces, target) {
+				return architecture.Build(architecture.Snapshot{
+					PartialReasons: []string{fmt.Sprintf("Requested namespace is outside active --namespace-scope (%s)", target)},
+				}), nil
+			}
+			namespaces = []string{target}
+		}
+	}
+
+	// Short per-connection memoization + singleflight coalescing so concurrent tabs
+	// share one graph build instead of duplicating collection and flow queries.
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
 	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
@@ -133,7 +162,45 @@ func BuildArchitectureGraph(
 		archMemoMu.Unlock()
 		return ent.graph, nil
 	}
+	if call, waiting := archInflight[memoKey]; waiting {
+		archMemoMu.Unlock()
+		select {
+		case <-call.done:
+			return call.graph, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &archInflightCall{done: make(chan struct{})}
+	archInflight[memoKey] = call
 	archMemoMu.Unlock()
+
+	var (
+		builtGraph *architecture.Graph
+		builtErr   error
+	)
+	defer func() {
+		call.graph = builtGraph
+		call.err = builtErr
+		archMemoMu.Lock()
+		delete(archInflight, memoKey)
+		if builtErr == nil && builtGraph != nil {
+			if len(archMemoData) >= archMaxMemoItems {
+				t := time.Now()
+				for k, v := range archMemoData {
+					if t.After(v.expiresAt) {
+						delete(archMemoData, k)
+					}
+				}
+				if len(archMemoData) >= archMaxMemoItems {
+					archMemoData = map[string]archMemoEntry{}
+				}
+			}
+			archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
+		}
+		archMemoMu.Unlock()
+		close(call.done)
+	}()
 
 	if canReadRBAC && rbacIdx == nil {
 		roleLister := cache.Roles()
@@ -156,12 +223,34 @@ func BuildArchitectureGraph(
 
 	svcComplete := cache.AssessKindRead("services", namespaces).Complete && cache.Services() != nil
 	wlComplete := cache.AssessKindRead("deployments", namespaces).Complete && cache.Deployments() != nil
+	podsComplete := cache.AssessKindRead("pods", namespaces).Complete && cache.Pods() != nil
+	cmComplete := cache.AssessKindRead("configmaps", namespaces).Complete && cache.ConfigMaps() != nil
 	var partialReasons []string
 	if !svcComplete {
 		partialReasons = append(partialReasons, "Services list is incomplete or restricted — broken-route checks paused")
 	}
 	if !wlComplete {
 		partialReasons = append(partialReasons, "Workloads list is incomplete or restricted — readiness checks paused")
+	}
+	if !cmComplete {
+		partialReasons = append(partialReasons, "ConfigMaps still syncing or restricted — some inferred config links may be omitted")
+	}
+
+	// Pre-index ready Pods by namespace so Services can carry verified ready-endpoint
+	// counts (covering Argo Rollouts, standalone Pods, StrimziPodSets, and scaled-to-zero workloads).
+	var readyPodsByNS map[string][]*corev1.Pod
+	if podsComplete {
+		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
+			readyPodsByNS = make(map[string][]*corev1.Pod)
+			for _, p := range pods {
+				if !nsAllowed(allowedNS, p.Namespace) || p.DeletionTimestamp != nil {
+					continue
+				}
+				if p.Status.Phase == corev1.PodRunning && isPodReady(p) {
+					readyPodsByNS[p.Namespace] = append(readyPodsByNS[p.Namespace], p)
+				}
+			}
+		}
 	}
 
 	snap := architecture.Snapshot{
@@ -202,14 +291,20 @@ func BuildArchitectureGraph(
 						Protocol:   string(p.Protocol),
 					})
 				}
+				var readyEndpoints *int
+				if readyPodsByNS != nil && len(svc.Spec.Selector) > 0 && svc.Spec.Type != corev1.ServiceTypeExternalName {
+					cnt := countMatchingReadyPods(svc.Spec.Selector, readyPodsByNS[svc.Namespace])
+					readyEndpoints = &cnt
+				}
 				snap.Services = append(snap.Services, architecture.ServiceInput{
-					Namespace:    svc.Namespace,
-					Name:         svc.Name,
-					Type:         string(svc.Spec.Type),
-					ExternalName: svc.Spec.ExternalName,
-					Ports:        ports,
-					Selector:     svc.Spec.Selector,
-					Labels:       svc.Labels,
+					Namespace:      svc.Namespace,
+					Name:           svc.Name,
+					Type:           string(svc.Spec.Type),
+					ExternalName:   svc.Spec.ExternalName,
+					Ports:          ports,
+					Selector:       svc.Spec.Selector,
+					Labels:         svc.Labels,
+					ReadyEndpoints: readyEndpoints,
 				})
 			}
 		}
@@ -375,6 +470,10 @@ func BuildArchitectureGraph(
 		}
 	}
 
+	// Collect Argo Rollouts (argoproj.io) so Rollout-backed services appear cleanly
+	// as first-class workloads instead of falling through to unmatched Service targets.
+	collectArgoRollouts(ctx, cache, allowedNS, hpaTargets, saOpCheck, &snap)
+
 	// Resolve ONLY ConfigMaps actually referenced by collected workloads (Secrets are NEVER read).
 	// Avoids iterating thousands of unrelated Helm/operator ConfigMaps on large clusters.
 	if cmLister := cache.ConfigMaps(); cmLister != nil {
@@ -410,28 +509,13 @@ func BuildArchitectureGraph(
 	}
 
 	// Opportunistically enrich with observed live traffic if a source is already
-	// available on the cluster (strict short timeout so clusters without traffic stay fast).
+	// connected on the cluster (strict short timeout so clusters without traffic stay fast).
 	if includeTraffic {
 		enrichSnapshotWithTraffic(ctx, conn, allowedNS, namespaces, since, &snap)
 	}
 
-	graph := architecture.Build(snap)
-
-	archMemoMu.Lock()
-	if len(archMemoData) >= archMaxMemoItems {
-		for k, v := range archMemoData {
-			if now.After(v.expiresAt) {
-				delete(archMemoData, k)
-			}
-		}
-		if len(archMemoData) >= archMaxMemoItems {
-			archMemoData = map[string]archMemoEntry{}
-		}
-	}
-	archMemoData[memoKey] = archMemoEntry{graph: graph, expiresAt: time.Now().Add(archMemoTTL)}
-	archMemoMu.Unlock()
-
-	return graph, nil
+	builtGraph = architecture.Build(snap)
+	return builtGraph, nil
 }
 
 func enrichSnapshotWithTraffic(
@@ -467,15 +551,13 @@ func enrichSnapshotWithTraffic(
 	if active == "" {
 		return
 	}
-	// Read-only guarantee: NEVER call manager.Connect() from GET /api/architecture
-	// or read-only MCP tools. For port-forwarded relay sources (Hubble, Calico),
-	// only consume flows when the user has already connected via Live Traffic.
-	if active == "hubble" || active == "calico" {
-		if info := manager.GetConnectionInfo(); info == nil || !info.Connected {
-			snap.TrafficSource = active
-			snap.TrafficStatus = "not_connected"
-			return
-		}
+	// Read-only guarantee: NEVER open or replace a relay or Prometheus port-forward
+	// from GET /api/architecture or read-only MCP tools. Only consume live flows when
+	// the active traffic source ALREADY has an established connection.
+	if info := manager.GetConnectionInfo(); info == nil || !info.Connected {
+		snap.TrafficSource = active
+		snap.TrafficStatus = "not_connected"
+		return
 	}
 
 	if since <= 0 {
@@ -503,17 +585,35 @@ func enrichSnapshotWithTraffic(
 	if snap.TrafficSource == "" {
 		snap.TrafficSource = active
 	}
-	if len(resp.Flows) >= opts.Limit {
-		snap.TruncatedFlows = true
-		snap.TrafficStatus = "truncated"
-	} else if len(resp.Flows) > 0 {
-		snap.TrafficStatus = "active"
+	if resp.Warning != "" {
+		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic (%s): %s", snap.TrafficSource, resp.Warning))
 	}
 
 	flows := resolveFlowWorkloads(conn.ResourceCache(), resp.Flows)
-	// Aggregate before converting so we pass compact workload-to-workload edges.
-	graphFlows := traffic.GraphFlows(flows)
+	// Before aggregating for Architecture, distinguish Hubble External ("world") flows
+	// by their DNS attribution or IP on a local copy so distinct external destinations
+	// (e.g. Stripe, Datadog, AWS S3 on :443) do not collapse into one "world" edge.
+	localFlows := make([]traffic.Flow, len(flows))
+	for i, f := range flows {
+		if f.Source.Kind == traffic.EndpointKindExternal {
+			if f.Source.DNSName != "" {
+				f.Source.Name = f.Source.DNSName
+			} else if f.Source.IP != "" && (f.Source.Name == "" || f.Source.Name == "world") {
+				f.Source.Name = f.Source.IP
+			}
+		}
+		if f.Destination.Kind == traffic.EndpointKindExternal {
+			if f.Destination.DNSName != "" {
+				f.Destination.Name = f.Destination.DNSName
+			} else if f.Destination.IP != "" && (f.Destination.Name == "" || f.Destination.Name == "world") {
+				f.Destination.Name = f.Destination.IP
+			}
+		}
+		localFlows[i] = f
+	}
+	graphFlows := traffic.GraphFlows(localFlows)
 	agg := traffic.AggregateFlows(graphFlows)
+	authorizedRawFlows := int64(0)
 	for _, a := range agg {
 		if allowedNS != nil {
 			// Strict RBAC scope: never include flows whose in-cluster endpoint sits
@@ -528,6 +628,7 @@ func enrichSnapshotWithTraffic(
 				continue
 			}
 		}
+		authorizedRawFlows += a.FlowCount
 		srcName := a.Source.Name
 		if a.Source.DNSName != "" {
 			srcName = a.Source.DNSName
@@ -561,15 +662,38 @@ func enrichSnapshotWithTraffic(
 			LikelyOverlay:    a.LikelyOverlay,
 		})
 	}
+	// Derive traffic status and truncation strictly from authorized scope so
+	// namespace-restricted callers never see cluster-wide activity/volume side channels.
+	if len(snap.Flows) > 0 {
+		if allowedNS == nil && len(resp.Flows) >= opts.Limit {
+			snap.TruncatedFlows = true
+			snap.TrafficStatus = "truncated"
+		} else if allowedNS != nil && authorizedRawFlows >= int64(opts.Limit) {
+			snap.TruncatedFlows = true
+			snap.TrafficStatus = "truncated"
+		} else {
+			snap.TrafficStatus = "active"
+		}
+	} else {
+		snap.TrafficStatus = "none"
+	}
 }
 
 var reTraefikHost = regexp.MustCompile(`(?i)Host(?:SNI)?\(\s*` + "`" + `([^` + "`" + `]+)` + "`")
 
 func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
 	// 1. Gateway API routes: HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute
+	gatewayRouteProto := map[string]string{
+		"HTTPRoute": "HTTP",
+		"GRPCRoute": "gRPC",
+		"TCPRoute":  "TCP",
+		"TLSRoute":  "TLS",
+		"UDPRoute":  "UDP",
+	}
 	for _, routeKind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
 		routes, err := cache.ListDynamicReadOnlyWithGroup(ctx, routeKind, "", "gateway.networking.k8s.io")
 		if err != nil {
+			noteDynamicReadError(routeKind, err, snap)
 			continue
 		}
 		for _, u := range routes {
@@ -586,7 +710,8 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				if ref.Ref.Name == "" {
 					continue
 				}
-				k := ref.Ref.Namespace + "/" + ref.Ref.Name
+				port := extractGatewayBackendPort(u, ref.Ref.Namespace, ref.Ref.Name)
+				k := fmt.Sprintf("%s/%s:%d", ref.Ref.Namespace, ref.Ref.Name, port)
 				if seenTarget[k] {
 					continue
 				}
@@ -594,7 +719,8 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				targets = append(targets, architecture.EntryTarget{
 					ServiceNamespace: ref.Ref.Namespace,
 					ServiceName:      ref.Ref.Name,
-					Port:             extractGatewayBackendPort(u, ref.Ref.Name),
+					Port:             port,
+					Protocol:         gatewayRouteProto[routeKind],
 				})
 			}
 			if len(targets) > 0 {
@@ -895,11 +1021,12 @@ func extractGatewayRouteStatus(route *unstructured.Unstructured) string {
 	return ""
 }
 
-func extractGatewayBackendPort(route *unstructured.Unstructured, svcName string) int {
+func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
 	rules, ok, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 	if !ok {
 		return 0
 	}
+	routeNS := route.GetNamespace()
 	for _, r := range rules {
 		rm, ok := r.(map[string]any)
 		if !ok {
@@ -915,7 +1042,11 @@ func extractGatewayBackendPort(route *unstructured.Unstructured, svcName string)
 				continue
 			}
 			name, _, _ := unstructured.NestedString(bm, "name")
-			if name == svcName {
+			bns, _, _ := unstructured.NestedString(bm, "namespace")
+			if bns == "" {
+				bns = routeNS
+			}
+			if name == svcName && (targetNS == "" || bns == targetNS) {
 				port, _, _ := unstructured.NestedInt64(bm, "port")
 				if port > 0 {
 					return int(port)
@@ -924,6 +1055,129 @@ func extractGatewayBackendPort(route *unstructured.Unstructured, svcName string)
 		}
 	}
 	return 0
+}
+
+func isPodReady(p *corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+func countMatchingReadyPods(selector map[string]string, pods []*corev1.Pod) int {
+	count := 0
+	for _, p := range pods {
+		matched := true
+		for k, v := range selector {
+			if p.Labels[k] != v {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			count++
+		}
+	}
+	return count
+}
+
+func noteDynamicReadError(kind string, err error, snap *architecture.Snapshot) {
+	if err == nil {
+		return
+	}
+	msg := strings.ToLower(err.Error())
+	// Ignore "CRD not installed" / unknown resource errors (normal on clusters without that CRD).
+	if strings.Contains(msg, "not found") || strings.Contains(msg, "unknown") || strings.Contains(msg, "no matches for kind") {
+		return
+	}
+	snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Could not read %s resources (restricted or syncing)", kind))
+}
+
+func collectArgoRollouts(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	hpaTargets map[string]bool,
+	saOpCheck *saOperatorChecker,
+	snap *architecture.Snapshot,
+) {
+	rollouts, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Rollout", "", "argoproj.io")
+	if err != nil {
+		noteDynamicReadError("Rollout", err, snap)
+		return
+	}
+	for _, r := range rollouts {
+		ns := r.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		desired := int64(1)
+		if v, ok, _ := unstructured.NestedInt64(r.Object, "spec", "replicas"); ok {
+			desired = v
+		}
+		ready, _, _ := unstructured.NestedInt64(r.Object, "status", "readyReplicas")
+		status := "healthy"
+		if desired == 0 {
+			status = "neutral"
+		} else if ready == 0 {
+			status = "unhealthy"
+		} else if ready < desired {
+			status = "degraded"
+		}
+		podLabels, _, _ := unstructured.NestedStringMap(r.Object, "spec", "template", "metadata", "labels")
+		if len(podLabels) == 0 {
+			podLabels, _, _ = unstructured.NestedStringMap(r.Object, "spec", "selector", "matchLabels")
+		}
+		var containers []architecture.ContainerInput
+		if rawCs, ok, _ := unstructured.NestedSlice(r.Object, "spec", "template", "spec", "containers"); ok {
+			for _, rc := range rawCs {
+				cm, ok := rc.(map[string]any)
+				if !ok {
+					continue
+				}
+				cname, _, _ := unstructured.NestedString(cm, "name")
+				cimg, _, _ := unstructured.NestedString(cm, "image")
+				var ports []int
+				if rawPs, ok, _ := unstructured.NestedSlice(cm, "ports"); ok {
+					for _, rp := range rawPs {
+						if pm, ok := rp.(map[string]any); ok {
+							if cp, ok, _ := unstructured.NestedInt64(pm, "containerPort"); ok && cp > 0 {
+								ports = append(ports, int(cp))
+							}
+						}
+					}
+				}
+				containers = append(containers, architecture.ContainerInput{
+					Name:  cname,
+					Image: cimg,
+					Ports: ports,
+				})
+			}
+		}
+		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
+		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
+		managedBy, mKind, mName := extractManagedBy(r)
+		snap.Workloads = append(snap.Workloads, architecture.WorkloadInput{
+			Kind:                   "Rollout",
+			Namespace:              ns,
+			Name:                   r.GetName(),
+			Labels:                 r.GetLabels(),
+			Annotations:            r.GetAnnotations(),
+			PodLabels:              podLabels,
+			ReadyReplicas:          int(ready),
+			DesiredReplicas:        int(desired),
+			Status:                 status,
+			Containers:             containers,
+			HasHPA:                 hpaTargets[ns+"/Rollout/"+r.GetName()],
+			ManagedBy:              managedBy,
+			ManagedByKind:          mKind,
+			ManagedByName:          mName,
+			HasClusterOperatorRBAC: hasOpRBAC,
+			ClusterOperatorRole:    opRole,
+		})
+	}
 }
 
 func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
@@ -1148,22 +1402,22 @@ func newSAOperatorChecker(idx *rbac.Index) *saOperatorChecker {
 }
 
 var operatorResources = map[string]bool{
-	"*":                              true,
-	"customresourcedefinitions":      true,
-	"nodes":                          true,
+	"*":                               true,
+	"customresourcedefinitions":       true,
+	"nodes":                           true,
 	"validatingwebhookconfigurations": true,
-	"mutatingwebhookconfigurations":  true,
-	"clusterroles":                   true,
-	"clusterrolebindings":            true,
-	"ingresses":                      true,
-	"gateways":                       true,
-	"networkpolicies":                true,
-	"persistentvolumes":              true,
-	"storageclasses":                 true,
-	"deployments":                    true,
-	"statefulsets":                   true,
-	"daemonsets":                     true,
-	"replicasets":                    true,
+	"mutatingwebhookconfigurations":   true,
+	"clusterroles":                    true,
+	"clusterrolebindings":             true,
+	"ingresses":                       true,
+	"gateways":                        true,
+	"networkpolicies":                 true,
+	"persistentvolumes":               true,
+	"storageclasses":                  true,
+	"deployments":                     true,
+	"statefulsets":                    true,
+	"daemonsets":                      true,
+	"replicasets":                     true,
 }
 
 var operatorVerbs = map[string]bool{

@@ -789,7 +789,7 @@ type getResourceInput struct {
 
 type topologyInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for a multi-service incident map; recommended unless you need cross-namespace topology"`
-	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default) for ownership hierarchy, architecture for high-level business architecture (platform add-ons folded, domains grouped, live traffic + config/env links fused), or traffic for legacy service routing"`
+	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default), architecture (grouped business view), or traffic (legacy)"`
 	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default, full node/edge data) or summary (text description of resource chains)"`
 }
 
@@ -1914,23 +1914,52 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
 		}
 		// Keep MCP payloads bounded for agents: drop folded platform nodes & their
-		// raw edges (PlatformSummary retains the counts), and honor format="summary".
+		// raw edges (PlatformSummary retains the counts), honor format="summary",
+		// and cap default graph output at 300 business nodes so huge clusters don't dump MBs.
 		filtered := filterArchitectureForMCP(arch)
 		if input.Format == "summary" {
 			return toJSONResult(buildArchitectureSummaryMCP(filtered, scope))
 		}
+		const maxMCPArchNodes = 300
+		totalBusinessNodes := len(filtered.Nodes)
+		truncated := false
 		var warning string
-		if len(filtered.Nodes) > 300 {
-			warning = fmt.Sprintf("Large architecture graph (%d business nodes). Pass namespace=\"<ns>\" or format=\"summary\" for a smaller response.", len(filtered.Nodes))
+		if totalBusinessNodes > maxMCPArchNodes {
+			truncated = true
+			kept := make(map[string]bool, maxMCPArchNodes)
+			cappedNodes := make([]architecture.Node, 0, maxMCPArchNodes)
+			for _, n := range filtered.Nodes[:maxMCPArchNodes] {
+				kept[n.ID] = true
+				cappedNodes = append(cappedNodes, n)
+			}
+			cappedEdges := make([]architecture.Edge, 0, len(filtered.Edges))
+			for _, e := range filtered.Edges {
+				if kept[e.Source] && kept[e.Target] {
+					cappedEdges = append(cappedEdges, e)
+				}
+			}
+			capped := *filtered
+			capped.Nodes = cappedNodes
+			capped.Edges = cappedEdges
+			filtered = &capped
+			warning = fmt.Sprintf("Architecture graph truncated to %d of %d business nodes. Pass namespace=\"<ns>\" or format=\"summary\" for complete coverage.", maxMCPArchNodes, totalBusinessNodes)
 		}
-		if !scope.PartialScope && warning == "" {
+		if !scope.PartialScope && !truncated {
 			return toJSONResult(filtered)
 		}
 		return toJSONResult(struct {
 			topologyScopeMCP
-			Warning string `json:"warning,omitempty"`
+			Truncated          bool   `json:"truncated,omitempty"`
+			TotalBusinessNodes int    `json:"totalBusinessNodes,omitempty"`
+			Warning            string `json:"warning,omitempty"`
 			*architecture.Graph
-		}{topologyScopeMCP: scope, Warning: warning, Graph: filtered})
+		}{
+			topologyScopeMCP:   scope,
+			Truncated:          truncated,
+			TotalBusinessNodes: totalBusinessNodes,
+			Warning:            warning,
+			Graph:              filtered,
+		})
 	}
 	if input.View == "traffic" {
 		opts.ViewMode = topology.ViewModeTraffic
@@ -2047,15 +2076,15 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 	}
 	return struct {
 		topologyScopeMCP
-		Stats           architecture.GraphStats     `json:"stats"`
-		Coverage        *architecture.GraphCoverage `json:"coverage,omitempty"`
-		TrafficSource   string                      `json:"trafficSource,omitempty"`
-		TrafficActive   bool                        `json:"trafficActive"`
-		Domains         []domainSummary             `json:"domains"`
-		DomainEdges     []architecture.DomainEdge   `json:"domainEdges,omitempty"`
-		PlatformFolded  int                         `json:"platformFolded"`
-		Connections     []string                    `json:"connections"`
-		TotalEdges      int                         `json:"totalEdges"`
+		Stats          architecture.GraphStats     `json:"stats"`
+		Coverage       *architecture.GraphCoverage `json:"coverage,omitempty"`
+		TrafficSource  string                      `json:"trafficSource,omitempty"`
+		TrafficActive  bool                        `json:"trafficActive"`
+		Domains        []domainSummary             `json:"domains"`
+		DomainEdges    []architecture.DomainEdge   `json:"domainEdges,omitempty"`
+		PlatformFolded int                         `json:"platformFolded"`
+		Connections    []string                    `json:"connections"`
+		TotalEdges     int                         `json:"totalEdges"`
 	}{
 		topologyScopeMCP: scope,
 		Stats:            g.Stats,

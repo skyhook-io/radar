@@ -43,7 +43,7 @@ func refineLayersFromTraffic(
 		if e.Kind == EdgeConfig && src.Layer == LayerEntry {
 			hasConfigEntry[e.Target] = true
 		}
-		if e.Kind == EdgeObserved {
+		if e.Kind == EdgeObserved && !e.DirectionUnknown {
 			inObs[e.Target] = append(inObs[e.Target], e)
 			outObs[e.Source] = append(outObs[e.Source], e)
 		}
@@ -291,8 +291,10 @@ func buildDomainEdges(domains []Domain, nodesByID map[string]*Node, edgesMap map
 	}
 
 	type accDE struct {
-		de     DomainEdge
-		protos map[string]bool
+		de                DomainEdge
+		protos            map[string]bool
+		hasDirectedEdge   bool
+		hasUnorientedEdge bool
 	}
 	agg := make(map[string]*accDE)
 	for _, ea := range edgesMap {
@@ -319,6 +321,11 @@ func buildDomainEdges(domains []Domain, nodesByID map[string]*Node, edgesMap map
 			agg[key] = a
 		}
 		a.de.LinkCount++
+		if e.DirectionUnknown {
+			a.hasUnorientedEdge = true
+		} else {
+			a.hasDirectedEdge = true
+		}
 		switch e.Kind {
 		case EdgeObserved:
 			a.de.ObservedCount++
@@ -344,6 +351,9 @@ func buildDomainEdges(domains []Domain, nodesByID map[string]*Node, edgesMap map
 
 	out := make([]DomainEdge, 0, len(agg))
 	for _, a := range agg {
+		if a.hasUnorientedEdge && !a.hasDirectedEdge {
+			a.de.DirectionUnknown = true
+		}
 		sort.Strings(a.de.Protocols)
 		out = append(out, a.de)
 	}

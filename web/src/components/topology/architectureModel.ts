@@ -110,12 +110,22 @@ export function deriveArchView(
   const rawEdges = rawGraphEdges.filter((e) => byId.has(e.source) && byId.has(e.target))
   const edgeMap = new Map<string, ArchEdge>()
 
+  // Track names of currently visible nodes so a server-contracted edge whose
+  // intermediary was promoted back to visible (local role override) is dropped
+  // instead of leaving a duplicate shortcut beside the restored real hops.
+  const visibleNodeNames = new Set<string>()
+  for (const n of allNodes) {
+    if (!isNodeSuppressed(n)) visibleNodeNames.add(n.name)
+  }
+
   for (const e of rawEdges) {
     const src = byId.get(e.source)!
     const dst = byId.get(e.target)!
     if (!isNodeSuppressed(src) && !isNodeSuppressed(dst)) {
-      // Skip backend-contracted edges if the platform layer is explicitly shown
-      if (options.showPlatformNodes && e.contracted) continue
+      if (e.contracted) {
+        if (options.showPlatformNodes) continue
+        if (e.via && e.via.length > 0 && e.via.some((v) => visibleNodeNames.has(v))) continue
+      }
       edgeMap.set(e.id, e)
     }
   }
@@ -260,7 +270,10 @@ export function deriveArchView(
   // Recompute aggregated domainEdges from the effective post-override graph so Overview
   // always agrees with local role changes and hidden nodes.
   const allVisibleEdges = Array.from(edgeMap.values()).filter((e) => options.enabledEdgeKinds[e.kind])
-  const domEdgeAcc = new Map<string, ArchDomainEdge & { protoSet: Set<string> }>()
+  const domEdgeAcc = new Map<
+    string,
+    ArchDomainEdge & { protoSet: Set<string>; hasDirected: boolean; hasUnoriented: boolean }
+  >()
   for (const e of allVisibleEdges) {
     const src = byId.get(e.source)
     const dst = byId.get(e.target)
@@ -284,10 +297,14 @@ export function deriveArchView(
         connections: 0,
         health: 'ok',
         protoSet: new Set<string>(),
+        hasDirected: false,
+        hasUnoriented: false,
       }
       domEdgeAcc.set(key, acc)
     }
     acc.linkCount++
+    if (e.directionUnknown) acc.hasUnoriented = true
+    else acc.hasDirected = true
     if (e.kind === 'observed') acc.observedCount = (acc.observedCount ?? 0) + 1
     else if (e.kind === 'config') acc.configCount = (acc.configCount ?? 0) + 1
     else acc.inferredCount = (acc.inferredCount ?? 0) + 1
@@ -299,10 +316,13 @@ export function deriveArchView(
       else if (e.observed.health === 'warning' && acc.health !== 'error') acc.health = 'warning'
     }
   }
-  const domainEdges: ArchDomainEdge[] = Array.from(domEdgeAcc.values()).map(({ protoSet, ...rest }) => ({
-    ...rest,
-    protocols: Array.from(protoSet).sort(),
-  }))
+  const domainEdges: ArchDomainEdge[] = Array.from(domEdgeAcc.values()).map(
+    ({ protoSet, hasDirected, hasUnoriented, ...rest }) => ({
+      ...rest,
+      protocols: Array.from(protoSet).sort(),
+      ...(hasUnoriented && !hasDirected ? { directionUnknown: true } : {}),
+    }),
+  )
 
   // Track shared backbones and their callers across visible edges before optional rail extraction
   const backboneNodes = visibleNodes.filter((n) => n.sharedBackbone)
