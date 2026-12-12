@@ -653,6 +653,69 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 	if missingEdge := findEdge(rolloutGraph, "missing.example.com", "checkout"); missingEdge != nil {
 		t.Fatalf("expected missing strategy Service NOT to draw a configured route when Services inventory is complete, got %+v", missingEdge)
 	}
+
+	// 6. InitContainers (e.g. DB migration / wait-for-db) and KServe storage-initializer-sourceuri
+	//    annotations infer in-cluster Service and external bucket edges without overriding primaryContainer.
+	kserveGraph := Build(Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:      "Deployment",
+				Namespace: "ml",
+				Name:      "fraud-predictor",
+				PodLabels: map[string]string{"app": "fraud-predictor"},
+				Annotations: map[string]string{
+					"internal.serving.kserve.io/storage-initializer-sourceuri": "http://model-store.ml.svc.cluster.local:8080/model.joblib",
+				},
+				Status: "healthy",
+				Containers: []ContainerInput{
+					{Name: "wait-db", Image: "busybox:1.36", IsInit: true, Args: []string{"http://postgres.ml.svc.cluster.local:5432"}},
+					{Name: "server", Image: "kserve/sklearnserver:v0.20.0", Ports: []int{8080}},
+				},
+			},
+			{
+				Kind:      "Deployment",
+				Namespace: "ml",
+				Name:      "gcs-predictor",
+				PodLabels: map[string]string{"app": "gcs-predictor"},
+				Annotations: map[string]string{
+					"internal.serving.kserve.io/storage-initializer-sourceuri": "https://storage.googleapis.com/models/v1",
+				},
+				Status:     "healthy",
+				Containers: []ContainerInput{{Name: "server", Image: "kserve/sklearnserver:v0.20.0", Ports: []int{8080}}},
+			},
+			{
+				Kind:       "Deployment",
+				Namespace:  "ml",
+				Name:       "model-store",
+				PodLabels:  map[string]string{"app": "model-store"},
+				Status:     "healthy",
+				Containers: []ContainerInput{{Name: "models", Image: "nginx:1.28", Ports: []int{8080}}},
+			},
+			{
+				Kind:       "StatefulSet",
+				Namespace:  "ml",
+				Name:       "postgres",
+				PodLabels:  map[string]string{"app": "postgres"},
+				Status:     "healthy",
+				Containers: []ContainerInput{{Name: "pg", Image: "postgres:16", Ports: []int{5432}}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "ml", Name: "fraud-predictor", Selector: map[string]string{"app": "fraud-predictor"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "ml", Name: "gcs-predictor", Selector: map[string]string{"app": "gcs-predictor"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "ml", Name: "model-store", Selector: map[string]string{"app": "model-store"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "ml", Name: "postgres", Selector: map[string]string{"app": "postgres"}, Ports: []ServicePortInput{{Port: 5432}}},
+		},
+	})
+	if e := findEdge(kserveGraph, "fraud-predictor", "model-store"); e == nil {
+		t.Fatalf("expected KServe annotation edge fraud-predictor -> model-store")
+	}
+	if e := findEdge(kserveGraph, "fraud-predictor", "postgres"); e == nil {
+		t.Fatalf("expected initContainer arg edge fraud-predictor -> postgres")
+	}
+	if e := findEdge(kserveGraph, "gcs-predictor", "Google Cloud Storage"); e == nil {
+		t.Fatalf("expected KServe external GCS edge gcs-predictor -> Google Cloud Storage, edges=%+v", kserveGraph.Edges)
+	}
 }
 
 func slicesContains(ss []string, want string) bool {

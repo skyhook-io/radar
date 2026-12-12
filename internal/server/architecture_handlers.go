@@ -792,6 +792,26 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 
 	// 3. Traefik IngressRoute / IngressRouteTCP / IngressRouteUDP (traefik.io preferred over legacy traefik.containo.us).
+	// Also index TraefikService objects so weighted/mirroring routes expand to their backing Services.
+	traefikServices := map[string]*unstructured.Unstructured{}
+	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
+		if tsvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "TraefikService", "", group); err == nil {
+			for _, ts := range tsvcs {
+				if !nsAllowed(allowedNS, ts.GetNamespace()) {
+					continue
+				}
+				k := ts.GetNamespace() + "/" + ts.GetName()
+				if _, exists := traefikServices[k]; !exists {
+					traefikServices[k] = ts
+				}
+			}
+		}
+	}
+	traefikRouteProto := map[string]string{
+		"IngressRoute":    "HTTP",
+		"IngressRouteTCP": "TCP",
+		"IngressRouteUDP": "UDP",
+	}
 	seenTraefik := map[string]bool{}
 	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
 		for _, routeKind := range []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"} {
@@ -829,22 +849,41 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 				var targets []architecture.EntryTarget
 				seenTarget := map[string]bool{}
-				for _, ref := range configrefs.TraefikBackendReferences(u) {
-					if ref.Ref.Name == "" {
-						continue
+				visitedTS := map[string]bool{}
+				var expandTraefik func(obj *unstructured.Unstructured, depth int)
+				expandTraefik = func(obj *unstructured.Unstructured, depth int) {
+					if depth > 4 {
+						return
 					}
-					nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
-					k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
-					if seenTarget[k] {
-						continue
+					for _, ref := range configrefs.TraefikBackendReferences(obj) {
+						if ref.Ref.Name == "" {
+							continue
+						}
+						if ref.Ref.Kind == "TraefikService" {
+							tsKey := ref.Ref.Namespace + "/" + ref.Ref.Name
+							if tsObj := traefikServices[tsKey]; tsObj != nil {
+								if !visitedTS[tsKey] {
+									visitedTS[tsKey] = true
+									expandTraefik(tsObj, depth+1)
+								}
+								continue
+							}
+						}
+						nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
+						k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+						if seenTarget[k] {
+							continue
+						}
+						seenTarget[k] = true
+						targets = append(targets, architecture.EntryTarget{
+							ServiceNamespace: ref.Ref.Namespace,
+							ServiceName:      ref.Ref.Name,
+							Protocol:         traefikRouteProto[routeKind],
+							NonServiceRef:    nonSvc,
+						})
 					}
-					seenTarget[k] = true
-					targets = append(targets, architecture.EntryTarget{
-						ServiceNamespace: ref.Ref.Namespace,
-						ServiceName:      ref.Ref.Name,
-						NonServiceRef:    nonSvc,
-					})
 				}
+				expandTraefik(u, 0)
 				if len(targets) > 0 {
 					snap.Entries = append(snap.Entries, architecture.EntryInput{
 						Group:     group,
@@ -860,41 +899,68 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 		}
 	}
 
-	// 4. Contour HTTPProxy (projectcontour.io)
+	// 4. Contour HTTPProxy (projectcontour.io): emit Public Entries only for root
+	// HTTPProxies (those with spec.virtualhost.fqdn) and recursively expand spec.includes
+	// delegated child HTTPProxies so cross-namespace routes stay attached to their host.
 	if proxies, err := cache.ListDynamicReadOnlyWithGroup(ctx, "HTTPProxy", "", "projectcontour.io"); err == nil {
+		proxyByKey := make(map[string]*unstructured.Unstructured, len(proxies))
+		for _, u := range proxies {
+			if !nsAllowed(allowedNS, u.GetNamespace()) {
+				continue
+			}
+			proxyByKey[u.GetNamespace()+"/"+u.GetName()] = u
+		}
 		for _, u := range proxies {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
 				continue
 			}
 			fqdn, _, _ := unstructured.NestedString(u.Object, "spec", "virtualhost", "fqdn")
-			var hosts []string
-			if fqdn != "" {
-				hosts = []string{fqdn}
+			if fqdn == "" {
+				continue
 			}
 			var targets []architecture.EntryTarget
 			seenTarget := map[string]bool{}
-			for _, ref := range configrefs.ContourBackendReferences(u) {
-				if ref.Ref.Name == "" {
-					continue
+			visitedProxy := map[string]bool{u.GetNamespace() + "/" + u.GetName(): true}
+			var expandProxy func(obj *unstructured.Unstructured, depth int)
+			expandProxy = func(obj *unstructured.Unstructured, depth int) {
+				if depth > 6 {
+					return
 				}
-				k := ref.Ref.Namespace + "/" + ref.Ref.Name
-				if seenTarget[k] {
-					continue
+				for _, ref := range configrefs.ContourBackendReferences(obj) {
+					if ref.Ref.Name == "" {
+						continue
+					}
+					if ref.Ref.Kind == "HTTPProxy" {
+						childKey := ref.Ref.Namespace + "/" + ref.Ref.Name
+						if child := proxyByKey[childKey]; child != nil {
+							if !visitedProxy[childKey] {
+								visitedProxy[childKey] = true
+								expandProxy(child, depth+1)
+							}
+							continue
+						}
+					}
+					nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
+					k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+					if seenTarget[k] {
+						continue
+					}
+					seenTarget[k] = true
+					targets = append(targets, architecture.EntryTarget{
+						ServiceNamespace: ref.Ref.Namespace,
+						ServiceName:      ref.Ref.Name,
+						NonServiceRef:    nonSvc,
+					})
 				}
-				seenTarget[k] = true
-				targets = append(targets, architecture.EntryTarget{
-					ServiceNamespace: ref.Ref.Namespace,
-					ServiceName:      ref.Ref.Name,
-					NonServiceRef:    ref.Ref.Kind != "" && ref.Ref.Kind != "Service",
-				})
 			}
+			expandProxy(u, 0)
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
 					Group:     "projectcontour.io",
 					Kind:      "HTTPProxy",
 					Namespace: u.GetNamespace(),
 					Name:      u.GetName(),
-					Hosts:     hosts,
+					Hosts:     []string{fqdn},
 					Targets:   targets,
 					Labels:    u.GetLabels(),
 				})
@@ -1359,9 +1425,10 @@ func buildWorkloadInput(
 
 	containers := make([]architecture.ContainerInput, 0, len(podSpec.Containers)+len(podSpec.InitContainers))
 	for _, c := range podSpec.InitContainers {
-		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-			containers = append(containers, convertContainer(c, true))
-		}
+		isNativeSidecar := c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+		ci := convertContainer(c, isNativeSidecar)
+		ci.IsInit = !isNativeSidecar
+		containers = append(containers, ci)
 	}
 	for _, c := range podSpec.Containers {
 		containers = append(containers, convertContainer(c, false))

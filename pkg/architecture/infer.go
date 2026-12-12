@@ -189,6 +189,12 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		}
 	}
 
+	// Scan known dependency-URI workload annotations (e.g. KServe storage-initializer-sourceuri
+	// pointing at an in-cluster model store Service or external object bucket).
+	if srcURI := strings.TrimSpace(w.Annotations["internal.serving.kserve.io/storage-initializer-sourceuri"]); srcURI != "" {
+		scanValue("Annotation storage-initializer-sourceuri", srcURI)
+	}
+
 	// Scan volume-mounted ConfigMaps (e.g. application.yaml, config.json, nginx.conf)
 	// for explicit URLs, host:port pairs, and *.svc(.cluster.local) cluster DNS names.
 	for _, cmName := range w.MountedConfigMaps {

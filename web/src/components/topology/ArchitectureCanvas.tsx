@@ -111,8 +111,8 @@ const DOMAIN_PAD_X = 28
 const DOMAIN_PAD_TOP = 56
 const DOMAIN_PAD_BOTTOM = 28
 const MIN_DOMAIN_W = 350
-const MAX_GRAPH_NODES = 72
-const MAX_EXPAND_ALL_NODES = 180
+const MAX_GRAPH_NODES = 220
+const MAX_EXPAND_ALL_NODES = 450
 const MAX_OVERVIEW_DOMAINS = 32
 const FAST_ELK_NODE_THRESHOLD = 36
 const MACRO_LOD_ZOOM = 0.56
@@ -868,18 +868,24 @@ async function computeGroupedLayout(
     }
 
     let firstDownstreamCol = 1
+    let lastConnectedCol = -1
     if (!hasMacroCrossEdges) {
-      // Purely disconnected domains: balance across 2 columns cleanly.
-      const colH = [0, 0]
+      // Purely disconnected domains: balance across a compact multi-column grid
+      // (2 cols for small clusters, scaling up to 5 cols for 25–75+ namespaces).
+      const numCols = Math.min(5, Math.max(2, Math.ceil(Math.sqrt(domainBoxes.length))))
+      const colH = Array.from({ length: numCols }, () => 0)
       for (const box of domainBoxes) {
-        const c = colH[0] <= colH[1] ? 0 : 1
-        domCol.set(box.domain.id, c)
-        pushItem(c, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
-        colH[c] += box.height + GAP_Y
+        let bestCol = 0
+        for (let c = 1; c < numCols; c++) {
+          if (colH[c] < colH[bestCol]) bestCol = c
+        }
+        domCol.set(box.domain.id, bestCol)
+        pushItem(bestCol, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+        colH[bestCol] += box.height + GAP_Y
       }
-      firstDownstreamCol = 2
+      firstDownstreamCol = numCols
       for (const n of extras) {
-        pushItem(2, { kind: 'extra', node: n, width: NODE_W, height: NODE_H, id: n.id })
+        pushItem(numCols, { kind: 'extra', node: n, width: NODE_W, height: NODE_H, id: n.id })
       }
     } else {
       const rootStandalone = domainBoxes.filter(
@@ -888,17 +894,25 @@ async function computeGroupedLayout(
       const rootCallers = domainBoxes.filter(
         (b) => (domRank.get(b.domain.id) ?? 0) === 0 && (domOutboundCount.get(b.domain.id) ?? 0) > 0,
       )
-      const hasStandaloneCol = rootStandalone.length > 0 && rootCallers.length > 0
-      const callerCol = hasStandaloneCol ? 1 : 0
+      // For small clusters (<= 4 standalone groups), keep standalone groups in col 0
+      // beside callers. For large clusters with many standalone groups (> 4), place the
+      // connected architecture first and tile standalone groups into a balanced grid to
+      // the right so the diagram stays compact instead of forming a 20,000px vertical strip.
+      const tileStandaloneRight = rootStandalone.length > 4
+      const hasLeftStandaloneCol = !tileStandaloneRight && rootStandalone.length > 0 && rootCallers.length > 0
+      const callerCol = hasLeftStandaloneCol ? 1 : 0
       firstDownstreamCol = callerCol + 1
 
-      for (const box of rootStandalone) {
-        domCol.set(box.domain.id, 0)
-        pushItem(0, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+      if (!tileStandaloneRight) {
+        for (const box of rootStandalone) {
+          domCol.set(box.domain.id, 0)
+          pushItem(0, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+        }
       }
       for (const box of rootCallers) {
         domCol.set(box.domain.id, callerCol)
         pushItem(callerCol, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+        lastConnectedCol = Math.max(lastConnectedCol, callerCol)
       }
       for (const box of domainBoxes) {
         const r = domRank.get(box.domain.id) ?? 0
@@ -906,6 +920,7 @@ async function computeGroupedLayout(
         const c = callerCol + r
         domCol.set(box.domain.id, c)
         pushItem(c, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+        lastConnectedCol = Math.max(lastConnectedCol, c)
       }
       // Place each External node in the column immediately to the right of its rightmost caller domain
       // (so staging -> redis AND staging -> MongoDB Atlas share the same clean right-hand tier,
@@ -921,6 +936,27 @@ async function computeGroupedLayout(
           c = maxCallerCol + 1
         }
         pushItem(c, { kind: 'extra', node: n, width: NODE_W, height: NODE_H, id: n.id })
+        lastConnectedCol = Math.max(lastConnectedCol, c)
+      }
+
+      if (tileStandaloneRight && rootStandalone.length > 0) {
+        const baseCol = Math.max(firstDownstreamCol, lastConnectedCol + 1)
+        const numCols = Math.min(5, Math.max(2, Math.ceil(Math.sqrt(rootStandalone.length))))
+        const colH = Array.from({ length: numCols }, () => 0)
+        // Put larger / internally connected standalone groups first so they sit at top-left of the grid.
+        const sortedStandalone = [...rootStandalone].sort(
+          (a, b) => b.nodes.length - a.nodes.length || a.domain.name.localeCompare(b.domain.name),
+        )
+        for (const box of sortedStandalone) {
+          let bestCol = 0
+          for (let c = 1; c < numCols; c++) {
+            if (colH[c] < colH[bestCol]) bestCol = c
+          }
+          const colIdx = baseCol + bestCol
+          domCol.set(box.domain.id, colIdx)
+          pushItem(colIdx, { kind: 'domain', box, width: box.width, height: box.height, id: box.domain.id })
+          colH[bestCol] += box.height + GAP_Y
+        }
       }
     }
 
@@ -935,7 +971,8 @@ async function computeGroupedLayout(
       if (items.length === 0) continue
       const colWidth = Math.max(...items.map((it) => it.width))
 
-      const shouldAlignToCallers = hasMacroCrossEdges && col >= firstDownstreamCol
+      const shouldAlignToCallers =
+        hasMacroCrossEdges && col >= firstDownstreamCol && (lastConnectedCol < 0 || col <= lastConnectedCol)
       const ordered = items.map((item, idx) => {
         if (!shouldAlignToCallers) return { item, targetY: idx * 100 }
         let sum = 0
@@ -2887,7 +2924,7 @@ export function ArchitectureCanvas({
         </div>
       )}
 
-      {/* Level-3 Ego Focus Safety Valve Banner (when a single view exceeds 48 components) */}
+      {/* Level-3 Ego Focus Safety Valve Banner (when a single view exceeds MAX_GRAPH_NODES components) */}
       {derived && displayMode === 'graph' && graphView.egoActive && graphView.activeFocal && (
         <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-theme-border bg-theme-surface text-xs flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">

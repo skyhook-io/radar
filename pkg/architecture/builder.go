@@ -984,6 +984,8 @@ func Build(snap Snapshot) *Graph {
 						ev = fmt.Sprintf("Container arg -> Service %s", svc.Name)
 					} else if strings.HasPrefix(cand.envName, "ConfigMap ") {
 						ev = fmt.Sprintf("Mounted %s -> Service %s", cand.envName, svc.Name)
+					} else if strings.HasPrefix(cand.envName, "Annotation ") {
+						ev = fmt.Sprintf("%s -> Service %s", cand.envName, svc.Name)
 					}
 					for _, dstID := range serviceToNodes[svc.Namespace+"/"+svc.Name] {
 						addEdge(srcID, dstID, EdgeInferred, proto, firstNonZero(cand.port, firstPort(svc.Ports)), ev, nil)
@@ -1007,9 +1009,12 @@ func Build(snap Snapshot) *Graph {
 				}
 				// External URL dependency:
 				// - From env vars: dependency-named env vars with any valid external host
+				// - From known URI annotations (e.g. KServe model storage URI): any valid external host
 				// - From mounted ConfigMap files: only recognized external SaaS/DB hosts (avoids license/comment URLs)
 				isMountedCM := strings.HasPrefix(cand.envName, "ConfigMap ")
-				allowExternal := (!isMountedCM && cand.envName != "arg" && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
+				isAnnotation := strings.HasPrefix(cand.envName, "Annotation ")
+				allowExternal := (!isMountedCM && !isAnnotation && cand.envName != "arg" && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
+					(isAnnotation && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
 					(isMountedCM && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
 				if srcNode.Layer != LayerPlatform && allowExternal {
 					extID := ensureExternalNode(cand.host, cand.port, fmt.Sprintf("Referenced by %s (%s)", srcNode.Name, cand.envName))
@@ -1020,6 +1025,8 @@ func Build(snap Snapshot) *Graph {
 					ev := fmt.Sprintf("Env %s -> %s", cand.envName, cand.host)
 					if isMountedCM {
 						ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
+					} else if isAnnotation {
+						ev = fmt.Sprintf("%s -> %s", cand.envName, cand.host)
 					}
 					addEdge(srcID, extID, EdgeInferred, proto, cand.port, ev, nil)
 				}

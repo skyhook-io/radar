@@ -240,6 +240,7 @@ type ContainerInput struct {
 	Name              string
 	Image             string
 	IsSidecar         bool
+	IsInit            bool
 	Ports             []int
 	Env               []EnvInput
 	EnvFromConfigMaps []string

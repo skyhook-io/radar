@@ -223,7 +223,7 @@ func primaryContainer(containers []ContainerInput) (ContainerInput, bool) {
 	var firstNonSidecar *ContainerInput
 	for i := range containers {
 		c := containers[i]
-		if isSidecarContainer(c) {
+		if isSidecarContainer(c) || c.IsInit {
 			continue
 		}
 		if _, ok := matchDataImage(c.Image); ok {
@@ -473,7 +473,7 @@ func classifyWorkload(
 	}
 	if !firstParty {
 		for _, c := range w.Containers {
-			if isSidecarContainer(c) {
+			if isSidecarContainer(c) || c.IsInit {
 				continue
 			}
 			for _, p := range c.Ports {
