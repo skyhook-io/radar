@@ -1,0 +1,396 @@
+import type {
+  ArchDomain,
+  ArchEdge,
+  ArchEdgeKind,
+  ArchGraph,
+  ArchLayer,
+  ArchNode,
+  ArchUserOverrides,
+} from './architectureTypes'
+
+const STORAGE_PREFIX = 'radar:architecture:overrides:'
+
+export function loadArchOverrides(clusterKey: string): ArchUserOverrides {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + (clusterKey || 'default'))
+    if (!raw) return { layers: {}, hiddenIds: [] }
+    const parsed = JSON.parse(raw) as Partial<ArchUserOverrides>
+    return {
+      layers: parsed.layers && typeof parsed.layers === 'object' ? parsed.layers : {},
+      hiddenIds: Array.isArray(parsed.hiddenIds) ? parsed.hiddenIds : [],
+    }
+  } catch {
+    return { layers: {}, hiddenIds: [] }
+  }
+}
+
+export function saveArchOverrides(clusterKey: string, overrides: ArchUserOverrides): void {
+  try {
+    const key = STORAGE_PREFIX + (clusterKey || 'default')
+    if (Object.keys(overrides.layers).length === 0 && overrides.hiddenIds.length === 0) {
+      localStorage.removeItem(key)
+      return
+    }
+    localStorage.setItem(key, JSON.stringify(overrides))
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
+
+export interface DerivedArchView {
+  visibleNodes: ArchNode[]
+  visibleEdges: ArchEdge[]
+  backboneNodes: ArchNode[]
+  backboneCallers: Map<string, Set<string>>
+  platformNodes: ArchNode[]
+  hiddenUserNodes: ArchNode[]
+  domains: ArchDomain[]
+  edgeCounts: Record<ArchEdgeKind, number>
+}
+
+const EDGE_KIND_RANK: Record<ArchEdgeKind, number> = {
+  observed: 3,
+  config: 2,
+  inferred: 1,
+}
+
+function minEdgeKind(a: ArchEdgeKind, b: ArchEdgeKind): ArchEdgeKind {
+  return EDGE_KIND_RANK[a] <= EDGE_KIND_RANK[b] ? a : b
+}
+
+/**
+ * Applies local user overrides (layer reassignment + hidden nodes), optional
+ * domain focus, and edge-kind filters, while transitively contracting edges
+ * across hidden intermediaries (Datadog pattern) so hiding a node never breaks
+ * upstream->downstream business flow.
+ */
+export function deriveArchView(
+  graph: ArchGraph,
+  overrides: ArchUserOverrides,
+  options: {
+    focusedDomainId: string | null
+    enabledEdgeKinds: Record<ArchEdgeKind, boolean>
+    showPlatformNodes: boolean
+  },
+): DerivedArchView {
+  const hiddenSet = new Set(overrides.hiddenIds)
+
+  // 1. Apply layer overrides on cloned nodes
+  const allNodes: ArchNode[] = graph.nodes.map((n) => {
+    const forced = overrides.layers[n.id]
+    if (!forced || forced === n.layer) return n
+    return {
+      ...n,
+      layer: forced,
+      reason: `Reclassified to ${forced} by user (was ${n.layer})`,
+    }
+  })
+
+  const byId = new Map<string, ArchNode>()
+  for (const n of allNodes) byId.set(n.id, n)
+
+  // Determine which nodes are visible before domain scoping
+  const isNodeSuppressed = (n: ArchNode): boolean => {
+    if (hiddenSet.has(n.id)) return true
+    if (!options.showPlatformNodes && n.layer === 'platform') return true
+    return false
+  }
+
+  const platformNodes = allNodes.filter((n) => n.layer === 'platform')
+  const hiddenUserNodes = allNodes.filter((n) => hiddenSet.has(n.id))
+
+  // 2. Compute transitive edge contraction over suppressed nodes (1-2 hops)
+  const rawEdges = graph.edges.filter((e) => byId.has(e.source) && byId.has(e.target))
+  const edgeMap = new Map<string, ArchEdge>()
+
+  for (const e of rawEdges) {
+    const src = byId.get(e.source)!
+    const dst = byId.get(e.target)!
+    if (!isNodeSuppressed(src) && !isNodeSuppressed(dst)) {
+      // Skip backend-contracted edges if the platform layer is explicitly shown
+      if (options.showPlatformNodes && e.contracted) continue
+      edgeMap.set(e.id, e)
+    }
+  }
+
+  // Build adjacency for suppressed nodes to contract user-hidden or platform bridges.
+  // Guard against quadratic fan-out: if a suppressed infra hub (e.g. otel-collector or
+  // shared mesh gateway) has inCount * outCount > MAX_CONTRACTION_PRODUCT, skip contracting
+  // through it so hiding a hub can never synthesize thousands of spurious edges.
+  const MAX_CONTRACTION_PRODUCT = 64
+  const MAX_CONTRACTED_EDGES = 500
+  const outBySrc = new Map<string, ArchEdge[]>()
+  const visibleInToSuppressed = new Map<string, number>()
+  const visibleOutFromSuppressed = new Map<string, number>()
+  for (const e of rawEdges) {
+    if (e.contracted) continue
+    const list = outBySrc.get(e.source) ?? []
+    list.push(e)
+    outBySrc.set(e.source, list)
+    const src = byId.get(e.source)
+    const dst = byId.get(e.target)
+    if (src && dst) {
+      if (!isNodeSuppressed(src) && isNodeSuppressed(dst)) {
+        visibleInToSuppressed.set(dst.id, (visibleInToSuppressed.get(dst.id) ?? 0) + 1)
+      }
+      if (isNodeSuppressed(src) && !isNodeSuppressed(dst)) {
+        visibleOutFromSuppressed.set(src.id, (visibleOutFromSuppressed.get(src.id) ?? 0) + 1)
+      }
+    }
+  }
+
+  let contractedAdded = 0
+  for (const src of allNodes) {
+    if (contractedAdded >= MAX_CONTRACTED_EDGES) break
+    if (isNodeSuppressed(src)) continue
+    for (const e1 of outBySrc.get(src.id) ?? []) {
+      if (contractedAdded >= MAX_CONTRACTED_EDGES) break
+      const mid1 = byId.get(e1.target)
+      if (!mid1 || !isNodeSuppressed(mid1)) continue
+      const inDeg = visibleInToSuppressed.get(mid1.id) ?? 0
+      const outDeg = visibleOutFromSuppressed.get(mid1.id) ?? 0
+      if (inDeg * outDeg > MAX_CONTRACTION_PRODUCT) continue
+      for (const e2 of outBySrc.get(mid1.id) ?? []) {
+        if (contractedAdded >= MAX_CONTRACTED_EDGES) break
+        const dst = byId.get(e2.target)
+        if (!dst || dst.id === src.id) continue
+        if (!isNodeSuppressed(dst)) {
+          const id = `${src.id}->${dst.id}`
+          if (!edgeMap.has(id)) {
+            edgeMap.set(id, {
+              id,
+              source: src.id,
+              target: dst.id,
+              kind: minEdgeKind(e1.kind, e2.kind),
+              protocol: e2.protocol || e1.protocol,
+              port: e2.port || e1.port,
+              via: [mid1.name],
+              contracted: true,
+              evidence: [`Transitive path via hidden ${mid1.name}`],
+            })
+            contractedAdded++
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Apply domain focus (keep domain nodes + directly connected External/Entry neighbors!)
+  let visibleNodes = allNodes.filter((n) => !isNodeSuppressed(n))
+  let visibleEdges = Array.from(edgeMap.values())
+
+  if (options.focusedDomainId) {
+    const inDomain = new Set(
+      visibleNodes
+        .filter((n) => n.domainId === options.focusedDomainId)
+        .map((n) => n.id),
+    )
+    // Pull in directly connected external/entry/cross-domain neighbors so the focused
+    // domain still shows its external dependencies (e.g. Auth0) and entrypoints.
+    const expanded = new Set(inDomain)
+    for (const e of visibleEdges) {
+      if (inDomain.has(e.source)) {
+        const t = byId.get(e.target)
+        if (t && (t.layer === 'external' || t.layer === 'entry' || t.layer === 'data')) {
+          expanded.add(t.id)
+        }
+      }
+      if (inDomain.has(e.target)) {
+        const s = byId.get(e.source)
+        if (s && (s.layer === 'external' || s.layer === 'entry')) {
+          expanded.add(s.id)
+        }
+      }
+    }
+    visibleNodes = visibleNodes.filter((n) => expanded.has(n.id))
+    visibleEdges = visibleEdges.filter((e) => expanded.has(e.source) && expanded.has(e.target))
+  }
+
+  // Count edge kinds before applying edge-kind filter so toggle badges stay informative
+  const edgeCounts: Record<ArchEdgeKind, number> = {
+    observed: 0,
+    config: 0,
+    inferred: 0,
+  }
+  for (const e of visibleEdges) {
+    edgeCounts[e.kind] = (edgeCounts[e.kind] || 0) + 1
+  }
+
+  visibleEdges = visibleEdges.filter((e) => options.enabledEdgeKinds[e.kind])
+
+  // Drop orphan External nodes when all their edges are filtered out
+  const connected = new Set<string>()
+  for (const e of visibleEdges) {
+    connected.add(e.source)
+    connected.add(e.target)
+  }
+  visibleNodes = visibleNodes.filter((n) => n.layer !== 'external' || connected.has(n.id))
+
+  // Recompute domain counts reflecting current overrides
+  const domainsById = new Map<string, ArchDomain>()
+  for (const d of graph.domains) {
+    domainsById.set(d.id, {
+      ...d,
+      nodeIds: [],
+      counts: { entry: 0, service: 0, worker: 0, data: 0, external: 0, platform: 0 },
+    })
+  }
+  for (const n of allNodes) {
+    if (isNodeSuppressed(n) || n.layer === 'external' || !n.domainId) continue
+    const d = domainsById.get(n.domainId)
+    if (!d) continue
+    d.nodeIds.push(n.id)
+    d.counts[n.layer]++
+  }
+  const domains = Array.from(domainsById.values())
+    .filter((d) => d.nodeIds.length > 0)
+    .sort((a, b) => b.nodeIds.length - a.nodeIds.length || a.name.localeCompare(b.name))
+
+  // Track shared backbones and their callers across visible edges before optional rail extraction
+  const backboneNodes = visibleNodes.filter((n) => n.sharedBackbone)
+  const backboneIdSet = new Set(backboneNodes.map((n) => n.id))
+  const backboneCallers = new Map<string, Set<string>>()
+  for (const e of visibleEdges) {
+    if (backboneIdSet.has(e.target)) {
+      const set = backboneCallers.get(e.target) ?? new Set<string>()
+      set.add(e.source)
+      backboneCallers.set(e.target, set)
+    }
+    if (backboneIdSet.has(e.source)) {
+      const set = backboneCallers.get(e.source) ?? new Set<string>()
+      set.add(e.target)
+      backboneCallers.set(e.source, set)
+    }
+  }
+
+  return {
+    visibleNodes,
+    visibleEdges,
+    backboneNodes,
+    backboneCallers,
+    platformNodes,
+    hiddenUserNodes,
+    domains,
+    edgeCounts,
+  }
+}
+
+/**
+ * Extracts an N-hop ego neighborhood around a focal node (Level-3 safety valve
+ * when a single domain exceeds the full-graph draw budget).
+ */
+export function extractEgoSubgraph(
+  nodes: ArchNode[],
+  edges: ArchEdge[],
+  focalId: string,
+  hops: number,
+  maxNodes = 48,
+): { nodes: ArchNode[]; edges: ArchEdge[] } {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  if (!byId.has(focalId)) {
+    return { nodes: nodes.slice(0, maxNodes), edges: [] }
+  }
+  const adj = new Map<string, string[]>()
+  for (const e of edges) {
+    const a = adj.get(e.source) ?? []
+    a.push(e.target)
+    adj.set(e.source, a)
+    const b = adj.get(e.target) ?? []
+    b.push(e.source)
+    adj.set(e.target, b)
+  }
+
+  const visited = new Set<string>([focalId])
+  let frontier = [focalId]
+  for (let d = 0; d < hops && frontier.length > 0 && visited.size < maxNodes; d++) {
+    const next: string[] = []
+    for (const u of frontier) {
+      for (const v of adj.get(u) ?? []) {
+        if (!visited.has(v) && byId.has(v)) {
+          visited.add(v)
+          next.push(v)
+          if (visited.size >= maxNodes) break
+        }
+      }
+      if (visited.size >= maxNodes) break
+    }
+    frontier = next
+  }
+
+  // If the focal node is completely isolated (no edges), include up to 12 peers
+  // from the same scope so the canvas isn't a lone single box.
+  if (visited.size === 1) {
+    for (const n of nodes) {
+      visited.add(n.id)
+      if (visited.size >= Math.min(12, maxNodes)) break
+    }
+  }
+
+  return {
+    nodes: nodes.filter((n) => visited.has(n.id)),
+    edges: edges.filter((e) => visited.has(e.source) && visited.has(e.target)),
+  }
+}
+
+/**
+ * Selects the top N most relevant domains for the Level-1 Overview Map when a
+ * cluster has dozens of namespaces, ranking by inter-domain connectivity + size
+ * so the map stays crisp and fast instead of becoming unreadable.
+ */
+export function selectTopDomainsForMap(
+  domains: ArchDomain[],
+  domainEdges: Array<{ source: string; target: string; linkCount: number }>,
+  maxDomains: number,
+): { domains: ArchDomain[]; omittedCount: number } {
+  if (domains.length <= maxDomains) {
+    return { domains, omittedCount: 0 }
+  }
+  const edgeScore = new Map<string, number>()
+  for (const e of domainEdges) {
+    edgeScore.set(e.source, (edgeScore.get(e.source) ?? 0) + Math.max(1, e.linkCount))
+    edgeScore.set(e.target, (edgeScore.get(e.target) ?? 0) + Math.max(1, e.linkCount))
+  }
+  const ranked = [...domains].sort((a, b) => {
+    const scoreA = (edgeScore.get(a.id) ?? 0) * 3 + a.nodeIds.length
+    const scoreB = (edgeScore.get(b.id) ?? 0) * 3 + b.nodeIds.length
+    return scoreB - scoreA || a.name.localeCompare(b.name)
+  })
+  return {
+    domains: ranked.slice(0, maxDomains),
+    omittedCount: domains.length - maxDomains,
+  }
+}
+
+export function layerLabel(layer: ArchLayer): string {
+  switch (layer) {
+    case 'entry':
+      return 'Entry'
+    case 'service':
+      return 'Service'
+    case 'worker':
+      return 'Worker'
+    case 'data':
+      return 'Data'
+    case 'external':
+      return 'External'
+    case 'platform':
+      return 'Platform'
+  }
+}
+
+export function layerPartition(layer: ArchLayer): number {
+  switch (layer) {
+    case 'entry':
+      return 0
+    case 'worker':
+      return 1
+    case 'service':
+      return 2
+    case 'data':
+      return 3
+    case 'external':
+      return 4
+    case 'platform':
+      return 5
+  }
+}

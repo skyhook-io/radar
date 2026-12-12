@@ -1,0 +1,519 @@
+package architecture
+
+import (
+	"testing"
+)
+
+func findNode(g *Graph, name string) *Node {
+	for i := range g.Nodes {
+		if g.Nodes[i].Name == name {
+			return &g.Nodes[i]
+		}
+	}
+	return nil
+}
+
+func findEdge(g *Graph, srcName, dstName string) *Edge {
+	byID := map[string]Node{}
+	for _, n := range g.Nodes {
+		byID[n.ID] = n
+	}
+	for i := range g.Edges {
+		e := &g.Edges[i]
+		if byID[e.Source].Name == srcName && byID[e.Target].Name == dstName {
+			return e
+		}
+	}
+	return nil
+}
+
+func TestBuild_StaticBoutiqueInference(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind: "Deployment", Namespace: "boutique", Name: "loadgenerator",
+				PodLabels: map[string]string{"app": "loadgenerator"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "main",
+					Image: "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/loadgenerator:v0.10.7",
+					Env:   []EnvInput{{Name: "FRONTEND_ADDR", Value: "frontend:80"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "boutique", Name: "frontend",
+				PodLabels: map[string]string{"app": "frontend"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "server",
+					Image: "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/frontend:v0.10.7",
+					Env: []EnvInput{
+						{Name: "CART_SERVICE_ADDR", Value: "cartservice:7070"},
+						{Name: "CHECKOUT_SERVICE_ADDR", Value: "checkoutservice:5050"},
+					},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "boutique", Name: "cartservice",
+				PodLabels: map[string]string{"app": "cartservice"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "server",
+					Image: "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/cartservice:v0.10.7",
+					Env:   []EnvInput{{Name: "REDIS_ADDR", Value: "redis-cart:6379"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "boutique", Name: "checkoutservice",
+				PodLabels: map[string]string{"app": "checkoutservice"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "server",
+					Image: "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/checkoutservice:v0.10.7",
+					Env:   []EnvInput{{Name: "CART_SERVICE_ADDR", Value: "cartservice:7070"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "boutique", Name: "redis-cart",
+				PodLabels: map[string]string{"app": "redis-cart"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "redis",
+					Image: "redis:alpine",
+					Ports: []int{6379},
+				}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "boutique", Name: "frontend", Selector: map[string]string{"app": "frontend"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "boutique", Name: "cartservice", Selector: map[string]string{"app": "cartservice"}, Ports: []ServicePortInput{{Port: 7070}}},
+			{Namespace: "boutique", Name: "checkoutservice", Selector: map[string]string{"app": "checkoutservice"}, Ports: []ServicePortInput{{Port: 5050}}},
+			{Namespace: "boutique", Name: "redis-cart", Selector: map[string]string{"app": "redis-cart"}, Ports: []ServicePortInput{{Port: 6379}}},
+		},
+	}
+
+	g := Build(snap)
+
+	if n := findNode(g, "loadgenerator"); n == nil || n.Layer != LayerWorker {
+		t.Fatalf("expected loadgenerator in worker layer, got %+v", n)
+	}
+	if n := findNode(g, "frontend"); n == nil || n.Layer != LayerService || !n.FirstParty {
+		t.Fatalf("expected frontend as first-party service, got %+v", n)
+	}
+	if n := findNode(g, "redis-cart"); n == nil || n.Layer != LayerData || n.Tech != "redis" {
+		t.Fatalf("expected redis-cart as redis data node, got %+v", n)
+	}
+	if e := findEdge(g, "loadgenerator", "frontend"); e == nil || e.Kind != EdgeInferred {
+		t.Fatalf("expected inferred edge loadgenerator -> frontend, got %+v", e)
+	}
+	if e := findEdge(g, "cartservice", "redis-cart"); e == nil || e.Kind != EdgeInferred || e.Protocol != "Redis" {
+		t.Fatalf("expected inferred Redis edge cartservice -> redis-cart, got %+v", e)
+	}
+	if e := findEdge(g, "checkoutservice", "cartservice"); e == nil {
+		t.Fatalf("expected checkoutservice -> cartservice edge")
+	}
+}
+
+func TestBuild_RadarSelfHosted_IngressDBAndExternal(t *testing.T) {
+	snap := Snapshot{
+		Entries: []EntryInput{{
+			Kind: "Ingress", Namespace: "radar-self-hosted", Name: "radar-hub",
+			Hosts:   []string{"acme.radarhq.io"},
+			Targets: []EntryTarget{{ServiceName: "radar-hub-web", Port: 80, Path: "/"}},
+			Status:  "healthy",
+		}},
+		Workloads: []WorkloadInput{
+			{
+				Kind: "Deployment", Namespace: "radar-self-hosted", Name: "radar-hub-web",
+				PodLabels: map[string]string{"app.kubernetes.io/component": "web"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "web",
+					Image: "782091842160.dkr.ecr.us-east-1.amazonaws.com/radar-hub-web:acme-test-3",
+					Env:   []EnvInput{{Name: "HUB_UPSTREAM", Value: "http://radar-hub-hub.radar-self-hosted.svc.cluster.local:8080"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "radar-self-hosted", Name: "radar-hub-hub",
+				PodLabels: map[string]string{"app.kubernetes.io/component": "hub"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "hub",
+					Image: "782091842160.dkr.ecr.us-east-1.amazonaws.com/radar-hub:acme-test-2",
+					Env: []EnvInput{
+						{Name: "HUB_DB_DSN", SecretRef: "radar-hub-secrets", SecretKey: "dsn"},
+						{Name: "RADAR_HUB_OIDC_ISSUER", Value: "https://dev-kzms0barerqjrb4o.us.auth0.com/"},
+						// Display URLs must NOT become external nodes!
+						{Name: "RADAR_HUB_BRAND_DOCS_URL", Value: "https://acme.example/docs"},
+						{Name: "HUB_FRONTEND_URL", Value: "https://acme.radarhq.io"},
+					},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "radar-self-hosted", Name: "radar-hub-postgres",
+				PodLabels: map[string]string{"app": "radar-hub-postgres"},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "postgres",
+					Image: "postgres:17-alpine",
+					Ports: []int{5432},
+				}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "radar-self-hosted", Name: "radar-hub-web", Selector: map[string]string{"app.kubernetes.io/component": "web"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "radar-self-hosted", Name: "radar-hub-hub", Selector: map[string]string{"app.kubernetes.io/component": "hub"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "radar-self-hosted", Name: "radar-hub-postgres", Selector: map[string]string{"app": "radar-hub-postgres"}, Ports: []ServicePortInput{{Port: 5432}}},
+		},
+	}
+
+	g := Build(snap)
+
+	if e := findEdge(g, "acme.radarhq.io", "radar-hub-web"); e == nil || e.Kind != EdgeConfig {
+		t.Fatalf("expected config edge acme.radarhq.io -> radar-hub-web, got %+v", e)
+	}
+	if e := findEdge(g, "radar-hub-web", "radar-hub-hub"); e == nil || e.Kind != EdgeInferred {
+		t.Fatalf("expected inferred edge radar-hub-web -> radar-hub-hub, got %+v", e)
+	}
+	if e := findEdge(g, "radar-hub-hub", "radar-hub-postgres"); e == nil || e.Kind != EdgeInferred {
+		t.Fatalf("expected inferred DB edge radar-hub-hub -> radar-hub-postgres, got %+v", e)
+	}
+	if e := findEdge(g, "radar-hub-hub", "Auth0"); e == nil || e.Kind != EdgeInferred {
+		t.Fatalf("expected inferred external Auth0 edge, got %+v", e)
+	}
+	if n := findNode(g, "acme.example"); n != nil {
+		t.Fatalf("display URL acme.example should not become an external node")
+	}
+}
+
+func TestBuild_VersionCollapse_OperatorCR_LeafPropagation_AndContraction(t *testing.T) {
+	snap := Snapshot{
+		OperatorCRs: []OperatorCRInput{{
+			Group: "postgresql.cnpg.io", Kind: "Cluster", Namespace: "shop", Name: "orders",
+			Tech: "postgres", Instances: 2, ReadyInstances: 2, Status: "healthy",
+			AssociatedNames: []string{"orders-pooler-rw"},
+		}},
+		Workloads: []WorkloadInput{
+			// Versioned siblings behind Service/reviews -> collapse into 1 node
+			{Kind: "Deployment", Namespace: "shop", Name: "reviews-v1", PodLabels: map[string]string{"app": "reviews", "version": "v1"}, Status: "healthy", Containers: []ContainerInput{{Name: "reviews", Image: "782091842160.dkr.ecr.us-east-1.amazonaws.com/reviews:1"}}},
+			{Kind: "Deployment", Namespace: "shop", Name: "reviews-v2", PodLabels: map[string]string{"app": "reviews", "version": "v2"}, Status: "healthy", Containers: []ContainerInput{{Name: "reviews", Image: "782091842160.dkr.ecr.us-east-1.amazonaws.com/reviews:2"}}},
+			// CNPG pooler collapses into orders CR
+			{Kind: "Deployment", Namespace: "shop", Name: "orders-pooler-rw", Status: "healthy", Containers: []ContainerInput{{Name: "pgbouncer", Image: "ghcr.io/cloudnative-pg/pgbouncer:1.25"}}},
+			// Platform proxy between productpage and reviews -> should contract!
+			{Kind: "Deployment", Namespace: "shop", Name: "productpage", PodLabels: map[string]string{"app": "productpage"}, Status: "healthy", Containers: []ContainerInput{{Name: "web", Image: "782091842160.dkr.ecr.us-east-1.amazonaws.com/productpage:1"}}},
+			{Kind: "Deployment", Namespace: "istio-system", Name: "istio-waypoint", Status: "healthy", Containers: []ContainerInput{{Name: "envoy", Image: "docker.io/istio/proxyv2:1.24"}}},
+			// Platform workload calling a Redis in a normal namespace -> leaf propagation folds helper-redis into platform!
+			{Kind: "Deployment", Namespace: "tools", Name: "argocd-server", Labels: map[string]string{"helm.sh/chart": "argo-cd-5.0"}, Status: "healthy", Containers: []ContainerInput{{Name: "server", Image: "quay.io/argoproj/argocd:v3.0"}}},
+			{Kind: "Deployment", Namespace: "tools", Name: "helper-redis", Status: "healthy", Containers: []ContainerInput{{Name: "redis", Image: "redis:7-alpine", Ports: []int{6379}}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "reviews", Selector: map[string]string{"app": "reviews"}, Ports: []ServicePortInput{{Port: 9080}}},
+			{Namespace: "shop", Name: "productpage", Selector: map[string]string{"app": "productpage"}, Ports: []ServicePortInput{{Port: 9080}}},
+			{Namespace: "shop", Name: "orders-rw", Ports: []ServicePortInput{{Port: 5432}}},
+		},
+		Flows: []FlowInput{
+			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "productpage", DestKind: "Workload", DestNamespace: "istio-system", DestWorkload: "istio-waypoint", Protocol: "http", Port: 80, Connections: 10},
+			{SourceKind: "Workload", SourceNamespace: "istio-system", SourceWorkload: "istio-waypoint", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "reviews-v1", Protocol: "http", Port: 9080, Connections: 10},
+			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "reviews-v2", DestKind: "Service", DestNamespace: "shop", DestName: "orders-rw", Protocol: "tcp", Port: 5432, Connections: 5},
+			{SourceKind: "Workload", SourceNamespace: "tools", SourceWorkload: "argocd-server", DestKind: "Workload", DestNamespace: "tools", DestWorkload: "helper-redis", Protocol: "tcp", Port: 6379, Connections: 20},
+		},
+		TrafficSource: "istio",
+	}
+
+	g := Build(snap)
+
+	reviews := findNode(g, "reviews")
+	if reviews == nil || len(reviews.Members) != 2 {
+		t.Fatalf("expected collapsed reviews node with 2 members, got %+v", reviews)
+	}
+	orders := findNode(g, "orders")
+	if orders == nil || orders.Layer != LayerData || len(orders.Members) != 2 {
+		t.Fatalf("expected CNPG orders data node with pooler collapsed (2 members), got %+v", orders)
+	}
+	helperRedis := findNode(g, "helper-redis")
+	if helperRedis == nil || helperRedis.Layer != LayerPlatform {
+		t.Fatalf("expected helper-redis to inherit platform layer from argocd-server, got %+v", helperRedis)
+	}
+	// Transitive contraction across istio-waypoint!
+	contracted := findEdge(g, "productpage", "reviews")
+	if contracted == nil || !contracted.Contracted || len(contracted.Via) != 1 || contracted.Via[0] != "istio-waypoint" {
+		t.Fatalf("expected contracted edge productpage -> reviews via istio-waypoint, got %+v", contracted)
+	}
+	// Direct observed edge from reviews-v2 to orders-rw -> reviews -> orders
+	if e := findEdge(g, "reviews", "orders"); e == nil || e.Kind != EdgeObserved {
+		t.Fatalf("expected observed edge reviews -> orders, got %+v", e)
+	}
+}
+
+func TestBuild_RoleNamespacePrefixFolding(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "radar-lt-checkout-api", Name: "checkout-api", Status: "healthy", Containers: []ContainerInput{{Name: "api", Image: "nginx"}}},
+			{Kind: "Deployment", Namespace: "radar-lt-checkout-worker", Name: "checkout-worker", Status: "healthy", Containers: []ContainerInput{{Name: "w", Image: "busybox"}}},
+			{Kind: "Deployment", Namespace: "radar-lt-checkout-cache", Name: "checkout-cache", Status: "healthy", Containers: []ContainerInput{{Name: "r", Image: "redis:7"}}},
+		},
+	}
+
+	g := Build(snap)
+	if len(g.Domains) != 1 || g.Domains[0].Name != "radar-lt-checkout" || g.Domains[0].Source != "namespace-prefix" {
+		t.Fatalf("expected 1 folded domain 'radar-lt-checkout', got %+v", g.Domains)
+	}
+}
+
+func TestBuild_RealClusterRegressions(t *testing.T) {
+	snap := Snapshot{
+		// 1. Two sibling CNPG clusters where orders-pooler has PGHOST: must NOT infer orders -> payments.
+		OperatorCRs: []OperatorCRInput{
+			{Group: "postgresql.cnpg.io", Kind: "Cluster", Namespace: "cnpg", Name: "orders", Tech: "postgres", Instances: 2, ReadyInstances: 2, Status: "healthy", AssociatedNames: []string{"orders-pooler-rw"}},
+			{Group: "postgresql.cnpg.io", Kind: "Cluster", Namespace: "cnpg", Name: "payments", Tech: "postgres", Instances: 1, ReadyInstances: 1, Status: "healthy"},
+		},
+		// 2. Cross-namespace part-of unites into 1 domain.
+		// 3. Same-namespace Entry + Data absorb into connected Helm domain.
+		Entries: []EntryInput{{
+			Kind: "Ingress", Namespace: "self-hosted", Name: "hub-ing",
+			Hosts: []string{"hub.acme.io"}, Targets: []EntryTarget{{ServiceName: "hub-web", Port: 80}}, Status: "healthy",
+		}},
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "cnpg", Name: "orders-pooler-rw", Status: "healthy", Containers: []ContainerInput{{Name: "pgbouncer", Image: "ghcr.io/cloudnative-pg/pgbouncer:1.25", Env: []EnvInput{{Name: "PGHOST", Value: "orders-rw"}}}}},
+			{Kind: "Deployment", Namespace: "ml-a", Name: "trainer", Labels: map[string]string{"app.kubernetes.io/part-of": "northstar"}, Status: "healthy", Containers: []ContainerInput{{Name: "app", Image: "python:3.12"}}},
+			{Kind: "Deployment", Namespace: "ml-b", Name: "scorer", Labels: map[string]string{"app.kubernetes.io/part-of": "northstar"}, Status: "healthy", Containers: []ContainerInput{{Name: "app", Image: "python:3.12"}}},
+			{Kind: "Deployment", Namespace: "self-hosted", Name: "hub-web", ManagedBy: "Helm/radar-hub", PodLabels: map[string]string{"app": "hub-web"}, Status: "healthy", Containers: []ContainerInput{{Name: "web", Image: "nginx", Env: []EnvInput{{Name: "API_URL", Value: "http://hub-api:8080"}}}}},
+			{Kind: "Deployment", Namespace: "self-hosted", Name: "hub-api", ManagedBy: "Helm/radar-hub", PodLabels: map[string]string{"app": "hub-api"}, Status: "healthy", Containers: []ContainerInput{{Name: "api", Image: "golang", Env: []EnvInput{{Name: "DB_DSN", SecretRef: "db-sec"}}}}},
+			{Kind: "Deployment", Namespace: "self-hosted", Name: "hub-db", PodLabels: map[string]string{"app": "hub-db"}, Status: "healthy", Containers: []ContainerInput{{Name: "pg", Image: "postgres:17", Ports: []int{5432}}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "self-hosted", Name: "hub-web", Selector: map[string]string{"app": "hub-web"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "self-hosted", Name: "hub-api", Selector: map[string]string{"app": "hub-api"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "self-hosted", Name: "hub-db", Selector: map[string]string{"app": "hub-db"}, Ports: []ServicePortInput{{Port: 5432}}},
+		},
+	}
+
+	g := Build(snap)
+	if e := findEdge(g, "orders", "payments"); e != nil {
+		t.Fatalf("CNPG pooler PGHOST must not infer sibling DB edge orders -> payments, got %+v", e)
+	}
+	northstarCount := 0
+	var hubDom *Domain
+	for i := range g.Domains {
+		if g.Domains[i].Name == "northstar" {
+			northstarCount++
+			if len(g.Domains[i].Namespaces) != 2 {
+				t.Fatalf("expected northstar to span 2 namespaces, got %+v", g.Domains[i])
+			}
+		}
+		if g.Domains[i].Name == "radar-hub" {
+			hubDom = &g.Domains[i]
+		}
+	}
+	if northstarCount != 1 {
+		t.Fatalf("expected 1 unified northstar domain, got %d", northstarCount)
+	}
+	if hubDom == nil || len(hubDom.NodeIDs) != 4 {
+		t.Fatalf("expected radar-hub to absorb Ingress + Postgres (4 total nodes), got %+v", hubDom)
+	}
+}
+
+func TestBuild_RealWorldEKSAndGKERegressions(t *testing.T) {
+	snap := Snapshot{
+		Entries: []EntryInput{
+			// 3 Ingresses sharing app.prod.skyhook.io -> must collapse into ONE Entry card.
+			{Kind: "Ingress", Namespace: "prod", Name: "billing", Hosts: []string{"app.prod.skyhook.io"}, Targets: []EntryTarget{{ServiceName: "billing", Port: 80}}, Status: "healthy"},
+			{Kind: "Ingress", Namespace: "prod", Name: "deployments", Hosts: []string{"app.prod.skyhook.io"}, Targets: []EntryTarget{{ServiceName: "deployments", Port: 80}}, Status: "healthy"},
+			{Kind: "Ingress", Namespace: "prod", Name: "vcs", Hosts: []string{"app.prod.skyhook.io"}, Targets: []EntryTarget{{ServiceName: "vcs", Port: 80}}, Status: "healthy"},
+			// Separate Ingress for cluster-agent-controller (referenced via URL by deployments!).
+			{Kind: "Ingress", Namespace: "prod", Name: "cac", Hosts: []string{"cac.prod.koalaops.com"}, Targets: []EntryTarget{{ServiceName: "cluster-agent-controller", Port: 80}}, Status: "healthy"},
+			// Ephemeral ACME solver Ingress -> must be dropped.
+			{Kind: "Ingress", Namespace: "prod", Name: "cm-acme-http-solver-4t9sp", Hosts: []string{"api.radarhq.io"}, Targets: []EntryTarget{{ServiceName: "cm-acme-http-solver-svc", Port: 8089}}, Status: "healthy"},
+			// Platform-only Ingress in non-system namespace -> must be dropped.
+			{Kind: "Ingress", Namespace: "grafana-mcp", Name: "grafana-mcp", Hosts: []string{"grafana-mcp.admin.example.io"}, Targets: []EntryTarget{{ServiceName: "grafana-mcp", Port: 80}}, Status: "healthy"},
+		},
+		Workloads: []WorkloadInput{
+			{
+				Kind: "Deployment", Namespace: "prod", Name: "billing",
+				PodLabels: map[string]string{"app": "billing"}, Status: "healthy",
+				Containers: []ContainerInput{{
+					Name: "app", Image: "me-west1-docker.pkg.dev/koala/billing:v1",
+					Env: []EnvInput{
+						{Name: "SMTP_HOST", Value: "email-smtp.eu-north-1.amazonaws.com"},
+						{Name: "KAFKA_BROKERS", Value: "b-1.demo.kafka.eu-central-1.amazonaws.com:9092"},
+						{Name: "OTEL_EXPORTER_TRACES_ENDPOINT", Value: "http://opentelemetry-collector.observability:4317"},
+						{Name: "SENTRY_CSP_URI", Value: "https://gankster.gg/csp"},
+					},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "prod", Name: "deployments",
+				PodLabels: map[string]string{"app": "deployments"}, Status: "healthy",
+				Containers: []ContainerInput{{
+					Name: "app", Image: "me-west1-docker.pkg.dev/koala/deployments:v1",
+					Env: []EnvInput{
+						{Name: "CAC_SERVICE_URL", Value: "https://cac.prod.koalaops.com"},
+						{Name: "VCS_SERVICE_URL", Value: "http://vcs:8080"},
+					},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "prod", Name: "vcs",
+				PodLabels: map[string]string{"app": "vcs"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "app", Image: "me-west1-docker.pkg.dev/koala/vcs:v1"}},
+			},
+			{
+				Kind: "Deployment", Namespace: "prod", Name: "cluster-agent-controller",
+				PodLabels: map[string]string{"app": "cac"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "app", Image: "me-west1-docker.pkg.dev/koala/cac:v1"}},
+			},
+			// Batch Job sharing app=billing label -> must NOT be targeted by billing Service/Ingress.
+			{
+				Kind: "Job", Namespace: "prod", Name: "billing-migrate",
+				PodLabels: map[string]string{"app": "billing"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "migrate", Image: "me-west1-docker.pkg.dev/koala/billing:v1"}},
+			},
+			// ClickHouse backup CronJob + 2 Altinity ClickHouse shards
+			{
+				Kind: "CronJob", Namespace: "clickhouse", Name: "clickhouse-backup-daily", Status: "healthy",
+				Containers: []ContainerInput{{Name: "backup", Image: "altinity/clickhouse-backup:2.5"}},
+			},
+			{
+				Kind: "StatefulSet", Namespace: "clickhouse", Name: "chi-timeline-timeline-0-0",
+				PodLabels: map[string]string{"app": "chi-timeline"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "ch", Image: "clickhouse/clickhouse-server:24.8"}},
+			},
+			{
+				Kind: "StatefulSet", Namespace: "clickhouse", Name: "chi-timeline-timeline-0-1",
+				PodLabels: map[string]string{"app": "chi-timeline"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "ch", Image: "clickhouse/clickhouse-server:24.8"}},
+			},
+			// Platform add-on in non-system namespace
+			{
+				Kind: "Deployment", Namespace: "grafana-mcp", Name: "grafana-mcp", HelmChart: "grafana-mcp",
+				PodLabels: map[string]string{"app": "grafana-mcp"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "mcp", Image: "grafana/mcp-grafana:0.1"}},
+			},
+			// Env-isolated part-of across dev & staging must NOT merge into 1 domain
+			{Kind: "Deployment", Namespace: "dev", Name: "duos-web", Labels: map[string]string{"app.kubernetes.io/part-of": "duos"}, PodLabels: map[string]string{"app": "duos-web"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/duos-web:1"}}},
+			{Kind: "Deployment", Namespace: "dev", Name: "duos-api", Labels: map[string]string{"app.kubernetes.io/part-of": "duos"}, PodLabels: map[string]string{"app": "duos-api"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/duos-api:1"}}},
+			{Kind: "Deployment", Namespace: "staging", Name: "duos-web", Labels: map[string]string{"app.kubernetes.io/part-of": "duos"}, PodLabels: map[string]string{"app": "duos-web"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/duos-web:1"}}},
+			{Kind: "Deployment", Namespace: "staging", Name: "duos-api", Labels: map[string]string{"app.kubernetes.io/part-of": "duos"}, PodLabels: map[string]string{"app": "duos-api"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "123456789012.dkr.ecr.eu-central-1.amazonaws.com/duos-api:1"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "prod", Name: "billing", Selector: map[string]string{"app": "billing"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "prod", Name: "deployments", Selector: map[string]string{"app": "deployments"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "prod", Name: "vcs", Selector: map[string]string{"app": "vcs"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "prod", Name: "cluster-agent-controller", Selector: map[string]string{"app": "cac"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "grafana-mcp", Name: "grafana-mcp", Selector: map[string]string{"app": "grafana-mcp"}, Ports: []ServicePortInput{{Port: 80}}},
+		},
+	}
+
+	g := Build(snap)
+
+	// 1. Entry deduplication + ACME/platform filtering
+	entryCount := 0
+	for _, n := range g.Nodes {
+		if n.Layer == LayerEntry {
+			entryCount++
+			if n.Name == "api.radarhq.io" || n.Name == "grafana-mcp.admin.example.io" {
+				t.Fatalf("expected ACME solver / platform-only Entry to be dropped, got %+v", n)
+			}
+		}
+	}
+	if entryCount != 2 {
+		t.Fatalf("expected 2 collapsed Entry nodes (app.prod.skyhook.io + cac.prod.koalaops.com), got %d", entryCount)
+	}
+	// 2. Job excluded from Ingress edge & CronJob backup is Worker (not Data)
+	if e := findEdge(g, "app.prod.skyhook.io", "billing-migrate"); e != nil {
+		t.Fatalf("batch Job must not receive Ingress edge, got %+v", e)
+	}
+	backup := findNode(g, "clickhouse-backup-daily")
+	if backup == nil || backup.Layer != LayerWorker {
+		t.Fatalf("expected clickhouse-backup-daily CronJob to be Worker, got %+v", backup)
+	}
+	// 3. ClickHouse shards collapsed into 1 logical Data node "timeline"
+	ch := findNode(g, "timeline")
+	if ch == nil || ch.Layer != LayerData || ch.Tech != "clickhouse" || len(ch.Members) != 2 {
+		t.Fatalf("expected 2 Altinity ClickHouse shards collapsed into 'timeline', got %+v", ch)
+	}
+	// 4. In-cluster Ingress URL wired directly, OTel & CSP filtered, AWS MSK/SES named cleanly
+	if e := findEdge(g, "deployments", "cluster-agent-controller"); e == nil {
+		t.Fatalf("expected CAC_SERVICE_URL Ingress host to wire deployments -> cluster-agent-controller")
+	}
+	if findNode(g, "koalaops.com") != nil || findNode(g, "opentelemetry-collector.observability") != nil || findNode(g, "gankster.gg") != nil {
+		t.Fatalf("expected no bogus external nodes (koalaops.com / otel / gankster.gg), got nodes=%+v", g.Nodes)
+	}
+	if findNode(g, "AWS SES") == nil || findNode(g, "AWS MSK") == nil {
+		t.Fatalf("expected AWS SES and AWS MSK external nodes")
+	}
+	// 5. Env-isolated part-of domains kept separate (dev/duos vs staging/duos) and prod NOT over-split
+	hasDevDuos, hasStgDuos := false, false
+	prodDomains := 0
+	for _, d := range g.Domains {
+		if d.Name == "dev/duos" {
+			hasDevDuos = true
+		}
+		if d.Name == "staging/duos" {
+			hasStgDuos = true
+		}
+		for _, ns := range d.Namespaces {
+			if ns == "prod" {
+				prodDomains++
+			}
+		}
+	}
+	if !hasDevDuos || !hasStgDuos {
+		t.Fatalf("expected separate dev/duos and staging/duos domains, got %+v", g.Domains)
+	}
+	if prodDomains != 1 {
+		t.Fatalf("expected prod namespace to stay 1 unified domain (not shattered by Ingress pairs), got %d: %+v", prodDomains, g.Domains)
+	}
+}
+
+func TestBuild_ScopedBrokenRouteWarnings(t *testing.T) {
+	snap := Snapshot{
+		ScopedNamespaces: map[string]bool{"app": true},
+		Entries: []EntryInput{
+			// Missing Service in in-scope namespace -> "No backend" + unhealthy
+			{Kind: "Ingress", Namespace: "app", Name: "broken", Hosts: []string{"broken.acme.io"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "does-not-exist", Port: 80}}, Status: "healthy"},
+			// Target Service exists, workload has 0/2 ready -> "0 ready" + degraded
+			{Kind: "Ingress", Namespace: "app", Name: "down", Hosts: []string{"down.acme.io"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "down-svc", Port: 80}}, Status: "healthy"},
+			// Target in out-of-scope namespace -> MUST NOT falsely warn!
+			{Kind: "HTTPRoute", Namespace: "app", Name: "cross-ns", Hosts: []string{"cross.acme.io"}, Targets: []EntryTarget{{ServiceNamespace: "other-ns", ServiceName: "remote-svc", Port: 80}}, Status: "healthy"},
+			// Non-Service backend (e.g. TraefikService) -> MUST NOT falsely warn!
+			{Kind: "IngressRoute", Namespace: "app", Name: "traefik-svc", Hosts: []string{"tf.acme.io"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "my-traefik-svc", NonServiceRef: true}}, Status: "healthy"},
+		},
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "app", Name: "down-api", PodLabels: map[string]string{"app": "down"}, ReadyReplicas: 0, DesiredReplicas: 2, Status: "unhealthy", Containers: []ContainerInput{{Name: "api", Image: "nginx"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "app", Name: "down-svc", Selector: map[string]string{"app": "down"}, Ports: []ServicePortInput{{Port: 80}}},
+		},
+	}
+
+	g := Build(snap)
+	broken := findNode(g, "broken.acme.io")
+	if broken == nil || broken.Status != "unhealthy" || !slicesContains(broken.Badges, "No backend") {
+		t.Fatalf("expected broken.acme.io unhealthy + No backend, got %+v", broken)
+	}
+	down := findNode(g, "down.acme.io")
+	if down == nil || down.Status != "degraded" || !slicesContains(down.Badges, "0 ready") {
+		t.Fatalf("expected down.acme.io degraded + 0 ready, got %+v", down)
+	}
+	cross := findNode(g, "cross.acme.io")
+	if cross == nil || cross.Status != "healthy" || slicesContains(cross.Badges, "No backend") {
+		t.Fatalf("out-of-scope cross-ns route must NOT warn, got %+v", cross)
+	}
+	tf := findNode(g, "tf.acme.io")
+	if tf == nil || tf.Status != "healthy" || slicesContains(tf.Badges, "No backend") {
+		t.Fatalf("non-Service ref must NOT warn, got %+v", tf)
+	}
+}
+
+func slicesContains(ss []string, want string) bool {
+	for _, s := range ss {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+
+

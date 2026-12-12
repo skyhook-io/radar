@@ -101,8 +101,8 @@ export function TopologyControls({
           <div className="h-5 w-px bg-theme-border/70" />
         </>
       )}
-      {/* Policy effect toggle */}
-      {onShowPolicyEffectChange && (
+      {/* Policy effect toggle (hidden in Architecture mode which uses its own layer controls) */}
+      {viewMode !== 'architecture' && onShowPolicyEffectChange && (
         <button
           onClick={() => onShowPolicyEffectChange(!showPolicyEffect)}
           className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
@@ -118,6 +118,7 @@ export function TopologyControls({
       )}
 
       {/* Grouping selector — themed dropdown (not a native <select>). */}
+      {viewMode !== 'architecture' && (
       <div ref={groupRef} className="relative">
         <button
           ref={groupTriggerRef}
@@ -161,30 +162,21 @@ export function TopologyControls({
           </div>
         )}
       </div>
+      )}
 
       {/* View mode toggle */}
       <div className="flex items-center gap-0.5 p-1 bg-theme-surface/90 backdrop-blur border border-theme-border rounded-lg">
-        <button
-          onClick={() => onViewModeChange('resources')}
-          className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-            viewMode === 'resources'
-              ? 'bg-skyhook-600 text-on-brand'
-              : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-          }`}
-        >
-          Resources
-        </button>
         <Tooltip
           position="bottom"
           content={
             <div className="space-y-1.5 text-left">
               <p className="text-theme-text-secondary">
-                How requests <em>should</em> route, derived from Ingress, Services and
-                routing CRDs (Traefik, Gateway API, Istio…) — not observed packets.
+                System architecture — hides cluster add-ons and Kubernetes plumbing, groups
+                services by app/namespace, and fuses live traffic with Ingress/Gateway routes and config links.
               </p>
               {onNavigateToTraffic && (
                 <p className="text-theme-text-tertiary">
-                  Looking for observed, measured traffic?{' '}
+                  Want raw observed flows, latencies &amp; error rates?{' '}
                   <button
                     type="button"
                     onClick={onNavigateToTraffic}
@@ -198,28 +190,44 @@ export function TopologyControls({
           }
         >
           <button
-            onClick={() => onViewModeChange('traffic')}
+            onClick={() => onViewModeChange('architecture')}
             className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
-              viewMode === 'traffic'
+              viewMode === 'architecture'
                 ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
           >
-            Network Flow <span className="opacity-70">(config)</span>
+            Architecture
+          </button>
+        </Tooltip>
+        <Tooltip
+          position="bottom"
+          content="Full Kubernetes ownership tree — Deployments, ReplicaSets, Pods, Services, ConfigMaps, PVCs, and NetworkPolicies."
+        >
+          <button
+            onClick={() => onViewModeChange('resources')}
+            className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+              viewMode === 'resources'
+                ? 'bg-skyhook-600 text-on-brand'
+                : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+            }`}
+          >
+            Resources
           </button>
         </Tooltip>
         {showFleetMode && (
-          <button
-            onClick={() => onViewModeChange('fleet')}
-            className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-              viewMode === 'fleet'
-                ? 'bg-skyhook-600 text-on-brand'
-                : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-            }`}
-            title="Cluster API fleet view — shows only CAPI resources and nodes"
-          >
-            Fleet
-          </button>
+          <Tooltip position="bottom" content="Cluster API fleet view — shows only CAPI resources and nodes">
+            <button
+              onClick={() => onViewModeChange('fleet')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                viewMode === 'fleet'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Fleet
+            </button>
+          </Tooltip>
         )}
       </div>
     </div>

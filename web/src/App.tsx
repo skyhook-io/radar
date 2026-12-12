@@ -485,9 +485,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Initialize state from URL
   const getInitialState = () => {
     const namespaces = namespacesFromSearch(searchParams)
+    const rawMode = searchParams.get('mode')
+    const topologyMode: TopologyMode =
+      rawMode === 'traffic' ? 'architecture' : (rawMode as TopologyMode) || 'resources'
     return {
       namespaces,
-      topologyMode: (searchParams.get('mode') as TopologyMode) || 'resources',
+      topologyMode,
       // Default to namespace grouping when viewing all namespaces
       grouping: (searchParams.get('group') as GroupingMode) || (namespaces.length === 0 ? 'namespace' : 'none'),
     }
@@ -1403,8 +1406,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
   // forceNamespaceFilter is only set for large clusters that require server-side filtering.
-  // Fleet mode uses 'resources' topology on the backend — filtering is client-side
-  const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
+  // Fleet and Architecture modes use 'resources' SSE topology stream on the backend
+  const sseMode = topologyMode === 'fleet' || topologyMode === 'architecture' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
   const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
@@ -2456,8 +2459,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Topology view */}
         {!viewsSyncGated && mainView === 'topology' && (
           <>
-            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 ? (
-              /* Large cluster: prompt user to select a namespace */
+            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 && topologyMode !== 'architecture' ? (
+              /* Large cluster: prompt user to select a namespace or open Business Architecture */
               <div className="flex-1 flex items-center justify-center">
                 <div className="max-w-md w-full mx-4 text-center">
                   <div className="bg-theme-surface border border-theme-border rounded-xl shadow-lg p-6">
@@ -2468,9 +2471,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                       Large Cluster Detected
                     </h2>
                     <p className="text-sm text-theme-text-secondary mb-5">
-                      This cluster has too many resources to render the full topology.
-                      Select a namespace to explore.
+                      This cluster has too many resources to render the full raw topology.
+                      Open Business Architecture for an auto-grouped domain map, or pick a namespace.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setTopologyMode('architecture')}
+                      className="btn-brand w-full py-2 px-4 text-sm font-medium mb-4"
+                    >
+                      Open Business Architecture →
+                    </button>
                     <div className="relative">
                       <LargeClusterNamespacePicker
                         namespaces={availableNamespaces}
@@ -2530,6 +2540,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 topologyFocus={topologyFocus}
                 setTopologyFocus={setTopologyFocus}
                 connectionState={connection.state}
+                clusterKey={clusterContext}
               />
             )}
           </>

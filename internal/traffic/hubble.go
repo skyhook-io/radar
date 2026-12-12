@@ -1083,6 +1083,7 @@ var hubbleFlowFields = []string{
 	"IP", "l4", "l7", "is_reply", "traffic_direction",
 	"source.namespace", "source.pod_name", "source.labels", "source.workloads",
 	"destination.namespace", "destination.pod_name", "destination.labels", "destination.workloads",
+	"source_names", "destination_names",
 	"source_service.name", "destination_service.name",
 	"ingress_allowed_by", "egress_allowed_by", "ingress_denied_by", "egress_denied_by",
 }
@@ -1623,8 +1624,8 @@ func convertHubbleFlow(pbFlow *flowpb.Flow) Flow {
 	}
 
 	flow := Flow{
-		Source:      convertEndpoint(pbFlow.GetSource(), srcIP),
-		Destination: convertEndpoint(pbFlow.GetDestination(), dstIP),
+		Source:      applyExternalDNSName(convertEndpoint(pbFlow.GetSource(), srcIP), pbFlow.GetSourceNames()),
+		Destination: applyExternalDNSName(convertEndpoint(pbFlow.GetDestination(), dstIP), pbFlow.GetDestinationNames()),
 		Verdict:     strings.ToLower(pbFlow.GetVerdict().String()),
 		Connections: 1,
 	}
@@ -1718,6 +1719,13 @@ func convertHubbleFlow(pbFlow *flowpb.Flow) Flow {
 // evaluation draws different conclusions from each: a selector can never
 // admit an External endpoint, nothing is decidable about a Host one, and an
 // Unknown one must not be mistaken for either.
+func applyExternalDNSName(ep Endpoint, dnsNames []string) Endpoint {
+	if ep.Kind == EndpointKindExternal && len(dnsNames) > 0 && dnsNames[0] != "" {
+		ep.Name = dnsNames[0]
+	}
+	return ep
+}
+
 func convertEndpoint(ep *flowpb.Endpoint, ip string) Endpoint {
 	if ep == nil {
 		return Endpoint{

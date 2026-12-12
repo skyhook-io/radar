@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from 'react'
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   TopologyGraph,
   TopologySearch,
@@ -10,6 +10,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import type { Topology, TopologyNode, GroupingMode, NodeKind, TopologyMode } from '../../types'
 import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
+import { ArchitectureCanvas } from './ArchitectureCanvas'
 
 export interface TopologyCanvasProps {
   isMobile: boolean
@@ -47,6 +48,7 @@ export interface TopologyCanvasProps {
   topologyFocus: { id: string; nonce: number } | null
   setTopologyFocus: Dispatch<SetStateAction<{ id: string; nonce: number } | null>>
   connectionState?: FreshnessConnection
+  clusterKey?: string
 }
 
 export function TopologyCanvas({
@@ -85,8 +87,48 @@ export function TopologyCanvas({
   topologyFocus,
   setTopologyFocus,
   connectionState,
+  clusterKey,
 }: TopologyCanvasProps) {
   const [topologyPane, setTopologyPane] = useState<HTMLDivElement | null>(null)
+
+  // Structural fingerprint of non-Pod SSE topology nodes so Architecture refreshes
+  // only when workloads/services/routes change (never on noisy Pod/Event churn).
+  const topologySyncSignal = useMemo(() => {
+    const nodes = displayedTopology?.nodes
+    if (!nodes || nodes.length === 0) return ''
+    let count = 0
+    let hash = 0
+    for (const n of nodes) {
+      if (n.kind === 'Pod' || n.kind === 'ReplicaSet' || n.kind === 'PodGroup') continue
+      count++
+      for (let i = 0; i < n.id.length; i++) {
+        hash = (hash * 31 + n.id.charCodeAt(i)) | 0
+      }
+      hash = (hash * 31 + (n.status?.charCodeAt(0) ?? 0)) | 0
+    }
+    return `${count}:${hash}`
+  }, [displayedTopology])
+
+  if (topologyMode === 'architecture') {
+    return (
+      <ArchitectureCanvas
+        namespaces={namespaces}
+        topologyMode={topologyMode}
+        onTopologyModeChange={onTopologyModeChange}
+        groupingMode={groupingMode}
+        onGroupingModeChange={onGroupingModeChange}
+        showFleetMode={showFleetMode}
+        onNavigateToTraffic={onNavigateToTraffic}
+        onOpenResource={onNodeClick}
+        onDownloadBlob={onDownloadBlob}
+        connectionState={connectionState}
+        topologyPaused={topologyPaused}
+        onTogglePause={onTogglePause}
+        topologySyncSignal={topologySyncSignal}
+        clusterKey={clusterKey}
+      />
+    )
+  }
 
   return (
     <div className={isMobile ? 'relative flex flex-1 min-w-0 min-h-0' : 'contents'}>

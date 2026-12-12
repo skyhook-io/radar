@@ -704,9 +704,10 @@ export interface Namespace {
 export type MainView = 'home' | 'topology' | 'resources' | 'timeline' | 'helm'
 
 // Topology view mode (for backwards compatibility, also exported as ViewMode)
-// NOTE: Must match Go backend constants in internal/topology/types.go
-export type TopologyMode = 'resources' | 'traffic' | 'fleet'
-export type ViewMode = 'resources' | 'traffic' | 'fleet'
+// NOTE: 'resources' and 'traffic' match Go backend constants in pkg/topology/types.go;
+// 'architecture' is backed by /api/architecture.
+export type TopologyMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
+export type ViewMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
 
 // Grouping mode
 export type GroupingMode = 'none' | 'namespace' | 'app' | 'label'

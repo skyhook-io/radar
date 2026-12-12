@@ -35,8 +35,10 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/architecture"
 	"github.com/skyhook-io/radar/pkg/executioninsight"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -787,7 +789,7 @@ type getResourceInput struct {
 
 type topologyInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for a multi-service incident map; recommended unless you need cross-namespace topology"`
-	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default) for ownership hierarchy, or traffic for service routing/connectivity"`
+	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default) for ownership hierarchy, architecture for high-level business architecture (platform add-ons folded, domains grouped, live traffic + config/env links fused), or traffic for legacy service routing"`
 	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default, full node/edge data) or summary (text description of resource chains)"`
 }
 
@@ -1902,11 +1904,24 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		// Namespace-restricted user with no explicit pick — scope to their allowed set.
 		opts.Namespaces = allowed
 	}
+
+	conn := k8s.BoundOrCurrent(ctx)
+	if strings.EqualFold(input.View, "architecture") {
+		arch, err := server.BuildArchitectureGraph(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
+		}
+		if !scope.PartialScope {
+			return toJSONResult(arch)
+		}
+		return toJSONResult(struct {
+			topologyScopeMCP
+			*architecture.Graph
+		}{topologyScopeMCP: scope, Graph: arch})
+	}
 	if input.View == "traffic" {
 		opts.ViewMode = topology.ViewModeTraffic
 	}
-
-	conn := k8s.BoundOrCurrent(ctx)
 	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {

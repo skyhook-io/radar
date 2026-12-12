@@ -1,0 +1,314 @@
+package architecture
+
+import "time"
+
+// Layer is the semantic architectural tier of a component.
+type Layer string
+
+const (
+	LayerEntry    Layer = "entry"
+	LayerService  Layer = "service"
+	LayerWorker   Layer = "worker"
+	LayerData     Layer = "data"
+	LayerExternal Layer = "external"
+	LayerPlatform Layer = "platform"
+)
+
+// EdgeKind describes how a dependency edge was discovered.
+type EdgeKind string
+
+const (
+	EdgeObserved EdgeKind = "observed" // Live traffic (Hubble, Caretta, Istio, Calico, Beyla)
+	EdgeConfig   EdgeKind = "config"   // Explicit K8s routing config (Ingress, Gateway, Route, ExternalName)
+	EdgeInferred EdgeKind = "inferred" // Static inference (env vars, ConfigMaps, DB secret hints)
+)
+
+// Graph is the semantic business-architecture view of a cluster.
+type Graph struct {
+	Nodes           []Node          `json:"nodes"`
+	Edges           []Edge          `json:"edges"`
+	Domains         []Domain        `json:"domains"`
+	DomainEdges     []DomainEdge    `json:"domainEdges,omitempty"`
+	PlatformSummary PlatformSummary `json:"platformSummary"`
+	TrafficSource   string          `json:"trafficSource,omitempty"`
+	TrafficActive   bool            `json:"trafficActive"`
+	Stats           GraphStats      `json:"stats"`
+	GeneratedAt     time.Time       `json:"generatedAt"`
+}
+
+// DomainEdge aggregates cross-domain (or domain -> external/backbone) links
+// for the Level-1 Inter-Domain Map on large clusters.
+type DomainEdge struct {
+	ID            string   `json:"id"`
+	Source        string   `json:"source"` // Domain ID or External/Backbone Node ID
+	Target        string   `json:"target"` // Domain ID or External/Backbone Node ID
+	LinkCount     int      `json:"linkCount"`
+	ObservedCount int      `json:"observedCount,omitempty"`
+	ConfigCount   int      `json:"configCount,omitempty"`
+	InferredCount int      `json:"inferredCount,omitempty"`
+	Protocols     []string `json:"protocols,omitempty"`
+	RequestRate   float64  `json:"requestRate,omitempty"`
+	Connections   int64    `json:"connections,omitempty"`
+	Health        string   `json:"health,omitempty"` // ok | warning | error
+}
+
+// Node represents a collapsed semantic component in the architecture.
+type Node struct {
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	Namespace       string      `json:"namespace,omitempty"`
+	Kind            string      `json:"kind"` // Primary K8s kind for opening the resource drawer
+	Layer           Layer       `json:"layer"`
+	DomainID        string      `json:"domainId,omitempty"`
+	Status          string      `json:"status"` // healthy | degraded | unhealthy | neutral
+	Tech            string      `json:"tech,omitempty"`
+	Reason          string      `json:"reason"`
+	FirstParty      bool        `json:"firstParty,omitempty"`
+	ReadyReplicas   int         `json:"readyReplicas,omitempty"`
+	DesiredReplicas int         `json:"desiredReplicas,omitempty"`
+	Members         []MemberRef `json:"members,omitempty"`
+	Badges          []string    `json:"badges,omitempty"`
+	Provenance      Provenance  `json:"provenance,omitempty"`
+	Exposed         bool        `json:"exposed,omitempty"`
+	SharedBackbone  bool        `json:"sharedBackbone,omitempty"`
+	CallerCount     int         `json:"callerCount,omitempty"`
+}
+
+// MemberRef points to an underlying Kubernetes object collapsed into a Node.
+type MemberRef struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Version   string `json:"version,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+// Provenance summarizes how a component is built and deployed.
+type Provenance struct {
+	ManagedBy string `json:"managedBy,omitempty"` // e.g. "ArgoCD/boutique", "Flux/apps", "Helm/radar"
+	HelmChart string `json:"helmChart,omitempty"`
+	GitRepo   string `json:"gitRepo,omitempty"`
+	Image     string `json:"image,omitempty"`
+	Registry  string `json:"registry,omitempty"`
+}
+
+// Edge represents a directed dependency between two semantic Nodes.
+type Edge struct {
+	ID         string               `json:"id"`
+	Source     string               `json:"source"`
+	Target     string               `json:"target"`
+	Kind       EdgeKind             `json:"kind"`
+	Protocol   string               `json:"protocol,omitempty"`
+	Port       int                  `json:"port,omitempty"`
+	Evidence   []string             `json:"evidence,omitempty"`
+	Via        []string             `json:"via,omitempty"`
+	Contracted bool                 `json:"contracted,omitempty"`
+	Observed   *ObservedEdgeMetrics `json:"observed,omitempty"`
+}
+
+// ObservedEdgeMetrics carries live traffic telemetry when observed.
+type ObservedEdgeMetrics struct {
+	Connections  int64   `json:"connections,omitempty"`
+	FlowCount    int64   `json:"flowCount,omitempty"`
+	RequestRate  float64 `json:"requestRate,omitempty"`
+	ErrorRate    float64 `json:"errorRate,omitempty"`
+	BytesSent    int64   `json:"bytesSent,omitempty"`
+	BytesRecv    int64   `json:"bytesRecv,omitempty"`
+	LatencyP95Ms float64 `json:"latencyP95Ms,omitempty"`
+	Health       string  `json:"health,omitempty"` // ok | warning | error
+}
+
+// Domain groups related business components into a bounded system/subsystem.
+type Domain struct {
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	Source     string       `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | namespace
+	Reason     string       `json:"reason"`
+	Namespaces []string     `json:"namespaces,omitempty"`
+	NodeIDs    []string     `json:"nodeIds"`
+	Counts     LayerCounts  `json:"counts"`
+	Status     string       `json:"status"`
+}
+
+// LayerCounts summarizes component counts inside a domain or cluster.
+type LayerCounts struct {
+	Entry    int `json:"entry"`
+	Service  int `json:"service"`
+	Worker   int `json:"worker"`
+	Data     int `json:"data"`
+	External int `json:"external"`
+	Platform int `json:"platform"`
+}
+
+// PlatformSummary summarizes folded cluster machinery so users can inspect or promote items.
+type PlatformSummary struct {
+	TotalNodes int             `json:"totalNodes"`
+	Groups     []PlatformGroup `json:"groups"`
+}
+
+// PlatformGroup groups folded platform components (by namespace or add-on name).
+type PlatformGroup struct {
+	Name    string   `json:"name"`
+	Count   int      `json:"count"`
+	NodeIDs []string `json:"nodeIds"`
+	Reason  string   `json:"reason"`
+}
+
+// GraphStats provides quick counts and telemetry coverage for the view header.
+type GraphStats struct {
+	BusinessNodes  int `json:"businessNodes"`
+	PlatformNodes  int `json:"platformNodes"`
+	ExternalNodes  int `json:"externalNodes"`
+	DomainCount    int `json:"domainCount"`
+	ObservedEdges  int `json:"observedEdges"`
+	ConfigEdges    int `json:"configEdges"`
+	InferredEdges  int `json:"inferredEdges"`
+	RawWorkloads   int `json:"rawWorkloads"`
+	CollapsedCount int `json:"collapsedCount"`
+}
+
+// ============================ INPUT SNAPSHOT ============================
+
+// Snapshot is the pure, cache-free input to Build().
+type Snapshot struct {
+	Workloads     []WorkloadInput
+	OperatorCRs   []OperatorCRInput
+	Services      []ServiceInput
+	Entries       []EntryInput
+	Flows         []FlowInput
+	TrafficSource string
+	ConfigMaps map[string]map[string]string // "ns/name" -> key -> value
+	// ScopedNamespaces restricts dangling-route detection to namespaces actually
+	// loaded in this snapshot (nil/empty = cluster-wide scope).
+	ScopedNamespaces map[string]bool
+	// Overrides allow per-node layer or domain overrides (keyed by "ns/kind/name" or "ns/name").
+	LayerOverrides  map[string]Layer
+	DomainOverrides map[string]string
+}
+
+type WorkloadInput struct {
+	Kind              string
+	Namespace         string
+	Name              string
+	Labels            map[string]string
+	Annotations       map[string]string
+	PodLabels         map[string]string
+	OwnerKind         string
+	OwnerGroup        string
+	OwnerName         string
+	ReadyReplicas     int
+	DesiredReplicas   int
+	Status            string // healthy | degraded | unhealthy | neutral
+	Containers        []ContainerInput
+	ImagePullSecrets  []string
+	HasPVC            bool
+	HasHPA            bool
+	HasServiceMonitor bool
+	ManagedBy         string // e.g. "ArgoCD/boutique", "Flux/apps"
+	ManagedByKind     string // ArgoCD | Flux | Helm
+	ManagedByName     string
+	GitRepo                string
+	HelmChart              string
+	HelmRelease            string
+	MountedConfigMaps      []string // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
+	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
+	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
+}
+
+type ContainerInput struct {
+	Name              string
+	Image             string
+	IsSidecar         bool
+	Ports             []int
+	Env               []EnvInput
+	EnvFromConfigMaps []string
+	EnvFromSecrets    []string
+	Args              []string
+}
+
+type EnvInput struct {
+	Name         string
+	Value        string
+	ConfigMapRef string
+	ConfigMapKey string
+	SecretRef    string
+	SecretKey    string
+}
+
+type OperatorCRInput struct {
+	Group           string
+	Kind            string
+	Namespace       string
+	Name            string
+	Tech            string // postgres | kafka | clickhouse | redis | mysql | mongodb
+	Instances       int
+	ReadyInstances  int
+	Status          string
+	Labels          map[string]string
+	Annotations     map[string]string
+	ManagedBy       string
+	ManagedByKind   string
+	ManagedByName   string
+	AssociatedNames []string // e.g. pooler deployment names or service names
+}
+
+type ServiceInput struct {
+	Namespace    string
+	Name         string
+	Type         string // ClusterIP | NodePort | LoadBalancer | ExternalName
+	ExternalName string
+	Ports        []ServicePortInput
+	Selector     map[string]string
+	Labels       map[string]string
+}
+
+type ServicePortInput struct {
+	Name       string
+	Port       int
+	TargetPort int
+	Protocol   string
+}
+
+type EntryInput struct {
+	Kind      string // Ingress | Gateway | HTTPRoute | GRPCRoute | IngressRoute | VirtualService | Service
+	Namespace string
+	Name      string
+	Hosts     []string
+	Targets   []EntryTarget
+	Status    string
+	Labels    map[string]string
+}
+
+type EntryTarget struct {
+	ServiceNamespace string
+	ServiceName      string
+	Port             int
+	Path             string
+	// NonServiceRef is true for non-Service backends (e.g. TraefikService, cloud bucket)
+	// so they are never falsely flagged as a missing Kubernetes Service.
+	NonServiceRef bool
+}
+
+type FlowInput struct {
+	SourceKind      string // Workload | Pod | Service | External | Host | Unknown
+	SourceNamespace string
+	SourceName      string
+	SourceWorkload  string
+	SourceIP        string
+	DestKind        string
+	DestNamespace   string
+	DestName        string
+	DestWorkload    string
+	DestIP          string
+	Protocol        string
+	L7Protocol      string
+	Port            int
+	Connections     int64
+	FlowCount       int64
+	BytesSent       int64
+	BytesRecv       int64
+	RequestRate     float64
+	ErrorRate       float64
+	LatencyP95Ms    float64
+	LikelyOverlay   bool
+}
